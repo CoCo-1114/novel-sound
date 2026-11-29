@@ -1,4 +1,4 @@
-/// The category page model (`/reading/bookapi/new_category/front/v`).
+/// The category page model.
 ///
 /// The 7.x upstream answers with the legacy schema, which carries everything
 /// the official page renders: `rule.tab` (top channels), `rule.dim` (the left

@@ -7,13 +7,16 @@ use crate::endpoints::base::{dragon_read_headers, Upstream, UpstreamMode, Upstre
 use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const FANQIE_SEARCH_URL: &str =
     "https://api.fanqiesdk.com/api/novel/channel/homepage/search/search/v1/?";
+#[cfg(any(test, legacy_catalog_handlers))]
 const FANQIE_SEARCH_QUERY_SUFFIX: &str = "&enterfrom_aid=&enter_from=inner_search&app_name=news_article&version_name=7.0.8&app_version=7.0.8&channel=tt_huawei2019_yz&version_code=708&device_platform=android&parent_enterfrom=novel_list&novel_host=&aid=13&scm_version=1.0.0.4112&device_type=25053RT47C&device_brand=Redmi&language=zh&os_api=35&os_version=15&openudid={openudid}&update_version_code=70899&plugin=0&tma_jssdk_version=1.10.0.0&rom_version=miui__os2.0.209.0.volcnxm";
 const READING_SEARCH_URL: &str =
     "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/search/tab/v?";
 const READING_SEARCH_QUERY_SUFFIX: &str = "&tab_name=store&pad_column_cover=0&is_first_enter_search=false&iid={install_id}&device_id={device_id}&ac=wifi&channel=xiaomi_1967_64&aid=1967&app_name=novelapp&version_code=65132&version_name=6.5.1.32&device_platform=android&os=android&ssmix=a&device_type=FRD-AL10&device_brand=honor&language=zh&os_api=28&os_version=9&manifest_version_code=65132&resolution=1080%2A1920&dpi=480&update_version_code=65132&pv_player=65132&gender=2&need_personal_recommend=1&player_so_load=1&is_android_pad_screen=0&host_abi=arm64-v8a&dragon_device_type=phone&rom_version=FRD-AL10%2B8.0.0.556%28C00%29&compliance_status=0";
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn strip_control_chars(b: &[u8]) -> Vec<u8> {
     b.iter()
         .copied()
@@ -23,6 +26,7 @@ fn strip_control_chars(b: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn trunc_bytes(b: &[u8], n: usize) -> String {
     if b.len() <= n {
         String::from_utf8_lossy(b).into_owned()
@@ -31,6 +35,7 @@ fn trunc_bytes(b: &[u8], n: usize) -> String {
     }
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 async fn search_fanqie(ctx: &Ctx, query: &str, offset: &str) -> ApiResult<Value> {
     let u = format!(
         "{FANQIE_SEARCH_URL}q={}&offset={}{FANQIE_SEARCH_QUERY_SUFFIX}",
@@ -98,7 +103,8 @@ fn handle<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value
             return Err(ApiError::BadRequest("missing query parameter".to_string()));
         }
         let offset = crate::endpoints::util::default_val(&params.get_str("offset"), "0");
-        if params.get_str("search_type") == "fanqie" {
+        #[cfg(any(test, legacy_catalog_handlers))]
+        if params.get_str("search_type") == "catalog" {
             return search_fanqie(ctx, &query, &offset).await;
         }
         search_reading(ctx, &query, &offset, params).await
@@ -111,6 +117,7 @@ fn handle<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value
 /// (`SearchWordDisplayView.m` → `VerticalFlipper.setFlipInterval`). The request
 /// shape follows `y.java R()`/`j0()`: `search_source=1` (BOOKSTORE),
 /// `bookstore_tab` is the tab's `tab_type`, `cue_type` rides the query.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn search_cue<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let cue_type = crate::endpoints::util::default_val(&params.get_str("cue_type"), "0");
@@ -146,6 +153,7 @@ fn search_cue<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<V
 /// scene 10) returns only two `tag_title`s — which is why the board looked
 /// truncated. `:version` is the literal path segment the official client
 /// sends, not a placeholder.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn hot_search<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let show_type = crate::endpoints::util::default_val(&params.get_str("show_type"), "472");
@@ -170,6 +178,7 @@ fn hot_search<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<V
 /// .category_data{name, pic_url, category_id}` tiles. Request shape from
 /// `GetNewCategoryFrontPageRequest` (decompiled): `category_tab` is the
 /// NewCategoryTabType (1=男频 by default), the rest are scene bookkeeping.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn category_front<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let category_tab =
@@ -200,8 +209,12 @@ fn category_front<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResu
     })
 }
 
-pub fn register(s: &mut Server) {
+pub(crate) fn register_media(s: &mut Server) {
     s.add_route("search", handle);
+}
+
+#[cfg(any(test, legacy_catalog_handlers))]
+pub(crate) fn register_novels(s: &mut Server) {
     s.add_route("search_cue", search_cue);
     s.add_route("hot_search", hot_search);
     s.add_route("category_front", category_front);

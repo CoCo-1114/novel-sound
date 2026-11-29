@@ -25,11 +25,17 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
+#[cfg(any(test, source_handlers))]
 use crate::device::DevicePool;
 use crate::dispatch::Response;
 use crate::endpoints::{Ctx, Server};
+#[cfg(any(test, source_handlers))]
 use crate::filter::FilterManager;
+#[cfg(any(test, source_handlers))]
+use crate::novel_source_config::SourceConfig;
+#[cfg(any(test, source_handlers))]
 use crate::sign::Manager;
+#[cfg(any(test, source_handlers))]
 use crate::upstream::UpstreamClient;
 
 #[derive(Debug, Clone)]
@@ -63,15 +69,9 @@ static INFLIGHT: Lazy<Mutex<HashMap<String, (u64, CancellationToken)>>> =
 static PRE_CANCELLED: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
 const PRE_CANCELLED_LIMIT: usize = 256;
 
-/// Backend core version.
-/// Provisions the key used to encrypt the device-pool file at rest
-/// (P1-2). Dart calls this at startup, before `init`, with a 32-byte key
-/// from the secure-storage key infrastructure (separate key material from
-/// the Hive box key). The pool migrates a legacy plaintext file to
-/// encrypted on the next save; without a provisioned key the pool keeps
-/// the old plaintext behavior and logs a warning.
+/// Supplies the secure-storage key used to encrypt private plugin state.
 pub fn set_device_pool_key(key: Vec<u8>) -> Result<(), String> {
-    crate::device::pool_crypto::provision_pool_key(key)
+    crate::pool_crypto::provision_pool_key(key)
 }
 
 pub fn version() -> String {
@@ -97,9 +97,7 @@ fn resolve_runtime_dir(config_path: &str, explicit: &str) -> PathBuf {
 
 /// Idempotent initialization. A second call while running returns `"running"`.
 ///
-/// `mock_upstream_origin` is empty in the shipping app. The host integration
-/// test sets it to a local mock server so the real Dart -> FRB -> Rust path can
-/// be exercised offline, without touching the network or a real device pool.
+/// The optional mock URL and fixture paths are used by host integration tests.
 pub async fn init(
     config_path: String,
     pool_path: String,
@@ -160,19 +158,16 @@ pub(crate) async fn init_core(
         }
     }
 
-    let cfg = Arc::new(Config::load(&config_path)?);
+    let cfg = Config::load(&config_path)?;
     crate::network::apply(&cfg.network_proxy)?;
-    // Device registration reads the upstream identity (app version, UA) from the
-    // same config file. That file ships inside the APK, so an edit still means a
-    // rebuild and an app restart - but no code change, and no re-review of the
-    // signing logic. An absent section keeps the previously hard-coded values.
-    // Publishing on every init (not just the first) is what lets a stop/start
-    // pair in the same process pick up the reloaded config.
-    //
-    // A malformed identity never reaches this point: `Config::load` rejects an
-    // upstream section that is not an object, that names an unknown field, or
-    // that names only one of the two spellings of the version.
-    crate::device::register::set_upstream_identity(cfg.upstream.clone());
+    #[cfg(any(test, source_handlers))]
+    let source_config = if mock_origin.is_some() {
+        let config = SourceConfig::load(&config_path)?;
+        crate::device::register::set_upstream_identity(config.upstream.clone());
+        config
+    } else {
+        SourceConfig::default()
+    };
     let root = resolve_runtime_dir(&config_path, &runtime_dir);
     let src_dir = root.join("src");
     let _ = std::fs::create_dir_all(&src_dir);
@@ -181,35 +176,72 @@ pub(crate) async fn init_core(
     // it must never block or fail startup.
     crate::endpoints::video::migrate_plaintext_video_cache(&src_dir);
 
+    #[cfg(not(any(test, feature = "source-tests")))]
+    if mock_origin.is_some() {
+        return Err("当前应用构建不支持模拟上游".into());
+    }
+    #[cfg(any(test, feature = "source-tests"))]
+    let is_mock = mock_origin.is_some();
+    #[cfg(any(test, source_handlers))]
+    let (pool_path, filter_path) = {
+        let fixture_path = |path: String, file: &str| {
+            if path.is_empty() {
+                root.join("config").join(file).to_string_lossy().into_owned()
+            } else {
+                path
+            }
+        };
+        (
+            fixture_path(pool_path, "device_pool.json"),
+            fixture_path(filter_path, "filter.json"),
+        )
+    };
+    #[cfg(any(test, source_handlers))]
     let pool = match mock_origin.as_ref() {
         Some(origin) => DevicePool::with_mock_origin(&pool_path, origin.clone()).await?,
         None => DevicePool::for_runtime(&pool_path).await?,
     };
+    #[cfg(any(test, source_handlers))]
     let signer = Manager::new();
+    #[cfg(any(test, source_handlers))]
     let up = Arc::new(match mock_origin {
         Some(origin) => UpstreamClient::with_mock_origin(pool.clone(), signer, origin)?,
         None => UpstreamClient::new(pool.clone(), signer)?,
     });
+    #[cfg(any(test, source_handlers))]
     let filters = Arc::new(FilterManager::load_with_base(
         &filter_path,
         &root.to_string_lossy(),
     )?);
 
     let ctx = Arc::new(Ctx {
+        #[cfg(any(test, source_handlers))]
         up,
+        #[cfg(any(test, source_handlers))]
         pool,
-        cfg: cfg.clone(),
+        #[cfg(any(test, source_handlers))]
+        cfg: Arc::new(source_config),
         src_dir: src_dir.to_string_lossy().into_owned(),
+        #[cfg(any(test, source_handlers))]
         filters,
     });
-    let server = Arc::new(Server::new(ctx));
+    let server = Arc::new({
+        let novel_root = root.parent().unwrap_or(&root).join("novel-wasm");
+        #[cfg(any(test, feature = "source-tests"))]
+        if is_mock {
+            Server::new(ctx)
+        } else {
+            Server::for_plugin_app(ctx, novel_root)
+        }
+        #[cfg(not(any(test, feature = "source-tests")))]
+        Server::for_plugin_app(ctx, novel_root)
+    });
 
     // `port == 0` binds an ephemeral loopback port (host tests and any caller
     // that does not care which port is used); the Flutter transport passes the
     // port declared in `config.json` (the single source of truth) explicitly.
     // The loopback adapter is always part of the core because resource URLs
     // (`/src/...`) depend on it.
-    let _ = cfg.port;
     let (actual_port, token, task) = match crate::server::serve(server.clone(), port, mode).await {
         Ok(handle) => (handle.port, handle.token, Some(handle.task)),
         Err(e) => return Err(e),
@@ -248,6 +280,7 @@ pub async fn shutdown() -> Result<(), String> {
         // commit that already started finishes its rename first, and every later
         // one is refused, so shutdown cannot return while an old write is still
         // able to land.
+        #[cfg(any(test, source_handlers))]
         core.server.ctx.pool.retire().await;
     }
     // Cancel every in-flight call so a late result cannot be published.
@@ -261,12 +294,22 @@ pub async fn shutdown() -> Result<(), String> {
     Ok(())
 }
 
-/// `"running"` or `"starting"`.
-///
-/// The three-value `failed: <message>` shape this used to advertise (inherited
-/// from the Kotlin/JNI bridge) was never reachable: a failed start travels back
-/// through `init_android`'s `Result`, so `status()` only ever observes a live
-/// core or none at all.
+/// Runs ZIP management and source calls on the native application host.
+pub async fn novel_zip_operate(
+    support_dir: String,
+    action: String,
+    arguments: String,
+    archive: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let root = std::path::PathBuf::from(support_dir).join("novel-wasm");
+    tokio::task::spawn_blocking(move || {
+        crate::novel_wasm::operate(&root, &action, &arguments, &archive)
+    })
+    .await
+    .map_err(|_| "书源运行环境不可用".to_string())?
+}
+
+/// Returns `"running"` when the core is live and `"starting"` otherwise.
 pub async fn status() -> String {
     let guard = CORE.read().await;
     match guard.as_ref() {
@@ -366,7 +409,7 @@ pub async fn request(
         None
     };
     let outcome = race_dispatch(&token, deadline, async {
-        let response = crate::dispatch::dispatch(&server, &req).await;
+        let response = crate::dispatch::dispatch_in_process(&server, &req).await;
         let status = response.status;
         let content_type = response.content_type.clone();
         let body = response.into_bytes().await?;
@@ -811,9 +854,100 @@ mod tests {
         )
     }
 
-    /// Proves that the core at `base` really answers on its published port. The
-    /// capability is part of the probe: `base_url()` alone is refused with 401,
-    /// so a stale pair (released port or restarted core) must fail this.
+    #[tokio::test]
+    async fn app_novel_routes_do_not_request_the_builtin_upstream_without_plugins() {
+        use crate::dispatch::{dispatch, dispatch_in_process, Request};
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let upstream = axum::Router::new().fallback({
+            let calls = Arc::clone(&calls);
+            move || async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    r#"{"code":0,"data":{}}"#,
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await });
+        let dir = runtime_dir("source-plugin-only");
+        let pool = DevicePool::with_mock_origin(dir.join("pool.json"), origin.clone())
+            .await
+            .unwrap();
+        let ctx = Arc::new(Ctx {
+            up: Arc::new(UpstreamClient::with_mock_origin(pool.clone(), Manager::new(), origin).unwrap()),
+            pool,
+            cfg: Arc::new(serde_json::from_str("{}").unwrap()),
+            src_dir: String::new(),
+            filters: Arc::new(FilterManager::default()),
+        });
+        let plugin_root = dir.join("novel-wasm");
+        let native_server = Server::new(ctx.clone());
+        let server = Arc::new(Server::for_plugin_app(ctx, plugin_root.clone()));
+        let loopback = crate::server::serve(server.clone(), 0, ListenMode::Loopback)
+            .await
+            .unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("http://127.0.0.1:{}/_session/{}", loopback.port, loopback.token);
+
+        let route = |path: &str, query: &str| Request {
+            method: "GET".into(), path: path.into(), query: query.into(), ..Request::default()
+        };
+        let _ = dispatch(&native_server, &route("/api/v1/search", "tab_type=11&query=sample")).await;
+        assert!(calls.swap(0, Ordering::Relaxed) > 0);
+
+        let routes = [
+            ("/api/v1/search/catalog", "q=sample"),
+            ("/api/v1/search", "tab_type=2&query=sample"),
+            ("/api/v1/search", "tab_type=11&query=sample"),
+            ("/api/v1/recommend/homepage", "tab_type=25"),
+            ("/api/v1/recommend/homepage", "tab_type=5"),
+            ("/api/v1/recommend/series-feed", "cell_id=7"),
+            ("/api/v1/series/42", ""),
+            ("/api/v1/manga/42", "book_id=7"),
+            ("/api/v1/videos/episode123", "mode=stream"),
+            ("/api/v1/books/42/detail", ""),
+            ("/api/v1/books/42/directory/novel", ""),
+            ("/api/v1/chapters/7/novel", ""),
+            ("/api/v1/audio/books/42", ""),
+        ];
+        for (path, query) in routes {
+            assert_eq!(dispatch_in_process(&server, &route(path, query)).await.status, 503, "{path}");
+            assert_eq!(client.get(format!("{base}{path}?{query}")).send().await.unwrap().status(), 503, "{path}");
+        }
+        for path in ["/api/v1/account/history", "/api/v1/account/library"] {
+            let public = format!("http://127.0.0.1:{}{path}", loopback.port);
+            let denied = client.post(public).body(r#"{"use_current_session":true}"#).send().await.unwrap();
+            assert_eq!(denied.status(), 401, "{path}");
+            let scoped = client.post(format!("{base}{path}")).body(r#"{"use_current_session":true}"#).send().await.unwrap();
+            assert_eq!(scoped.status(), 503, "{path}");
+            assert_eq!(scoped.headers()["cache-control"], "no-store");
+        }
+
+        std::fs::create_dir_all(&plugin_root).unwrap();
+        let publisher = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let key = hex::encode(Sha256::digest(publisher.as_bytes()));
+        std::fs::write(plugin_root.join("example.publisher"), publisher).unwrap();
+        let zip = plugin_root.join(format!("example-{key}.zip"));
+        std::fs::write(&zip, b"corrupt test package").unwrap();
+        for (path, query) in routes {
+            assert_eq!(dispatch(&server, &route(path, query)).await.status, 503, "{path}");
+        }
+        crate::novel_wasm::operate(&plugin_root, "uninstall", r#"{"sourceId":"example"}"#, &[]).unwrap();
+        assert!(!zip.exists());
+        for (path, query) in routes {
+            assert_eq!(dispatch(&server, &route(path, query)).await.status, 503, "{path}");
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        loopback.task.abort();
+        upstream.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     async fn health_ok(base: &str, capability: &str) -> bool {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(3))

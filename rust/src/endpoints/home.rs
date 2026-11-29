@@ -6,7 +6,9 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::endpoints::base::{dragon_read_headers, Upstream, UpstreamMode, UpstreamRequestSpec};
-use crate::endpoints::base::{HOST_FQNOVEL, HOST_FQNOVELA};
+use crate::endpoints::base::HOST_FQNOVEL;
+#[cfg(any(test, legacy_catalog_handlers))]
+use crate::endpoints::base::HOST_FQNOVELA;
 use crate::endpoints::session::{record_device_session, session_id_from_response};
 use crate::endpoints::util::{default_val, raw_json};
 use crate::endpoints::{Ctx, Params, Server, INTERNAL_DEVICE_PIN_KEY};
@@ -15,6 +17,7 @@ use crate::error::{ApiError, ApiResult};
 const HOMEPAGE_RECOMMEND_PATH: &str = "/reading/bookapi/bookmall/tab/v";
 const SERIES_FEED_PATH: &str = "/reading/bookapi/bookmall/cell/change/v";
 const SERIES_RELATED_PATH: &str = "/reading/bookapi/plan/v";
+#[cfg(any(test, legacy_catalog_handlers))]
 const UGC_STORY_FEED_PATH: &str = "/reading/ugc/feed/cell_data/v";
 
 /// Go's `reading724Params` (content_util.go), in `Params` form.
@@ -129,6 +132,7 @@ fn homepage_recommend<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Api
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn ugc_stories<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let raw_offset = params.get_str("offset");
@@ -376,12 +380,134 @@ fn series_related<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResu
     })
 }
 
+#[cfg(any(all(target_os = "wasi", feature = "novel-wasm-fanqie"), feature = "novel-android-fanqie", feature = "source-tests"))]
+pub(crate) fn register_bookstore(s: &mut Server) {
+    s.add_route("homepage_recommend", novel_bookstore_page);
+    s.add_route("series_feed", series_feed);
+    register_novels(s);
+}
+
+#[cfg(any(all(target_os = "wasi", feature = "novel-wasm-fanqie"), feature = "novel-android-fanqie", feature = "source-tests"))]
+type NovelFeedCells = std::collections::VecDeque<(String, String)>;
+
+#[cfg(any(all(target_os = "wasi", feature = "novel-wasm-fanqie"), feature = "novel-android-fanqie", feature = "source-tests"))]
+static NOVEL_FEED_CELLS: std::sync::Mutex<NovelFeedCells> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+#[cfg(any(all(target_os = "wasi", feature = "novel-wasm-fanqie"), feature = "novel-android-fanqie", feature = "source-tests"))]
+fn remember_novel_feed_cell(session: &str, cell: &str) {
+    if let Ok(mut cells) = NOVEL_FEED_CELLS.lock() {
+        cells.retain(|(key, _)| key != session);
+        cells.push_back((session.to_owned(), cell.to_owned()));
+        if cells.len() > 32 {
+            cells.pop_front();
+        }
+    }
+}
+
+/// The novel tab's first page stores its cursor inside the book stream block.
+/// Subsequent pages use the cell endpoint with the same bookstore session.
+#[cfg(any(all(target_os = "wasi", feature = "novel-wasm-fanqie"), feature = "novel-android-fanqie", feature = "source-tests"))]
+fn novel_bookstore_page<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
+    Box::pin(async move {
+        if params.get("tab_type") != Some("25") {
+            return homepage_recommend(ctx, params).await;
+        }
+        let offset = params.get_int("offset", 0);
+        if offset <= 0 {
+            let mut response = homepage_recommend(ctx, params).await?;
+            if let Some(tab) = response
+                .get_mut("data")
+                .and_then(|data| data.get_mut("tab_item"))
+                .and_then(Value::as_array_mut)
+                .and_then(|tabs| {
+                    tabs.iter_mut()
+                        .find(|tab| tab["tab_type"].as_i64() == Some(25))
+                })
+            {
+                promote_novel_cursor(tab);
+            }
+            return Ok(response);
+        }
+
+        let session = params.get_str("session_id");
+        let cell = NOVEL_FEED_CELLS
+            .lock()
+            .ok()
+            .and_then(|cells| {
+                cells
+                    .iter()
+                    .find(|(key, _)| key == &session)
+                    .map(|(_, cell)| cell.clone())
+            })
+            .ok_or_else(|| ApiError::bad_request("栏目会话已过期，请下拉刷新"))?;
+        let mut next = params.clone();
+        next.set("cell_id", cell.clone());
+        next.set("client_req_type", "2");
+        next.set("unlimited_selector_change_type", "1");
+        let response = series_feed(ctx, &next).await?;
+        let page = &response["data"];
+        let Some(view) = page.get("cell_view").filter(|view| view.is_object()) else {
+            return Err(ApiError::internal("番茄未返回下一页小说"));
+        };
+        let next_session = page["session_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&session);
+        remember_novel_feed_cell(next_session, &cell);
+        let next_offset = page["next_offset"]
+            .as_i64()
+            .filter(|next| *next > offset && page["has_more"].as_bool() != Some(false));
+        Ok(serde_json::json!({
+            "code": 0,
+            "data": {
+                "tab_index": 0,
+                "tab_item": [{
+                    "tab_type": 25,
+                    "title": "小说",
+                    "cell_data": [view],
+                    "next_offset": next_offset,
+                    "session_id": next_session,
+                }],
+            }
+        }))
+    })
+}
+
+#[cfg(any(all(target_os = "wasi", feature = "novel-wasm-fanqie"), feature = "novel-android-fanqie", feature = "source-tests"))]
+fn promote_novel_cursor(tab: &mut Value) {
+    let Some(session) = tab["session_id"].as_str().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let Some((cell, offset)) = tab["cell_data"].as_array().and_then(|blocks| {
+        blocks.iter().find_map(|block| {
+            let cell = block["cell_id_str"].as_str().filter(|id| !id.is_empty())?;
+            let stream = block["cell_data"]
+                .as_array()?
+                .iter()
+                .find(|node| node["show_type"].as_i64() == Some(385))?;
+            let offset = stream["next_offset"]
+                .as_i64()
+                .filter(|offset| *offset > 0)?;
+            Some((cell, offset))
+        })
+    }) else {
+        return;
+    };
+    remember_novel_feed_cell(session, cell);
+    tab["next_offset"] = Value::from(offset);
+}
+
 pub fn register(s: &mut Server) {
     s.add_route("homepage_recommend", homepage_recommend);
-    s.add_route("ugc_stories", ugc_stories);
     s.add_route("channel_tabs", channel_tabs);
     s.add_route("series_feed", series_feed);
     s.add_route("series_related", series_related);
+}
+
+#[cfg(any(test, legacy_catalog_handlers))]
+pub(crate) fn register_novels(s: &mut Server) {
+    s.add_route("ugc_stories", ugc_stories);
 }
 
 #[cfg(test)]

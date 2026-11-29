@@ -78,72 +78,6 @@ class ApiClient {
 
   static final ApiClient instance = ApiClient();
 
-  /// Fixed read-only library resources; credentials stay in the POST body.
-  Future<Map<String, dynamic>> fanqieLibraryResource({
-    required String cookie,
-    required String resource,
-    String? deviceId,
-    int offset = 0,
-    int bookType = 0,
-    List<String> bookIds = const [],
-    String? folderId,
-  }) async {
-    final response = await _get(
-      '$_base/api/v1/account/fanqie/library',
-      method: 'POST',
-      body: Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'cookie': cookie,
-            'resource': resource,
-            'device_id': ?deviceId,
-            'offset': offset,
-            'book_type': bookType,
-            'book_ids': bookIds,
-            'folder_id': ?folderId,
-          }),
-        ),
-      ),
-    );
-    return _decodeAsync(response);
-  }
-
-  /// Preserve the detail payload for later interpretation instead of dropping
-  /// fields through the display model. This endpoint needs no account cookie.
-  Future<Map<String, dynamic>> fanqieBookMetadata(String bookId) async =>
-      _decodeAsync(
-        await _get(
-          _url('/api/v1/books/${Uri.encodeComponent(bookId)}/detail', {}),
-        ),
-      );
-
-  /// Read-only upstream operation. POST keeps the temporary login cookie out
-  /// of URLs; the Rust adapter only permits the fixed upstream history GET.
-  Future<Map<String, dynamic>> fanqieHistoryPage({
-    required String cookie,
-    required int offset,
-    required int lastMinReadTimestampMs,
-    required bool firstLoad,
-    String? deviceId,
-  }) async {
-    final response = await _get(
-      '$_base/api/v1/account/fanqie/history',
-      method: 'POST',
-      body: Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'cookie': cookie,
-            'offset': offset,
-            'last_min_read_timestamp_ms': lastMinReadTimestampMs,
-            'is_first_load': firstLoad,
-            'device_id': ?deviceId,
-          }),
-        ),
-      ),
-    );
-    return _decodeAsync(response);
-  }
-
   /// Per-instance gate: coalescing must not reach across test instances, and
   /// a restarted backend service gets a fresh flight table.
   final RequestGate _gate = RequestGate();
@@ -365,8 +299,15 @@ class ApiClient {
   /// the chapter list arrives as `data.item_data_list` instead of the bridge's
   /// pre-flattened `data.data.chapterListWithVolume` - [parseDirectory] accepts
   /// both.
-  String _directoryUrl(String bookId, String tab) =>
-      _url('/api/v1/books/${Uri.encodeComponent(bookId)}/directory', const {});
+  static Map<String, String> _bookMediaQuery(String tab) => switch (tab) {
+    '短剧' || '漫剧' || '漫画' || '听书' => {'tab': tab},
+    _ => const {},
+  };
+
+  String _directoryUrl(String bookId, String tab) => _url(
+    '/api/v1/books/${Uri.encodeComponent(bookId)}/directory',
+    _bookMediaQuery(tab),
+  );
 
   /// Search across content types (raw envelope).
   Future<Map<String, dynamic>> search(String query, {int page = 1}) async {
@@ -381,47 +322,6 @@ class ApiClient {
     return _decodeAsync(r);
   }
 
-  /// 书旗数据源：搜索。
-  ///
-  /// 书旗搜索是单次返回，服务端不支持分页（`page` 参数在源协议里是模块名常量，
-  /// 不是页码），所以这里不接收 page。
-  Future<Map<String, dynamic>> shuqiSearch(String key) async {
-    final r = await _get(_url('/api/v1/shuqi/search', {'key': key}));
-    return _decodeAsync(r);
-  }
-
-  /// 书旗数据源：书籍详情（含总章数）。
-  Future<Map<String, dynamic>> shuqiBook(String bookId) async {
-    final r = await _get(_url('/api/v1/shuqi/book', {'book_id': bookId}));
-    return _decodeAsync(r);
-  }
-
-  /// 书旗数据源：目录。
-  ///
-  /// 主路返回真章名（`data.path == 'h5'`）；回退路径的章名是「第N章」占位，
-  /// 调用方可用 `data.path` 区分。
-  Future<Map<String, dynamic>> shuqiToc(String bookId) async {
-    final r = await _get(_url('/api/v1/shuqi/toc', {'book_id': bookId}));
-    return _decodeAsync(r);
-  }
-
-  /// 书旗数据源：正文。
-  ///
-  /// `data.path == 'cdn'` 是免签 CDN 直出的明文；`'chapterinfo'` 是加密口兜底
-  /// 解码后的结果，两者正文都已归一（`<br>` 已转换行）。
-  Future<Map<String, dynamic>> shuqiChapter(
-    String bookId,
-    String chapterId,
-  ) async {
-    final r = await _get(
-      _url('/api/v1/shuqi/chapter', {
-        'book_id': bookId,
-        'chapter_id': chapterId,
-      }),
-    );
-    return _decodeAsync(r);
-  }
-
   /// Search with JSON decoding and model parsing combined into one isolate
   /// hop. This avoids decoding a large response in one isolate and then
   /// copying the resulting map into a second isolate for normalization.
@@ -430,9 +330,10 @@ class ApiClient {
     int page = 1,
     int? tabType,
     int? offset,
+    bool pluginMedia = false,
   }) async {
     final searchOffset = offset ?? (page > 1 ? page - 1 : 0) * 10;
-    final url = _url('/api/v1/search', {
+    final url = _url(pluginMedia ? '/api/v1/search/media' : '/api/v1/search', {
       'query': query,
       if (tabType != null) 'tab_type': '$tabType',
       'offset': '${searchOffset < 0 ? 0 : searchOffset}',
@@ -450,7 +351,7 @@ class ApiClient {
   }
 
   // Note: ID 识别、精确匹配与目录回退见 .agents/notes/implemented/feature/2026-09-10-id-search.md
-  Future<MediaItem?> lookupMediaById(String input) async {
+  Future<MediaItem?> lookupMediaById(String input, {String? mediaTab}) async {
     final id = input.trim();
     if (!isValidMediaId(id)) {
       throw const ApiException('作品 ID 需为 1 至 20 位数字，且不能全为 0');
@@ -459,13 +360,17 @@ class ApiClient {
     StackTrace? failureStack;
     for (final endpoint in ['detail', 'directory']) {
       try {
-        final response = await _get(_url('/api/v1/books/$id/$endpoint', {}));
+        final response = await _get(
+          _url('/api/v1/books/$id/$endpoint', _bookMediaQuery(mediaTab ?? '')),
+        );
         final status = response.statusCode;
         final bytes = response.bodyBytes;
         final item = await Isolate.run(
           () => parseMediaIdResult(_decodeEnvelope(status, bytes), id),
         );
-        if (item != null) return item;
+        if (item != null && (mediaTab == null || item.kind != 'book')) {
+          return item;
+        }
       } on Exception catch (error, stack) {
         if (error is ApiException) {
           // BOOK_NOT_EXIST_ERROR is a definitive lookup result. Requesting
@@ -491,7 +396,10 @@ class ApiClient {
     String tab = '小说',
   }) async {
     final r = await _get(
-      _url('/api/v1/books/${Uri.encodeComponent(bookId)}/detail', const {}),
+      _url(
+        '/api/v1/books/${Uri.encodeComponent(bookId)}/detail',
+        _bookMediaQuery(tab),
+      ),
     );
     return _decodeAsync(r);
   }
@@ -1456,8 +1364,7 @@ class ApiClient {
     return Isolate.run(() => _decodeEnvelope(status, bytes));
   }
 
-  /// 复制链接的短链兜底（官方 `LinkShareItem.java:86-104` 的
-  /// `GET /reading/user/share/short_url/`）。失败由调用方回落长链。
+  /// Requests a compact share link. The caller can use the original URL.
   Future<String> shareShortUrl(String target) async {
     final response = await _get(
       _url('/api/v1/share/short-url', {'target': target}),
@@ -1552,7 +1459,7 @@ class ApiClient {
     final bodyBytes = r.bodyBytes;
     return Isolate.run(() {
       final payload = _decodeEnvelope(statusCode, bodyBytes);
-      return _extractChapterText(payload);
+      return _extractChapterBody(payload);
     });
   }
 
@@ -1592,14 +1499,28 @@ class ApiClient {
       // still gets a real attempt), keeping the worst case near one timeout
       // instead of two.
       final remaining = _timeout - stopwatch.elapsed;
-      final text = await contentText(
-        itemId,
+      final response = await _get(
+        _contentUrl(itemId, tab: '小说'),
         timeout: remaining > const Duration(seconds: 5)
             ? remaining
             : const Duration(seconds: 5),
       );
-      if (text.trim().isEmpty) throw const ApiException('正文为空');
-      return ChapterContent.fromPlainText(text);
+      final status = response.statusCode;
+      final bytes = response.bodyBytes;
+      final baseUrl = _resourceBase;
+      return Isolate.run(() {
+        final markup = _extractChapterBody(
+          _decodeEnvelope(status, bytes),
+          keepMarkup: true,
+        );
+        final content = parseChapterContent(
+          markup,
+          baseUrl: baseUrl,
+          illustrationsChecked: false,
+        );
+        if (content.isEmpty) throw const ApiException('正文为空');
+        return content;
+      });
     }
   }
 
@@ -1631,17 +1552,15 @@ class ApiClient {
   /// Homepage variant that combines envelope decoding, recursive card
   /// extraction and cursor scanning in a single isolate hop.
   ///
-  /// 官方短剧 feed 是**两段**：`/reading/bookapi/bookmall/tab` 只给出这个 tab 的
-  /// cell（`cell_id_str`）和 session，视频流本身由
-  /// `/reading/bookapi/bookmall/cell/change` 返回
-  /// （`com/dragon/read/shortvideo/common/c.java`）。所以视频 tab 在第一段之后
-  /// 追加第二段；第二段拿不到就退回第一段的结果，老后端没有第二段时行为不变。
+  /// Short-drama channels can provide a cell for a paged feed. If the feed is
+  /// unavailable, display the cards already returned for the channel.
   Future<HomepagePage> homepagePage({
     int tabType = 2,
     int offset = 0,
     String? sessionId,
     int? tabIndex,
     int? lastTabIndex,
+    bool pluginMedia = false,
   }) async {
     // 翻页时第一段只是用来开 cell 的：它的游标和视频流不是一回事，而且把第二段
     // 的 session 再传给 tab 接口会被上游拒掉（客户端表现为 SERVICE_ERROR）。所以
@@ -1666,6 +1585,7 @@ class ApiClient {
         sessionId,
         tabIndex: tabIndex,
         lastTabIndex: lastTabIndex,
+        pluginMedia: pluginMedia,
       ),
     );
     final statusCode = r.statusCode;
@@ -1827,14 +1747,7 @@ class ApiClient {
     if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
   });
 
-  /// 服务端频道表（F08）：官方 `GET /reading/bookapi/bookmall/tab/v`
-  /// 的 `data.tab_item`（`TabDataList.tabItem`）+ `data.tab_index`
-  /// （官方默认选中下标），客户端在 `m0.java:3051-3089` 把 `title` 当频道名、
-  /// `tab_type` 当类型。失败/空表返回空表，由调用方回落到既有频道表。
-  ///
-  /// `tabType` 传当前频道的 `tab_type`；`lastTabType` 传上次选中频道的
-  /// `tab_type`（官方存 SP `last_tab_type`，无值 -1），服务端用它算
-  /// `tab_index` 续接用户位置。
+  /// 读取书源频道及默认选中位置。加载失败时由调用方使用本地频道。
   Future<ChannelTable> channelTabs({
     int tabType = 16,
     int lastTabType = -1,
@@ -1867,17 +1780,21 @@ class ApiClient {
     String? sessionId, {
     int? tabIndex,
     int? lastTabIndex,
-  }) => _url('/api/v1/recommend/homepage', {
-    'tab_type': '$tabType',
-    'offset': '$offset',
-    // 上游按 `tab_index` 决定回哪个 tab 的 `cell_data`；只带 `tab_type` 时
-    // 后端补 0，等于永远要推荐流的区块（「听书」会显示推荐榜）。官方请求
-    // 模型里 `tabIndex`/`lastTabIndex` 都是正式字段
-    // （J:rpc/model/BookstoreTabRequest.java:130,182）。
-    if (tabIndex != null) 'tab_index': '$tabIndex',
-    if (lastTabIndex != null) 'last_tab_index': '$lastTabIndex',
-    if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
-  });
+    bool pluginMedia = false,
+  }) => _url(
+    pluginMedia ? '/api/v1/recommend/media-home' : '/api/v1/recommend/homepage',
+    {
+      'tab_type': '$tabType',
+      'offset': '$offset',
+      // 上游按 `tab_index` 决定回哪个 tab 的 `cell_data`；只带 `tab_type` 时
+      // 后端补 0，等于永远要推荐流的区块（「听书」会显示推荐榜）。官方请求
+      // 模型里 `tabIndex`/`lastTabIndex` 都是正式字段
+      // （J:rpc/model/BookstoreTabRequest.java:130,182）。
+      if (tabIndex != null) 'tab_index': '$tabIndex',
+      if (lastTabIndex != null) 'last_tab_index': '$lastTabIndex',
+      if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
+    },
+  );
 
   /// Health check.
   Future<bool> health() async {
@@ -2033,14 +1950,17 @@ AudioTimeTrack _parseAudioTimeTrackPayload(
   throw const FormatException('时间轴响应缺少可识别字段');
 }
 
-String _extractChapterText(Map<String, dynamic> payload) {
+String _extractChapterBody(
+  Map<String, dynamic> payload, {
+  bool keepMarkup = false,
+}) {
   String visit(dynamic value, [int depth = 0]) {
     if (depth > 7 || value == null) return '';
     if (value is Map) {
       for (final key in ['content', 'text', 'article_content', 'body']) {
         final candidate = value[key];
         if (candidate is String && candidate.trim().isNotEmpty) {
-          return normalizeChapterText(candidate);
+          return keepMarkup ? candidate : normalizeChapterText(candidate);
         }
       }
       for (final nested in value.values) {

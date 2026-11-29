@@ -7,7 +7,7 @@
 //
 // fqapp's `LibraryBackupService` / `LibraryBackup` model, the snackbar/scroll
 // feedback, the AI-compatible export options (whole backup and per-book AI
-// assets), the group counts and the 番茄 import route are shared by both.
+// assets), the group counts and the 默认书源 import route are shared by both.
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -18,7 +18,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../models/library_backup.dart';
 import '../services/app_theme_style.dart';
 import '../services/library_backup_service.dart';
-import '../services/linux_platform.dart';
+import '../services/novel_plugins.dart';
 import '../services/shelf_group_store.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/data_transfer_widgets.dart';
@@ -28,7 +28,6 @@ import '../widgets/settings/settings_archive_page.dart';
 import '../widgets/settings/settings_scroll_anchor.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'ai_reading/settings/ai_settings_widgets.dart';
-import 'fanqie_history_import_page.dart';
 import 'multi_device_sync_page.dart';
 import 'webdav_sync_page.dart';
 import '../services/sync/multi_device_sync_service.dart';
@@ -205,6 +204,37 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
     });
   });
 
+  Future<void> _importAccount() => _run('正在读取书源账号…', () async {
+    final registry = NovelPluginRegistry.instance;
+    await registry.load();
+    if (!mounted) return;
+    final providers = registry.accountPlugins;
+    if (providers.isEmpty) {
+      setState(() => _message = '请先安装支持账号导入的书源插件');
+      return;
+    }
+    final id = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('选择账号书源'),
+        children: [
+          for (final provider in providers)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, provider.id),
+              child: Text(provider.name),
+            ),
+        ],
+      ),
+    );
+    if (id == null || !mounted) return;
+    final backup = await registry.readAccountLibrary(id);
+    if (!mounted) return;
+    setState(() {
+      _preview = backup;
+      if (backup == null) _message = '已取消账号导入';
+    });
+  });
+
   Future<void> _restore() async {
     final backup = _preview;
     if (backup == null) return;
@@ -253,7 +283,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
         child: const SettingsHeading(
           title: '书架随你走',
           subtitle:
-              '备份本机收藏与进度，或从番茄带回书架。只补充缺失的收藏与进度，'
+              '备份本机收藏与进度，或从书源账号带回书架。只补充缺失的收藏与进度，'
               '保留本机已有记录。',
         ),
       ),
@@ -348,17 +378,12 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
       ),
       const SizedBox(height: 14),
       SettingsEntryCard(
-        key: const ValueKey('backup-fanqie'),
+        key: const ValueKey('backup-source-account'),
         icon: LucideIcons.book_open,
-        title: '导入番茄书架',
-        subtitle: isLinuxDesktop ? '仅支持已保存的番茄历史 JSON 文件' : '网页登录、最近采集和旧版历史文件',
+        title: '从书源账号导入',
+        subtitle: '通过已安装的插件读取书架和阅读历史',
         enabled: enabled,
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute<void>(
-            builder: (_) => const FanqieHistoryImportPage(),
-          ),
-        ),
+        onTap: _importAccount,
       ),
       if (preview != null) ...[
         const SizedBox(height: 28),

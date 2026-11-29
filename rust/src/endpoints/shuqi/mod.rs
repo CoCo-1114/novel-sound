@@ -27,5 +27,23 @@ pub fn register(s: &mut Server) {
     s.add_route("shuqi_chapter", content::handle_chapter);
 }
 
+#[cfg(not(target_os = "wasi"))]
+pub(super) fn match_legacy_route(
+    parts: &[&str],
+    query: &super::Params,
+) -> Option<super::router::RouteMatch> {
+    let api = match *parts.first()? {
+        "search" => "shuqi_search",
+        "book" => "shuqi_book",
+        "toc" => "shuqi_toc",
+        "chapter" => "shuqi_chapter",
+        _ => return None,
+    };
+    Some(super::router::RouteMatch {
+        api,
+        params: query.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests;

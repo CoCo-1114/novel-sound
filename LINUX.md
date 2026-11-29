@@ -2,14 +2,13 @@
 
 The package is still named `fqapp`. Binary, application ID, data paths and
 keyring identity remain fqapp/com.fqapp.fqapp for compatibility. This is an
-experimental upstream package, not a formal release. Linux video remains gated;
-accounts/WebKit/Java are outside this work.
+experimental upstream package, not a formal release. Linux video remains gated. Source sign-in uses WebKitGTK.
 
 ## Build one revision
 
 Use an Arch x86_64 environment, official Flutter 3.50.0
 (framework ab2912035e160d9cad6306df307576da6128ebdb), Rust 1.99.1,
-base-devel, clang, cmake, ninja, pkgconf, gtk3, libsecret, mpv, libspeechd,
+base-devel, clang, cmake, ninja, pkgconf, gtk3, webkit2gtk-4.1, libsoup3, libsecret, mpv, libspeechd,
 python, patchelf, desktop-file-utils, zstd and git. See
 [dependency contract](packaging/arch/DEPENDENCIES.md) for runtime consumers.
 Prepare locked dependencies once, then build offline:

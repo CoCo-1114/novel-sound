@@ -3,15 +3,15 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/media_item.dart';
-import '../models/shuqi_book.dart';
+import '../models/novel_plugin_book_id.dart';
 import '../services/book_updates.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/connectivity_status.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
+import '../services/novel_plugins.dart';
 import '../services/player_history.dart';
 import '../services/reader_history.dart';
-import '../services/shuqi_reader_source.dart';
 import 'comic_reader_page.dart';
 import 'reader_page.dart';
 
@@ -26,16 +26,19 @@ Future<bool> openRecentBook(
   ChapterCache? cache,
   ReaderStore? readerStore,
   BookDirectoryLoader? directoryLoader,
+  NovelSource? bookSource,
 }) async {
   final kind = item.kind;
   // Shelf/history items carry the upstream ID and source. Only the local
   // cache/history lookup uses the source-scoped reader ID.
-  if (item.id.startsWith('shuqi:')) return false;
+  if (parseScopedBookId(item.id) != null) return false;
   if ((kind != 'book' && kind != 'manga') || item.id.isEmpty) return false;
-  final isShuqi = isShuqiItem(item);
-  if (isShuqi && kind != 'book') return false;
-  final readerId = isShuqi ? shuqiReaderId(item.id) : item.id;
   final isManga = kind == 'manga';
+  final readerId = isManga
+      ? item.id
+      : bookSource != null
+      ? novelBookCacheId(item.source, item.id)
+      : historyStorageKeyFor(item.id, kind, source: item.source);
   final store = cache ?? ChapterCacheStore.instance;
   final baseStore = readerStore ?? LibraryStore.instance;
   // 漫画进度写在独立作用域里（见 ComicReaderPage 的 scopedHistoryStore），
@@ -102,14 +105,12 @@ Future<bool> openRecentBook(
               cache: cache,
               readerStore: baseStore,
               item: item,
-              // 注入缓存的调用方自带数据，仅显式提供 loader 时联网。
+              bookSource: bookSource,
               directoryLoader:
                   directoryLoader ??
-                  (cache == null
-                      ? isShuqi
-                            ? (_) => loadShuqiDirectory(item.id)
-                            : loadBookDirectory
-                      : null),
+                  (bookSource == null
+                      ? null
+                      : (_) => bookSource.directory(item.id)),
             ),
     ),
   );
@@ -123,6 +124,7 @@ class _RecentBookReader extends StatefulWidget {
   final ChapterCache? cache;
   final ReaderStore readerStore;
   final MediaItem item;
+  final NovelSource? bookSource;
   final BookDirectoryLoader? directoryLoader;
 
   const _RecentBookReader({
@@ -131,6 +133,7 @@ class _RecentBookReader extends StatefulWidget {
     required this.cache,
     required this.readerStore,
     required this.item,
+    this.bookSource,
     required this.directoryLoader,
   });
 
@@ -178,20 +181,30 @@ class _RecentBookReaderState extends State<_RecentBookReader>
   }
 
   @override
-  Widget build(BuildContext context) => ReaderPage(
-    bookId: widget.book.id,
-    title: widget.book.title,
-    cover: widget.book.cover,
-    chapters: _chapters,
-    startIndex: widget.startIndex,
-    chapterCache: widget.cache,
-    readerStore: widget.readerStore,
-    shelfItem: widget.item,
-    localOnly: isShuqiItem(widget.item),
-    chapterLoader: isShuqiItem(widget.item)
-        ? (chapter) => loadShuqiChapter(widget.item.id, chapter)
-        : null,
-  );
+  Widget build(BuildContext context) {
+    final source = widget.bookSource;
+    final bookId = widget.item.id;
+    return ReaderPage(
+      novelApi: source?.fullApi,
+      novelCapabilities: source?.optional,
+      sourceBookId: bookId,
+      bookDetailLoader: source == null ? null : () => source.detail(bookId),
+      bookId: widget.book.id,
+      title: widget.book.title,
+      cover: widget.book.cover,
+      chapters: _chapters,
+      startIndex: widget.startIndex,
+      chapterCache: widget.cache,
+      readerStore: widget.readerStore,
+      shelfItem: widget.item,
+      localOnly: source == null,
+      readOfflineCache: source == null,
+      chapterLoader: source == null
+          ? null
+          : (chapter) async =>
+                (await source.chapter(bookId, chapter)).toCacheText(),
+    );
+  }
 }
 
 /// 用本地缓存直接起阅读器，全程不碰网络。
@@ -214,23 +227,25 @@ Future<bool> openCachedBook(
   MediaItem? shelfItem,
 }) async {
   final store = cache ?? ChapterCacheStore.instance;
-  final shuqiId = shuqiBookIdFromReaderId(book.id);
-  if (book.id.startsWith('shuqi:') && shuqiId == null) {
-    throw StateError('书旗缓存标识无效，请删除后重新缓存');
+  final scoped = parseScopedBookId(book.id);
+  if (scoped == null && hasScopedBookPrefix(book.id)) {
+    throw StateError('书源缓存标识无效，请删除后重新缓存');
   }
   final historyStore = readerStore ?? LibraryStore.instance;
-  final sourceItem = shuqiId == null
+  final sourceId = scoped?.source;
+  final sourceBookId = scoped?.bookId;
+  final sourceItem = sourceId == null
       ? shelfItem
-      : shelfItem?.copyWith(id: shuqiId, source: shuqiSourceId) ??
+      : shelfItem?.copyWith(id: sourceBookId, source: sourceId) ??
             MediaItem(
-              id: shuqiId,
+              id: sourceBookId!,
               title: book.title,
               cover: book.cover,
               author: '',
               badge: '',
               ep: '',
               kind: 'book',
-              source: shuqiSourceId,
+              source: sourceId,
             );
   final cached = await store.cachedChapterIds(book.id);
   if (cached.isEmpty || !context.mounted) return false;
@@ -248,7 +263,9 @@ Future<bool> openCachedBook(
     MaterialPageRoute<void>(
       builder: (_) => ReaderPage(
         bookId: book.id,
-        title: book.title,
+        title: sourceItem?.title.isNotEmpty == true
+            ? sourceItem!.title
+            : book.title,
         cover: book.cover,
         chapters: book.chapters,
         startIndex: index,
@@ -257,12 +274,17 @@ Future<bool> openCachedBook(
         chapterCache: store,
         readerStore: historyStore,
         shelfItem: sourceItem,
-        localOnly: shuqiId != null,
+        localOnly: true,
+        readOfflineCache: true,
         // This is an offline entry. A missing chapter must never fall through
-        // to the default Fanqie loader or silently become a network request.
-        chapterLoader: shuqiId == null
+        // to the online loader or silently become a network request.
+        chapterLoader: sourceId == null
             ? null
-            : (_) => Future<String>.error(StateError('此书旗章节未缓存，请联网后从书旗详情打开')),
+            : (_) => Future<String>.error(
+                StateError(
+                  '此章节未缓存，请联网后从书源详情打开',
+                ),
+              ),
       ),
     ),
   );
@@ -284,7 +306,10 @@ Future<CachedBook?> cachedBookForOfflineOpen(
   CachedBook? catalogue;
   try {
     catalogue = await cache.cachedBook(
-      isShuqiItem(item) ? shuqiReaderId(item.id) : item.id,
+      novelBookCacheId(item.source, item.id),
+    );
+    catalogue ??= await cache.cachedBook(
+      historyStorageKeyFor(item.id, 'book', source: item.source),
     );
   } catch (_) {
     // 缓存读不出来就照旧走详情页，别把用户卡在书架上。
@@ -312,7 +337,7 @@ int cachedStartIndex(
   var index = book.chapters.indexWhere(
     (chapter) => chapter.itemId == saved?['chapterId']?.toString(),
   );
-  if (saved?['fanqieImported'] == true &&
+  if (saved?['accountImported'] == true &&
       saved?['chapterId'] != null &&
       (index < 0 || !cached.contains(book.chapters[index].itemId))) {
     // A different cached chapter must not silently replace an imported anchor.

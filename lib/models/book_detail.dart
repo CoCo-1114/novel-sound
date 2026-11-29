@@ -1,14 +1,5 @@
-/// Rich book metadata from the reading-API detail endpoint
-/// (`/api/v1/books/{id}/detail`, upstream `/reading/bookapi/detail/v`).
-///
-/// Note: 为何复用详情响应而不是新增请求、以及「数值字段全是字符串」的契约 — 见
-/// .agents/notes/implemented/feature/2026-09-10-detail-audio-replica.md
-///
-/// The upstream payload is a 200-field `BookInfo` object whose numeric fields
-/// are **strings** (`word_number: "1328318"`, `creation_status: "0"`), so every
-/// value is read defensively. Field names and semantics were verified against
-/// the official client's own `com.dragon.read.api.bookapi.BookInfo` model and
-/// against live responses.
+/// Book metadata used by the detail page. Some sources encode numeric fields
+/// as strings, so the model accepts both forms.
 library;
 
 /// One entry of the book's rank history (`book_rank_info`).
@@ -227,14 +218,7 @@ class BookDetail {
     );
   }
 
-  /// Without `author_info` the top-level `author_id` is the only identity
-  /// hint, but it is namespaced: `2_` novel authors resolve on
-  /// `/reading/user/basic_info/get/v` while `1_` manga/manju authors do not —
-  /// the service answers CALL_SERVICE_FAIL for them, and the bare numeric
-  /// part resolves to a placeholder non-author user. Both leave the author
-  /// home a dead end, so manga/manju keeps the display name only.
-  // Note: 上游对未知裸数字伪造占位用户、对 1_ 报 CALL_SERVICE_FAIL —
-  // 见 .agents/notes/implemented/bug-fix/2026-10-01-manga-author-id-namespace.md
+  /// Fallback author metadata for sources that supply a name and ID only.
   static BookAuthor _fallbackAuthor(Map<String, dynamic> data) {
     final id = _string(data['author_id']);
     return BookAuthor(

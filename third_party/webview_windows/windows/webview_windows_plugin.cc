@@ -66,6 +66,7 @@ class WebviewWindowsPlugin : public flutter::Plugin {
   bool InitPlatform();
 
   void CreateWebviewInstance(
+      std::optional<std::wstring> profile,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>);
   // Called when a method is called on this plugin's channel from Dart.
   void HandleMethodCall(
@@ -160,7 +161,16 @@ void WebviewWindowsPlugin::HandleMethodCall(
   }
 
   if (method_call.method_name().compare(kMethodInitialize) == 0) {
-    return CreateWebviewInstance(std::move(result));
+    std::optional<std::wstring> profile;
+    if (const auto argument = std::get_if<std::string>(method_call.arguments())) {
+      if (argument->empty() || argument->size() > 64 ||
+          argument->find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") !=
+              std::string::npos) {
+        return result->Error(kErrorCodeWebviewCreationFailed, "Invalid browser profile.");
+      }
+      profile = util::Utf16FromUtf8(*argument);
+    }
+    return CreateWebviewInstance(std::move(profile), std::move(result));
   }
 
   if (method_call.method_name().compare(kMethodDispose) == 0) {
@@ -178,6 +188,7 @@ void WebviewWindowsPlugin::HandleMethodCall(
 }
 
 void WebviewWindowsPlugin::CreateWebviewInstance(
+    std::optional<std::wstring> profile,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   if (!InitPlatform()) {
     return result->Error(kErrorUnsupportedPlatform,
@@ -199,10 +210,11 @@ void WebviewWindowsPlugin::CreateWebviewInstance(
   std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>
       shared_result = std::move(result);
   webview_host_->CreateWebview(
-      hwnd, true, true,
-      [shared_result, this](std::unique_ptr<Webview> webview,
+      hwnd, true, true, std::move(profile),
+      [shared_result, this, hwnd](std::unique_ptr<Webview> webview,
                             std::unique_ptr<WebviewCreationError> error) {
         if (!webview) {
+          DestroyWindow(hwnd);
           if (error) {
             return shared_result->Error(
                 kErrorCodeWebviewCreationFailed,

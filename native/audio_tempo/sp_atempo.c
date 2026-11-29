@@ -9,15 +9,8 @@
  *   2. av_tx_init(AV_TX_FLOAT_RDFT)    -> kissfft 的 kiss_fftr
  *   3. av_calloc / av_log2 / FFMIN     -> libc + 本地宏
  *
- * 为什么是这一份，而不是自己写：番茄 7.0.9.32 的听书倍速就是这条路
- * （libttmplayer.so 里 avfilter_get_by_name("atempo")、参数 "tempo=%1.2f"、
- * aformat -> atempo -> abuffersink），见 issue #129。要让听感与官方一致，
- * 就必须用同一套 WSOLA 参数（window = sample_rate / 24、Hann 窗、
- * 归一化互相关对齐、tempo > 2 时级联）。
- *
- * 与官方唯一的差别是采样格式：这里只保留 S16（ExoPlayer 交给
- * AudioProcessor 的永远是 16-bit PCM），其它格式的 yae_blend/yae_downmix
- * 分支原样留着，便于以后接 float 管线。
+ * 保留 WSOLA 原有的窗口推导、Hann 窗和归一化互相关对齐。
+ * 输入使用播放器音频处理接口提供的 16 位 PCM。
  *
  * 许可：本文件是 LGPL-2.1-or-later 的衍生作品，随附 COPYING.LGPL-2.1。
  * 修改请保留本头注释与上游版权声明。

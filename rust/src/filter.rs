@@ -1,6 +1,6 @@
 //! Response filter configuration.
 //!
-//! The shipped `filter.json` currently has every route `enabled:false`, and the
+//! The legacy source test harness accepts disabled filters, and the
 //! contract says a JS engine must not be pulled in for the first release. This module
 //! therefore reads the configuration faithfully, applies nothing when every
 //! route is disabled, and fails loudly (with the script names) when a route is

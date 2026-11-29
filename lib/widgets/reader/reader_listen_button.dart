@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../services/reader_preferences.dart';
 import 'reader_theme.dart';
 
-/// The official f7s glyph; playback controls belong to the global capsule.
+/// Starts listening to the current book.
 class ReaderListenButton extends StatelessWidget {
   const ReaderListenButton({
     super.key,

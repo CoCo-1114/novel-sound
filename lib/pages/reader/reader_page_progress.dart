@@ -162,7 +162,7 @@ extension _ReaderPageProgress on _ReaderPageState {
   void _settleReadTime() {
     if (!_sessionActive ||
         _content.isEmpty ||
-        shuqiBookIdFromReaderId(widget.bookId) != null) {
+        parseScopedBookId(widget.bookId) != null) {
       return;
     }
     final now = DateTime.now();
@@ -380,13 +380,19 @@ extension _ReaderPageProgress on _ReaderPageState {
       maxScroll: max,
       index: index,
     );
-    final shuqiId = shuqiBookIdFromReaderId(widget.bookId);
+    final scopedBook = parseScopedBookId(widget.bookId);
+    final pluginBook = parseNovelPluginBookId(widget.bookId);
     final entry = {
       'id': widget.bookId,
       'kind': 'book',
       'title': widget.title,
       'bookId': widget.bookId,
-      if (shuqiId != null) ...{'contentId': shuqiId, 'source': shuqiSourceId},
+      if (scopedBook != null) ...{'contentId': scopedBook.bookId, 'source': scopedBook.source},
+      if (pluginBook != null) ...{
+        'contentId': pluginBook.bookId,
+        'source': pluginBook.source,
+        'novelPlugin': true,
+      },
       'chapterId': chapterId,
       'episode': index,
       // 总章数：书架靠「第 N/M 章」区分「读到末尾」与「全书读完」

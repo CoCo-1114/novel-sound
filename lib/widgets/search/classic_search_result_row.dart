@@ -1,8 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
-import '../../models/shuqi_book.dart';
 import '../home/home_design.dart';
+import '../media_card.dart';
 import 'search_media_tile.dart';
 
 /// 经典搜索的列表行：无封面，书名 + 一行次级信息。
@@ -48,7 +48,7 @@ class ClassicSearchResultRow extends StatelessWidget {
               const SizedBox(height: 6),
               Text(
                 [
-                  if (isShuqiItem(item)) '书旗',
+                  ?sourceMarker(item, isClassic: true),
                   searchMediaMeta(item),
                 ].join(' · '),
                 maxLines: 1,

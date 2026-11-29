@@ -5,7 +5,11 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// Loads the chapter's paragraph ideas. Decoration only: a failure leaves the
   /// reader fully usable with the段评 action hidden.
   Future<void> _loadIdeas(Chapter chapter, int generation) async {
-    if (widget.localOnly) return;
+    if (widget.localOnly ||
+        widget.novelCapabilities?.supports(NovelCapability.chapterReviews) ==
+            false) {
+      return;
+    }
     final loader = widget.ideasLoader;
     if (loader == null && widget.chapterCache != null) {
       // An injected cache means the caller drives its own data; do not reach
@@ -25,16 +29,13 @@ extension _ReaderPageIdeas on _ReaderPageState {
       final unchanged =
           previous?.version == chapter.version &&
           _sameChapterIdeas(previous!.ideas, ideas);
-      if (unchanged) return;
-      _setState(() {
-        _ideas = ideas;
-        ++_ideasRevision;
-      });
-      // Note: Old image-aware caches can still lack paragraph ids. Refresh
-      // only when ideas need them; never fabricate ids from display order.
-      // .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
-      if (!_chapterContent.paragraphIdsChecked &&
-          ideas.paragraphs.any((paragraph) => paragraph.showsBubble)) {
+      if (!unchanged) {
+        _setState(() {
+          _ideas = ideas;
+          ++_ideasRevision;
+        });
+      }
+      if (_needsIdeaAnchors(ideas, _chapterContent)) {
         unawaited(_refreshCachedChapter(chapter));
       }
     } catch (_) {
@@ -42,6 +43,14 @@ extension _ReaderPageIdeas on _ReaderPageState {
       // as well as Exception: ideas are decoration, not a page-level failure.
     }
   }
+
+  bool _needsIdeaAnchors(ChapterIdeas ideas, ChapterContent content) =>
+      ideas.hasInlineIdeas &&
+      (!content.paragraphIdsChecked ||
+          (ideas.chapterEndIndex != null &&
+              !content.blocks.whereType<ChapterParagraph>().any(
+                (paragraph) => paragraph.paraIndex != null,
+              )));
 
   /// The in-text paragraph-comment bubble, built during layout so it can be
   /// measured as a placeholder at the end of the paragraph.
@@ -79,13 +88,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     if (ideaSnapshot.isEmpty) return;
     _setControlsVisible(false);
     final chapter = sourceChapter ?? widget.chapters[_index];
-    final replyLoader = _ideasReplyLoader(
-      chapter,
-      paraIndex: focusParaIndex,
-      itemVersion: chapter.version.isEmpty
-          ? ideaSnapshot.itemVersion
-          : chapter.version,
-    );
+    final replyLoader = _ideasReplyLoader(chapter);
     // Keep immersive on while the sheet is open (#57): the sheet pushes a
     // route, which would otherwise release the system bars. The flag is
     // read by [_syncSystemBars] when the route change lands.
@@ -132,12 +135,18 @@ extension _ReaderPageIdeas on _ReaderPageState {
             },
             // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
             // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
-            replyLoader: replyLoader,
+            replyLoader: replyLoader == null
+                ? null
+                : (comment) => replyLoader(comment.id),
             autoPreviewReplies: true,
             authorId: widget.bookDetail?.author.id ?? '',
             loadAuthorId: replyLoader == null
                 ? null
                 : () async => (await _loadReaderBookDetail()).author.id,
+            loadMoreReplies:
+                widget.novelCapabilities?.canPageCommentReplies == true
+                ? replyLoader
+                : null,
           ),
         ),
       );
@@ -161,8 +170,13 @@ extension _ReaderPageIdeas on _ReaderPageState {
   }
 
   /// Default idea fetch and comment resolution; see [ReaderPage.ideasLoader].
-  Future<ChapterIdeas> _defaultIdeas(String itemId) =>
-      ApiClient.instance.chapterIdeas(itemId);
+  Future<ChapterIdeas> _defaultIdeas(String itemId) async =>
+      widget.novelCapabilities?.chapterReviews(
+        widget.sourceBookId ?? widget.bookId,
+        itemId,
+      ) ??
+      widget.novelApi?.chapterIdeas(itemId) ??
+      (throw const ApiException('请先导入此书源的 ZIP 插件'));
 
   /// Loads one paragraph's comments.
   ///
@@ -175,8 +189,20 @@ extension _ReaderPageIdeas on _ReaderPageState {
     String ideaVersion,
     String? cursor,
   ) async {
+    final capability = widget.novelCapabilities;
+    if (capability != null) {
+      return capability.paragraphReviews(
+        widget.sourceBookId ?? widget.bookId,
+        chapter.itemId,
+        index: paragraph.paraIndex,
+        version: chapter.version.isNotEmpty ? chapter.version : ideaVersion,
+        cursor: cursor,
+      );
+    }
+    final api = widget.novelApi;
+    if (api == null) throw const ApiException('请先导入此书源的 ZIP 插件');
     final version = chapter.version.isNotEmpty ? chapter.version : ideaVersion;
-    return ApiClient.instance.paragraphComments(
+    return api.paragraphComments(
       widget.bookId,
       chapter.itemId,
       itemVersion: version,
@@ -190,23 +216,30 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// Null when the caller injected its own comment data or when a chapter
   /// cache was injected (both mark an offline caller), which keeps the reply
   /// counter a plain read-only number for them.
-  Future<CommentReplyPage> Function(BookComment)? _ideasReplyLoader(
-    Chapter chapter, {
-    required int? paraIndex,
-    required String itemVersion,
-  }) {
+  Future<CommentReplyPage> Function(String commentId, [String? cursor])?
+  _ideasReplyLoader(Chapter chapter) {
     if (widget.commentResolver != null ||
         widget.ideasLoader != null ||
         widget.chapterCache != null) {
       return null;
     }
     if (widget.bookId.isEmpty) return null;
-    return (comment) => ApiClient.instance.paragraphCommentReplies(
+    if (widget.novelCapabilities case final capability?) {
+      if (!capability.supports(NovelCapability.commentReplies)) return null;
+      return (id, [cursor]) => capability.commentReplies(
+        widget.sourceBookId ?? widget.bookId,
+        id,
+        chapterId: chapter.itemId,
+        cursor: cursor,
+      );
+    }
+    final api = widget.novelApi;
+    if (api == null) return null;
+    return (commentId, [cursor]) => api.commentReplies(
       widget.bookId,
-      chapter.itemId,
-      comment,
-      paraIndex: paraIndex,
-      itemVersion: itemVersion,
+      commentId,
+      groupId: chapter.itemId,
+      commentSource: 503,
     );
   }
 }
@@ -217,6 +250,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
 bool _sameChapterIdeas(ChapterIdeas a, ChapterIdeas b) {
   if (identical(a, b)) return true;
   if (a.itemVersion != b.itemVersion ||
+      a.chapterEndIndex != b.chapterEndIndex ||
       a.paragraphs.length != b.paragraphs.length) {
     return false;
   }

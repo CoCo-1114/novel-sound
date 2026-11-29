@@ -137,25 +137,17 @@ class VideoPlayerChrome extends StatefulWidget {
   final bool showSeekHint;
   final VoidCallback? onSeekHintConsumed;
 
-  /// 官方底栏配置 `player_bottom_style_config`（`PlayerBottomStyleConfig.a()`）。
-  /// 当前新栏按用户选定截图使用「选集 + 清屏图标」，清屏后用文字恢复；
-  /// 这是本地外观选择，不将其推断成官方所有新栏配置的固定样式。
-  /// 旧栏仍保留独立配置门，自动收起不切换底栏分支。
+  /// 新底栏显示选集和清屏入口，进入清屏后显示文字恢复入口。
   final bool newPlayerBottomStyle;
   final bool hasBanner;
 
-  /// 旧底栏（`jj3/i` + `bom.xml`）里「清屏」（图标 + 文案）与「还原」两项
-  /// 只在 `NsUtilsDepend.isPadDevice() && PadFitPhaseTwo.newBottomStyle` 时
-  /// 可见（`jj3/i.java:620-637`）。手机上的旧底栏只有「清晰度 / 倍速」，
-  /// 没有清屏入口——不能凭 `PlayerBottomStyleConfig` 一个开关推断出来。
+  /// 平板旧底栏可通过独立设置显示清屏和还原入口。
   final bool padNewBottomStyle;
 
-  /// 官方 `func_reverse_of_clear_screen_v691.reverse`：为真时清屏整体不可用
-  /// （`o.H1()` 的第一道门）。
+  /// 为真时关闭清屏入口。
   final bool reverseClearScreen;
 
-  /// 官方 `landscape_func_config_v705.enable_lock`：横屏防误触锁的配置门，
-  /// 默认关闭（`LandLockOptV705` 默认 false）。
+  /// 是否显示横屏防误触锁。
   final bool landscapeLockEnabled;
 
   /// 评论入口：官方右栏第三项。计数 0 时文案是「评论」。为 null 时该项
@@ -472,9 +464,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   bool _locked = false;
   bool _lockVisible = true;
   Timer? _lockHideTimer;
-
-  /// 官方 `uk3/c` 的 Lottie 驱动：`op`=20、`fr`=30 → 666ms；锁定时停在
-  /// 第 20 帧（`value == 1`），解锁时停在帧 0。
   late final AnimationController _lockController;
 
   bool _boosting = false;
@@ -1093,8 +1082,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       _lockVisible = true;
       _visible = true;
     });
-    // 官方 \`uk3/c.j(z)\`：锁 → 从第 20 帧反向播到 0；解锁 → 从 0 正向播到
-    // 第 20 帧，结束后停在对应端点。
     if (lock) {
       _lockController.reverse(from: 1);
     } else {
@@ -1145,12 +1132,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     }
   }
 
-  /// 官方 `o.H1(z)`：`func_reverse_of_clear_screen_v691.reverse` 为真时
-  /// 整个清屏入口不可用；`b7()` 取当前持有者的 `yp3.k.b()`，本地等价是
-  /// 「播放器就绪」。新底栏文字行与旧底栏图标都走这一个入口。
-  /// 官方 `o.H1()` 的门是 `!O1() || !yp3.k.a()`：前者是清屏反转配置，
-  /// 后者是「这个持有者允许清屏」。它**不要求视频已就绪**——加载中就退不出
-  /// 清屏会制造一个没有出口的状态，所以本地不把 `_ready` 放进门里。
+  /// 两种底栏共用清屏可见性判断。加载期间仍可退出清屏。
   bool get _clearScreenConfigured =>
       !widget.reverseClearScreen &&
       (widget.newPlayerBottomStyle ||
@@ -1426,7 +1408,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   /// 上下滑手势的起手：左半边调亮度、右半边调音量。
   ///
   /// 两种形态会走到这里：分屏视频盒（竖直翻页已禁用）与横屏整屏
-  /// （`canPage == false`；番茄官方横屏没有这两个手势，按 B站 横屏补齐）。
+  /// 无法翻页时仍允许横屏手势调整进度。
   /// 竖屏整屏不注册识别器，竖直翻页照旧。
   void _startGesture(DragStartDetails details, Size stage) {
     if ((!_splitActive && !_windowLandscape) ||
@@ -1852,11 +1834,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   /// 「视频设置」面板：只放开关与入口，倍速/清晰度不在这里（底栏右下角
   /// 已经写着当前档，点它走 [_showRatePicker] / [_showQualityPicker]）。
   ///
-  /// 更多面板样式分支：官方 `play_control_panel_style_v681.style` 未下发
-  /// 或为 0 时是浅色面板（`#FAFAFA`、无取消行），下发 1/2 才是深色 V2
-  /// （`Q0()` 染 `#FF1C1C1C`）。
-  /// Note: 深/浅两支并存的配置门与死行取舍 — 见
-  /// .agents/notes/implemented/feature/2026-09-29-more-panel-light-branch.md
+  /// 本地样式设置决定使用浅色或深色面板。
   Future<void> _showSettingsPanel() async {
     if (_overlayOpen || _panelOpen || _locked) return;
     _endBoost();
@@ -2814,9 +2792,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           },
           onDoubleTapDown: (details) =>
               _doubleTapDownPosition = details.localPosition,
-          // Note: 官方短剧双击从不切播放，`video_landscape_style_609`
-          // 是点赞皮肤键（原挪用已删）— 见
-          // .agents/notes/implemented/bug-fix/2026-09-27-playlet-evidence-flips.md
           onDoubleTap: () {
             if (!unobstructed) return;
             if (_locked) {
@@ -3096,7 +3071,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         if (landscapeBar && _ready && showChrome && (_visible || _seeking))
           _landscapeBar(insets),
         // 右侧黑边里的「下一集」卡：只在画面居中完整显示、黑边够宽时出现
-        // （B站横屏同款；番茄官方横屏没有这一项）。
         if (landscapeBar && _ready && showChrome && (_visible || _seeking))
           _nextEpisodeCard(window: window, insets: insets),
         if (!compact &&
@@ -3138,10 +3112,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               ),
             ),
           ),
-        // 暂停态只留官方截图里的半透明大三角（第十七轮对齐）；原先
-        // 三角下的「00:00 / 05:03」时间文字是通用播放器遗产——官方
-        // 布局里没有任何暂停浮层的时间文字（`apktool/res/layout/cjc.xml`
-        // 只有铺满的进度/手势/空注入容器），已删（对照文档 §27）。
+        // Show a play button when paused.
         if (_ready &&
             !_playbackRequested &&
             showChrome &&
@@ -4728,7 +4699,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   /// - 控制行：左「播放 / 下一集」，右「选集 / 倍速 / 清晰度」（清晰度在最右，
   ///   多档流在场才出现）；弹幕开关与设置收进右上角 ⋮ 面板。
   ///
-  /// 与番茄官方横屏（时间在控制行内、130dp 两行）的差异：按用户选定的
   /// B站 形态重排，入口与语义一一对应，不新增数据源；官方那一行的评论
   /// 计数、弹幕输入框仍不显示（无发送接口，见诚实清单）。
   Widget _landscapeBar(EdgeInsets insets) => Positioned(
@@ -5029,11 +4999,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     );
   }
 
-  /// 官方横屏防误触锁（`fullscreen/d.J6()`，配置门 `landscape_func_config_v705
-  /// .enable_lock`，默认关闭）：贴右缘垂直居中（B站横屏同位置，不再吊在
-  /// 顶栏下面），36dp 的 `unlock_speed.json`（帧 0 解锁 / 帧 20 锁定）。
-  /// 未锁定时随控件条出现，锁定后 5 秒自动隐藏，任意触摸把它重新唤出
-  /// （`d.G6()`）。
+  /// 横屏防误触锁贴右缘居中。未锁定时随控件条出现，锁定后 5 秒隐藏，
+  /// 触摸画面可再次显示。
   Widget _lockButton(Size window, EdgeInsets insets) {
     if (!widget.shortSeries ||
         !widget.landscapeLockEnabled ||
@@ -5057,8 +5024,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             key: const ValueKey('landscape-lock'),
             behavior: HitTestBehavior.opaque,
             onTap: _toggleLock,
-            // 官方对锁按钮注册了吞掉长按的监听器（`uk3/c.java:237-243`），
-            // 避免长按穿透到画面的临时倍速。
+            // Prevent long press from reaching the playback gesture layer.
             onLongPress: () {},
             child: SizedBox(
               width: 48,
@@ -5072,7 +5038,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                     height: 36,
                     child: Lottie.asset(
                       'assets/lottie/unlock_speed.json',
-                      // 官方 `uk3/c.j(z)`：锁 → 从第 20 帧反向播，解锁 → 从 0 帧正向播。
                       controller: _lockController,
                       fit: BoxFit.contain,
                       errorBuilder: (context, error, stack) => Icon(

@@ -3,12 +3,9 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
-/// Cover hue for the official audio capsule, the colour
-/// `PaletteUtils.getColorHByPalette` picks (`com/dragon/read/base/ui/util`).
-///
-/// Builds AndroidX Palette's default swatches, then takes the first hue in
-/// the official priority: muted, lightMuted, darkMuted, vibrant,
-/// darkVibrant, dominant. Returns null when the cover has no usable colour.
+/// Picks a cover hue for the audio capsule. Swatches are tried in order:
+/// muted, lightMuted, darkMuted, vibrant, darkVibrant, dominant.
+/// Returns null when the cover has no usable colour.
 double? coverPaletteHueFromRgba(Uint8List rgba, {int stride = 1}) {
   final swatches = _paletteSwatches(rgba, stride: stride);
   if (swatches.isEmpty) return null;

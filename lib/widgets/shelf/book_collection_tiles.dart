@@ -19,7 +19,7 @@
 // - `onLongPress` enters the page's edit mode (the upstream row has no long
 //   press); the recognizer wraps the tap surface instead of replacing it.
 // - `editing`/`selected` draw the shared selection mark and hide cover badges.
-// - `cached`/`fanqieImported`/`badge`/`progress`/`meta` carry the page's
+// - `cached`/`accountImported`/`badge`/`progress`/`meta` carry the page's
 //   existing row facts without a service dependency.
 // - `coverHeroTag` is accepted for parity; fqapp does not fly a Hero.
 
@@ -27,7 +27,6 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
-import '../../models/shuqi_book.dart';
 import '../../services/app_style_tokens.dart';
 import '../cover_tag_chip.dart';
 import '../media_card.dart';
@@ -45,9 +44,9 @@ import 'shelf_cover_image.dart';
 String archiveFileCode(
   MediaItem item, {
   bool cached = false,
-  bool fanqieImported = false,
+  bool accountImported = false,
 }) {
-  final prefix = isShuqiItem(item) ? 'SQ' : 'FQ';
+  final prefix = item.source.toUpperCase();
   final numeric = int.tryParse(item.id);
   final id = item.id.trim();
   final code = numeric != null
@@ -55,7 +54,7 @@ String archiveFileCode(
       : id.isEmpty
       ? '$prefix-UNFILED'
       : '$prefix-$id';
-  final marks = [if (cached) '缓存', if (fanqieImported) '番茄导入'];
+  final marks = [if (cached) '缓存', if (accountImported) '账号导入'];
   return marks.isEmpty ? code : '$code · ${marks.join(' · ')}';
 }
 
@@ -111,7 +110,7 @@ class ShelfNovelRow extends StatelessWidget {
     this.progress,
     this.meta,
     this.cached = false,
-    this.fanqieImported = false,
+    this.accountImported = false,
     this.editing = false,
     this.selected = false,
     this.coverHeroTag,
@@ -121,7 +120,7 @@ class ShelfNovelRow extends StatelessWidget {
   final VoidCallback? onLongPress;
   final Widget? trailing;
   final String? badge, progress, meta;
-  final bool cached, fanqieImported, editing, selected;
+  final bool cached, accountImported, editing, selected;
   final Object? coverHeroTag;
 
   @override
@@ -129,10 +128,10 @@ class ShelfNovelRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final style = AppStyleTokens.of(context);
     final metaText = joinMetaSegments([
-      shuqiMarker(item, isClassic: style.isClassic) ?? '',
+      sourceMarker(item, isClassic: style.isClassic) ?? '',
       if (cached) '缓存',
       if (meta != null && meta!.isNotEmpty) meta!,
-      if (fanqieImported) '番茄导入',
+      if (accountImported) '账号导入',
     ]);
     return Semantics(
       button: true,
@@ -251,7 +250,7 @@ class ShelfBookGridTile extends StatelessWidget {
     this.progress,
     this.meta,
     this.cached = false,
-    this.fanqieImported = false,
+    this.accountImported = false,
     this.editing = false,
     this.selected = false,
     this.coverHeroTag,
@@ -261,7 +260,7 @@ class ShelfBookGridTile extends StatelessWidget {
   final Widget? trailing;
   final VoidCallback? onLongPress;
   final String? badge, progress, meta;
-  final bool cached, fanqieImported, editing, selected;
+  final bool cached, accountImported, editing, selected;
   final Object? coverHeroTag;
 
   Widget _cover(BuildContext context, double width, double height) => SizedBox(
@@ -302,13 +301,13 @@ class ShelfBookGridTile extends StatelessWidget {
 
   Widget _metadata(BuildContext context, {double? height}) {
     // The grid footer carries the same facts as the list row's meta line, so
-    // the 番茄导入 marker never disappears when the user switches to a grid.
+    // the 账号导入 marker never disappears when the user switches to a grid.
     final style = AppStyleTokens.of(context);
     final metaText = joinMetaSegments([
-      shuqiMarker(item, isClassic: style.isClassic) ?? '',
+      sourceMarker(item, isClassic: style.isClassic) ?? '',
       if (cached) '缓存',
       if (meta != null && meta!.isNotEmpty) meta!,
-      if (fanqieImported) '番茄导入',
+      if (accountImported) '账号导入',
     ]);
     return SizedBox(
       key: ValueKey('grid-metadata-${item.id}'),

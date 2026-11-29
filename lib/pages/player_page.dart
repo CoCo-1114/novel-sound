@@ -1222,11 +1222,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // Keep the previous resume record until this episode is visible.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-reviewed-runtime-boundaries.md
         _hasDisplayed = true;
-        // 首帧只更新续播记录。官方「已看」= `video_progress` SP 有该 vid 的
-        // 条目（`com/dragon/read/video/d.java:56-58`），而 SP 只在**暂停/
-        // 切集/保存进度**时写入（`video/d.java:122-126` 的调用点）——
-        // 播放开始不写。因此已看标记挂在 _persistProgress 的保存点上，
-        // 不在首帧（工单 F07「未出首帧/看完即走」用例）。
+        // 首帧更新续播记录。暂停、切集或保存进度时再标记已看。
         unawaited(_persistProgress(markWatched: false));
         _syncWatchClock();
       }

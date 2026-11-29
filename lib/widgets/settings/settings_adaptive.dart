@@ -579,7 +579,7 @@ class SettingsMessage extends StatelessWidget {
   }
 }
 
-/// Page-level heading used by the data pages (backup, 番茄 import).
+/// Page-level heading used by the data pages (backup, 默认书源 import).
 class SettingsHeading extends StatelessWidget {
   const SettingsHeading({
     super.key,

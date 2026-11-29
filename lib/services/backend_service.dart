@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -100,37 +99,7 @@ class BackendService {
     }
   }
 
-  /// Copies an asset bundle entry to [dest] if missing or stale.
-  Future<void> _copyAsset(String assetPath, File dest) async {
-    final data = await _assets.load(assetPath);
-    final bytes = data.buffer.asUint8List(
-      data.offsetInBytes,
-      data.lengthInBytes,
-    );
-    if (await _hasSameBytes(dest, bytes)) return;
-
-    await dest.parent.create(recursive: true);
-    final temporary = File('${dest.path}.asset-tmp');
-    if (await temporary.exists()) await temporary.delete();
-    await temporary.writeAsBytes(bytes, flush: true);
-    try {
-      await temporary.rename(dest.path);
-    } on FileSystemException {
-      if (await dest.exists()) await dest.delete();
-      await temporary.rename(dest.path);
-    }
-  }
-
-  Future<bool> _hasSameBytes(File file, Uint8List bundled) async {
-    if (!await file.exists() || await file.length() != bundled.length) {
-      return false;
-    }
-    final existing = await file.readAsBytes();
-    if (bundled.length < 256 * 1024) return _bytesEqual(existing, bundled);
-    return Isolate.run(() => _bytesEqual(existing, bundled));
-  }
-
-  /// Deploys the runtime files the Rust core reads (config + filters).
+  /// Writes the local runtime configuration.
   Future<void> _deploy() async {
     final dir = await _backendDir();
 
@@ -155,29 +124,6 @@ class BackendService {
     await File(
       '${dir.path}/config/config.json',
     ).writeAsString(jsonEncode(config), flush: true);
-    await _copyAsset(
-      'assets/config/device_pool.example.json',
-      File('${dir.path}/config/device_pool.example.json'),
-    );
-    await _copyAsset(
-      'assets/config/filter.json',
-      File('${dir.path}/config/filter.json'),
-    );
-    // Seed the device pool from the example on first launch (the core
-    // registers a real device on demand and persists it here).
-    final poolFile = File('${dir.path}/config/device_pool.json');
-    if (!await poolFile.exists()) {
-      await _copyAsset('assets/config/device_pool.example.json', poolFile);
-    }
-
-    // Enumerate the manifest so filters in nested directories deploy as well.
-    final manifest = await AssetManifest.loadFromAssetBundle(_assets);
-    for (final asset in manifest.listAssets()) {
-      if (asset.startsWith('assets/filters/')) {
-        final relative = asset.substring('assets/'.length);
-        await _copyAsset(asset, File('${dir.path}/$relative'));
-      }
-    }
   }
 
   void _log(String line) {
@@ -303,8 +249,6 @@ class BackendService {
         _log('initializing Rust core...');
         final result = await rustTransport.start(
           configPath: '${dir.path}/config/config.json',
-          poolPath: '${dir.path}/config/device_pool.json',
-          filterPath: '${dir.path}/config/filter.json',
           runtimeDir: dir.path,
           listenPort: listenPort,
           lanShare: LanSharePreferences.instance.enabled.value,
@@ -482,12 +426,4 @@ class BackendService {
       _log('shutdown failed or physical cleanup still pending: $e');
     }
   }
-}
-
-bool _bytesEqual(List<int> left, List<int> right) {
-  if (left.length != right.length) return false;
-  for (var index = 0; index < left.length; index++) {
-    if (left[index] != right[index]) return false;
-  }
-  return true;
 }

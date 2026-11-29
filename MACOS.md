@@ -44,8 +44,8 @@ Developer ID 签名和 notarization，不要关闭系统安全检查。
 ## 桌面能力
 
 支持桌面窗口、阅读器、media_kit 播放、文件导入导出、备份和 TTS。
-番茄登录使用系统 WebKit 窗口，仅读取官方域名登录 Cookie；TXT 导入支持
-UTF-8、带 BOM 的 UTF-16 和 GB18030。
+已安装的书源插件声明网页登录能力后，用户可在「设置 → 书源插件」打开对应的登录窗口。macOS 使用系统 WebKit 显示插件声明的页面，插件指定允许访问的站点和登录完成所需的会话信息。
+TXT 导入支持 UTF-8、带 BOM 的 UTF-16 和 GB18030。
 Windows SMTC 不在 macOS 初始化；macOS 锁屏媒体按键集成本次未实现。
 发布包保留 App Sandbox、网络与用户选择文件权限。CI 的 ad-hoc 包不声明 `keychain-access-groups`：跨应用共享钥匙串需要签名团队及相应的授权描述文件。
 

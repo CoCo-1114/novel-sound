@@ -58,12 +58,16 @@ pub(super) async fn download_pictures(
                 return None;
             }
             let dec = decrypt_manga_image(&enc, key_bytes).ok()?;
-            let format = detect_image_format(&dec, &pic.pic_url);
-            // Note: content-addressed manga files prevent chapter URL basename
-            // collisions; see .agents/notes/implemented/bug-fix/2026-09-28-manga-image-collisions.md.
-            let name = image_file_name(&dec, &format);
-            let fp = std::path::Path::new(&ctx.src_dir).join(&name);
-            write_image_once(&fp, &dec).await.ok()?;
+            #[cfg(target_os = "wasi")]
+            let name = String::from_utf8(crate::novel_guest::capability(4, &dec).ok()?).ok()?;
+            #[cfg(not(target_os = "wasi"))]
+            let name = {
+                let format = detect_image_format(&dec, &pic.pic_url);
+                let name = image_file_name(&dec, &format);
+                let fp = std::path::Path::new(&ctx.src_dir).join(&name);
+                write_image_once(&fp, &dec).await.ok()?;
+                name
+            };
             Some((i, name))
         },
     )

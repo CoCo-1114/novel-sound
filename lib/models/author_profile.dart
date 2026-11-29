@@ -1,5 +1,4 @@
-/// Author profile and their works, from `/api/v1/authors/{id}`
-/// (upstream `/reading/user/basic_info/get/v`).
+/// An author profile and works from the selected source.
 ///
 /// Note: why the author's works come from `author_book_info` rather than
 /// `/authors/{id}/bookshelf` — see

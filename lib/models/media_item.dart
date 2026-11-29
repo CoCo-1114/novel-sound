@@ -1,8 +1,7 @@
 /// Normalized content models used by the Flutter client.
 ///
-/// The upstream service returns different field names for novels, short
-/// dramas, comics and audio books.  Keep that compatibility code here so the
-/// pages only deal with stable, typed values.
+/// Converts source responses to typed values for novels, short dramas, comics,
+/// and audiobooks.
 library;
 
 import 'dart:isolate';
@@ -26,7 +25,7 @@ class MediaItem {
   static final _videoRe = RegExp(r'短剧|短片|剧集|video|drama', caseSensitive: false);
   static final _mangaRe = RegExp(r'漫画|轻漫|条漫|comic|manga', caseSensitive: false);
   static final _audioRe = RegExp(
-    r'有声|听书|音频|朗读|audio|novelfm',
+    r'有声|听书|音频|朗读|audio',
     caseSensitive: false,
   );
 
@@ -82,7 +81,7 @@ class MediaItem {
 
   /// 书卡标签行（`book_data.recommend_reason_list`，服务端模板
   /// `#tag_list_0`）：推荐理由 chips，文字与配色都来自服务端
-  /// （`rec_reason_style` 的番茄金是当前线上的统一样式）。
+  /// （`rec_reason_style` 的默认书源金是当前线上的统一样式）。
   final List<MediaRecTag> recTags;
 
   /// 「作者声明：内容由AI生成」行（`video_detail.ai_usage_type > 0`，
@@ -94,11 +93,11 @@ class MediaItem {
   /// 「观看全集·N集」 from the episode count, so this is informational.
   final String episodeListText;
 
-  /// 数据源标识：`fanqie`（默认）或 `shuqi`。
+  /// 来源标识。没有明确来源的旧记录使用默认的目录作用域。
   ///
-  /// 书旗的 bookId 与番茄同为纯数字，光看 id 无法区分来源，所以来源必须随条目
-  /// 一起传递；否则点击书旗结果会被送到番茄详情页去查一本不存在的书。
-  /// 见 `models/shuqi_book.dart` 的 `shuqiSourceId`。
+  /// 其他书源的 bookId 与默认书源同为纯数字，光看 id 无法区分来源，所以来源必须随条目
+  /// 一起传递；否则点击其他书源结果会被送到默认书源详情页去查一本不存在的书。
+  /// 来源与内容 ID 一起标识书目。
   final String source;
 
   MediaItem({
@@ -123,7 +122,7 @@ class MediaItem {
     this.recTags = const [],
     this.episodeListText = '',
     this.aiGenerated = false,
-    this.source = 'fanqie',
+    this.source = 'catalog',
   });
 
   /// Copy with selected fields replaced.
@@ -1314,8 +1313,7 @@ List<MediaItem> parseMediaItems(Map<String, dynamic> payload, {String? kind}) {
     for (final key in [
       'tab_item',
       'cell_data',
-      // 官方短剧 feed 的第二段（`bookapi/bookmall/cell/change`）把卡片放在
-      // `data.cell_view.cell_data[]` 里，比书城那层多包一个 `cell_view`。
+      // Follow nested cells in paged short-drama feeds.
       'cell_view',
       'book_data',
       'search_tabs',
@@ -1594,9 +1592,9 @@ extension MediaItemJson on MediaItem {
     'badge': badge,
     'ep': ep,
     'kind': kind,
-    // 书旗 bookId 与番茄同为纯数字，来源必须随条目一起落盘，否则恢复后会被
-    // 当成番茄书。`fanqie` 省略，旧缓存数据保持原样。
-    if (source != 'fanqie') 'source': source,
+    // 其他书源 bookId 与默认书源同为纯数字，来源必须随条目一起落盘，否则恢复后会被
+    // 当成默认书源书。`catalog` 省略，旧缓存数据保持原样。
+    if (source != 'catalog') 'source': source,
     if (wordNumber > 0) 'wordNumber': wordNumber,
     if (score != null) 'score': score,
     if (seriesId != null) 'seriesId': seriesId,
@@ -1636,8 +1634,8 @@ extension MediaItemJson on MediaItem {
       badge: field('badge'),
       ep: field('ep'),
       kind: kind,
-      // 旧数据没有 source：默认番茄。
-      source: source.isEmpty ? 'fanqie' : source,
+      // 旧数据没有 source：默认默认书源。
+      source: source.isEmpty ? 'catalog' : source,
       wordNumber: _asInt(map['wordNumber']) ?? 0,
       score: MediaItem._validScore(map['score']),
       tag: MediaTag.fromRaw(

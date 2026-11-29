@@ -2,7 +2,7 @@
 
 面向构建、修改和调试本项目的开发者。用户使用说明见 [README.md](README.md)。
 
-> **核心设计**：Rust 原生核心在 Flutter 进程内运行，UI 通过 flutter_rust_bridge 直接调用；同一分发器另开 loopback HTTP 适配器（`127.0.0.1:18921`），把 `/api/v1/*` 只读路由和 `/src/*` 漫画图开放给外部阅读软件（如 Legado 书源）和本机工具。不需要自建服务器，不需要 root；签名、解密和本地缓存由手机完成，但在线内容仍需访问上游。
+> **核心设计**：Flutter 通过 flutter_rust_bridge 调用进程内的 Rust 核心。同一分发器提供本地 HTTP 接口和媒体资源，已安装的书源插件负责在线内容。
 
 ---
 
@@ -27,15 +27,9 @@
 
 ## 架构总览
 
-### 番茄书架原始采集与历史导入
+### 书源插件
 
-设置 → 数据 → 备份与导入提供本机备份/恢复入口，并集中进入“导入番茄书架”。网页登录、最近采集与旧版历史 JSON 共用导入预览和本机书架/历史合并流程。原始响应、分卷导出与补取资料放在折叠详情中。
-
-Android WebView 由用户本人完成官方手机号登录和人机验证。Cookie 保存在本应用私有 WebView 存储中，关闭窗口时 flush，只有显式“退出网页登录”才清除 Cookie 与网页存储；上游仍可使会话过期。交给 Rust 的会话副本只在内存和 `ApiClient._get` 的 POST 请求体中使用，不写进采集或备份。原生登录界面跟随应用主题，仅点击发送/获取验证码或重新发送按钮后尝试一次缩放适配；输入框获得焦点时取消尚未执行的自动适配，验证容器和键盘布局变化不触发缩放，提供手动“适应全页”和双指缩放；只读取按钮文字与布局尺寸，不读取输入框、验证答案或跨域 iframe 内容。
-
-固定白名单覆盖历史、书架、进度、文件夹、置顶与标签，仍只调用已确认的读取接口。采集保留响应 JSON 原始字段并移除凭证，结果分卷存入 Android 私有目录 `files/fanqie-library-captures/`。清单 `fqapp.fanqie-library-capture` v2 的 `sources` 为索引，`parts` 为原始分卷；支持读取最近一次、续取公开详情和系统选择器导出 ZIP，兼容 v1 单文件。采集本身不写入书架，解析预览后才合并。
-
-小说按章节 ID 对照目录恢复续读位置，保留较新的本机进度；未确认的段内偏移不转换为本地文字偏移。采集数量不等于书籍数量或全部云端数据；失败、取消、分页未完成和目录暂不可用均分别保留。协议证据与私人采集放在本地 `.agents/research/fanqie-history-20261018/`，不随源码分发。
+在线内容和账号导入由已安装的书源插件提供。本体负责加载插件、分发请求、提供通用登录界面和播放内容。构建与接口见 [书源插件说明](NOVEL_PLUGINS.md)。
 
 ```
 ┌──────────────────────────────────────────────────┐
@@ -217,10 +211,7 @@ Linux / macOS：
 `rust/testdata/` 的黄金向量由维护者的离线对照环境生成后随仓库分发；
 正常构建与 CI 不依赖任何私有检出，也不需要额外的外部工具链。
 
-> ⚠️ `assets/config/` 只包含 `config.json`、`filter.json`、`device_pool.example.json`
-> 三个确定的配置文件。真实设备池 `device_pool.json` 里带 `secret_key`，**不随仓库或 APK 分发**；
-> 首次启动时由 `BackendService` 从示例初始化，此后设备实际注册的池保存在应用私有目录，
-> 后续资源升级会保留它。
+> `assets/config/config.json` 提供本体的本地运行设置。书源插件在独立存储空间管理自己的数据。
 
 ### 2. 构建加密播放库
 
@@ -239,10 +230,15 @@ Rust 核心库由 `scripts/build_rust_backend.*` 生成；C 库由下一步 APK 
 ```powershell
 cd novel-sound
 flutter pub get
-# 演示只出 arm64 调试包；正式出包是双 ABI 分包，见下方说明
-flutter build apk --debug --target-platform android-arm64
-flutter build apk --release --target-platform android-arm64
+# 本地测试包只出 arm64，正式出包是双 ABI 分包，见下方说明
+flutter build apk --debug --target-platform android-arm64 --split-per-abi
+flutter build apk --release --target-platform android-arm64 --split-per-abi
 ```
+
+ARM64 调试包位于 `build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk`。
+已有 Dart 依赖缓存也应保留 Flutter 的依赖处理步骤，尤其是从新检出的目录构建时。
+Android 插件注册表 `GeneratedPluginRegistrant.java` 由 Flutter 生成。缺少该文件时，
+跳过依赖处理仍可能产出可安装的 APK，但 JNI 插件会在启动时崩溃。
 
 镜像环境（`PUB_HOSTED_URL` 指向 pub.flutter-io.cn 等）下，上面每条命令都会隐式执行 `pub get`
 并把 `pubspec.lock` 的全部 `url:` 改写成镜像地址；本地 Flutter 版本与生成该锁的版本不一致时，
@@ -625,70 +621,13 @@ MuMu 实例 `0` / Android 12 / `127.0.0.1:16385`，720x1280、字体比例 1.0�
 
 ### 部署流程（`BackendService._deploy`）
 
-1. 将 `config.json`、`filter.json`、`device_pool.example.json` 部署到应用私有目录 `files/backend/config/`。
-2. 首次启动时用示例初始化 `device_pool.json`；以后保留后端注册并保存的实际设备池。
-3. 从 Flutter 资源清单枚举并部署 `assets/filters/` 下的文件（含清单中的嵌套文件）到 `backend/filters/`。内容变更时替换旧资源。
-4. 运行时资源不含任何可执行后端二进制；Rust 核心以 `libfqapi_core.so` 随 APK 打包，在进程内加载。
-
-`config.json` 里还有一个可选的 `upstream` 段（`version_name`、`version_code`、
-`manifest_version_code`、`update_version_code`、`user_agent`）：**设备注册**用的 UA 与版本号从
-这里读，UA 支持 `{manifest_version_code}`（别名 `{version_code}`，两者取同一个值）、
-`{os_version}`、`{device_type}` 三个占位符。字段留空即用改动前硬编码的值，所以不写这一段
-行为完全不变。
-
-范围只说一次，免得误解：**这一段只作用于设备注册的第一步 `device_register`**。同一流程里
-`activate_premium` 仍写死 `version_code=61532&version_name=6.1.5.32`，`register_key` 写死
-`version_code=6.1.5.32` 且 UA 是光秃秃的 `com.dragon.read`，`sdk_version` 与 `package` 也是常量；
-正文 / 目录 / 搜索 / 短剧端点的查询串（`rust/src/endpoints/*.rs`）与通用请求的 UA
-（`rust/src/upstream/client.rs` 的 `DEFAULT_USER_AGENT`）同理。上游要动这些仍然得改代码。
-
-类型上：数字、布尔、`null` 都会被转成字符串（`null` 视作留空，走默认值）；数字写成 `71332`
-或 `"71332"` 等价，整数值的浮点写法（`71332.0`、`1e3`）也等价于 `71332`，真正的分数
-（`7.1`）保留小数。
-
-形状上：**整段必须是 JSON 对象**。数组、字符串、数字都会让 `Config::load` 失败、后端起不来
-——这一点不是多余的：serde 默认会把结构体按位置从数组反序列化，`"upstream": [1, 2]` 会被读成
-`version_name = "1"`、`version_code = "2"`，一个看起来合法、实则完全错误的身份会被悄悄发给
-上游。整段写成 `null` 视作「未配置」，等同于不写这一段。
-
-**段内的字段名也必须写对**：多写或拼错一个字段名（例如 `useragent` 而不是 `user_agent`）
-同样是配置错误，会让 `Config::load` 失败。否则拼错的字段会被静默忽略——UA 保持内置模板，
-改配置的人只会看到「改了没效果」，而没有任何报错提示。
-
-**`version_name` 和 `version_code` 必须一起写**：只写其中一个同样是配置错误（理由见下）。
-
-一致性上：三个 `*_version_code` 是同一个上游版本的不同视图。**显式填的字段一定生效，没填的
-跟随 `version_code`**（而不是退回内置默认值），所以只改一个 `version_code` 时，注册头里的
-manifest / update code 会一起跟着走，不会出现新旧版本号并存的设备身份；四个字段都没填才回到
-改动前的硬编码值。
-
-`version_name`（`7.1.3.32`）和 `version_code`（`71332`）是同一个版本的两种写法，但**两者之间
-没有可推导的规则**——去掉点号对多数版本成立（`6.5.1.32` → `65132`），对少数不成立
-（`15.8.0` → `150800`，不是 `1580`）。所以后端**不做任何推导**，也**不接受只填一个**：
-只写 `version_name` 或只写 `version_code`，和数组、拼错的字段名一样，是**配置错误**，
-`Config::load` 失败、后端起不来。
-
-这样处理而不是「警告一下继续跑」，有两个原因：一是猜出来的版本号是一个看起来对、实则错的上游
-身份，比直接报错更糟；二是桌面构建不安装 logger（`log` 宏是 no-op），警告在 Windows 上根本
-看不见，而配置错误在所有平台上都能报出来。**要改版本，四个字段一起改。**
-
-注意两点：`config.json` 是随包发布的资源，`BackendService._deploy` 每次启动都用包内副本覆盖
-`files/backend/config/config.json`，所以手改设备上的那份不生效；身份参数在后端每次启动时重新
-读取（`stop()`+`start()` 也会重读），但要换配置仍需重新打包并重启 App。
-关于设备池：每个设备在注册时**记下当时的 `version_code`**（`device_pool.json` 的
-`registered_version_code`）。后端启动时，**用别的版本号注册的设备会被退役**——不会把一个
-声称了旧版本的设备发出去。退役的设备会在需要时重新注册。
-
-一个例外，也是有意的：**这个字段是后加的**，所以在这之前写入的设备池文件里没有它。那些设备
-**不会被清空**——一次 App 升级不应该把整个设备池掏空、对着上游来一轮集中注册。它们会随着
-使用逐个被替换掉。
-
+应用从 `assets/config/config.json` 读取本地监听端口和播放器样式，并将运行配置写入私有目录 `backend/config/config.json`。Windows 和 Linux 启动时叠加用户的网络代理设置。Android 的 Rust 核心以 `libfqapi_core.so` 随 APK 打包并在进程内加载。书源的网络配置随各自的插件发布。
 
 ### 废弃的 HTML 插件资产（#252）
 
 `assets/plugins/player.html` 没有产品调用方，按历史残留移除，不作为待接入功能保留；同时移除 `pubspec.yaml` 的目录声明和 `BackendService._deploy` 的插件部署入口。播放器继续使用现有 `NativePlayer` 平台实现，漫画阅读继续走 Flutter 页面；Rust 的通用静态文件服务不是这些 HTML 的调用方，不作改动。
 
-新安装包不再包含或部署该插件。升级时不主动删除旧版本已落盘的 `backend/plugins/` 文件，不清空应用数据；这些遗留文件不会因本次改动重新部署。经 #262 的定向维护授权，`test/backend_service_test.dart` 改用嵌套过滤器作为部署样本，检查过滤器更新、设备池保留、新安装不生成插件和历史插件不被覆盖或删除；不为旧断言恢复产品部署路径。
+新安装包不再包含或部署该插件。升级时不主动删除旧版本已落盘的 `backend/plugins/` 文件，不清空应用数据；这些遗留文件不会因本次改动重新部署。启动测试覆盖干净安装与升级后的旧目录。
 
 ### 启动流程（`BackendService.start`）
 

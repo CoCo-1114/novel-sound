@@ -102,11 +102,7 @@ class PlayletComment {
 
   bool get isEmpty => text.trim().isEmpty && imageUrls.isEmpty;
 
-  /// 官方热评前缀（`InfoPanelHotCommentView.z2()`，InfoPanelHotCommentView.java:324-378）：
-  /// roleType 0→「主演说：」(0x7f061961)、1→「演员说：」(0x7f061960)、
-  /// 其他→「热评：」(0x7f061962)。字符串证据 apktool values dze/dzf/dzg/dzh。
-  // Note: 映射曾被写成 1/2 档，2026-09-27 主源码复核后翻正 —
-  // 见 .agents/notes/implemented/bug-fix/2026-09-27-playlet-evidence-flips.md
+  /// Preview label for the comment author.
   String get rolePrefix => switch (playletRoleType) {
     0 => '主演说：',
     1 => '演员说：',
@@ -188,10 +184,7 @@ class PlayletComment {
       dataType: base.dataType,
       parentCommentId: base.parentCommentId,
       playletRoleType: base.playletRoleType,
-      // 官方回包的时间字段是 `expand.offset_time`（毫秒）：
-      // `CommentExpand.java` 的 `@SerializedName("offset_time")`，
-      // 消费点 `VideoComment.getOffsetTime()`（`com/dragon/community/impl/
-      // model/VideoComment.java:107-113`）。`offset` 只是历史的兜底拼写。
+      // 弹幕时间偏移以毫秒计。
       offsetMs: _int(expandMap['offset_time'] ?? expandMap['offset']),
       userDigg: base.userDigg,
     );

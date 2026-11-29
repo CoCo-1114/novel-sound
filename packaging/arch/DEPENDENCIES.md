@@ -6,7 +6,8 @@ absolute binary, forwarding arguments. No installation hooks, sudo launcher,
 profile rewrites, keyring changes or data deletion are included.
 
 - ELF: GTK3/GLib, Pango/Cairo/gdk-pixbuf/ATK, HarfBuzz, zlib, fontconfig,
-  libsecret, epoxy/GL/EGL/X11 and glibc/libgcc/libstdc++. The native speech
+  libsecret, epoxy/GL/EGL/X11 and glibc/libgcc/libstdc++. Plugin sign-in links
+  WebKitGTK 4.1 (`webkit2gtk-4.1`) and libsoup 3 (`libsoup3`). The native speech
   bridge directly links libspeechd.so.2 (`libspeechd`). `elf-report.txt` checks
   every ELF's architecture and loader paths. The runner's system glibc loader
   checks the closure in place with `--list` and a clean loader environment.
@@ -25,9 +26,8 @@ profile rewrites, keyring changes or data deletion are included.
   run/configure Speech Dispatcher and a voice backend (e.g. espeak-ng) in your
   own session. The app does not start or reconfigure the daemon. Missing daemon
   remains an explicit speech error. A dependency list cannot prove voice quality.
-- No account/WebKit or Java feature is added. The locked optional JNI plugin
-  builds libdartjni only if a JDK is discoverable; packaging rejects that
-  accidental build input. The packaging toolchain disables optional JNI discovery.
+- The locked optional JNI plugin builds libdartjni only if a JDK is discoverable.
+  The packaging toolchain disables optional JNI discovery and rejects libdartjni.
 
 Licenses carried: root GPL text, generated Flutter asset NOTICES.Z,
 Flutter engine notices from the exact SDK, bundled fonts' OFL and asset notices.

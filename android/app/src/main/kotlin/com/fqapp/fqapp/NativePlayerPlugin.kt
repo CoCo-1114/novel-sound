@@ -1514,7 +1514,7 @@ internal enum class VideoDecoderPreference {
  * 所以保留 [BUILT_IN] 作为可回退的兼容档。
  */
 internal enum class AudioRateEngine(val wireName: String) {
-    /** 移植自官方 FFmpeg af_atempo 的 WSOLA，听感对齐番茄官方（issue #129）。 */
+    /** 移植自官方 FFmpeg af_atempo 的 WSOLA（issue #129）。 */
     WSOLA("wsola"),
     PLATFORM("platform"),
     BUILT_IN("builtIn");
@@ -1543,12 +1543,7 @@ internal data class PlayerBuildOptions(
 }
 
 /**
- * 设备原生输出采样率，等价于官方 TTPlayer 里的 `getNativeOutputSampleRate`。
- *
- * 官方在 atempo 之前用 FFSampleFilter/aformat 把 PCM 统一到这个速率
- * （`start samplefilter %p, src samplerate:%d ... dst samplerate:%d`），
- * 这样 AudioTrack 不必再做一次隐式重采样。拿不到时退回 48 kHz 这个
- * Android 音频输出的通用速率。
+ * 设备原生输出采样率，用于变速前的 PCM 重采样。读取失败时使用 48 kHz。
  */
 internal fun nativeOutputSampleRate(): Int = try {
     AudioTrack.getNativeOutputSampleRate(AudioManager.STREAM_MUSIC)
@@ -1578,7 +1573,7 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
     }
     /*
      * issue #129：选 WSOLA 时用自定义 AudioProcessorChain —— 把内建 Sonic 换成
-     * 移植过来的 FFmpeg atempo（SpeechTempoProcessor），听感与番茄官方一致。
+     * 移植过来的 FFmpeg atempo（SpeechTempoProcessor）。
      * 音高/速度变化的时机、SilenceSkipping 的位置都保持 Media3 的默认编排，
      * 只替换「谁来做时伸缩」。
      */

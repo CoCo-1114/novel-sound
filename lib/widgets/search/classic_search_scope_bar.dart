@@ -4,30 +4,20 @@ import 'package:material_ui/material_ui.dart';
 
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
-import 'classic_search_source_switch.dart';
 
-/// 经典搜索页的范围条：分类页签 + 右缘渐隐 + 来源切换。
-///
-/// 这是固定顶栏的第二层（第一层是 AppBar 里的搜索框）。分类页签沿用原来的
-/// [ChoiceChip] 样式，横向滚动；右缘 24dp 渐隐后接一根 1×20 的竖线，再往右
-/// 是固定的「番茄 | 书旗」两段切换。选中书旗时分类页签降到 0.4 透明度并停止
-/// 响应点击，退出书旗只能点「番茄」。
+/// 经典搜索页的横向分类栏，右边缘渐隐。
 class ClassicSearchScopeBar extends StatelessWidget {
   static const double fadeWidth = 24;
 
   final List<String> categories;
   final int selectedIndex;
-  final bool shuqi;
   final ValueChanged<int> onSelectCategory;
-  final ValueChanged<bool> onSelectSource;
 
   const ClassicSearchScopeBar({
     super.key,
     required this.categories,
     required this.selectedIndex,
-    required this.shuqi,
     required this.onSelectCategory,
-    required this.onSelectSource,
   });
 
   /// 范围条高度：48dp 起，随字体缩放长大（与首页顶栏同一口径）。
@@ -41,23 +31,7 @@ class ClassicSearchScopeBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final height = heightFor(context);
-    return SizedBox(
-      height: height,
-      child: Row(
-        children: [
-          Expanded(child: _categories(palette)),
-          Container(width: 1, height: 20, color: palette.line),
-          Padding(
-            padding: const EdgeInsets.only(left: 12, right: homeGutter),
-            child: ClassicSearchSourceSwitch(
-              shuqi: shuqi,
-              tapHeight: height,
-              onChanged: onSelectSource,
-            ),
-          ),
-        ],
-      ),
-    );
+    return SizedBox(height: height, child: _categories(palette));
   }
 
   Widget _categories(HomePalette palette) {
@@ -76,33 +50,26 @@ class ClassicSearchScopeBar extends StatelessWidget {
           ),
       ],
     );
-    return IgnorePointer(
-      ignoring: shuqi,
-      child: Opacity(
-        opacity: shuqi ? 0.4 : 1,
-        child: ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (bounds) {
-            // 最后 24dp 渐隐；内容宽度不足 24dp 时直接保持不透明。
-            final fadeStart = bounds.width > fadeWidth
-                ? (bounds.width - fadeWidth) / bounds.width
-                : 1.0;
-            return LinearGradient(
-              begin: Alignment.centerLeft,
-              end: Alignment.centerRight,
-              colors: const [Colors.black, Colors.black, Colors.transparent],
-              stops: [0, fadeStart, 1],
-            ).createShader(bounds);
-          },
-          child: list,
-        ),
-      ),
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (bounds) {
+        final fadeStart = bounds.width > fadeWidth
+            ? (bounds.width - fadeWidth) / bounds.width
+            : 1.0;
+        return LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: const [Colors.black, Colors.black, Colors.transparent],
+          stops: [0, fadeStart, 1],
+        ).createShader(bounds);
+      },
+      child: list,
     );
   }
 
   Widget _chip(HomePalette palette, int index) {
     final category = categories[index];
-    final isSelected = !shuqi && index == selectedIndex;
+    final isSelected = index == selectedIndex;
     return ChoiceChip(
       label: Text(category),
       selected: isSelected,

@@ -4,18 +4,7 @@ import '../../services/reader_preferences.dart';
 import 'reader_chapter_layout.dart';
 import 'reader_player_style.dart';
 
-/// Official `nj4/i` 「ReaderSyncTtsButton」 / `nj4/h` view, layout
-/// `apktool/res/layout/akc.xml`.
-///
-/// Shown on a normal text page while this book is being narrated but the spoken
-/// sentence is off screen (`d.java:285-320`): 「原进度」 jumps back to the live
-/// playback position and follows again (`AudioSyncReaderController.K()`,
-/// `:768`); 「从本页听」 restarts playback from this page
-/// (`AudioSyncReaderController.L()`, `:702`).
-///
-/// Colors are `ReaderCommonColor.getGlobalButtonTextColor(theme)` for the text,
-/// icons and divider (`nj4/h.java:47-73`); this reader's [ReaderThemePreset]
-/// already carries those values as [playerText].
+/// Lets the reader return to the narration position or resume from this page.
 class ReaderSyncPill extends StatelessWidget {
   const ReaderSyncPill({
     super.key,

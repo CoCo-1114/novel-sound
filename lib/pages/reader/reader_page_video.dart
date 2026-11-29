@@ -8,9 +8,13 @@ extension _ReaderPageVideo on _ReaderPageState {
   }
 
   Future<void> _loadVideoMatch() async {
+    final capability = widget.novelCapabilities;
+    final api = widget.novelApi;
     if (!DramaFeaturePreferences.instance.enabled.value ||
         !supportsVideoPlayback ||
         widget.localOnly ||
+        (capability?.supports(NovelCapability.adaptation) ?? (api != null)) ==
+            false ||
         widget.chapters.isEmpty ||
         !_preferencesReady ||
         !_preferences.showVideoButton ||
@@ -26,10 +30,13 @@ extension _ReaderPageVideo on _ReaderPageState {
     _videoMatchAttempt = now;
     final request = _videoMatchRequest = BackendRequest();
     try {
-      final match = await ApiClient.instance.withCancellation(
-        request,
-        () => ApiClient.instance.readerVideoMatch(widget.bookId),
-      );
+      final bookId = widget.sourceBookId ?? widget.bookId;
+      final match =
+          await (capability?.adaptation(bookId) ??
+              api!.withCancellation(
+                request,
+                () => api.readerVideoMatch(bookId),
+              ));
       if (mounted && !request.isCancelled) {
         _setState(() => _videoMatch = match);
       }

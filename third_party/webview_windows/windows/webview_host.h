@@ -43,6 +43,7 @@ class WebviewHost {
       std::optional<std::string> arguments = std::nullopt);
 
   void CreateWebview(HWND hwnd, bool offscreen_only, bool owns_window,
+                     std::optional<std::wstring> profile,
                      WebviewCreationCallback callback);
 
   void CreateWebViewPointerInfo(PointerInfoCreationCallback cb);
@@ -59,5 +60,6 @@ class WebviewHost {
   WebviewHost(WebviewPlatform* platform,
               wil::com_ptr<ICoreWebView2Environment3> webview_env);
   void CreateWebViewCompositionController(
-      HWND hwnd, CompositionControllerCreationCallback cb);
+      HWND hwnd, std::optional<std::wstring> profile,
+      CompositionControllerCreationCallback cb);
 };

@@ -15,9 +15,19 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+#[cfg(target_os = "wasi")]
+use crate::novel_guest::storage as fs;
+#[cfg(not(target_os = "wasi"))]
+use tokio::fs;
 
 use register::Registrar;
 
+// A WASI guest's Tokio runtime only advances while handling a request.
+// Filling more than one slot there delays the first read and can also
+// consume subsequent requests' budgets with queued refill work.
+#[cfg(all(target_os = "wasi", feature = "novel-wasm-fanqie"))]
+pub const MIN_POOL_SIZE: usize = 1;
+#[cfg(not(all(target_os = "wasi", feature = "novel-wasm-fanqie")))]
 pub const MIN_POOL_SIZE: usize = 5;
 pub const MAX_POOL_SIZE: usize = 20;
 
@@ -101,7 +111,7 @@ impl CommitGate {
             back_up_encrypted_pool_file(file).await;
         }
         if let Some(parent) = file.parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
+            let _ = fs::create_dir_all(parent).await;
         }
         let tmp = PathBuf::from(format!(
             "{}.{}.{}.tmp",
@@ -109,16 +119,16 @@ impl CommitGate {
             self.instance,
             self.tmp_seq.fetch_add(1, Ordering::SeqCst)
         ));
-        if let Err(e) = tokio::fs::write(&tmp, data).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
+        if let Err(e) = fs::write(&tmp, data).await {
+            let _ = fs::remove_file(&tmp).await;
             return Err(e.to_string());
         }
         // The lock is still held, so a concurrent `retire()` is blocked here
         // rather than setting the flag between the check and the rename.
-        match tokio::fs::rename(&tmp, file).await {
+        match fs::rename(&tmp, file).await {
             Ok(()) => Ok(()),
             Err(e) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
+                let _ = fs::remove_file(&tmp).await;
                 Err(e.to_string())
             }
         }
@@ -128,7 +138,7 @@ impl CommitGate {
 /// Moves an encrypted pool file aside just before a plaintext save would
 /// clobber it; a no-op when the file is missing or already plaintext.
 async fn back_up_encrypted_pool_file(file: &Path) {
-    let Ok(data) = tokio::fs::read(file).await else {
+    let Ok(data) = fs::read(file).await else {
         return;
     };
     if pool_crypto::pool_file_is_encrypted(&data) {
@@ -238,7 +248,7 @@ impl DevicePool {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let backup = PathBuf::from(format!("{}.corrupt-{stamp}", file.display()));
-        match tokio::fs::rename(file, &backup).await {
+        match fs::rename(file, &backup).await {
             Ok(()) => log::warn!("device pool {reason}, backed up to {}", backup.display()),
             Err(rename_err) => {
                 log::warn!("device pool {reason}, backup failed: {rename_err}")
@@ -282,7 +292,7 @@ impl DevicePool {
         };
         let mut devices = Vec::new();
         if strict {
-            match tokio::fs::read(&file).await {
+            match fs::read(&file).await {
                 Ok(data) => {
                     let plain = if pool_crypto::pool_file_is_encrypted(&data) {
                         pool_crypto::decrypt_pool_file_with_key(
@@ -299,7 +309,7 @@ impl DevicePool {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.to_string()),
             }
-        } else if let Ok(data) = tokio::fs::read(&file).await {
+        } else if let Ok(data) = fs::read(&file).await {
             if pool_crypto::pool_file_is_encrypted(&data) {
                 // P1-2: encrypted pool file. Decrypt with the provisioned
                 // key; an undecryptable file (wrong key, tampering) is
@@ -832,7 +842,7 @@ impl DevicePool {
                 return Err("Linux device pool key changed; refusing save".into());
             }
             // Preserve an externally replaced/wrong-key file rather than overwrite it.
-            match tokio::fs::read(&self.file).await {
+            match fs::read(&self.file).await {
                 Ok(data) if pool_crypto::pool_file_is_encrypted(&data) => {
                     pool_crypto::decrypt_pool_file_with_key(&data, key)?;
                 }

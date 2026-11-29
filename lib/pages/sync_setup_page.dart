@@ -477,18 +477,18 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                   const SizedBox(height: 20),
                   if (provider == 'webdav-compat')
                     const Text('所有设备请选择兼容模式及同一目录。旧版 WebDAV 备份请先通过备份与导入恢复到本机。'),
-                  const Text('多端同步仅包含番茄收藏、阅读播放记录和已看剧集；不上传正文、视频和登录凭据。'),
+                  const Text('多端同步仅包含默认书源收藏、阅读播放记录和已看剧集；不上传正文、视频和登录凭据。'),
                   const SizedBox(height: 20),
                   if (preview case final summary?) ...[
                     Text(
-                      '本机：番茄收藏 ${summary.localShelf} 项、阅读播放 ${summary.localHistory} 条、已看剧集 ${summary.localEpisodes} 集\n'
-                      '云端：番茄收藏 ${summary.cloudShelf} 项、阅读播放 ${summary.cloudHistory} 条、已看剧集 ${summary.cloudEpisodes} 集\n'
-                      '预计合并：番茄收藏 ${summary.mergedShelf} 项、阅读播放 ${summary.mergedHistory} 条、已看剧集 ${summary.mergedEpisodes} 集\n'
+                      '本机：默认书源收藏 ${summary.localShelf} 项、阅读播放 ${summary.localHistory} 条、已看剧集 ${summary.localEpisodes} 集\n'
+                      '云端：默认书源收藏 ${summary.cloudShelf} 项、阅读播放 ${summary.cloudHistory} 条、已看剧集 ${summary.cloudEpisodes} 集\n'
+                      '预计合并：默认书源收藏 ${summary.mergedShelf} 项、阅读播放 ${summary.mergedHistory} 条、已看剧集 ${summary.mergedEpisodes} 集\n'
                       '预计从本机移除 ${summary.localRemovals} 条记录',
                     ),
                     if (provider == 'webdav')
                       const Text(
-                        '合并数量仅统计番茄收藏、阅读播放记录和已看剧集；WebDAV 原有的书旗、分组和 AI 数据会保留，不参与多端同步。',
+                        '合并数量仅统计默认书源收藏、阅读播放记录和已看剧集；WebDAV 原有的其他来源、分组和 AI 数据会保留，不参与多端同步。',
                       ),
                     const SizedBox(height: 12),
                   ],

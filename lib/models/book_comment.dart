@@ -1,5 +1,4 @@
-/// Book review entries from `/api/v1/books/{id}/comments`
-/// (upstream `/reading/ugc/novel_comment/book/v/`).
+/// Book reviews returned by the selected source.
 ///
 /// Verified live shape: `data.comment[]` entries carry `text` (not `content`),
 /// an integer `score` on a **0-10** scale, `digg_count`, `reply_count`,
@@ -124,6 +123,7 @@ class BookCommentPage {
     this.scoreContext = '',
     this.hasMore = false,
     this.nextOffset = 0,
+    this.nextCursor,
   });
 
   final List<BookComment> comments;
@@ -138,6 +138,7 @@ class BookCommentPage {
   final String scoreContext;
   final bool hasMore;
   final int nextOffset;
+  final String? nextCursor;
 
   bool get isEmpty => comments.isEmpty;
 

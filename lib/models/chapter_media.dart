@@ -52,13 +52,7 @@ class ComicImage {
 
 const defaultAudioVoices = [AudioVoice(id: '0', label: '默认音色')];
 
-/// Parses the official playinfo response (GET /reading/reader/audio/playinfo):
-/// a flat array of streams with top-level `main_url` plus a nested
-/// `video_model` JSON string carrying `encrypt_info.key_hex` (the backend
-/// derives it from `spade_a`). This endpoint — unlike the legacy
-/// video_model/mget bridge — honours the requested `tone_id`, so switching
-/// 智能朗读 actually changes the answered stream.
-/// See .agents/notes/implemented/bug-fix/2026-09-16-cross-review-boundaries.md.
+/// Parses the audio streams returned for the selected chapter and voice.
 AudioSource parsePlayinfoSource(
   Map<String, dynamic> payload, {
   required String itemId,

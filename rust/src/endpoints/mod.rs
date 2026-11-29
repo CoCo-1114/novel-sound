@@ -4,28 +4,74 @@
 //! adapter both dispatch through it. Endpoint names and path matching are
 //! identical across both dispatch paths.
 
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod account_history;
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod account_library;
+
+#[cfg(all(target_os = "wasi", feature = "novel-wasm-fanqie"))]
+pub(crate) struct GuestAccountResponse {
+    pub status: u16,
+    pub value: serde_json::Value,
+    headers: Vec<(String, String)>,
+}
+
+#[cfg(all(target_os = "wasi", feature = "novel-wasm-fanqie"))]
+impl GuestAccountResponse {
+    fn json(status: u16, value: &serde_json::Value) -> Self {
+        Self { status, value: value.clone(), headers: Vec::new() }
+    }
+}
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod audio;
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod audio_text;
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod author;
+#[cfg(any(test, source_handlers))]
 pub mod base;
+#[cfg(any(test, source_handlers))]
 pub mod book;
+#[cfg(any(test, source_handlers))]
 pub mod comments;
+#[cfg(any(test, source_handlers))]
 pub mod content;
+#[cfg(any(test, source_handlers))]
 pub mod content_util;
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod dhcontent;
+#[cfg(any(test, source_handlers))]
 pub mod full;
+#[cfg(any(test, source_handlers))]
 pub mod home;
+#[cfg(any(test, source_handlers))]
+mod media_model;
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod manga;
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod reader_video;
 pub mod router;
+#[cfg(any(test, source_handlers))]
 pub mod search;
+#[cfg(any(test, legacy_catalog_handlers))]
+pub(crate) mod series;
+#[cfg(any(test, source_handlers))]
 pub mod session;
+#[cfg(any(
+    all(target_os = "wasi", feature = "novel-wasm-shuqi"),
+    test,
+    feature = "source-tests",
+    feature = "novel-android-shuqi"
+))]
 pub mod shuqi;
+#[cfg(all(not(target_os = "wasi"), any(test, legacy_catalog_handlers)))]
 pub mod toutiao;
 pub mod util;
+#[cfg(not(target_os = "wasi"))]
 pub mod video;
+#[cfg(any(test, legacy_catalog_handlers))]
+pub(crate) mod video_resolver;
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod wkcontent;
 
 use std::collections::HashMap;
@@ -34,10 +80,14 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-use crate::config::Config;
+#[cfg(any(test, source_handlers))]
 use crate::device::DevicePool;
 use crate::error::ApiResult;
+#[cfg(any(test, source_handlers))]
 use crate::filter::FilterManager;
+#[cfg(any(test, source_handlers))]
+use crate::novel_source_config::SourceConfig;
+#[cfg(any(test, source_handlers))]
 use crate::upstream::UpstreamClient;
 
 pub const INTERNAL_DEVICE_PIN_KEY: &str = "_pinned_device";
@@ -116,10 +166,14 @@ impl Params {
 
 /// Shared state every endpoint needs.
 pub struct Ctx {
+    #[cfg(any(test, source_handlers))]
     pub up: Arc<UpstreamClient>,
+    #[cfg(any(test, source_handlers))]
     pub pool: Arc<DevicePool>,
-    pub cfg: Arc<Config>,
+    #[cfg(any(test, source_handlers))]
+    pub cfg: Arc<SourceConfig>,
     pub src_dir: String,
+    #[cfg(any(test, source_handlers))]
     pub filters: Arc<FilterManager>,
 }
 
@@ -135,6 +189,8 @@ pub struct RawOut {
 pub type RawHandler = for<'a> fn(&'a Ctx, &'a Params) -> BoxFuture<'a, ApiResult<RawOut>>;
 
 pub struct Server {
+    #[cfg(feature = "app")]
+    pub(crate) novel_root: Option<std::path::PathBuf>,
     pub ctx: Arc<Ctx>,
     pub(crate) lifetime: tokio_util::sync::CancellationToken,
     routes: HashMap<&'static str, Handler>,
@@ -142,15 +198,29 @@ pub struct Server {
 }
 
 impl Server {
+    #[cfg(not(target_os = "wasi"))]
     pub fn new(ctx: Arc<Ctx>) -> Self {
-        let mut s = Server {
+        let mut s = Self::empty(ctx);
+        server::register_all(&mut s);
+        s
+    }
+
+    #[cfg(feature = "app")]
+    pub(crate) fn for_plugin_app(ctx: Arc<Ctx>, novel_root: std::path::PathBuf) -> Self {
+        let mut s = Self::empty(ctx);
+        s.novel_root = Some(novel_root);
+        s
+    }
+
+    pub(crate) fn empty(ctx: Arc<Ctx>) -> Self {
+        Self {
+            #[cfg(feature = "app")]
+            novel_root: None,
             ctx,
             lifetime: tokio_util::sync::CancellationToken::new(),
             routes: HashMap::new(),
             raw: HashMap::new(),
-        };
-        server::register_all(&mut s);
-        s
+        }
     }
 
     pub fn add_route(&mut self, name: &'static str, handler: Handler) {
@@ -171,23 +241,38 @@ impl Server {
 }
 
 /// The single place that wires every endpoint module into the route table.
+#[cfg(not(target_os = "wasi"))]
 pub mod server {
     use super::*;
 
     pub fn register_all(s: &mut Server) {
-        search::register(s);
+        #[cfg(any(
+            test,
+            feature = "source-tests",
+            feature = "novel-android-shuqi"
+        ))]
         shuqi::register(s);
-        home::register(s);
-        book::register(s);
-        content::register(s);
-        full::register(s);
-        toutiao::register(s);
-        wkcontent::register(s);
-        comments::register(s);
-        author::register(s);
-        audio::register(s);
-        video::register(s);
-        reader_video::register(s);
-        manga::register(s);
+        #[cfg(any(test, legacy_catalog_handlers))]
+        {
+            search::register_media(s);
+            home::register(s);
+            book::register_media(s);
+            comments::register_media(s);
+            series::register(s);
+            manga::register(s);
+            video_resolver::register(s);
+            search::register_novels(s);
+            book::register_novels(s);
+            content::register(s);
+            full::register(s);
+            toutiao::register(s);
+            comments::register_novels(s);
+            author::register_novels(s);
+            reader_video::register(s);
+            home::register_novels(s);
+            author::register_media(s);
+            audio::register(s);
+            wkcontent::register(s);
+        }
     }
 }

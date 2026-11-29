@@ -4,6 +4,7 @@ pub(crate) mod budget;
 pub mod client;
 pub mod cm;
 pub mod dh;
+#[cfg_attr(target_os = "wasi", path = "../novel_guest/http.rs")]
 pub mod http;
 mod playback_identity;
 pub(crate) mod playback_routes;
@@ -15,6 +16,12 @@ pub(crate) mod playback_trace;
 pub fn reset_playback_route_state_for_tests() {
     playback_routes::reset_state_for_tests();
 }
+#[cfg(any(
+    all(target_os = "wasi", feature = "novel-wasm-shuqi"),
+    test,
+    feature = "source-tests",
+    feature = "novel-android-shuqi"
+))]
 pub mod shuqi;
 
 pub use client::{ClientError, PinnedDevice, UpstreamClient, UpstreamRequest};
@@ -43,15 +50,20 @@ use num_traits::One;
 /// pool rather than on an async worker. A rejected value is a hard error,
 /// never a silent fallback.
 pub fn validate_peer_pubkey(y: &BigUint, p: &BigUint, q: &BigUint) -> Result<(), String> {
+    validate_peer_pubkey_range(y, p)?;
+    // Small-subgroup check: require y^q == 1 mod p.
+    if y.modpow(q, p) != BigUint::one() {
+        return Err("peer public key is not in the prime-order subgroup".to_string());
+    }
+    Ok(())
+}
+
+fn validate_peer_pubkey_range(y: &BigUint, p: &BigUint) -> Result<(), String> {
     let two = BigUint::from(2u32);
     let p_minus_2 = p - &two;
     // Excludes 0, 1, p - 1, p and anything above the field.
     if y < &two || y > &p_minus_2 {
         return Err("peer public key out of range".to_string());
-    }
-    // Small-subgroup check: require y^q == 1 mod p.
-    if y.modpow(q, p) != BigUint::one() {
-        return Err("peer public key is not in the prime-order subgroup".to_string());
     }
     Ok(())
 }

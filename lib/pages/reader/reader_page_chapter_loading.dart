@@ -477,7 +477,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
 
   bool get _usesChapterDiskCache =>
       !ImportedBookStore.isLocalBookId(widget.bookId) &&
-      (!widget.localOnly || widget.bookId.startsWith('shuqi:'));
+      (!widget.localOnly ||
+          widget.readOfflineCache ||
+          parseScopedBookId(widget.bookId) != null ||
+          parseNovelPluginBookId(widget.bookId) != null);
 
   Future<String?> _readChapterDiskCache(Chapter chapter) async {
     if (!_usesChapterDiskCache) return null;
@@ -539,18 +542,29 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     final loader = widget.chapterLoader;
     final ChapterContent content;
     if (loader == null) {
-      if (widget.bookId.startsWith('shuqi:') ||
+      if (widget.readOfflineCache ||
+          parseScopedBookId(widget.bookId) != null ||
+          parseNovelPluginBookId(widget.bookId) != null ||
           ImportedBookStore.isLocalBookId(widget.bookId)) {
         throw const ApiException('此来源的章节未缓存，请从书籍详情重新打开');
       }
-      final request = _chapterRequestHandles.start(chapter.itemId);
-      try {
-        content = await ApiClient.instance.withCancellation(
-          request,
-          () => ApiClient.instance.chapterContent(chapter.itemId),
-        );
-      } finally {
-        _chapterRequestHandles.finish(chapter.itemId, request);
+      final api = widget.novelApi;
+      if (api == null) {
+        final registry = NovelPluginRegistry.instance;
+        await registry.load();
+        if (!mounted) throw StateError('Reader closed');
+        final book = _shelfEntry;
+        content = await registry.source(book.source).chapter(book.id, chapter);
+      } else {
+        final request = _chapterRequestHandles.start(chapter.itemId);
+        try {
+          content = await api.withCancellation(
+            request,
+            () => api.chapterContent(chapter.itemId),
+          );
+        } finally {
+          _chapterRequestHandles.finish(chapter.itemId, request);
+        }
       }
     } else {
       final text = await loader(chapter);
@@ -565,7 +579,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   }
 
   Future<void> _refreshCachedChapter(Chapter chapter) async {
-    if (widget.localOnly || ImportedBookStore.isLocalBookId(widget.bookId)) {
+    if ((widget.localOnly && parseNovelPluginBookId(widget.bookId) == null) ||
+        ImportedBookStore.isLocalBookId(widget.bookId)) {
       return;
     }
     final pending = _chapterRefreshes[chapter.itemId];
@@ -590,9 +605,20 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         return;
       }
       final content = ChapterContent.fromCacheText(text);
-      // This request only refreshes an existing cache, even if its memory
-      // entry was evicted while fetching. Partial content cannot improve it.
-      if (!content.illustrationsChecked) return;
+      if (!content.illustrationsChecked) {
+        final previousText =
+            _chapterCache[chapter.itemId] ??
+            await _readChapterDiskCache(chapter);
+        if (previousText == null ||
+            !identical(
+              content,
+              content.preferCompleteCache(
+                ChapterContent.fromCacheText(previousText),
+              ),
+            )) {
+          return;
+        }
+      }
       var catalogReady = true;
       try {
         await _ensureCatalog();

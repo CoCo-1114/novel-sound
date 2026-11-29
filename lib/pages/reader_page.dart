@@ -23,8 +23,7 @@ import '../models/comment_reply.dart';
 import '../models/media_item.dart';
 import '../models/book_detail.dart';
 import 'author_page.dart';
-import '../models/shuqi_book.dart';
-import 'shuqi_detail_page.dart';
+import '../models/novel_plugin_book_id.dart';
 import '../models/reader_video_match.dart';
 import '../models/media_id.dart';
 import '../services/backend_transport.dart' show BackendRequest;
@@ -34,6 +33,7 @@ import '../widgets/reader/reader_video_button.dart';
 import '../widgets/reader/reader_listen_button.dart';
 import 'player_page.dart';
 import '../services/api_client.dart';
+import '../services/novel_plugins.dart';
 import '../services/app_theme.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_request_tracker.dart';
@@ -67,7 +67,6 @@ import '../services/reader_preferences.dart';
 import '../services/reader_tap_zones.dart';
 import '../services/reader_underline_store.dart';
 import '../services/shelf_store.dart';
-import '../services/shuqi_reader_source.dart';
 import '../services/shelf_toggle.dart';
 import '../services/system_tts.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
@@ -155,11 +154,15 @@ class ReaderPage extends StatefulWidget {
   final List<Chapter> chapters;
   final int startIndex;
 
-  /// Disable Fanqie-specific online reader actions (comments, listening/video,
+  /// Disable Catalog-specific online reader actions (comments, listening/video,
   /// manual downloads and share). This is not a source identifier or a blanket
-  /// disk-cache switch: imported files stay local, while Shuqi uses its own
+  /// disk-cache switch: imported files stay local, while Scoped source uses its own
   /// loader and source-scoped encrypted automatic cache.
   final bool localOnly;
+  final bool readOfflineCache;
+  final ApiClient? novelApi;
+  final NovelSourceCapabilities? novelCapabilities;
+  final String? sourceBookId;
   final ChapterTextLoader? chapterLoader;
   final ReaderStore? readerStore;
   final ReaderBookmarkStore? bookmarkStore;
@@ -195,6 +198,10 @@ class ReaderPage extends StatefulWidget {
     required this.chapters,
     required this.startIndex,
     this.localOnly = false,
+    this.readOfflineCache = false,
+    this.novelApi,
+    this.novelCapabilities,
+    this.sourceBookId,
     this.chapterLoader,
     this.readerStore,
     this.bookmarkStore,

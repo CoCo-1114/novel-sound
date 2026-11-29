@@ -8,13 +8,18 @@ use crate::endpoints::base::{
     dragon_read_headers, reading724_params, Upstream, UpstreamMode, UpstreamRequestSpec,
     HOST_FQNOVEL,
 };
+#[cfg(any(test, legacy_catalog_handlers))]
 use crate::endpoints::util::default_val;
 use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const AUTHOR_INFO_PATH: &str = "/reading/user/basic_info/get/v";
+#[cfg(any(test, legacy_catalog_handlers))]
 const AUTHOR_BOOKSHELF_PATH: &str = "/reading/ugc/person/bookshelf/v";
+#[cfg(any(test, legacy_catalog_handlers))]
 const RANK_PATH: &str = "/reading/bookapi/bookmall/cell/change/v1/";
+#[cfg(any(test, legacy_catalog_handlers))]
 const TONES_PATH: &str = "/reading/bookapi/audio/toneinfo/";
 
 /// Go's url.Values.Set: replace every existing value for the key.
@@ -32,6 +37,7 @@ fn reading724(overrides: &[(&str, &str)]) -> Vec<(String, String)> {
     params
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle_author_info<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let author_id = params.get_str("author_id");
@@ -52,6 +58,7 @@ fn handle_author_info<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Api
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle_author_bookshelf<'a>(
     ctx: &'a Ctx,
     params: &'a Params,
@@ -83,6 +90,7 @@ fn handle_author_bookshelf<'a>(
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle_rank_data<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let rank_id = params.get_str("rank_id");
@@ -187,9 +195,14 @@ fn handle_tones<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
     })
 }
 
-pub fn register(s: &mut Server) {
+#[cfg(any(test, legacy_catalog_handlers))]
+pub(crate) fn register_media(s: &mut Server) {
+    s.add_route("tones", handle_tones);
+}
+
+#[cfg(any(test, legacy_catalog_handlers))]
+pub(crate) fn register_novels(s: &mut Server) {
     s.add_route("author_info", handle_author_info);
     s.add_route("author_bookshelf", handle_author_bookshelf);
     s.add_route("rank_data", handle_rank_data);
-    s.add_route("tones", handle_tones);
 }

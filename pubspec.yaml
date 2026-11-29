@@ -42,6 +42,7 @@ dependencies:
   hive_ce: ^2.0.0
   hive_ce_flutter: ^2.0.0
   flutter_secure_storage: ^9.0.0
+  lottie: ^3.6.1
   cached_network_image: ^4.0.0
   flutter_cache_manager: ^3.4.2
   flutter_riverpod: ^3.4.3
@@ -52,7 +53,6 @@ dependencies:
   cupertino_icons: ^1.0.8
   liquid_glass_easy:
     path: third_party/liquid_glass_easy
-  lottie: ^3.6.1
   flutter_rust_bridge: 2.13.0
   connectivity_plus: ^7.3.1
   image: ^4.12.0
@@ -105,24 +105,34 @@ flutter:
   assets:
     - assets/licenses/sync_storage.txt
     - assets/config/config.json
-    - assets/config/filter.json
-    - assets/config/device_pool.example.json
-    - assets/filters/
     - assets/images/app_logo.webp
     - assets/images/wechat_reward.png
-    - assets/images/bubble/
-    # 评论/回复正文的官方表情（`emoji_config.json` 的 53 个令牌），
-    # 图片从 `ckao/fanqie-7.0.9.32/apktool/res/drawable-xxhdpi/` 原样抽出。
-    - assets/images/emoji/
-    # 短剧单列卡右侧栏/信息层的官方图标，从
-    # `ckao/decompile/apktool/res/drawable*/` 原样抽出（见
-    # docs/research/short-drama-decompile-comparison-20260921.md §8）。
-    - assets/images/drama/
-    - assets/images/reader/
-    # 「上滑查看更多视频」的官方箭头动画（`more_wonderful_series_up_arrow.json`），
-    # 原样复制、仅把填充色改为白色——官方运行时用 LottieValueCallback 强制
-    # `@color/al`=#ffffffff（见同文档 §19）。
-    - assets/lottie/
+    - assets/images/drama/fullscreen.webp
+    - assets/images/drama/hot_comment.webp
+    - assets/images/drama/info_arrow.webp
+    - assets/images/drama/legacy_restore.webp
+    - assets/images/drama/more_clear.webp
+    - assets/images/drama/more_clear_exit.webp
+    - assets/images/drama/more_danmaku.webp
+    - assets/images/drama/more_danmaku_settings.webp
+    - assets/images/drama/more_download.webp
+    - assets/images/drama/more_fill.webp
+    - assets/images/drama/more_font.webp
+    - assets/images/drama/more_listen.webp
+    - assets/images/drama/more_mute.webp
+    - assets/images/drama/more_rate.webp
+    - assets/images/drama/rail_comment.webp
+    - assets/images/reader/listen_dark.webp
+    - assets/images/reader/listen_eye_care.webp
+    - assets/images/reader/listen_light.webp
+    - assets/images/reader/listen_parchment.webp
+    - assets/images/reader/video_dark.webp
+    - assets/images/reader/video_eye_care.webp
+    - assets/images/reader/video_light.webp
+    - assets/images/reader/video_parchment.webp
+    - assets/lottie/unlock_speed.json
+    - assets/lottie/up_arrow.json
+    - assets/lottie/video_playing_orange.json
     # 字体许可文本随字体一起打包（两者都是 OFL 1.1）。
     - assets/fonts/NotoSerifCJK-OFL.txt
     - assets/fonts/RobotoMono-OFL.txt

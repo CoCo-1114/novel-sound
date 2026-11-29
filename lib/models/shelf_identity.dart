@@ -1,20 +1,3 @@
-// 书架条目的稳定身份键。
-//
-// 身份格式来自本仓库既有的 `ShelfStore.keyFor`（`shelf_v1:<kind>:<id>`），
-// 并按书架移植设计扩展到能同时容纳多个数据源（番茄 / 书旗 / 本地导入 /
-// 短剧 / 漫剧）：
-//
-//   contentKey = [source/]kind:<seriesId ?? id>
-//   storageKey = 'shelf_v1:' + contentKey
-//
-// 书旗与番茄的 bookId 同为纯数字，去掉来源就会把两本书串成一本，因此来源
-// 是身份的一部分。番茄（以及空/非法来源）省略前缀，使旧记录与既有存储键
-// 逐字保持不变。
-//
-// Ported concept from Wenku8_Flutter (revision ebcd7f1) `book_identity.dart`
-// and `local_library_preferences.dart`; fqapp adds the source-qualified key
-// because its shelf mixes 番茄 / 书旗 / 本地导入 items that upstream never
-// had. No upstream UI or storage constant is copied.
 library;
 
 import 'media_item.dart';
@@ -25,7 +8,7 @@ abstract final class ShelfIdentity {
   static const Set<String> kinds = {'book', 'audio', 'manga', 'video', 'manju'};
 
   /// A data-source id: lowercase, 1–32 characters, `[a-z0-9_-]`, starting with
-  /// a letter. `fanqie` and `shuqi` are the current values.
+  /// a letter.
   static final RegExp sourcePattern = RegExp(r'^[a-z][a-z0-9_-]{0,31}$');
 
   /// Content ids allowed through a backup round-trip. Runtime ids are not
@@ -40,7 +23,7 @@ abstract final class ShelfIdentity {
     r'^local_[0-9]+_[a-f0-9]+$',
   );
 
-  static const String fanqie = 'fanqie';
+  static const String defaultSource = 'catalog';
   static const String storagePrefix = 'shelf_v1:';
 
   static bool isValidSource(String source) => sourcePattern.hasMatch(source);
@@ -48,18 +31,18 @@ abstract final class ShelfIdentity {
   static bool isValidContentId(String id) => contentIdPattern.hasMatch(id);
 
   /// Empty or malformed sources degrade to the historical default. This keeps
-  /// the fanqie storage key byte-identical to pre-migration records.
+  /// unqualified storage keys stable across versions.
   static String normalizeSource(String source) =>
-      isValidSource(source) ? source : fanqie;
+      isValidSource(source) ? source : defaultSource;
 
-  /// `[source/]kind:<seriesId ?? id>`; the fanqie prefix is omitted.
+  /// `[source/]kind:<seriesId ?? id>`; the default scope is omitted.
   static String contentKeyFor(
     String kind,
     String contentId, {
-    String source = fanqie,
+    String source = defaultSource,
   }) {
     final normalized = normalizeSource(source);
-    return normalized == fanqie
+    return normalized == defaultSource
         ? '$kind:$contentId'
         : '$normalized/$kind:$contentId';
   }
@@ -71,7 +54,7 @@ abstract final class ShelfIdentity {
   static String storageKeyFor(
     String kind,
     String contentId, {
-    String source = fanqie,
+    String source = defaultSource,
   }) => '$storagePrefix${contentKeyFor(kind, contentId, source: source)}';
 
   static String storageKeyOf(MediaItem item) =>
@@ -81,7 +64,7 @@ abstract final class ShelfIdentity {
   static ({String source, String kind, String contentId})? parseContentKey(
     String key,
   ) {
-    var source = fanqie;
+    var source = defaultSource;
     var rest = key;
     final slash = key.indexOf('/');
     if (slash >= 0) {

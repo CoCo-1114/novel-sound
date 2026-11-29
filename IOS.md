@@ -83,7 +83,7 @@ BUNDLE_ID=com.fqapp.fqapp IPA=/tmp/pack/fqapp_ios_unsigned.ipa ./your-sign-scrip
 3. **进程内播放适配**：`IosPlatform` 将播放器通道接到 `DesktopPlatform` 的 `media_kit` 播放器，视频页面使用 `VideoController` 表面。加密音视频经 Rust 的本机会话解密；原生入口通过进程导出符号读取。亮屏锁使用 `wakelock_plus`，不会调用 Windows 系统 API。
 4. **图标与应用名**：`scripts/generate_ios_app_icon.py` 从 `assets/branding/app_icon_source.png` 生成 1024 无 alpha 图标（复用 Android 生成器的「去纸张外框」逻辑），`CFBundleDisplayName` 设为「什锦铺」。
 5. **使用 CocoaPods**：构建前执行 `flutter config --no-enable-swift-package-manager`，与当前 Podfile 和锁文件保持一致。
-6. **文件与网页登录**：TXT/EPUB 和 JSON 导入传入 iOS UTI；文件导出通过系统分享面板，取消不算成功。番茄登录使用 `WKWebView`，成功或取消都结束原登录请求。
+6. **文件与插件登录**。TXT、EPUB 和 JSON 通过系统文件选择器导入，导出使用系统分享面板。已安装的书源插件声明网页登录能力后，用户可在「设置 → 书源插件」打开对应的登录窗口。iOS 使用 `WKWebView` 显示插件声明的页面，插件指定允许访问的站点和登录完成所需的会话信息。
 7. **系统朗读与后台音频**：朗读使用 `AVSpeechSynthesizer`，`SystemTtsBridge` 为每个原生 utterance 保存 ID，转发开始、字符范围和完成事件；取消先清除旧 ID，避免回调串句。听书、视频及朗读通过同一 `AudioSessionBridge` 管理会话，在播放前配置 `playback` 并激活，停止后释放；冷启动不抢占音频。`Info.plist` 声明后台音频。系统语音设置入口显示手动前往设置的说明。媒体卡片、系统控制键与中断恢复的所有权和验收范围见 [IOS_MEDIA_SESSION.md](IOS_MEDIA_SESSION.md)。
 
 ## 已知限制
@@ -91,7 +91,7 @@ BUNDLE_ID=com.fqapp.fqapp IPA=/tmp/pack/fqapp_ios_unsigned.ipa ./your-sign-scrip
 - 视频、音频、系统朗读、文件选择和网页登录的 iOS 适配已接入源码；仍需完成 Mac 签名构建与真机验证，不能以 Windows 宿主检查代替。
 - 画中画和悬浮窗尚未接入。锁屏媒体卡片与控制键已接入；后台音频、锁屏、来电恢复、蓝牙路由和播放器相互接管的实际行为需在 iPhone 上验证。
 - 分享成功返回的是应用临时文件路径；文件是否已存入「文件」或发送到其他应用由用户选择的分享操作决定。
-- 阅读亮度、墨水屏和其他 Android 专有能力继续按平台支持情况降级；LAN 分享与番茄接口兼容性需要单独验证。
+- 阅读亮度与墨水屏选项按平台能力提供。LAN 分享和各书源插件的实际运行需要在 iOS 上验证。
 - 免费 Apple ID 签名 7 天过期，过期后 App 闪退，重跑一次自签脚本即可。
 
 ## 与 Android 构建的关系

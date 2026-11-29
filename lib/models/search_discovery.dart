@@ -172,7 +172,7 @@ extension _IfEmpty on String {
   String ifEmpty(String fallback) => isEmpty ? fallback : this;
 }
 
-/// The bookstore search-bar cue words (`/reading/bookapi/search/cue/v`).
+/// Suggested terms for the bookstore search bar.
 ///
 /// The official bar rotates `data_v1[]` on a `VerticalFlipper` with the
 /// response's `rotate_interval_ms` (`SearchWordDisplayView.m`); the display

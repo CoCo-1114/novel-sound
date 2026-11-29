@@ -233,7 +233,7 @@ enum AudioRateEngine {
   /// 移植自官方 FFmpeg `af_atempo` 的 WSOLA（可选，1.0.133 起默认开启过，
   /// 因 issue #170 的静音问题暂时退回内建实现）。
   ///
-  /// 番茄 7.0.9.32 的听书倍速走的就是这条路：native 层
+  /// 默认书源 7.0.9.32 的听书倍速走的就是这条路：native 层
   /// `avfilter_get_by_name("atempo")`、参数 `tempo=%1.2f`。窗口
   /// `sample_rate/24`、Hann 窗重叠相加、FFT 互相关对齐，听感与官方一致。
   wsola('对齐官方'),

@@ -46,7 +46,7 @@ class SettingsArchivePage extends StatefulWidget {
   final List<Widget> actions;
 
   /// Fixed action bar for the classic shell only. Pages that used to pin their
-  /// primary action (text replacement, backup, 番茄 import) pass it here so both
+  /// primary action (text replacement, backup, 默认书源 import) pass it here so both
   /// presentations can keep **one** body tree; otherwise switching the shell
   /// would dispose the list and its scroll position. The archive shell ignores
   /// it because those pages render their actions inside the page.

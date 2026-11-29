@@ -331,8 +331,8 @@ class RustBackendTransport implements BackendTransport {
   /// [lanShare] widens the listener from loopback to every interface.
   Future<String> start({
     required String configPath,
-    required String poolPath,
-    required String filterPath,
+    String poolPath = '',
+    String filterPath = '',
     required String runtimeDir,
     int? listenPort,
     bool lanShare = false,
@@ -367,22 +367,18 @@ class RustBackendTransport implements BackendTransport {
                 _publish(shared);
                 return 'running';
               }
-              // P1-2: provision the device-pool encryption key before init, so the
-              // Rust core reads an encrypted pool file on its first load. A null
-              // key (secure storage unavailable) keeps the old plaintext behavior;
-              // a provisioning failure never blocks startup.
+              // Provision the key the core uses to protect private plugin state.
               final poolKey = await SecureKeyProvider().devicePoolKey();
               checkCurrent();
               if (poolKey == null &&
                   defaultTargetPlatform == TargetPlatform.linux) {
-                throw StateError('Linux 设备池密钥不可用');
+                throw StateError('Linux 插件存储密钥不可用');
               }
               if (poolKey != null) {
                 try {
                   await rust.setDevicePoolKey(key: poolKey);
                 } catch (_) {
                   if (defaultTargetPlatform == TargetPlatform.linux) rethrow;
-                  // Keep starting: the pool falls back to plaintext + a warning.
                 }
                 checkCurrent();
               }

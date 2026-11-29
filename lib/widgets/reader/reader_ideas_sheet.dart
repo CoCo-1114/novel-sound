@@ -7,7 +7,6 @@ import '../../models/book_comment.dart';
 import '../../models/chapter_ideas.dart';
 import '../../models/comment_reply.dart';
 import '../../services/reader_preferences.dart';
-import '../comment_emoji.dart';
 import '../comment_images.dart';
 import '../home/home_design.dart';
 import 'reader_theme.dart';
@@ -19,8 +18,7 @@ import 'reader_theme.dart';
 class ReaderIdeasSheet extends StatefulWidget {
   final ChapterIdeas ideas;
 
-  /// Loads one page of the paragraph's comments. [cursor] is the previous
-  /// page's offset, null on the first request.
+  /// Loads one page of comments. The cursor is null on the first request.
   final Future<BookCommentPage> Function(
     ParagraphIdeas paragraph,
     String? cursor,
@@ -40,6 +38,8 @@ class ReaderIdeasSheet extends StatefulWidget {
   /// 官方段评面板不点开也能在父楼层下看到回复（截图对照 2026-11-26）。
   /// 默认关闭：离线/测试调用方注入数据时不需要为此多发请求。
   final bool autoPreviewReplies;
+  final Future<CommentReplyPage> Function(String commentId, String cursor)?
+  loadMoreReplies;
 
   const ReaderIdeasSheet({
     super.key,
@@ -51,6 +51,7 @@ class ReaderIdeasSheet extends StatefulWidget {
     this.authorId = '',
     this.loadAuthorId,
     this.autoPreviewReplies = false,
+    this.loadMoreReplies,
   });
 
   @override
@@ -191,7 +192,10 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
     }
     setState(() => _moreStatus = _MoreStatus.fetching);
     try {
-      final next = await widget.loadComments(paragraph, '${page.nextOffset}');
+      final next = await widget.loadComments(
+        paragraph,
+        page.nextCursor ?? '${page.nextOffset}',
+      );
       if (!mounted) return;
       if (Scrollable.recommendDeferredLoadingForContext(context) && _nearEnd) {
         // Still flinging fast: hold the rows so the append lands in an idle
@@ -222,9 +226,10 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
         ...page.comments,
         ...next.comments.where((c) => !seen.contains(c.id)),
       ]),
-      totalCount: next.totalCount,
+      totalCount: next.totalCount > 0 ? next.totalCount : page.totalCount,
       hasMore: next.hasMore,
       nextOffset: next.nextOffset,
+      nextCursor: next.nextCursor,
     );
   }
 
@@ -337,6 +342,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
             mutedColor: _mutedColor,
             replyLoader: widget.replyLoader,
             autoPreviewReplies: widget.autoPreviewReplies,
+            loadMoreReplies: widget.loadMoreReplies,
           );
         },
       ),
@@ -388,6 +394,8 @@ class _CommentRow extends StatefulWidget {
   final Future<CommentReplyPage> Function(BookComment comment)? replyLoader;
   final bool byBookAuthor;
   final bool autoPreviewReplies;
+  final Future<CommentReplyPage> Function(String commentId, String cursor)?
+  loadMoreReplies;
 
   const _CommentRow({
     super.key,
@@ -397,6 +405,7 @@ class _CommentRow extends StatefulWidget {
     required this.mutedColor,
     this.replyLoader,
     this.autoPreviewReplies = false,
+    this.loadMoreReplies,
   });
 
   @override
@@ -502,16 +511,25 @@ class _CommentRowState extends State<_CommentRow> {
     await _loadReplies(manual: true);
   }
 
-  Future<void> _loadReplies({required bool manual}) async {
+  Future<void> _loadReplies({required bool manual, String? cursor}) async {
     if (_loading) return;
     final loader = widget.replyLoader;
-    if (loader == null || comment.id.isEmpty) return;
+    final loadMore = widget.loadMoreReplies;
+    final previous = _replies;
+    if (comment.id.isEmpty ||
+        (cursor == null
+            ? loader == null
+            : loadMore == null || previous == null)) {
+      return;
+    }
     var leased = false;
     if (!manual) {
       await _ReplyPreviewGate.acquire();
       leased = true;
     }
-    if (!mounted || _loading || _replies != null || _empty) {
+    if (!mounted ||
+        _loading ||
+        (cursor == null && (_replies != null || _empty))) {
       if (leased) _ReplyPreviewGate.release();
       return;
     }
@@ -521,14 +539,30 @@ class _CommentRowState extends State<_CommentRow> {
       _empty = false;
     });
     try {
-      final page = await loader(comment);
+      final page = await (cursor == null
+          ? loader!(comment)
+          : loadMore!(comment.id, cursor));
       if (!mounted) return;
       setState(() {
-        // A confirmed empty page is terminal; a request exception is retryable.
-        _empty = page.isEmpty;
-        if (page.isNotEmpty) {
-          _replies = page;
-          _expanded = manual;
+        if (cursor == null) {
+          _empty = page.isEmpty;
+          if (page.isNotEmpty) {
+            _replies = page;
+            _expanded = manual;
+          }
+        } else {
+          final seen = previous!.replies.map((reply) => reply.id).toSet();
+          _replies = CommentReplyPage(
+            replies: [
+              ...previous.replies,
+              ...page.replies.where((reply) => seen.add(reply.id)),
+            ],
+            totalCount: page.totalCount > 0
+                ? page.totalCount
+                : previous.totalCount,
+            hasMore: page.hasMore && page.cursor != cursor,
+            cursor: page.cursor,
+          );
         }
         _loading = false;
       });
@@ -615,6 +649,7 @@ class _CommentRowState extends State<_CommentRow> {
   @override
   Widget build(BuildContext context) {
     final time = comment.paragraphTime();
+    final loadedRepliesCursor = _replies?.cursor;
     final metaStyle = TextStyle(color: mutedColor, fontSize: 12.5, height: 1.3);
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
@@ -659,8 +694,8 @@ class _CommentRowState extends State<_CommentRow> {
                 ),
                 const SizedBox(height: 6),
                 if (comment.text.isNotEmpty)
-                  CommentEmojiText(
-                    text: comment.text,
+                  Text(
+                    comment.text,
                     style: TextStyle(
                       color: textColor,
                       fontSize: 16,
@@ -679,6 +714,17 @@ class _CommentRowState extends State<_CommentRow> {
                     textColor: textColor,
                     mutedColor: mutedColor,
                   ),
+                  if (widget.loadMoreReplies != null &&
+                      loaded.hasMore &&
+                      loaded.cursor.isNotEmpty)
+                    TextButton(
+                      onPressed: _loading
+                          ? null
+                          : () => unawaited(
+                              _loadReplies(manual: true, cursor: loaded.cursor),
+                            ),
+                      child: Text(_loading ? '加载中' : '查看更多回复'),
+                    ),
                 ],
                 if (_failed) ...[
                   const SizedBox(height: 2),
@@ -688,7 +734,10 @@ class _CommentRowState extends State<_CommentRow> {
                     key: ValueKey('reader_reply_error_${comment.id}'),
                     onPressed: _loading
                         ? null
-                        : () => _loadReplies(manual: true),
+                        : () => _loadReplies(
+                            manual: true,
+                            cursor: loadedRepliesCursor,
+                          ),
                     style: TextButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 2),
                       minimumSize: const Size(0, 28),
@@ -847,7 +896,7 @@ class _ReplyTile extends StatelessWidget {
                         ),
                       // Image-only replies would otherwise leave a blank line.
                       if (reply.text.isNotEmpty)
-                        ...commentEmojiSpans('\n${reply.text}', fontSize: 13.5),
+                        TextSpan(text: '\n${reply.text}'),
                     ],
                   ),
                 ),

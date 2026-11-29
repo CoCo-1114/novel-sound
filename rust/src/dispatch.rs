@@ -148,8 +148,8 @@ async fn read_range(path: &Path, offset: u64, length: u64) -> Result<Vec<u8>, St
 }
 
 /// Routes whose handler reads the POST body rather than URL/query arguments.
-const ACCOUNT_HISTORY_PATH: &str = "/api/v1/account/fanqie/history";
-const ACCOUNT_LIBRARY_PATH: &str = "/api/v1/account/fanqie/library";
+const ACCOUNT_HISTORY_PATH: &str = "/api/v1/account/history";
+const ACCOUNT_LIBRARY_PATH: &str = "/api/v1/account/library";
 
 /// Largest body the account routes accept. Both handlers reject anything
 /// above this, so the loopback adapter refuses it before buffering.
@@ -159,7 +159,7 @@ pub const ACCOUNT_REQUEST_BODY_LIMIT: usize = 16 * 1024;
 /// forwards the body for exactly these paths; every other route ignores
 /// bodies, so draining them is enough.
 pub fn request_body_limit(path: &str) -> Option<usize> {
-    match path {
+    match path.trim_end_matches('/') {
         ACCOUNT_HISTORY_PATH | ACCOUNT_LIBRARY_PATH => Some(ACCOUNT_REQUEST_BODY_LIMIT),
         _ => None,
     }
@@ -187,6 +187,12 @@ const DEVICE_BOUND_WRITE_APIS: &[&str] = &[
 /// device identity, and a sibling app on the same phone must not be able to
 /// post comments or danmaku on the user's behalf.
 pub fn requires_capability(path: &str) -> bool {
+    if matches!(
+        path.trim_end_matches('/'),
+        ACCOUNT_HISTORY_PATH | ACCOUNT_LIBRARY_PATH
+    ) {
+        return true;
+    }
     let params = Params::parse("");
     match router::match_rest_path(path, &params) {
         Some(m) => DEVICE_BOUND_WRITE_APIS.contains(&m.api),
@@ -194,21 +200,165 @@ pub fn requires_capability(path: &str) -> bool {
     }
 }
 
+#[cfg(feature = "app")]
+async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) -> Option<Response> {
+    let root = server.novel_root.clone()?;
+    let query = Params::parse(&req.query);
+    let path = req.path.trim_end_matches('/');
+    let read_route = router::match_rest_path(path, &query);
+    let api = read_route.as_ref().map(|route| route.api);
+    if let Some(route) = read_route.as_ref() {
+        let provider_route = match route.api {
+            "audio_book_detail" | "audio_chapter_info" | "audio_play"
+            | "audio_timeline" | "audio_timepoint" | "wkcontent" | "tones" =>
+                Some(("audioProvider", path)),
+            "search" if route.params.get("tab_type") == Some("2")
+                && route.params.get("search_type") != Some("catalog") =>
+                Some(("audioProvider", "/api/v1/search/media")),
+            "homepage_recommend" if route.params.get("tab_type") == Some("5") =>
+                Some(("audioProvider", "/api/v1/recommend/media-home")),
+            "book_detail_legacy" | "directory"
+                if in_process && route.params.get("tab") == Some("听书")
+                    && route.params.get("api_type") != Some("novel") =>
+                Some(("audioProvider", path)),
+            "search" if matches!(route.params.get("tab_type"), Some("8" | "11"))
+                && route.params.get("search_type") != Some("catalog") =>
+                Some(("mediaCatalog", "/api/v1/search/media")),
+            "homepage_recommend" if matches!(route.params.get("tab_type"), Some("8" | "16" | "24")) =>
+                Some(("mediaCatalog", "/api/v1/recommend/media-home")),
+            "book_detail_legacy" | "directory"
+                if in_process && matches!(route.params.get("tab"), Some("短剧" | "漫剧" | "漫画"))
+                    && route.params.get("api_type") != Some("novel") =>
+                Some(("mediaCatalog", path)),
+            "series_feed" | "channel_tabs" | "series_related" | "video_detail" | "pseries" |
+            "playlet_comments" | "playlet_comment_replies" | "playlet_danmaku" |
+            "playlet_hot_comments" | "playlet_share" | "share_short_url" |
+            "playlet_comment_add" | "playlet_comment_digg" | "playlet_comment_reply" =>
+                Some(("mediaCatalog", path)),
+            "manga" | "video" => Some(("mediaCatalog", path)),
+            _ => None,
+        };
+        if let Some((capability, path)) = provider_route {
+            if DEVICE_BOUND_WRITE_APIS.contains(&route.api) && !req.method.eq_ignore_ascii_case("POST") {
+                return Some(method_not_allowed());
+            }
+            let path = path.to_owned();
+            let query = req.query.clone();
+            let method = req.method.to_ascii_uppercase();
+            let asset_cache = (route.api == "manga" && !server.ctx.src_dir.is_empty())
+                .then(|| std::path::PathBuf::from(&server.ctx.src_dir));
+            let result = tokio::task::spawn_blocking(move || {
+                crate::novel_wasm::request_for_capability(
+                    &root, capability, &path, &query, &method, &[], asset_cache.as_deref(),
+                )
+            }).await;
+            return Some(match result {
+                Ok(Ok((status, bytes))) => Response::text(status, JSON_CT, bytes),
+                Ok(Err(message)) => Response::json(503, &json!({"success": false, "error": message})),
+                Err(_) => Response::json(503, &json!({"success": false, "error": "书源运行环境不可用"})),
+            });
+        }
+    }
+    // Existing media pages share these metadata routes. The in-app caller can
+    // identify the kind explicitly; a loopback query is not that context.
+    let media_tab = in_process && matches!(query.get("tab"), Some("短剧" | "漫剧" | "漫画" | "听书"));
+    let (capability, plugin_path) = match path {
+        ACCOUNT_HISTORY_PATH => ("accountImport", "/v1/account/history"),
+        ACCOUNT_LIBRARY_PATH => ("accountImport", "/v1/account/library"),
+        _ if read_route.as_ref().is_some_and(|route| {
+            route.api == "search" && route.params.get("search_type") == Some("catalog")
+        }) => ("bookstoreFeed", "/api/v1/search"),
+        _ if api == Some("search") => ("bookstoreFeed", "/api/v1/search"),
+        _ if api == Some("homepage_recommend") =>
+            ("bookstoreFeed", "/api/v1/recommend/homepage"),
+        _ if api == Some("ugc_stories") => ("bookstoreFeed", "/api/v1/recommend/ugc-stories"),
+        _ if read_route.as_ref().is_some_and(|route| {
+            matches!(route.api, "book_detail_legacy" | "directory")
+                && (!media_tab || route.params.get("api_type") == Some("novel"))
+        }) => ("bookstoreFeed", path),
+        _ if matches!(api, Some(
+            "search_predict" | "hot_search" | "search_cue" | "category_front" | "rank_data" |
+            "book" | "novel_detail" | "book_share" | "item_info" |
+            "book_reviews" | "book_comments_legacy" | "chapter_summary" | "comment_replies" |
+            "reader_video_match" | "idea_list" | "author_info" | "author_bookshelf" | "related" |
+            "content" | "full" | "toutiao" | "forum_id"
+        )) => ("bookstoreFeed", path),
+        _ => return None,
+    };
+    let is_account = matches!(path, ACCOUNT_HISTORY_PATH | ACCOUNT_LIBRARY_PATH);
+    if is_account && req.method != "POST" {
+        let mut response = Response::json(405, &json!({"success": false, "error": "请使用 POST 导入书源账号"}));
+        response.headers.push(("allow".into(), "POST".into()));
+        response.headers.push(("cache-control".into(), "no-store".into()));
+        return Some(response);
+    }
+    if is_account && (!req.query.is_empty() || req.body.len() > ACCOUNT_REQUEST_BODY_LIMIT) {
+        let mut response = Response::json(400, &json!({"success": false, "error": "账号导入参数无效或过长"}));
+        response.headers.push(("cache-control".into(), "no-store".into()));
+        return Some(response);
+    }
+    let query = req.query.clone();
+    let method = req.method.clone();
+    let body = req.body.clone();
+    let plugin_path = match read_route.as_ref().map(|route| route.api) {
+        Some("book_detail_legacy") if !path.ends_with("/detail") => format!("{path}/detail"),
+        Some("toutiao") => format!("{}/novel", path.trim_end_matches("/toutiao")),
+        _ => plugin_path.to_owned(),
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        crate::novel_wasm::request_for_capability(
+            &root, capability, &plugin_path, &query, &method, &body, None,
+        )
+    }).await;
+    let mut response = match result {
+        Ok(Ok((404, bytes))) if serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+                .and_then(|value| value["error"].as_str().map(str::to_owned))
+                .as_deref() == Some("不支持此书源请求") =>
+        {
+            Response::json(503, &json!({"success":false,"error":"当前书源插件不支持此接口，请更新对应的 ZIP"}))
+        }
+        Ok(Ok((status, bytes))) => Response::text(status, JSON_CT, bytes),
+        Ok(Err(message)) => Response::json(503, &json!({"success": false, "error":message})),
+        Err(_) => Response::json(503, &json!({"success": false, "error":"书源运行环境不可用"})),
+    };
+    if is_account {
+        response.headers.push(("cache-control".into(), "no-store".into()));
+    }
+    Some(response)
+}
+
 pub async fn dispatch(server: &Server, req: &Request) -> Response {
+    dispatch_request(server, req, false).await
+}
+
+#[cfg(feature = "app")]
+pub(crate) async fn dispatch_in_process(server: &Server, req: &Request) -> Response {
+    dispatch_request(server, req, true).await
+}
+
+async fn dispatch_request(server: &Server, req: &Request, _in_process: bool) -> Response {
     let path = req.path.as_str();
     let ctx = &server.ctx;
 
+    #[cfg(feature = "app")]
+    if let Some(response) = dispatch_novel_zip(server, req, _in_process).await {
+        return response;
+    }
+
     // Account credentials belong in a bounded POST body, never in route/query
     // parameters, endpoint error logs, or the anonymous rotating device pool.
-    if path == ACCOUNT_HISTORY_PATH {
-        return crate::endpoints::account_history::handle(ctx, req).await;
-    }
-    if path == ACCOUNT_LIBRARY_PATH {
-        return crate::endpoints::account_library::handle(ctx, req).await;
+    #[cfg(any(test, legacy_catalog_handlers))]
+    match path.trim_end_matches('/') {
+        ACCOUNT_HISTORY_PATH => return crate::endpoints::account_history::handle(ctx, req).await,
+        ACCOUNT_LIBRARY_PATH => return crate::endpoints::account_library::handle(ctx, req).await,
+        _ => {}
     }
 
     if path == "/health" {
+        #[cfg(any(test, source_handlers))]
         let devices = ctx.pool.count().await;
+        #[cfg(not(any(test, source_handlers)))]
+        let devices = 0;
         return Response::json(200, &json!({ "status": "ok", "devices": devices }));
     }
 
@@ -223,6 +373,16 @@ pub async fn dispatch(server: &Server, req: &Request) -> Response {
         return crate::static_files::serve(Path::new(&ctx.src_dir), rest, req).await;
     }
 
+    #[cfg(any(test, source_handlers))]
+    return dispatch_legacy(server, req).await;
+    #[cfg(not(any(test, source_handlers)))]
+    Response::json(404, &json!({"success":false,"error":"书源接口不存在"}))
+}
+
+#[cfg(any(test, source_handlers))]
+async fn dispatch_legacy(server: &Server, req: &Request) -> Response {
+    let path = req.path.as_str();
+    let ctx = &server.ctx;
     let mut params = Params::parse(&req.query);
     let m = match router::match_rest_path(path, &params) {
         Some(m) => m,
@@ -248,14 +408,7 @@ pub async fn dispatch(server: &Server, req: &Request) -> Response {
     // Method enforcement for device-bound writes: see DEVICE_BOUND_WRITE_APIS
     // and the note it references.
     if DEVICE_BOUND_WRITE_APIS.contains(&m.api) && !req.method.eq_ignore_ascii_case("POST") {
-        let mut response = Response::json(
-            405,
-            &json!({ "success": false, "error": "method not allowed" }),
-        );
-        response
-            .headers
-            .push(("allow".to_string(), "POST".to_string()));
-        return response;
+        return method_not_allowed();
     }
 
     // HTML page endpoints write their own response and bypass the envelope.
@@ -298,6 +451,15 @@ pub async fn dispatch(server: &Server, req: &Request) -> Response {
             error_response(&e)
         }
     }
+}
+
+fn method_not_allowed() -> Response {
+    let mut response = Response::json(
+        405,
+        &json!({ "success": false, "error": "method not allowed" }),
+    );
+    response.headers.push(("allow".into(), "POST".into()));
+    response
 }
 
 fn error_response(e: &ApiError) -> Response {

@@ -3,7 +3,7 @@ import 'package:hive_ce/hive.dart';
 
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
-import '../models/shuqi_book.dart';
+import '../models/novel_plugin_book_id.dart';
 import 'encrypted_hive.dart';
 
 /// One 加入书架 record.
@@ -51,10 +51,10 @@ class ShelfStore {
   /// the same reason the detail page prefers it: a short drama can be opened
   /// from a single episode and must still land on the series.
   ///
-  /// The source is part of the identity: a 书旗 book shares numeric ids with
-  /// 番茄 books, and without the prefix one would look like the other. The
-  /// fanqie prefix is omitted so every existing record keeps its exact key.
-  static String keyFor(String kind, String id, {String source = 'fanqie'}) =>
+  /// The source is part of the identity: a 其他书源 book shares numeric ids with
+  /// 默认书源 books, and without the prefix one would look like the other. The
+  /// catalog prefix is omitted so every existing record keeps its exact key.
+  static String keyFor(String kind, String id, {String source = 'catalog'}) =>
       ShelfIdentity.storageKeyFor(kind, id, source: source);
 
   static String keyOf(MediaItem item) => ShelfIdentity.storageKeyOf(item);
@@ -66,13 +66,12 @@ class ShelfStore {
   Future<void> init() async {
     if (_openBox != null) return;
     final box = await EncryptedHive.openBox<dynamic>(Hive, boxName);
-    await _migrateShuqiReaderEntries(box);
+    await _migrateScopedReaderEntries(box);
     _box = box;
     _revision.value++;
   }
 
-  Future<void> _migrateShuqiReaderEntries(Box<dynamic> box) async {
-    final readerId = RegExp(r'^shuqi:([0-9]+)$');
+  Future<void> _migrateScopedReaderEntries(Box<dynamic> box) async {
     final additions = <String, dynamic>{};
     final oldKeys = <String>[];
     for (final key in box.keys) {
@@ -80,14 +79,15 @@ class ShelfStore {
       if (key is! String || raw is! Map || raw['kind'] != 'book') continue;
       final id = raw['id'];
       if (id is! String || key != keyFor('book', id)) continue;
-      final bookId = readerId.firstMatch(id)?.group(1);
-      if (bookId == null || !ShelfIdentity.isValidContentId(bookId)) continue;
-      if ((raw['source'] != null && raw['source'] != ShelfIdentity.fanqie) ||
+      final scoped = parseScopedBookId(id);
+      if (scoped == null) continue;
+      final bookId = scoped.bookId;
+      if ((raw['source'] != null && raw['source'] != ShelfIdentity.defaultSource) ||
           raw['seriesId'] != null ||
           raw['episodeId'] != null) {
         continue;
       }
-      final target = keyFor('book', bookId, source: shuqiSourceId);
+      final target = keyFor('book', bookId, source: scoped.source);
       if (box.containsKey(target)) {
         final existing = box.get(target);
         final item = existing is Map
@@ -96,18 +96,18 @@ class ShelfStore {
         if (item == null ||
             item.id != bookId ||
             item.kind != 'book' ||
-            !isShuqiItem(item) ||
+            item.source != scoped.source ||
             item.seriesId != null ||
             item.episodeId != null) {
           continue;
         }
       } else {
-        additions[target] = {...raw, 'id': bookId, 'source': shuqiSourceId};
+        additions[target] = {...raw, 'id': bookId, 'source': scoped.source};
       }
       oldKeys.add(key);
     }
     if (oldKeys.isNotEmpty) {
-      // Older readers saved their session ID as a fanqie shelf entry (#270).
+      // Older readers saved their session ID as a catalog shelf entry (#270).
       // Keep addedAt and any canonical record; flush before removing old keys
       // so an interrupted migration can retry without losing the book.
       if (additions.isNotEmpty) await box.putAll(additions);
@@ -117,7 +117,7 @@ class ShelfStore {
     await box.flush();
   }
 
-  bool contains(String kind, String id, {String source = 'fanqie'}) {
+  bool contains(String kind, String id, {String source = 'catalog'}) {
     final value = _openBox?.get(keyFor(kind, id, source: source));
     return value is Map;
   }
@@ -133,9 +133,9 @@ class ShelfStore {
     for (final key in box.keys) {
       final raw = box.get(key);
       if (raw is! Map) continue;
-      // The storage key carries the source prefix for non-fanqie records;
+      // The storage key carries the source prefix for non-catalog records;
       // passing it through lets a legacy record that never wrote `source`
-      // heal its source instead of being read as a 番茄 book.
+      // heal its source instead of being read as a 默认书源 book.
       final item = _itemFrom(raw, storageKey: key.toString());
       if (item == null) continue;
       records.add(ShelfRecord(item: item, addedAt: _addedAt(raw)));
@@ -226,7 +226,7 @@ class ShelfStore {
 
   /// Reuses the same shelf keys and card model. Enrich existing cards while
   /// preserving the user's local shelf ordering and collection membership.
-  Future<int> mergeFanqie(Iterable<ShelfRecord> records) async {
+  Future<int> mergeImportedShelf(Iterable<ShelfRecord> records) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
     var changed = 0;
@@ -265,11 +265,11 @@ class ShelfStore {
     if (!acceptsCurrent(current)) return false;
     final writes = <String, dynamic>{
       for (final record in incoming)
-        if (record.item.source == ShelfIdentity.fanqie)
+        if (record.item.source == ShelfIdentity.defaultSource)
           keyOf(record.item): _recordOf(record.item, record.addedAt),
     };
     for (final record in current) {
-      if (record.item.source != ShelfIdentity.fanqie ||
+      if (record.item.source != ShelfIdentity.defaultSource ||
           (record.item.seriesId ?? record.item.id).startsWith('local_')) {
         continue;
       }
@@ -289,8 +289,8 @@ class ShelfStore {
     'author': item.author,
     'badge': item.badge,
     'ep': item.ep,
-    // 番茄是默认来源，省略字段让旧记录形状保持不变。
-    if (item.source != 'fanqie') 'source': item.source,
+    // 默认书源是默认来源，省略字段让旧记录形状保持不变。
+    if (item.source != 'catalog') 'source': item.source,
     if (item.intro.isNotEmpty) 'intro': item.intro,
     if (item.categories.isNotEmpty) 'categories': item.categories,
     if (item.creationStatus >= 0) 'creationStatus': item.creationStatus,
@@ -317,7 +317,7 @@ class ShelfStore {
   ///
   /// The source is resolved in three steps: an explicit valid `source` field,
   /// then the source prefix of the storage key (self-healing for records
-  /// written before that field existed), then fanqie.
+  /// written before that field existed), then catalog.
   static MediaItem? _itemFrom(Map<dynamic, dynamic> raw, {String? storageKey}) {
     final id = raw['id']?.toString() ?? '';
     final title = raw['title']?.toString() ?? '';
@@ -354,10 +354,10 @@ class ShelfStore {
   }
 
   static String _sourceFromStorageKey(String? storageKey) {
-    if (storageKey == null) return 'fanqie';
+    if (storageKey == null) return 'catalog';
     final contentKey = storageKey.startsWith(ShelfIdentity.storagePrefix)
         ? storageKey.substring(ShelfIdentity.storagePrefix.length)
         : storageKey;
-    return ShelfIdentity.parseContentKey(contentKey)?.source ?? 'fanqie';
+    return ShelfIdentity.parseContentKey(contentKey)?.source ?? 'catalog';
   }
 }

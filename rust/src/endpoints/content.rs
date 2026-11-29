@@ -1,18 +1,29 @@
 //! `content` endpoint.
 
+#[cfg(any(test, legacy_catalog_handlers))]
 use futures::future::BoxFuture;
-use serde_json::{Map, Value};
+#[cfg(any(test, legacy_catalog_handlers))]
+use serde_json::Map;
+use serde_json::Value;
 
+#[cfg(any(test, legacy_catalog_handlers))]
 use crate::endpoints::base::{dragon_read_headers, Upstream, UpstreamMode, UpstreamRequestSpec};
+#[cfg(any(test, legacy_catalog_handlers))]
 use crate::endpoints::dhcontent::fetch_novel_reader_content;
+#[cfg(any(test, legacy_catalog_handlers))]
 use crate::endpoints::full::get_chapters;
+#[cfg(any(test, legacy_catalog_handlers))]
 use crate::endpoints::{Ctx, Params, Server};
+#[cfg(any(test, legacy_catalog_handlers))]
 use crate::error::{ApiError, ApiResult};
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const CONTENT_FULL_URL: &str = "https://reading.snssdk.com/reading/reader/full/v/";
+#[cfg(any(test, legacy_catalog_handlers))]
 const CONTENT_BATCH_URL: &str =
     "https://api5-normal-sinfonlineb.fqnovel.com/reading/reader/batch_full/v";
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn build_content_url(item_id: &str, api_type: &str) -> String {
     if api_type == "full" {
         format!(
@@ -25,6 +36,7 @@ fn build_content_url(item_id: &str, api_type: &str) -> String {
     }
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 async fn handle_single(
     ctx: &Ctx,
     item_id: &str,
@@ -80,6 +92,7 @@ async fn handle_single(
     }
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 async fn fallback_single_from_full(
     ctx: &Ctx,
     mut payload: Value,
@@ -133,6 +146,7 @@ pub fn full_item_content(v: &Value, item_id: &str) -> (String, String, bool) {
     (content, title, ok)
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 async fn handle_batch(ctx: &Ctx, item_ids: &str) -> ApiResult<Value> {
     let up = Upstream::new(ctx.up.clone());
     let (raw, dev) = up
@@ -192,6 +206,7 @@ async fn handle_batch(ctx: &Ctx, item_ids: &str) -> ApiResult<Value> {
     Ok(root)
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let item_ids = params.get_str("item_ids");
@@ -213,6 +228,7 @@ fn handle<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 pub fn register(s: &mut Server) {
     s.add_route("content", handle);
 }

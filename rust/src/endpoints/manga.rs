@@ -17,6 +17,7 @@ use futures::future::BoxFuture;
 use once_cell::sync::Lazy;
 use serde::Deserialize;
 use serde_json::{json, Value};
+#[cfg(not(target_os = "wasi"))]
 use sha2::{Digest, Sha256};
 
 use crate::endpoints::base::{
@@ -340,6 +341,7 @@ async fn parse_and_download(ctx: &Ctx, content: &str, show_html: bool) -> (Vec<S
         _ => return (Vec::new(), String::new()),
     };
 
+    #[cfg(not(target_os = "wasi"))]
     if std::fs::create_dir_all(&ctx.src_dir).is_err() {
         return (Vec::new(), String::new());
     }
@@ -348,9 +350,13 @@ async fn parse_and_download(ctx: &Ctx, content: &str, show_html: bool) -> (Vec<S
 
     let mut urls: Vec<String> = Vec::new();
     let mut html = String::new();
+    #[cfg(not(target_os = "wasi"))]
     let mut last_written: Option<std::path::PathBuf> = None;
     for (i, name) in downloaded.into_iter().flatten() {
-        last_written = Some(std::path::Path::new(&ctx.src_dir).join(&name));
+        #[cfg(not(target_os = "wasi"))]
+        {
+            last_written = Some(std::path::Path::new(&ctx.src_dir).join(&name));
+        }
         let served = format!("/src/{name}");
         urls.push(served.clone());
         if show_html {
@@ -369,18 +375,21 @@ async fn parse_and_download(ctx: &Ctx, content: &str, show_html: bool) -> (Vec<S
     // first. Images are re-downloadable, so eviction is safe. The pass scans
     // the whole directory, so it is scheduled in the background rather than
     // run on the request path.
+    #[cfg(not(target_os = "wasi"))]
     if let Some(last) = last_written {
         crate::endpoints::video::schedule_prune_src_cache(&ctx.src_dir, last);
     }
     (urls, html)
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn image_file_name(image: &[u8], format: &str) -> String {
     format!("img_{}.{format}", hex::encode(Sha256::digest(image)))
 }
 
 /// Publish a complete file under its content hash. The temporary name is
 /// unique because two chapters can download the same image concurrently.
+#[cfg(not(target_os = "wasi"))]
 async fn write_image_once(path: &std::path::Path, image: &[u8]) -> Result<(), String> {
     if tokio::fs::metadata(path).await.is_ok() {
         return Ok(());
@@ -524,6 +533,7 @@ fn gf_mul(x: &[u8; 16], y: &[u8; 16]) -> [u8; 16] {
 }
 
 /// detectImageFormat: prefers the URL extension, else sniffs the magic bytes.
+#[cfg(not(target_os = "wasi"))]
 fn detect_image_format(data: &[u8], u: &str) -> String {
     let path = url_path(u);
     let ext_raw = go_path_ext(&path);
@@ -552,6 +562,7 @@ fn detect_image_format(data: &[u8], u: &str) -> String {
 
 /// Go url.Parse(...).Path: the decoded path, or (for relative references that
 /// Go accepts but the url crate rejects) the part before any query/fragment.
+#[cfg(not(target_os = "wasi"))]
 fn url_path(u: &str) -> String {
     match url::Url::parse(u) {
         Ok(parsed) => percent_encoding::percent_decode_str(parsed.path())
@@ -570,6 +581,7 @@ fn url_path(u: &str) -> String {
 }
 
 /// Go path.Ext.
+#[cfg(not(target_os = "wasi"))]
 fn go_path_ext(path: &str) -> &str {
     let b = path.as_bytes();
     let mut i = b.len() as isize - 1;

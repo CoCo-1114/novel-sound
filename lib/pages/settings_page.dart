@@ -39,6 +39,7 @@ import '../services/native_player.dart';
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/book_open_preferences.dart';
+import 'novel_plugins_page.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/drama_mute_preferences.dart';
 import '../services/haptic_preferences.dart';
@@ -114,6 +115,13 @@ class _SettingsPageState extends State<SettingsPage> {
         ? bossKeyPrefs.shortcut.value.formatLabel()
         : '已关闭';
     final categories = <SettingsCategory>[
+      SettingsCategory(
+        icon: Icons.extension_outlined,
+        title: '书源插件',
+        subtitle: '导入、更新和卸载小说书源',
+        pageBuilder: (_) => const NovelPluginsPage(),
+        items: const [],
+      ),
       SettingsCategory(
         icon: SettingsCategoryIcons.appearance,
         title: '外观',
@@ -225,7 +233,7 @@ class _SettingsPageState extends State<SettingsPage> {
           SettingsItem(
             icon: Icons.sync,
             title: '多端同步',
-            subtitle: '仅同步番茄收藏、阅读播放记录和已看剧集',
+            subtitle: '仅同步默认书源收藏、阅读播放记录和已看剧集',
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const MultiDeviceSyncPage()),
@@ -234,7 +242,7 @@ class _SettingsPageState extends State<SettingsPage> {
           SettingsItem(
             icon: CupertinoIcons.folder,
             title: '备份与导入',
-            subtitle: '本机备份、恢复与番茄书架导入',
+            subtitle: '本机备份、恢复与书源账号导入',
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const LibraryBackupPage()),

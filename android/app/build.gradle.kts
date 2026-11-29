@@ -167,6 +167,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("androidx.webkit:webkit:1.9.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("commons-net:commons-net:3.12.0")
     implementation("com.hierynomus:smbj:0.14.0")
@@ -268,7 +269,28 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
     }
 }
 
+// FlutterActivity calls this generated class through reflection. Without it
+// Gradle can still produce an APK, but JNI plugins will fail on startup.
+val verifyGeneratedFlutterPluginRegistrant = tasks.register("verifyGeneratedFlutterPluginRegistrant") {
+    group = "verification"
+    val registrant = layout.projectDirectory.file(
+        "src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java"
+    ).asFile
+    inputs.file(registrant).withPropertyName("flutterPluginRegistrant").optional()
+    doLast {
+        if (!registrant.isFile || registrant.length() == 0L) {
+            throw GradleException(
+                "Flutter's Android plugin registrant is missing. Run flutter build apk with " +
+                    "pub enabled to generate the registrant for the selected build mode."
+            )
+        }
+    }
+}
+
 tasks.configureEach {
+    if (name.startsWith("compile") && name.endsWith("JavaWithJavac")) {
+        dependsOn(verifyGeneratedFlutterPluginRegistrant)
+    }
     if (name.startsWith("merge") && name.endsWith("NativeLibs")) {
         dependsOn(verifyRequiredNativeLibraries)
     }

@@ -5,7 +5,11 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[cfg(not(target_os = "wasi"))]
 use crate::dispatch::{Request, Response};
+
+#[cfg(target_os = "wasi")]
+use super::GuestAccountResponse as Response;
 use crate::endpoints::Ctx;
 use crate::sign::Manager;
 
@@ -27,6 +31,7 @@ fn failure(status: u16, message: &str) -> Response {
     response
 }
 
+#[cfg(not(target_os = "wasi"))]
 pub async fn handle(ctx: &Ctx, req: &Request) -> Response {
     if req.method != "POST" {
         let mut response = failure(405, "请使用 POST 读取历史");
@@ -37,7 +42,14 @@ pub async fn handle(ctx: &Ctx, req: &Request) -> Response {
     if req.body.len() > crate::dispatch::ACCOUNT_REQUEST_BODY_LIMIT || !req.query.is_empty() {
         return failure(400, "历史读取参数无效或过长");
     }
-    let input: HistoryRequest = match serde_json::from_slice(&req.body) {
+    run(ctx, &req.body).await
+}
+
+pub(crate) async fn run(ctx: &Ctx, body: &[u8]) -> Response {
+    if body.len() > 16 * 1024 {
+        return failure(400, "账号导入请求过长");
+    }
+    let input: HistoryRequest = match serde_json::from_slice(body) {
         Ok(input) => input,
         Err(_) => return failure(400, "历史读取参数无效"),
     };
@@ -65,7 +77,7 @@ pub async fn handle(ctx: &Ctx, req: &Request) -> Response {
         Ok(device) => device,
         Err(_) => return failure(503, "读取历史所需设备不可用，请重新开始导入"),
     };
-    let mut url = match reqwest::Url::parse(
+    let mut url = match url::Url::parse(
         "https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/read_history/list/v1/",
     ) {
         Ok(url) => url,

@@ -12,9 +12,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::network::{ClientCache, Policy};
+#[cfg(any(test, legacy_catalog_handlers))]
+use crate::network::ClientCache;
+use crate::network::Policy;
 use futures::StreamExt;
 use std::sync::atomic::Ordering;
+#[cfg(any(test, legacy_catalog_handlers))]
 use std::sync::Arc;
 
 use crate::crypto::{gunzip_capped, GunzipError, MAX_GUNZIP_BYTES};
@@ -182,6 +185,7 @@ impl HttpTransport {
     }
 
     /// Bounded read-only account GET, using the shared transport cap logic.
+    #[cfg(any(test, legacy_catalog_handlers))]
     pub async fn request_bounded(
         &self,
         method: &str,
@@ -194,6 +198,7 @@ impl HttpTransport {
     }
 
     /// Sign and transmit the same bounded JSON body for account read RPCs.
+    #[cfg(any(test, legacy_catalog_handlers))]
     pub async fn request_body_bounded(
         &self,
         method: &str,
@@ -620,6 +625,7 @@ fn opt_str(value: Option<&'static str>) -> &'static str {
 /// Account reads must not follow redirects with a cookie attached, and every
 /// collection request used to build a fresh `reqwest::Client` (TLS roots and
 /// all) just for that. Reuse one pool per core generation, and retry failed builds.
+#[cfg(any(test, legacy_catalog_handlers))]
 pub fn account_transport() -> Result<Arc<HttpTransport>, String> {
     static ACCOUNT_TRANSPORT: ClientCache<Arc<HttpTransport>> = ClientCache::new();
     ACCOUNT_TRANSPORT.get(|policy| HttpTransport::build_with_policy(20, true, policy).map(Arc::new))
@@ -637,17 +643,7 @@ fn ensure_crypto_provider() {
     });
 }
 
-fn build_tls_config() -> Result<rustls::ClientConfig, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("tls protocol versions: {e}"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(config)
-}
+use crate::network::build_tls_config;
 
 #[cfg(test)]
 mod body_cap_tests {

@@ -3,10 +3,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' hide Size;
 import 'dart:io';
-import 'dart:math';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
 import 'package:ffi/ffi.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -20,7 +19,8 @@ import 'package:smtc_windows/smtc_windows.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
 
-import '../widgets/desktop_login.dart';
+import '../widgets/desktop_source_login.dart';
+import 'source_login.dart';
 import 'desktop_media.dart';
 import 'app_log.dart';
 import 'platform_channel.dart';
@@ -486,24 +486,36 @@ class DesktopPlatform with WindowListener {
         return _reader(method, args);
       case 'fqapp/system_tts':
         return _speech(method, args);
-      case 'fqapp/fanqie_account':
-        if (isMacOSDesktop &&
-            const {'login', 'cancelLogin', 'clearSession'}.contains(method)) {
-          return const MethodChannel('fqapp/macos').invokeMethod(method);
+      case 'fqapp/source_login':
+        if (!isWindowsDesktop) {
+          return MethodChannel(channel).invokeMethod<dynamic>(method, arguments);
+        }
+        final profile = args['profile'];
+        if (profile is! String ||
+            !RegExp(r'^source_[0-9a-f]{48}$').hasMatch(profile)) {
+          throw const FormatException('登录配置无效或平台不支持');
         }
         if (method == 'login') {
+          final cookieUrl = args['cookieUrl'];
+          final cookieHost =
+              cookieUrl is String ? Uri.tryParse(cookieUrl)?.host : null;
+          final login = SourceLogin.parse(args, {?cookieHost});
+          final title = args['title'];
+          if (login == null || title is! String || title.isEmpty) {
+            throw const FormatException('登录配置无效');
+          }
           final context = navigatorKey.currentContext;
           if (context == null) {
             throw PlatformException(code: 'not_ready', message: '窗口尚未就绪');
           }
-          return DesktopLogin.open(context);
+          return DesktopSourceLogin.open(context, profile, title, login);
         }
         if (method == 'cancelLogin') {
-          DesktopLogin.cancel();
+          DesktopSourceLogin.cancel(profile);
           return null;
         }
         if (method == 'clearSession') {
-          await DesktopLogin.clearSession();
+          await DesktopSourceLogin.clearSession(profile);
           return null;
         }
       case 'fqapp/eink-refresh':
@@ -832,13 +844,6 @@ class DesktopPlatform with WindowListener {
     }
   }
 
-  Future<Directory> _captureDirectory() async {
-    final root = await getApplicationSupportDirectory();
-    return Directory('${root.path}/fanqie_capture').create(recursive: true);
-  }
-
-  bool _validPart(String name) =>
-      RegExp(r'^part-[0-9]+-[a-fA-F0-9-]+\.json$').hasMatch(name);
   Future<dynamic> _backup(String method, Map args) async {
     switch (method) {
       case 'saveBackup':
@@ -861,53 +866,6 @@ class DesktopPlatform with WindowListener {
           throw PlatformException(code: 'file_size', message: '备份文件过大');
         }
         return selected.readAsBytes();
-      case 'storeFanqieCapture':
-        final root = await _captureDirectory();
-        final temp = File('${root.path}/latest.tmp');
-        await temp.writeAsBytes(args['bytes'] as Uint8List, flush: true);
-        await temp.rename('${root.path}/latest.json');
-        return true;
-      case 'latestFanqieCapture':
-        final root = await _captureDirectory();
-        final file = File('${root.path}/latest.json');
-        return await file.exists() ? file.readAsBytes() : null;
-      case 'storeFanqieCapturePart':
-        final root = await _captureDirectory();
-        final random = Random.secure();
-        final suffix = List.generate(
-          12,
-          (_) => random.nextInt(16).toRadixString(16),
-        ).join();
-        final name =
-            'part-${DateTime.now().microsecondsSinceEpoch}-$suffix.json';
-        await File(
-          '${root.path}/$name',
-        ).writeAsBytes(args['bytes'] as Uint8List, flush: true);
-        return name;
-      case 'readFanqieCapturePart':
-        final name = args['name'] as String;
-        if (!_validPart(name)) {
-          throw PlatformException(code: 'invalid_part', message: '分卷名称无效');
-        }
-        final root = await _captureDirectory();
-        final file = File('${root.path}/$name');
-        return await file.exists() ? file.readAsBytes() : null;
-      case 'exportFanqieCapture':
-        final root = await _captureDirectory();
-        final archive = Archive();
-        final bytes = args['bytes'] as Uint8List;
-        archive.addFile(ArchiveFile('capture.json', bytes.length, bytes));
-        for (final name in (args['parts'] as List).cast<String>().toSet()) {
-          if (!_validPart(name)) throw PlatformException(code: 'invalid_part');
-          final bytes = await File('${root.path}/$name').readAsBytes();
-          archive.addFile(ArchiveFile(name, bytes.length, bytes));
-        }
-        return await _save(
-              args['name'] as String,
-              Uint8List.fromList(ZipEncoder().encode(archive)),
-              ['zip'],
-            ) !=
-            null;
     }
     throw MissingPluginException(method);
   }

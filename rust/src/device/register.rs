@@ -71,7 +71,7 @@ pub struct DevInfo {
 /// bug this holder exists to avoid. A `RwLock` also keeps "read before any init"
 /// from pinning the defaults for the rest of the process.
 struct IdentityCell {
-    slot: std::sync::RwLock<Option<crate::config::UpstreamIdentity>>,
+    slot: std::sync::RwLock<Option<crate::novel_source_config::UpstreamIdentity>>,
 }
 
 impl IdentityCell {
@@ -81,7 +81,7 @@ impl IdentityCell {
         }
     }
 
-    fn publish(&self, identity: crate::config::UpstreamIdentity) {
+    fn publish(&self, identity: crate::novel_source_config::UpstreamIdentity) {
         // The write guard only formats nothing and stores a clone, so poisoning
         // is unreachable in practice; if it ever happened, keeping the previous
         // identity is the least surprising outcome.
@@ -90,18 +90,18 @@ impl IdentityCell {
         }
     }
 
-    fn current(&self) -> crate::config::UpstreamIdentity {
+    fn current(&self) -> crate::novel_source_config::UpstreamIdentity {
         self.slot
             .read()
             .ok()
             .and_then(|slot| slot.clone())
-            .unwrap_or_else(|| crate::config::UpstreamIdentity::default().resolved())
+            .unwrap_or_else(|| crate::novel_source_config::UpstreamIdentity::default().resolved())
     }
 }
 
 static IDENTITY: IdentityCell = IdentityCell::new();
 
-pub fn set_upstream_identity(identity: crate::config::UpstreamIdentity) {
+pub fn set_upstream_identity(identity: crate::novel_source_config::UpstreamIdentity) {
     IDENTITY.publish(identity);
 }
 
@@ -127,7 +127,7 @@ pub fn new_dev_info() -> DevInfo {
 ///
 /// Split out from [`new_dev_info`] so tests can exercise the substitution rules
 /// without mutating the process-wide cell.
-pub fn dev_info_with(identity: &crate::config::UpstreamIdentity) -> DevInfo {
+pub fn dev_info_with(identity: &crate::novel_source_config::UpstreamIdentity) -> DevInfo {
     let identity = identity.resolved();
     let openudid = random_hex_lower(16);
     let mut di = DevInfo {
@@ -651,7 +651,7 @@ fn body_head(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
-    use crate::config::UpstreamIdentity;
+    use crate::novel_source_config::UpstreamIdentity;
 
     /// An empty section must reproduce the constants that used to be inline,
     /// otherwise every device registered after this change looks new upstream.

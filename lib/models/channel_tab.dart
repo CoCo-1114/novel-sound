@@ -1,16 +1,9 @@
-/// 服务端频道表（F08）。
-///
-/// 官方**不用静态频道表**：`GET /reading/bookapi/bookmall/tab/v`（`ro4/b.java:224-227`）
-/// 返回 `BookstoreTabResponse`，其 `data: TabDataList` 的 `tab_item` 是
-/// `List<BookstoreTabData>`；客户端在 `m0.java:3051-3089` 逐条转成 `BookMallTabData`，
-/// **名字取 `bookstoreTabData.title`**（`:3058`，null 当空串）、
-/// **类型取 `tab_type`**（`:3086`）。所以频道条的名字、顺序、可见性都由服务端决定。
+/// 频道的名称、顺序和可见性由书源提供。
 library;
 
 import 'package:flutter/foundation.dart';
 
-/// 官方 `BookstoreTabType`（`com/bytedance/kmp/reading/model/BookstoreTabType.java`）
-/// 里与本页相关的取值。
+/// 频道路由使用的内容类型。
 const int kChannelRecommend = 2;
 const int kChannelVideo = 4;
 const int kChannelVideoEpisode = 8;
@@ -55,12 +48,7 @@ class ChannelTab {
       ChannelTable.fromPayload(payload).tabs;
 }
 
-/// 一张服务端频道表：`TabDataList` 的条目 + 官方指定的默认选中下标。
-///
-/// 官方 `data` 除了 `tab_item` 还有 `tab_index`（默认选中下标，
-/// J:com/dragon/read/rpc/model/TabDataList.java:23-27），官方客户端
-/// `m0.U`（m0.java:3051-3104）用它决定落在哪个频道。表不合法时整体为空、
-/// 下标 -1，不会出现「有下标没条目」的半张表。
+/// 书源提供的频道列表和默认选中下标。
 class ChannelTable {
   const ChannelTable({required this.tabs, this.defaultIndex = -1});
 
@@ -69,8 +57,7 @@ class ChannelTable {
   /// `tab_item`，按服务端原序。
   final List<ChannelTab> tabs;
 
-  /// 服务端 `tab_index`；缺省/非法时 -1。越界与否由调用方裁决
-  /// （官方 `m0.U` 同样只在 `i < list.size()` 内使用）。
+  /// 默认选中下标，缺省或非法时为 -1。
   final int defaultIndex;
 
   factory ChannelTable.fromPayload(dynamic payload) {

@@ -20,11 +20,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/media_item.dart';
-import '../services/api_client.dart';
 import '../services/book_txt_export.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/library_store.dart';
-import '../services/shuqi_reader_source.dart';
+import '../models/novel_plugin_book_id.dart';
+import '../services/novel_plugins.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/cache/cache_list_anchor.dart';
 import '../widgets/cache/cache_page_widgets.dart';
@@ -43,12 +43,10 @@ class CachedBooksPage extends StatefulWidget {
   final Future<List<Chapter>> Function(String bookId)? exportDirectoryLoader;
   final Future<String> Function(Chapter chapter)? exportChapterLoader;
 
-  /// Shuqi exports have separate loaders so a missing override can never
-  /// dispatch a source-qualified cache ID through the Fanqie endpoints.
-  final Future<Map<String, dynamic>> Function(String bookId)?
-  exportShuqiTocLoader;
-  final Future<Map<String, dynamic>> Function(String bookId, String chapterId)?
-  exportShuqiChapterLoader;
+  final Future<List<Chapter>> Function(String source, String bookId)?
+      exportSourceDirectoryLoader;
+  final Future<String> Function(String source, String bookId, Chapter chapter)?
+      exportSourceChapterLoader;
   final TxtSink? exportSink;
 
   const CachedBooksPage({
@@ -57,8 +55,8 @@ class CachedBooksPage extends StatefulWidget {
     this.readerStore,
     this.exportDirectoryLoader,
     this.exportChapterLoader,
-    this.exportShuqiTocLoader,
-    this.exportShuqiChapterLoader,
+    this.exportSourceDirectoryLoader,
+    this.exportSourceChapterLoader,
     this.exportSink,
   });
 
@@ -199,15 +197,20 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     }
   }
 
-  Future<List<Chapter>> _loadExportDirectory(String bookId) async {
-    final volumes = await ApiClient.instance.directoryChapters(bookId);
-    return [for (final volume in volumes) ...volume];
+  Future<NovelSource?> _exportSource(String source) async {
+    final registry = NovelPluginRegistry.instance;
+    try {
+      await registry.load();
+    } catch (_) {
+      return null;
+    }
+    if (registry.plugin(source) == null) return null;
+    return registry.source(source);
   }
 
   Future<String> _loadExportChapter(
     CachedBook book,
     Chapter chapter, {
-    String? shuqiId,
     required bool Function() isActive,
   }) async {
     if (!isActive()) throw StateError('导出已取消');
@@ -228,40 +231,51 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     // network request after this export has been cancelled or replaced.
     if (!isActive()) throw StateError('导出已取消');
     if (cachedBody != null) return cachedBody;
-    if (shuqiId == null) {
-      return (widget.exportChapterLoader ??
-          (chapter) => ApiClient.instance.contentText(chapter.itemId))(chapter);
+    final scoped = parseScopedBookId(book.id);
+    final sourceId = scoped?.source ?? 'catalog';
+    final bookId = scoped?.bookId ?? book.id;
+    final localOverride = widget.exportChapterLoader;
+    final scopedOverride = widget.exportSourceChapterLoader;
+    if (scoped == null && localOverride != null) {
+      return localOverride(chapter);
     }
-    return loadShuqiChapter(
-      shuqiId,
-      chapter,
-      loader: widget.exportShuqiChapterLoader,
-    );
+    if (scoped != null && scopedOverride != null) {
+      return scopedOverride(sourceId, bookId, chapter);
+    }
+    final source = await _exportSource(sourceId);
+    if (!isActive()) throw StateError('导出已取消');
+    if (source == null) throw StateError('请导入此书源 ZIP 以补齐未缓存章节');
+    return (await source.chapter(bookId, chapter)).toCacheText();
   }
 
   /// Starts one whole-book export at a time. Its row can cancel fetching, but
   /// must wait for the platform result once saving begins.
   void _startExport(CachedBook book) {
     if (_export != null) return;
-    final shuqiId = shuqiBookIdFromReaderId(book.id);
-    if (book.id.startsWith('shuqi:') && shuqiId == null) {
-      _snack('书旗缓存标识无效，请删除后重新缓存');
+    final scoped = parseScopedBookId(book.id);
+    if (scoped == null && hasScopedBookPrefix(book.id)) {
+      _snack('书源缓存标识无效，请删除后重新缓存');
       return;
     }
     late final BookTxtExport export;
     export = BookTxtExport(
-      directoryLoader: shuqiId == null
-          ? widget.exportDirectoryLoader ?? _loadExportDirectory
-          : (_) => loadShuqiDirectory(
-              shuqiId,
-              loader: widget.exportShuqiTocLoader,
-            ),
-      // Both sources reuse only their own readable cache; a fresh TOC includes
-      // new chapters, whose requests still pass through ApiClient's funnel.
+      directoryLoader: (_) async {
+        final sourceId = scoped?.source ?? 'catalog';
+        final bookId = scoped?.bookId ?? book.id;
+        final localOverride = widget.exportDirectoryLoader;
+        final scopedOverride = widget.exportSourceDirectoryLoader;
+        if (scoped == null && localOverride != null) {
+          return localOverride(bookId);
+        }
+        if (scoped != null && scopedOverride != null) {
+          return scopedOverride(sourceId, bookId);
+        }
+        final source = await _exportSource(sourceId);
+        return source == null ? book.chapters : source.directory(bookId);
+      },
       chapterLoader: (chapter) => _loadExportChapter(
         book,
         chapter,
-        shuqiId: shuqiId,
         isActive: () => identical(_export, export) && export.value.running,
       ),
       sink: widget.exportSink ?? const PlatformTxtSink(),
@@ -298,8 +312,12 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     );
   }
 
-  String _sourceLabel(CachedBook book) =>
-      book.id.startsWith('shuqi:') ? '书旗' : '番茄';
+  String _sourceLabel(CachedBook book) {
+    final plugin = parseScopedBookId(book.id);
+    if (plugin == null) return NovelPluginRegistry.instance.catalogPlugin?.name ?? '本地缓存';
+    return NovelPluginRegistry.instance.plugin(plugin.source)?.name ??
+        plugin.source;
+  }
 
   Color _deleteColor(BuildContext context) =>
       HomePalette.of(context).eink ? Colors.black : ShelfTokens.deleteRed;

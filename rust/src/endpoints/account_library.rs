@@ -4,7 +4,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+#[cfg(not(target_os = "wasi"))]
 use crate::dispatch::{Request, Response};
+
+#[cfg(target_os = "wasi")]
+use super::GuestAccountResponse as Response;
 use crate::endpoints::Ctx;
 use crate::sign::Manager;
 use crate::upstream::http::account_transport;
@@ -81,6 +85,7 @@ fn numeric_id(value: &str) -> Option<i64> {
     value.parse::<i64>().ok().filter(|id| *id > 0)
 }
 
+#[cfg(not(target_os = "wasi"))]
 pub async fn handle(ctx: &Ctx, req: &Request) -> Response {
     if req.method != "POST" {
         let mut response = failure(405, "请使用 POST 采集书架数据");
@@ -90,7 +95,14 @@ pub async fn handle(ctx: &Ctx, req: &Request) -> Response {
     if req.body.len() > crate::dispatch::ACCOUNT_REQUEST_BODY_LIMIT || !req.query.is_empty() {
         return failure(400, "书架采集参数无效或过长");
     }
-    let input: CaptureRequest = match serde_json::from_slice(&req.body) {
+    run(ctx, &req.body).await
+}
+
+pub(crate) async fn run(ctx: &Ctx, body: &[u8]) -> Response {
+    if body.len() > 16 * 1024 {
+        return failure(400, "账号导入请求过长");
+    }
+    let input: CaptureRequest = match serde_json::from_slice(body) {
         Ok(input) => input,
         Err(_) => return failure(400, "书架采集参数无效"),
     };
@@ -147,7 +159,7 @@ pub async fn handle(ctx: &Ctx, req: &Request) -> Response {
         Resource::Topping => ("GET", "/reading/bookapi/bookshelf/topping/get/v1/"),
         Resource::Tabs => ("GET", "/reading/bookapi/bookshelf/tab/v1/"),
     };
-    let mut url = match reqwest::Url::parse(&format!("{ORIGIN}{path}")) {
+    let mut url = match url::Url::parse(&format!("{ORIGIN}{path}")) {
         Ok(url) => url,
         Err(_) => return failure(500, "书架采集接口配置无效"),
     };

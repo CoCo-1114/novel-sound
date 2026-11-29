@@ -10,7 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * 听书倍速的时伸缩（issue #129），对齐番茄 7.0.9.32 的做法。
+ * 听书倍速的时伸缩（issue #129）。
  *
  * 官方在 native 层用 FFmpeg 的 `atempo` 滤镜（`avfilter_get_by_name("atempo")`、
  * 参数 `tempo=%1.2f`、`aformat -> atempo -> abuffersink`），窗口

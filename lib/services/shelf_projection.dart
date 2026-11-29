@@ -43,8 +43,8 @@ class ShelfFilterFacts {
     this.cacheScanComplete = false,
   });
 
-  /// Source-qualified keys (`book:123`, never bare `123`). A shuqi book with
-  /// the same numeric id therefore cannot match a fanqie cache entry.
+  /// Source-qualified keys (`book:123`, never bare `123`). A scoped source book with
+  /// the same numeric id therefore cannot match a catalog cache entry.
   final Set<String> cachedContentKeys;
 
   /// Until the scan completes, the cached filter matches nothing rather than
@@ -115,7 +115,7 @@ abstract final class ShelfProjection {
         !local &&
             facts.cacheScanComplete &&
             row.kind == 'book' &&
-            row.source == ShelfIdentity.fanqie &&
+            row.source == ShelfIdentity.defaultSource &&
             facts.cachedContentKeys.contains(row.contentKey),
     };
   }

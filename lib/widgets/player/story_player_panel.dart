@@ -9,30 +9,15 @@ import '../../models/media_item.dart';
 import '../home/home_design.dart';
 import 'player_toast.dart';
 
-/// 官方选集格子（`bbw.xml` + `hj3/r0.java` + colors.xml）：
-/// 当前集 文字 `@color/aok`=#FFFA6725、底 `@color/aom`=#1AFA6725、粗体；
-/// 已看 文字 `skin_color_gray_40_light`=#66000000；普通 `skin_color_black_light`
-/// =#FF000000；格子底 `@drawable/o4`=#08000000、圆角 8dp；播放中
-/// `video_playing_orange.json` 12×12dp 挂右上角（margin 4，loop）。
+// Colors for the episode picker.
 const _currentText = Color(0xFFFA6725);
 const _currentBg = Color(0x1AFA6725);
 const _watchedText = Color(0x66000000);
 
-/// 官方未选中普通格文字，**浅色皮肤**变体
-/// `skin_color_catalog_unselect_item_text_normal_light`
-/// = @color/skin_color_black_light = #FF000000。
-///
-/// 注意别拿成深色皮肤的 `…_normal_dark` = #CCFFFFFF（白字）——那是配官方
-/// 深色面板的。浅色下本面板仍是白底，错用深肤变体就是「浅灰格上白字」，
-/// 数字几乎不可见（2026-09-27 真机截图复盘；官方取值见 apktool
-/// `res/values/colors.xml:37,3293`）。深色 / OLED 由 [_episodeTextColor]
-/// 换成色板色，不再经过这个常量。
 const _normalText = Color(0xFF000000);
 
-/// 官方不可播格文字 `..._text_disable_light` = #33000000。
 const _disabledText = Color(0x33000000);
 
-/// 官方普通格底色 `skin_color_gray_03_light` = #08000000。
 const _tileBg = Color(0x08000000);
 
 /// 选集格子的官方状态（`hj3/r0.java:217-235,539-554`）。
@@ -193,9 +178,7 @@ String seriesEpisodeLabel({
   return '';
 }
 
-/// 官方 `SeriesStatus`（`com/bytedance/kmp/reading/model/SeriesStatus.java`）：
-/// **0=更新中（SeriesUpdating）**、1=已完结（SeriesEnd）、3=今日更新、
-/// 4=断更。注意与书库 `creation_status` 的 0=完结/1=连载语义相反。
+/// Series status used by the episode picker.
 class SeriesStatus {
   const SeriesStatus._();
   static const int updating = 0;

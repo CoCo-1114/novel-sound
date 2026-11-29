@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+#[cfg(any(test, legacy_catalog_handlers))]
 use futures::future::BoxFuture;
 use futures::{stream, StreamExt};
 use serde_json::{json, Map, Value};
@@ -10,13 +11,16 @@ use crate::endpoints::base::{
     dragon_read_json_headers, Upstream, UpstreamMode, UpstreamRequestSpec,
 };
 use crate::endpoints::content_util::FullContentProcessor;
-use crate::endpoints::{Ctx, Params, Server};
+use crate::endpoints::Ctx;
+#[cfg(any(test, legacy_catalog_handlers))]
+use crate::endpoints::{Params, Server};
 use crate::error::{ApiError, ApiResult};
 use crate::upstream::cm::CM;
 
 const FULL_MGET_URL: &str = "https://novelfm-hl.snssdk.com/novelfm/playerapi/full/mget/v1/?aid=3040&app_name=novelapp&channel=0&device_id={device_id}&device_platform=android&device_type=UGFFI55&iid={install_id}&os_version=0&version_code=58932&version_name=5.8.9.32";
 
 /// Accepts either a JSON array ("[1,2]") or a comma list ("1,2").
+#[cfg(any(test, legacy_catalog_handlers))]
 pub fn parse_item_ids(raw: &str) -> Vec<String> {
     let raw = raw.trim();
     if raw.starts_with('[') {
@@ -203,6 +207,7 @@ async fn decrypt_full_item_content(
     }
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let book_id = params.get_str("book_id");
@@ -226,6 +231,7 @@ fn handle<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 pub fn register(s: &mut Server) {
     s.add_route("full", handle);
 }

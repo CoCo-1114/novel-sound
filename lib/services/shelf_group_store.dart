@@ -6,7 +6,7 @@
 //
 // Mechanical substitutions:
 // - upstream ids are int book ids; fqapp keys are source-qualified
-//   `ShelfIdentity.contentKeyOf(item)` strings (`book:123`, `shuqi/book:123`),
+//   `ShelfIdentity.contentKeyOf(item)` strings (`book:123`, `source/book:123`),
 //   so two sources with the same numeric id cannot share a group assignment;
 // - upstream lives inside one SharedPreferences JSON record next to view
 //   preferences; here the organization is its own encrypted Hive box

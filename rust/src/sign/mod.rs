@@ -5,6 +5,7 @@
 //! implementation. The v5 playback signer documents its own separate source
 //! contract in `v5.rs`; that legacy fixture does not cover v5.
 
+#[cfg(any(test, legacy_catalog_handlers))]
 pub mod abogus;
 pub mod argus;
 pub mod gorgon;

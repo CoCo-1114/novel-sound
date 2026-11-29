@@ -1097,7 +1097,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 长按中带打开的更多面板。官方链路：`jq3/x` 的 onLongPress 命中 K6 中带
   /// 且 `y7()` 成功 → `br3.y` 路由 → 与全页播放页同一个 `oi3/k` 面板构建器
   /// （from = `show_more_panel_from_long_click`），**行集也是同一份**。
-  /// 样式跟随 `play_control_panel_style_v681`：浅色支（`#FAFAFA`、药丸、
+  /// 样式跟随本地播放器设置。浅色支（`#FAFAFA`、药丸、
   /// 无取消行）与深色 V2 同源；行随回调判空隐藏——清晰度要会话真有多档
   /// 流（官方 `oi3/k.P()` 门），听视频/离线缓存要集目录在场，清屏/弹幕/
   /// 字号是会话级状态。深色 V2 面板没有听视频/离线缓存/字号行（与全页
@@ -3194,9 +3194,7 @@ class _DramaFeedCard extends StatelessWidget {
             bottom: bottomInset,
             child: _SeekBar(playback: playback!),
           ),
-        // 官方「取消静音」药丸（feed 变体 `mq3.c` + `bvf.xml`，108×36dp 展开），
-        // 不是播放页的 `ck8.xml` 变体（12sp+16dp lottie、3s 定时）。官方出厂
-        // 默认**有声**，药丸只在该会话静音时出现；形态细节见 _MuteHint 文档。
+        // Show the unmute control over the feed while this session is muted.
         if (playback != null && !clearScreen)
           Positioned(
             left: 12,
@@ -4320,16 +4318,7 @@ class _FeedMessage extends StatelessWidget {
   );
 }
 
-/// Official `cf_.xml` swipe-up hint: 14sp white on `#CC222222`, 16/12dp
-/// padding, auto-hides after 1s (`pp3.f.j()` posts 1000ms).
-/// 「上滑查看更多视频」（`@string/eal`），对齐官方 `pp3.f` + `cf_.xml`：
-///
-/// - 条：`@color/sx`=#CC222222 底、横 16dp / 纵 12dp 内边距、内容水平居中；
-/// - 文字 14sp（`@dimen/r0`）白字（`@color/al`），与箭头间距 4dp；
-/// - 箭头：16×16dp **Lottie 循环动画** `more_wonderful_series_up_arrow.json`
-///   （官方 `autoPlay+loop`；原资源填充是橙色，官方用 `LottieValueCallback`
-///   强制刷成 `@color/al`=#ffffffff，本仓库直接把资源里的填充改成白色）；
-/// - 显隐：300ms 淡入（`v()`）/ 300ms 淡出（`t()`），淡出完才摘掉。
+/// Brief hint shown over the short-drama feed.
 class _SwipeUpHint extends StatelessWidget {
   final bool visible;
 

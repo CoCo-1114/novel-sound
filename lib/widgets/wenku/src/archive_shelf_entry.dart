@@ -38,7 +38,7 @@ class ArchiveShelfEntry {
 
   final int? totalChapters;
 
-  /// 番茄 / 书旗 / 本地 / 短剧 / 漫剧 / …
+  /// 默认书源 / 其他书源 / 本地 / 短剧 / 漫剧 / …
   final String? sourceLabel;
   final bool local;
   final bool cached;
@@ -98,7 +98,7 @@ class ArchiveShelfEntry {
 
   /// FQ-/SQ- file code, matching the search result tiles' convention.
   String get fileCode {
-    final prefix = item.source == 'shuqi' ? 'SQ' : 'FQ';
+    final prefix = item.source.toUpperCase();
     final id = item.id.trim();
     final numeric = int.tryParse(id);
     if (numeric != null) {
@@ -127,12 +127,12 @@ final RegExp _episodeCountPattern = RegExp(r'^[0-9]+$');
 /// The source/kinds label shown on the cover and in the wide information pane.
 String? archiveSourceLabel(MediaItem item, {required bool local}) {
   if (local) return '本地';
-  if (item.source == 'shuqi') return '书旗';
+  if (item.kind == 'book' && item.source != 'catalog') return item.source;
   return switch (item.kind) {
     'video' => '短剧',
     'manju' => '漫剧',
     'manga' => '漫画',
     'audio' => '听书',
-    _ => '番茄',
+    _ => '书源',
   };
 }

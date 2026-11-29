@@ -6,26 +6,38 @@
 //! `endpoints::base`; the wrapper below only adapts it to `Params`.
 
 use futures::future::BoxFuture;
+#[cfg(any(test, legacy_catalog_handlers))]
 use once_cell::sync::Lazy;
+#[cfg(any(test, legacy_catalog_handlers))]
 use rand::Rng;
+#[cfg(any(test, legacy_catalog_handlers))]
 use regex::Regex;
-use serde_json::{json, Value};
+#[cfg(any(test, legacy_catalog_handlers))]
+use serde_json::json;
+use serde_json::Value;
 
+#[cfg(any(test, legacy_catalog_handlers))]
+use crate::endpoints::base::{dragon_read_json_headers, HOST_NOVEL_SNSSDK};
 use crate::endpoints::base::{
-    dragon_read_headers, dragon_read_json_headers, Upstream, UpstreamMode, UpstreamRequestSpec,
-    HOST_FQNOVEL, HOST_NOVEL_SNSSDK, UA_ANDROID_BROWSER,
+    dragon_read_headers, Upstream, UpstreamMode, UpstreamRequestSpec, HOST_FQNOVEL,
+    UA_ANDROID_BROWSER,
 };
-use crate::endpoints::util::{clean_item_ids, default_val, go_query_escape, user_agent_headers};
+#[cfg(any(test, legacy_catalog_handlers))]
+use crate::endpoints::util::{clean_item_ids, default_val};
+use crate::endpoints::util::{go_query_escape, user_agent_headers};
 use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
+#[cfg(any(test, legacy_catalog_handlers))]
 use crate::sign::abogus::generate_a_bogus;
 
 /// Go's `reading724Params` (content_util.go), in `Params` form.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn reading724_params() -> Params {
     Params::from_pairs(crate::endpoints::base::reading724_params())
 }
 
 /// Go's `reading724LargeScreenParams` (content_util.go).
+#[cfg(any(test, legacy_catalog_handlers))]
 fn reading724_large_screen_params() -> Vec<(String, String)> {
     let mut p = reading724_params();
     p.set("resolution", "1280*2772");
@@ -66,10 +78,14 @@ fn book_detail_legacy<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Api
 // book
 // -------------------------------------------------------------------------
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const BOOK_DIRECTORY_DETAIL_URL: &str = "https://fanqienovel.com/api/reader/directory/detail?";
+#[cfg(any(test, legacy_catalog_handlers))]
 const BOOK_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36";
+#[cfg(any(test, legacy_catalog_handlers))]
 const MS_TOKEN_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn book_headers() -> Vec<(String, String)> {
     vec![
         ("User-Agent".to_string(), BOOK_USER_AGENT.to_string()),
@@ -78,6 +94,7 @@ fn book_headers() -> Vec<(String, String)> {
 }
 
 /// Go's `generateMsToken`.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn generate_ms_token(length: usize) -> String {
     let mut rng = rand::thread_rng();
     let mut b: Vec<u8> = Vec::with_capacity(length);
@@ -87,6 +104,7 @@ fn generate_ms_token(length: usize) -> String {
     String::from_utf8(b).unwrap_or_default()
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn book<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let book_id = params.get_str("book_id");
@@ -121,12 +139,16 @@ fn book<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>>
 
 const DIRECTORY_READING_PATH: &str = "/reading/bookapi/directory/all_items/v";
 const DIRECTORY_READING_QUERY_SUFFIX: &str = "&book_info_md5=&need_version=true&device_id={device_id}&ac=wifi&channel=xiaomi_1967_64&aid=1967&app_name=novelapp&version_code=65132&version_name=6.5.1.32&device_platform=android&os=android&ssmix=a&device_type=FRD-AL10&device_brand=honor&language=zh&os_api=28&os_version=9&manifest_version_code=65132&resolution=1080*1920&dpi=480&update_version_code=65132&pv_player=65132&=&need_personal_recommend=1&player_so_load=1&is_android_pad_screen=0&host_abi=arm64-v8a&dragon_device_type=phone&rom_version=FRD-AL10+8.0.0.556%28C00%29&compliance_status=0";
+#[cfg(any(test, legacy_catalog_handlers))]
 const DIRECTORY_NOVEL_PATH: &str = "/api/novel/book/directory/list/v1/";
+#[cfg(any(test, legacy_catalog_handlers))]
 const DIRECTORY_NOVEL_BOOK_ID_PREFIX: &str =
     "&channel=tt_huawei2019_yz&version_code=708&device_platform=android&parent_enterfrom=&book_id=";
+#[cfg(any(test, legacy_catalog_handlers))]
 const DIRECTORY_NOVEL_QUERY_SUFFIX: &str = "&aid=13&device_type=25053RT47C&os_version=15&openudid={openudid}&manifest_version_code=708&update_version_code=70899";
 
 /// Go's `randomNumericID`: n random decimal digits.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn random_numeric_id(n: usize) -> String {
     let mut rng = rand::thread_rng();
     let mut s = String::with_capacity(n);
@@ -144,6 +166,7 @@ fn directory<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Va
                 "missing book_id parameter".to_string(),
             ));
         }
+        #[cfg(any(test, legacy_catalog_handlers))]
         if params.get_str("api_type") == "novel" {
             let device_id = random_numeric_id(16);
             let u = format!(
@@ -182,9 +205,12 @@ fn directory<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Va
 // novel_detail
 // -------------------------------------------------------------------------
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const NOVEL_DETAIL_HOST: &str = "https://api3-normal-sinfonlinea.fqnovel.com";
+#[cfg(any(test, legacy_catalog_handlers))]
 const NOVEL_DETAIL_PATH: &str = "/reading/ugc/postdata/detail/v";
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn novel_detail_headers() -> Vec<(String, String)> {
     vec![
         ("User-Agent".to_string(), "com.dragon.read/70932 (Linux; U; Android 13; zh_CN; 2112123AC; Build/TKQ1.221114.001; Cronet/TTNetVersion:b9c3e521 2025-09-09 QuicVersion:c67e9834 2025-09-08)".to_string()),
@@ -200,6 +226,7 @@ fn novel_detail_headers() -> Vec<(String, String)> {
     ]
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn novel_detail<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let post_id = params.get_str("post_id");
@@ -256,8 +283,10 @@ fn novel_detail<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult
 // related
 // -------------------------------------------------------------------------
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const RELATED_PATH: &str = "/reading/reader/book/recommend_data_plan/v";
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn related<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let book_id = params.get_str("book_id");
@@ -291,11 +320,13 @@ fn related<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Valu
 // forum_id
 // -------------------------------------------------------------------------
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const FORUM_ID_PATH: &str = "/reading/ugc/item/mix_data/get/v";
 
 /// `json.Marshal` in Go escapes `<`, `>` and `&` as `\u003c`, `\u003e`
 /// and `\u0026`; `serde_json` does not, so apply the same escaping to the
 /// serialized bytes to match the Go body byte-for-byte.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn go_escape_json_html(body: Vec<u8>) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
     for b in body {
@@ -309,6 +340,7 @@ fn go_escape_json_html(body: Vec<u8>) -> Vec<u8> {
     out
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn forum_id<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let author_user_id = params.get_str("author_user_id");
@@ -351,10 +383,13 @@ fn forum_id<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Val
 // item_info
 // -------------------------------------------------------------------------
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const ITEM_INFO_PATH: &str = "/api/novel/book/directory/detail/v/";
 
+#[cfg(any(test, legacy_catalog_handlers))]
 static ITEM_IDS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\d+(,\d+)*$").expect("item ids re"));
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn item_info_headers() -> Vec<(String, String)> {
     vec![
         ("User-Agent".to_string(), "Mozilla/5.0 (iPhone; CPU iPhone OS 16_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Mobile/15E148 Safari/604.1".to_string()),
@@ -364,6 +399,7 @@ fn item_info_headers() -> Vec<(String, String)> {
     ]
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn item_info<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let raw = params.get_str("item_ids");
@@ -400,9 +436,13 @@ fn item_info<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Va
 // book_share
 // -------------------------------------------------------------------------
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const BOOK_SHARE_INFO_PATH: &str = "/reading/user/share/info/v?tone_id=0&share_type=0&group_id=";
+#[cfg(any(test, legacy_catalog_handlers))]
 const BOOK_SHARE_INFO_URL_SUFFIX: &str = "&only_share_status=false&status=0&ac=wifi&channel=xiaomi_1967_64&aid=1967&app_name=novelapp&version_code=65132&version_name=6.5.1.32&device_platform=android&os=android&ssmix=a&device_type=FRD-AL10&device_brand=honor&language=zh&os_api=28&os_version=9&manifest_version_code=65132&resolution=1080*1920&dpi=480&update_version_code=65132&pv_player=65132&gender=2&need_personal_recommend=1&player_so_load=1&is_android_pad_screen=0&host_abi=arm64-v8a&dragon_device_type=phone&rom_version=FRD-AL10+8.0.0.556%28C00%29&compliance_status=0";
+#[cfg(any(test, legacy_catalog_handlers))]
 const BOOK_SHARE_EXCERPT_PATH: &str = "/reading/bookapi/excerpt/list/v?limit=0&book_id=";
+#[cfg(any(test, legacy_catalog_handlers))]
 const BOOK_SHARE_EXCERPT_URL_SUFFIX: &str = "&iid={install_id}&device_id={device_id}&ac=wifi&channel=xiaomi_1967_64&aid=1967&app_name=novelapp&version_code=65132&version_name=6.5.1.32&device_platform=android&os=android&ssmix=a&device_type=FRD-AL10&device_brand=honor&language=zh&os_api=28&os_version=9&manifest_version_code=65132&resolution=1080*1920&dpi=480&update_version_code=65132&pv_player=65132&=&need_personal_recommend=1&player_so_load=1&is_android_pad_screen=0&host_abi=arm64-v8a&dragon_device_type=phone&rom_version=FRD-AL10+8.0.0.556%28C00%29&compliance_status=0";
 
 /// 官方短剧分享信息路径（`m0.java:930-957`）。
@@ -515,6 +555,7 @@ fn share_info_device_params() -> Vec<(String, String)> {
 const SHARE_INFO_PATH: &str = "/reading/user/share/info/v";
 const SHARE_SHORT_URL_PATH: &str = "/reading/user/share/short_url/";
 
+#[cfg(any(test, legacy_catalog_handlers))]
 async fn raw_share_json(ctx: &Ctx, raw_url: String) -> ApiResult<Value> {
     Upstream::new(ctx.up.clone())
         .json(&UpstreamRequestSpec {
@@ -526,6 +567,7 @@ async fn raw_share_json(ctx: &Ctx, raw_url: String) -> ApiResult<Value> {
         .await
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn book_share<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let book_id = params.get_str("book_id");
@@ -554,15 +596,19 @@ fn book_share<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<V
     })
 }
 
-pub fn register(s: &mut Server) {
+pub(crate) fn register_media(s: &mut Server) {
     s.add_route("book_detail_legacy", book_detail_legacy);
-    s.add_route("book", book);
     s.add_route("directory", directory);
+    s.add_route("playlet_share", playlet_share);
+    s.add_route("share_short_url", share_short_url);
+}
+
+#[cfg(any(test, legacy_catalog_handlers))]
+pub(crate) fn register_novels(s: &mut Server) {
+    s.add_route("book", book);
     s.add_route("novel_detail", novel_detail);
     s.add_route("related", related);
     s.add_route("forum_id", forum_id);
     s.add_route("item_info", item_info);
     s.add_route("book_share", book_share);
-    s.add_route("playlet_share", playlet_share);
-    s.add_route("share_short_url", share_short_url);
 }

@@ -132,30 +132,6 @@ python scripts/make_test_media.py --seconds 12 --size 640x360 --force
 `key.bin` 只是提供与解密清单同形的密钥素材——16 字节原始密钥加一个 `key-info.txt` 指针，
 供需要加密播放列表的用例自行用 `-hls_key_info_file` 重新生成，不要以为它已经被接上了。
 
-顺带说清上游身份参数的位置：`version_name`/`version_code`/UA 这类**设备注册**用的值改
-`assets/config/config.json` 的 `upstream` 段、重新打包即可（缺省值与改动前一致）。范围仅限
-设备注册：正文 / 目录 / 搜索 / 短剧端点的版本号仍写死在 `rust/src/endpoints/*.rs`，通用请求 UA
-在 `rust/src/upstream/client.rs` 的 `DEFAULT_USER_AGENT`。`config.json` 随包发布，设备上的部署
-副本每次启动都会被包内副本覆盖；身份在后端每次启动时重新读取，但要换配置仍需重新打包并重启
-App。上游改的是签名算法或注册协议（逻辑）时同样要发版。
-
-改的时候注意三点（细节见 `DEVELOPMENT.md`）：`version_name` 和 `version_code` 是同一个版本的两种
-写法、无法互相推导，**必须一起写**，只写一个后端会当作配置错误拒绝启动；段内字段名写错
-（`useragent` 而不是 `user_agent`）同样会让 `Config::load` 失败，不会被静默忽略；改了版本号后，
-**用旧版本号注册的设备会在后端启动时退役**，不会继续被发出去。
-
-### 番茄采集的本机转换
-
-将应用导出的原始 ZIP 解包到独立目录后，可直接使用 Dart 转换为兼容本机备份格式的 JSON：
-
-```powershell
-dart scripts/convert_fanqie_capture.dart <解包目录> <新输出文件.json> [目录响应缓存目录]
-```
-
-转换器与 Android 导入共用小说筛选、去重和章节 ID 匹配代码；输出包含书架和历史。
-可选缓存目录中的 `<bookId>.json` 为现有 `/api/directory` 接口的完整响应。
-没有目录时保留章节 ID，不猜章节序号；不会下载正文或访问账号。输出含个人阅读数据，请勿入库。
-
 ```powershell
 flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi --no-pub
 python scripts/verify_android_apk.py --help

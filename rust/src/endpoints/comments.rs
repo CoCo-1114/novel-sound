@@ -4,24 +4,32 @@
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 
+#[cfg(any(test, legacy_catalog_handlers))]
+use crate::endpoints::base::dragon_read_headers;
 use crate::endpoints::base::{
-    dragon_read_headers, dragon_read_json_headers, reading724_params, Upstream, UpstreamMode,
-    UpstreamRequestSpec, HOST_FQNOVEL,
+    dragon_read_json_headers, reading724_params, Upstream, UpstreamMode, UpstreamRequestSpec,
+    HOST_FQNOVEL,
 };
-use crate::endpoints::util::{clean_item_ids, default_val, int_default};
+#[cfg(any(test, legacy_catalog_handlers))]
+use crate::endpoints::util::{clean_item_ids, default_val};
+use crate::endpoints::util::int_default;
 use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
 
 const BOOK_REVIEWS_PATH: &str = "/novel/commentapi/comment/list/";
+#[cfg(any(test, legacy_catalog_handlers))]
 const IDEA_LIST_PATH: &str = "/novel/commentapi/idea/list/";
 const COMMENT_REPLIES_PATH: &str = "/novel/commentapi/reply/list/";
+#[cfg(any(test, legacy_catalog_handlers))]
 const CHAPTER_SUMMARY_PATH: &str = "/reading/reader/item_summary/mget/v";
 const COMMENT_ADD_PATH: &str = "/novel/commentapi/comment/add/v1/";
 const COMMENT_REPLY_ADD_PATH: &str = "/novel/commentapi/reply/add/v1/";
 /// 官方评论点赞（`UgcApiService.java:443`）。
 const COMMENT_DIGG_PATH: &str = "/reading/ugc/novel_comment/digg/v";
 
+#[cfg(any(test, legacy_catalog_handlers))]
 const BOOK_COMMENTS_LEGACY_HOST: &str = "https://api3-normal-sinfonlineb.fqnovel.com";
+#[cfg(any(test, legacy_catalog_handlers))]
 const BOOK_COMMENTS_LEGACY_PATH: &str = "/reading/ugc/novel_comment/book/v/";
 
 /// Go's url.PathEscape (encodePathSegment): the unreserved set plus the
@@ -53,6 +61,7 @@ fn go_path_escape(s: &str) -> String {
 }
 
 /// reading724LargeScreenParams(): same bag with the large-screen resolution.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn reading724_large_screen_params() -> Vec<(String, String)> {
     let mut params = reading724_params();
     set_param(&mut params, "resolution", "1280*2772");
@@ -79,6 +88,7 @@ fn split_csv(value: &str) -> Vec<String> {
 }
 
 /// The upstream-facing parameter set for a comment list.
+#[cfg(any(test, legacy_catalog_handlers))]
 struct BookReviewParams {
     book_id: String,
     group_id: String,
@@ -97,6 +107,7 @@ struct BookReviewParams {
 }
 
 /// bookReviewBody: builds the upstream request body.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn book_review_body(p: &BookReviewParams) -> ApiResult<Vec<u8>> {
     let mut business = json!({
         "book_id": p.book_id,
@@ -220,6 +231,7 @@ fn playlet_danmaku_body(p: &PlayletDanmakuBody) -> ApiResult<Vec<u8>> {
 }
 
 /// ideaListBody: builds the upstream request body.
+#[cfg(any(test, legacy_catalog_handlers))]
 fn idea_list_body(item_id: &str, item_version: &str, comment_source: i64) -> ApiResult<Vec<u8>> {
     let body = json!({
         "comment_source": comment_source,
@@ -231,6 +243,7 @@ fn idea_list_body(item_id: &str, item_version: &str, comment_source: i64) -> Api
     serde_json::to_vec(&body).map_err(|e| ApiError::Internal(e.to_string()))
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let book_id = params.get_str("book_id");
@@ -272,6 +285,7 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
                 ..Default::default()
             })
             .await
+            .map(with_comment_emoji)
     })
 }
 
@@ -318,6 +332,7 @@ fn handle_playlet_comments<'a>(
                 ..Default::default()
             })
             .await
+            .map(with_comment_emoji)
     })
 }
 
@@ -653,6 +668,7 @@ fn handle_playlet_hot_comments<'a>(
                 ..Default::default()
             })
             .await
+            .map(with_comment_emoji)
     })
 }
 
@@ -698,9 +714,11 @@ fn handle_playlet_danmaku<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a,
                 ..Default::default()
             })
             .await
+            .map(with_comment_emoji)
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle_idea_list<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let item_id = params.get_str("item_id");
@@ -726,9 +744,11 @@ fn handle_idea_list<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiRe
                 ..Default::default()
             })
             .await
+            .map(with_comment_emoji)
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle_book_comments_legacy<'a>(
     ctx: &'a Ctx,
     params: &'a Params,
@@ -766,6 +786,7 @@ fn handle_book_comments_legacy<'a>(
                 ..Default::default()
             })
             .await
+            .map(with_comment_emoji)
     })
 }
 
@@ -829,9 +850,11 @@ fn handle_playlet_comment_replies<'a>(
                 ..Default::default()
             })
             .await
+            .map(with_comment_emoji)
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle_comment_replies<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let comment_id = params.get_str("comment_id");
@@ -906,9 +929,11 @@ fn handle_comment_replies<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a,
                 ..Default::default()
             })
             .await
+            .map(with_comment_emoji)
     })
 }
 
+#[cfg(any(test, legacy_catalog_handlers))]
 fn handle_chapter_summary<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let item_ids = params.get_str("item_ids");
@@ -938,8 +963,7 @@ fn handle_chapter_summary<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a,
     })
 }
 
-pub fn register(s: &mut Server) {
-    s.add_route("book_reviews", handle_book_reviews);
+pub(crate) fn register_media(s: &mut Server) {
     s.add_route("playlet_comments", handle_playlet_comments);
     s.add_route("playlet_comment_replies", handle_playlet_comment_replies);
     s.add_route("playlet_danmaku", handle_playlet_danmaku);
@@ -947,8 +971,124 @@ pub fn register(s: &mut Server) {
     s.add_route("playlet_comment_add", handle_playlet_comment_add);
     s.add_route("playlet_comment_digg", handle_playlet_comment_digg);
     s.add_route("playlet_comment_reply", handle_playlet_comment_reply);
+}
+
+#[cfg(any(test, legacy_catalog_handlers))]
+pub(crate) fn register_novels(s: &mut Server) {
+    s.add_route("book_reviews", handle_book_reviews);
     s.add_route("idea_list", handle_idea_list);
     s.add_route("book_comments_legacy", handle_book_comments_legacy);
     s.add_route("comment_replies", handle_comment_replies);
     s.add_route("chapter_summary", handle_chapter_summary);
+}
+
+/// Converts the source's text aliases before sending comments to the host.
+fn with_comment_emoji(mut response: Value) -> Value {
+    const ALIASES: &[(&str, &str)] = &[
+        ("[微笑]", "🙂"),
+        ("[偷笑]", "🤭"),
+        ("[笑]", "😄"),
+        ("[什么]", "😯"),
+        ("[害羞]", "😊"),
+        ("[爱慕]", "😍"),
+        ("[飞吻]", "😘"),
+        ("[奸笑]", "😏"),
+        ("[尬笑]", "😅"),
+        ("[思考]", "🤔"),
+        ("[撇嘴]", "😒"),
+        ("[做鬼脸]", "😜"),
+        ("[酷]", "😎"),
+        ("[翻白眼]", "🙄"),
+        ("[惊呆]", "😳"),
+        ("[震惊]", "😱"),
+        ("[送心]", "🫶"),
+        ("[委屈]", "😞"),
+        ("[快哭了]", "🥺"),
+        ("[笑哭]", "😂"),
+        ("[哭]", "😢"),
+        ("[大笑]", "🤣"),
+        ("[舔屏]", "😋"),
+        ("[怒]", "😡"),
+        ("[捂脸]", "🤦"),
+        ("[吐]", "🤮"),
+        ("[恐惧]", "😨"),
+        ("[抓狂]", "😫"),
+        ("[敬礼]", "🫡"),
+        ("[石化]", "🗿"),
+        ("[OK]", "👌"),
+        ("[赞]", "👍"),
+        ("[爱心]", "❤️"),
+        ("[伤心]", "💔"),
+        ("[KISS]", "💋"),
+        ("[懂了]", "💡"),
+        ("[探究]", "🔍"),
+        ("[重拳出击]", "👊"),
+        ("[吃瓜]", "🍉"),
+        ("[盯]", "👀"),
+        ("[你细品]", "🧐"),
+        ("[赶稿中]", "✍️"),
+        ("[注意]", "⚠️"),
+        ("[饱了]", "😌"),
+        ("[码住]", "🔖"),
+        ("[学会了]", "📝"),
+        ("[顶帖]", "⬆️"),
+        ("[求爆更]", "🙏"),
+        ("[求关注]", "🔔"),
+        ("[我也强推]", "👍"),
+        ("[雀食神作]", "🌟"),
+        ("[已种草]", "🌱"),
+        ("[书架加一]", "📚"),
+    ];
+
+    fn visit(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                for (key, field) in fields.iter_mut() {
+                    if let ("text", Value::String(text)) = (key.as_str(), &mut *field) {
+                        if text.contains('[') {
+                            for &(alias, emoji) in ALIASES {
+                                if text.contains(alias) {
+                                    *text = text.replace(alias, emoji);
+                                }
+                            }
+                        }
+                    } else {
+                        visit(field);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(visit),
+            _ => {}
+        }
+    }
+
+    visit(&mut response);
+    response
+}
+
+#[cfg(test)]
+mod emoji_tests {
+    use super::*;
+
+    #[test]
+    fn replaces_comment_aliases_and_keeps_unrecognized_text() {
+        let raw = json!({
+            "data": {
+                "comments": [
+                    {"text": "你好[微笑][赞][未知]", "image_url": "https://example.invalid/[赞]"},
+                    {"content": {"text": "回复[笑哭][什么][书架加一]"}}
+                ]
+            }
+        });
+        let response = with_comment_emoji(raw);
+        assert_eq!(response["data"]["comments"][0]["text"], "你好🙂👍[未知]");
+        assert_eq!(
+            response["data"]["comments"][0]["image_url"],
+            "https://example.invalid/[赞]"
+        );
+        assert_eq!(
+            response["data"]["comments"][1]["content"]["text"],
+            "回复😂😯📚"
+        );
+    }
 }

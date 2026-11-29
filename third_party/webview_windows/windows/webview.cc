@@ -2,6 +2,7 @@
 
 #include <wrl.h>
 
+#include <algorithm>
 #include <format>
 #include <iostream>
 
@@ -172,6 +173,19 @@ void Webview::RegisterEventHandlers() {
   if (!webview_) {
     return;
   }
+
+  navigation_policy_available_ = SUCCEEDED(webview_->add_NavigationStarting(
+      Callback<ICoreWebView2NavigationStartingEventHandler>(
+          [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) {
+            if (navigation_hosts_.empty()) return S_OK;
+            wil::unique_cotaskmem_string uri;
+            if (FAILED(args->get_Uri(uri.put())) || !uri ||
+                !IsAllowedNavigation(uri.get())) {
+              args->put_Cancel(TRUE);
+            }
+            return S_OK;
+          }).Get(),
+      &navigation_starting_token_));
 
   webview_->add_ContentLoading(
       Callback<ICoreWebView2ContentLoadingEventHandler>(
@@ -409,9 +423,36 @@ bool Webview::OpenDevTools() {
   return true;
 }
 
-void Webview::GetFanqieCookies(ScriptExecutedCallback callback) {
+bool Webview::SetNavigationHosts(std::vector<std::wstring> hosts) {
+  if (!navigation_policy_available_ || hosts.empty()) return false;
+  navigation_hosts_ = std::move(hosts);
+  return true;
+}
+
+bool Webview::IsAllowedNavigation(const std::wstring& url) const {
+  const std::wstring prefix = L"https://";
+  if (!url.starts_with(prefix)) return false;
+  const auto end = url.find_first_of(L"/?#", prefix.size());
+  auto authority = url.substr(prefix.size(), end - prefix.size());
+  if (authority.ends_with(L":443")) authority.resize(authority.size() - 4);
+  return std::any_of(navigation_hosts_.begin(), navigation_hosts_.end(),
+                     [&authority](const auto& pattern) {
+    return authority == pattern ||
+           (pattern.starts_with(L"*.") && authority.ends_with(pattern.substr(1)));
+  });
+}
+
+void Webview::GetCookiesForUrl(const std::string& url, ScriptExecutedCallback callback) {
+  if (url.size() > 2048 ||
+      std::any_of(url.begin(), url.end(), [](unsigned char ch) {
+        return ch < 32 || ch == '"' || ch == '\\';
+      }) || !IsAllowedNavigation(util::Utf16FromUtf8(url))) {
+    callback(false, std::string());
+    return;
+  }
+  const auto argument = util::Utf16FromUtf8("{\"urls\":[\"" + url + "\"]}");
   if (IsValid() && SUCCEEDED(webview_->CallDevToolsProtocolMethod(
-      L"Network.getCookies", L"{\"urls\":[\"https://fanqienovel.com/\"]}",
+      L"Network.getCookies", argument.c_str(),
       Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
           [callback](HRESULT result, LPCWSTR json) {
             callback(SUCCEEDED(result), json ? util::Utf8FromUtf16(json) : "{}");

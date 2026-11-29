@@ -65,7 +65,7 @@ class DetailArchiveIdentity extends StatelessWidget {
   /// Newest chapter for the `更新于 …` line.
   final String? lastChapterTitle;
 
-  /// Where this work comes from. Supplied by the page (书旗 uses 书旗小说);
+  /// Where this work comes from. Supplied by the page (其他书源 uses 其他书源小说);
   /// null hides the segment instead of guessing a source.
   final String? sourceLabel;
 
@@ -228,7 +228,7 @@ class DetailArchiveIdentity extends StatelessWidget {
     );
   }
 
-  /// `分类 · 连载中 · 128万字 · 番茄小说`, each part only when present.
+  /// `分类 · 连载中 · 128万字 · 默认书源小说`, each part only when present.
   String _metaParts() {
     final info = detail;
     final source = sourceLabel?.trim() ?? '';
@@ -892,7 +892,7 @@ class DetailArchiveDock extends StatelessWidget {
   final IconData primaryIcon;
   final VoidCallback? onPrimary;
 
-  /// Read-only sources (书旗) have no shelf entry; the dock then shows the
+  /// Read-only sources (其他书源) have no shelf entry; the dock then shows the
   /// primary action alone.
   final String? secondaryLabel;
   final IconData? secondaryIcon;

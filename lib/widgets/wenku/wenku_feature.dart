@@ -68,7 +68,7 @@ class ClassicFeaturePage extends StatelessWidget {
   final List<Widget> actions;
 
   /// Fixed action bar for pages whose pre-#291 layout pinned its primary
-  /// action (text replacement, backup, 番茄 import). The archive presentation
+  /// action (text replacement, backup, 默认书源 import). The archive presentation
   /// keeps those actions inside the page instead.
   final Widget? bottomNavigationBar;
 

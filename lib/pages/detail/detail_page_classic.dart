@@ -25,7 +25,7 @@ extension _DetailPageClassic on _DetailPageState {
           enabled: _supported && !_loading && _allChapters.isNotEmpty,
           actionsEnabled: _supported && _isBook,
           onRead: () => unawaited(_openLastPosition()),
-          onListen: _isBook ? () => unawaited(_openListening()) : null,
+          onListen: _canListen ? () => unawaited(_openListening()) : null,
           onDownload: _isBook ? () => unawaited(_showDownloadSheet()) : null,
           download: _isBook ? _downloadProgress : null,
         ),
@@ -36,7 +36,7 @@ extension _DetailPageClassic on _DetailPageState {
   ///
   /// The old bar carried no text title at all. The kind label (`小说详情` …) is
   /// kept here so the classic phone page still says what it opened, matching
-  /// the archive header and the 书旗/author bars; it ellipsizes on narrow
+  /// the archive header and the 其他书源/author bars; it ellipsizes on narrow
   /// screens instead of pushing the two entries off the row.
   PreferredSizeWidget _classicAppBar(
     BuildContext context,

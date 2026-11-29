@@ -2702,8 +2702,9 @@ Future<void> openBookDetail(
   }
   final preferences = BookOpenPreferences.instance;
   await preferences.load();
-  if (!context.mounted || !DramaFeaturePreferences.allowsKind(item.kind))
+  if (!context.mounted || !DramaFeaturePreferences.allowsKind(item.kind)) {
     return;
+  }
   final direct =
       allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   if (direct &&

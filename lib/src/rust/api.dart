@@ -10,13 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Core`, `InflightRegistration`, `RaceOutcome`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`, `fmt`, `fmt`
 
-/// Backend core version.
-/// Provisions the key used to encrypt the device-pool file at rest
-/// (P1-2). Dart calls this at startup, before `init`, with a 32-byte key
-/// from the secure-storage key infrastructure (separate key material from
-/// the Hive box key). The pool migrates a legacy plaintext file to
-/// encrypted on the next save; without a provisioned key the pool keeps
-/// the old plaintext behavior and logs a warning.
+/// Supplies the secure-storage key used to encrypt private plugin state.
 Future<void> setDevicePoolKey({required List<int> key}) =>
     RustLib.instance.api.crateApiSetDevicePoolKey(key: key);
 
@@ -24,9 +18,7 @@ Future<String> version() => RustLib.instance.api.crateApiVersion();
 
 /// Idempotent initialization. A second call while running returns `"running"`.
 ///
-/// `mock_upstream_origin` is empty in the shipping app. The host integration
-/// test sets it to a local mock server so the real Dart -> FRB -> Rust path can
-/// be exercised offline, without touching the network or a real device pool.
+/// The optional mock URL and fixture paths are used by host integration tests.
 Future<String> init({
   required String configPath,
   required String poolPath,
@@ -52,12 +44,7 @@ Future<String> init({
 /// running. Safe to call repeatedly.
 Future<void> shutdown() => RustLib.instance.api.crateApiShutdown();
 
-/// `"running"` or `"starting"`.
-///
-/// The three-value `failed: <message>` shape this used to advertise (inherited
-/// from the Kotlin/JNI bridge) was never reachable: a failed start travels back
-/// through `init_android`'s `Result`, so `status()` only ever observes a live
-/// core or none at all.
+/// Runs ZIP management and source calls on the native application host.
 Future<Uint8List> novelZipOperate({
   required String supportDir,
   required String action,
@@ -70,6 +57,7 @@ Future<Uint8List> novelZipOperate({
   archive: archive,
 );
 
+/// Returns `"running"` when the core is live and `"starting"` otherwise.
 Future<String> status() => RustLib.instance.api.crateApiStatus();
 
 /// Base URL of the loopback adapter, for resource URLs (`absoluteUrl`).

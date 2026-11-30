@@ -7,12 +7,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
+import 'package:fqapp/models/author_profile.dart';
 import 'package:fqapp/models/book_detail.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/novel_plugin_book_id.dart';
+import 'package:fqapp/pages/author_page.dart';
+import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
-import 'package:fqapp/pages/shuqi_detail_page.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/widgets/reader/reader_book_panel.dart';
 import 'package:fqapp/widgets/reader/reader_classic_chrome.dart';
@@ -117,6 +122,10 @@ void main() {
         expect(_key('classic-reader-bookmarks'), findsOneWidget);
         expect(_key('classic-reader-full-search'), findsOneWidget);
         expect(detailLoads, 0);
+        const capabilities = NovelSourceCapabilities();
+        expect(capabilities.supports(NovelCapability.audio), isFalse);
+        expect(capabilities.supports(NovelCapability.accountImport), isFalse);
+        expect(capabilities.channels, isEmpty);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
         await tester.pumpAndSettle();
@@ -131,7 +140,8 @@ void main() {
       await _pumpReader(
         tester,
         book: book,
-        readerBookId: 'shuqi:${book.id}',
+        readerBookId: novelBookCacheId('shuqi', book.id),
+        sourceBookId: book.id,
         localOnly: true,
         detailLoader: () async => const BookDetail(
           author: BookAuthor(id: 'shuqi-author', name: '书旗作者'),
@@ -143,55 +153,87 @@ void main() {
       );
       expect(panel.onDetails, isNotNull);
       expect(panel.onAuthor, isNull);
-      panel.onDetails!();
-      await tester.pumpAndSettle();
-      final detailPage = tester.widget<ShuqiDetailPage>(
-        find.byType(ShuqiDetailPage),
+
+      final source = _FakePluginSource(book);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DetailPage(
+            item: book,
+            bookSource: source,
+            readerStore: MemoryReaderStore(),
+            chapterCache: MemoryChapterCache(),
+          ),
+        ),
       );
-      expect(detailPage.bookId, book.id);
-      expect(detailPage.bookId, isNot(startsWith('shuqi:')));
+      await tester.pumpAndSettle();
+      expect(source.detailIds, [book.id]);
+      expect(source.volumeIds, [book.id]);
+      expect(
+        source.detailIds,
+        isNot(contains(novelBookCacheId('shuqi', book.id))),
+      );
+      expect(
+        source.volumeIds,
+        isNot(contains(novelBookCacheId('shuqi', book.id))),
+      );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
     },
   );
 
-  testWidgets(
-    'localOnly Fanqie book keeps supported details and author routes',
-    (tester) async {
-      var detailLoads = 0;
-      await _pumpReader(
-        tester,
-        book: _book('1234567'),
-        localOnly: true,
-        detailLoader: () async {
-          detailLoads++;
-          return const BookDetail(
-            author: BookAuthor(id: 'fanqie-author', name: '线上作者'),
-          );
-        },
-      );
-      await _openPanel(tester);
-      final panel = tester.widget<ReaderBookPanel>(
-        find.byType(ReaderBookPanel),
-      );
-      expect(panel.onDetails, isNotNull);
-      expect(panel.onAuthor, isNotNull);
-      expect(detailLoads, 1);
-      Navigator.of(tester.element(find.byType(ReaderBookPanel))).pop();
-      await tester.pumpAndSettle();
-      await _openMore(tester);
-      final more = tester.widget<ReaderClassicMoreSheet>(
-        find.byType(ReaderClassicMoreSheet),
-      );
-      expect(more.canDetails, isTrue);
-      expect(more.onAuthor, isNotNull);
-      expect(_key('classic-reader-details'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-      await tester.pumpAndSettle();
-    },
-  );
+  testWidgets('online plugin book keeps declared details and author routes', (
+    tester,
+  ) async {
+    final book = _book('7654321', source: 'shuqi');
+    var detailLoads = 0;
+    final authorIds = <String>[];
+    Future<AuthorProfile> authorLoader(String authorId) async {
+      authorIds.add(authorId);
+      return AuthorProfile(id: authorId, name: '插件作者');
+    }
+
+    await _pumpReader(
+      tester,
+      book: book,
+      readerBookId: novelBookCacheId('shuqi', book.id),
+      sourceBookId: book.id,
+      localOnly: false,
+      novelCapabilities: _AuthorCapabilities(authorLoader),
+      detailLoader: () async {
+        detailLoads++;
+        return const BookDetail(
+          author: BookAuthor(id: 'plugin-author', name: '插件作者'),
+        );
+      },
+    );
+    await _openPanel(tester);
+    final panel = tester.widget<ReaderBookPanel>(find.byType(ReaderBookPanel));
+    expect(panel.onDetails, isNotNull);
+    expect(panel.onAuthor, isNotNull);
+    expect(detailLoads, 1);
+
+    await tester.tap(_key('reader-book-author'));
+    await tester.pumpAndSettle();
+    final authorPage = tester.widget<AuthorPage>(find.byType(AuthorPage));
+    expect(authorPage.authorId, 'plugin-author');
+    expect(authorPage.sourceId, 'shuqi');
+    expect(authorPage.loader, isNotNull);
+    expect(authorIds, ['plugin-author']);
+
+    Navigator.of(tester.element(find.byType(AuthorPage))).pop();
+    await tester.pumpAndSettle();
+    await _openMore(tester);
+    final more = tester.widget<ReaderClassicMoreSheet>(
+      find.byType(ReaderClassicMoreSheet),
+    );
+    expect(more.canDetails, isTrue);
+    expect(more.onAuthor, isNotNull);
+    expect(_key('classic-reader-details'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
 }
 
 const _channels = [
@@ -200,7 +242,7 @@ const _channels = [
   'fqapp/native_player',
 ];
 
-MediaItem _book(String id, {String source = 'fanqie'}) => MediaItem(
+MediaItem _book(String id, {String source = 'catalog'}) => MediaItem(
   id: id,
   title: '书籍标题',
   author: '本地保存的作者',
@@ -222,6 +264,8 @@ Future<void> _pumpReader(
   required bool localOnly,
   required Future<BookDetail> Function() detailLoader,
   String? readerBookId,
+  String? sourceBookId,
+  NovelSourceCapabilities? novelCapabilities,
 }) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
@@ -240,6 +284,8 @@ Future<void> _pumpReader(
         chapters: [Chapter(itemId: 'chapter-1', title: '第一章', volumeName: '')],
         startIndex: 0,
         localOnly: localOnly,
+        sourceBookId: sourceBookId,
+        novelCapabilities: novelCapabilities,
         bookDetailLoader: detailLoader,
         readerDevice: _Device(),
         readerStore: MemoryReaderStore(),
@@ -270,6 +316,70 @@ Future<void> _openMore(WidgetTester tester) async {
   await tester.tap(_key('reader-classic-more'));
   await tester.pumpAndSettle();
   expect(find.byType(ReaderClassicMoreSheet), findsOneWidget);
+}
+
+class _FakePluginSource implements NovelSource {
+  _FakePluginSource(this.item);
+
+  final MediaItem item;
+  final List<String> detailIds = [];
+  final List<String> volumeIds = [];
+
+  @override
+  Future<NovelSearchPage> search(String query, {String? cursor}) async =>
+      (items: const <MediaItem>[], nextCursor: null);
+
+  @override
+  Future<MediaItem> book(String bookId) async => item;
+
+  @override
+  Future<List<Chapter>> directory(String bookId) async =>
+      (await volumes(bookId)).expand((volume) => volume).toList();
+
+  @override
+  Future<ChapterContent> chapter(String bookId, Chapter chapter) async =>
+      ChapterContent.fromPlainText('${chapter.title}\n书旗正文');
+
+  @override
+  Future<BookDetail> detail(String bookId) async {
+    detailIds.add(bookId);
+    return BookDetail(
+      bookId: item.id,
+      title: item.title,
+      author: BookAuthor(name: item.author),
+      source: item.source,
+    );
+  }
+
+  @override
+  Future<List<List<Chapter>>> volumes(String bookId) async {
+    volumeIds.add(bookId);
+    return [
+      [Chapter(itemId: 'chapter-1', title: '第一章', volumeName: '')],
+    ];
+  }
+
+  @override
+  ApiClient? get fullApi => null;
+
+  @override
+  NovelSourceCapabilities get optional => const NovelSourceCapabilities();
+
+  @override
+  void close() {}
+}
+
+class _AuthorCapabilities extends NovelSourceCapabilities {
+  _AuthorCapabilities(this.authorLoader);
+
+  final Future<AuthorProfile> Function(String authorId) authorLoader;
+
+  @override
+  bool supports(NovelCapability capability) =>
+      capability == NovelCapability.author || super.supports(capability);
+
+  @override
+  Future<AuthorProfile> author(String authorId) => authorLoader(authorId);
 }
 
 class _Device extends ReaderDevice {

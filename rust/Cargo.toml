@@ -25,6 +25,74 @@ name = "fqapi_server"
 path = "src/bin/fqapi_server.rs"
 required-features = ["service"]
 
+[[test]]
+name = "audio_play_retry"
+required-features = ["source-tests"]
+
+[[test]]
+name = "crypto_vectors"
+required-features = ["source-tests"]
+
+[[test]]
+name = "device_pool"
+required-features = ["source-tests"]
+
+[[test]]
+name = "device_pool_encrypted"
+required-features = ["source-tests"]
+
+[[test]]
+name = "device_pool_no_key"
+required-features = ["source-tests"]
+
+[[test]]
+name = "filter_config"
+required-features = ["source-tests"]
+
+[[test]]
+name = "full_content_json_snapshot"
+required-features = ["source-tests"]
+
+[[test]]
+name = "loopback_guard"
+required-features = ["source-tests"]
+
+[[test]]
+name = "manga_end_to_end"
+required-features = ["source-tests"]
+
+[[test]]
+name = "mock_upstream_contract"
+required-features = ["source-tests"]
+
+[[test]]
+name = "playback_recovery"
+required-features = ["source-tests"]
+
+[[test]]
+name = "playlet_interaction_contract"
+required-features = ["source-tests"]
+
+[[test]]
+name = "shuqi_contract"
+required-features = ["source-tests"]
+
+[[test]]
+name = "shuqi_live"
+required-features = ["source-tests"]
+
+[[test]]
+name = "static_and_loopback"
+required-features = ["source-tests"]
+
+[[test]]
+name = "upstream_retry"
+required-features = ["source-tests"]
+
+[[test]]
+name = "video_codec_gate"
+required-features = ["source-tests"]
+
 [dependencies]
 flutter_rust_bridge = { version = "=2.13.0", optional = true }
 serde = { version = "1", features = ["derive"] }

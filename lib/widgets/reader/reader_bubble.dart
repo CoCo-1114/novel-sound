@@ -4,23 +4,23 @@ import '../../models/chapter_ideas.dart';
 import '../../services/reader_preferences.dart';
 import 'reader_theme.dart';
 
-/// Size and variant of an inline paragraph-comment badge.
+/// Geometry and artwork of an in-text paragraph-comment bubble.
 @immutable
 class ReaderBubbleMetrics {
   const ReaderBubbleMetrics({
     required this.textSize,
     required this.width,
     required this.height,
-    required this.variant,
+    required this.asset,
   });
 
   final double textSize;
 
   final double width;
   final double height;
-  final ParagraphBubbleVariant variant;
+  final String asset;
 
-  /// Gap between the paragraph and its count badge.
+  /// Horizontal gap between the paragraph's last glyph and the bubble.
   static const gap = 8.0;
 
   factory ReaderBubbleMetrics.forFontSize(
@@ -49,15 +49,24 @@ class ReaderBubbleMetrics {
         _ => (10.0, 32.0, 30.0),
       },
     };
+    final group = switch (variant) {
+      ParagraphBubbleVariant.plain => 'plain',
+      ParagraphBubbleVariant.users => 'users',
+      ParagraphBubbleVariant.author => 'author',
+    };
+    final suffix = switch (sizeClass) {
+      0 => 'small',
+      1 => 'normal',
+      _ => 'large',
+    };
     return ReaderBubbleMetrics(
       textSize: textSize,
       width: width,
       height: height,
-      variant: variant,
+      asset: 'assets/images/bubble/para_bubble_${group}_$suffix.webp',
     );
   }
 
-  /// Shrinks the label slightly for counts shown as 99+.
   ReaderBubbleMetrics forCount(int count) {
     if (count <= overflowThreshold) return this;
     if (textSize <= 8) return this;
@@ -65,7 +74,7 @@ class ReaderBubbleMetrics {
       textSize: textSize - 1,
       width: width,
       height: height,
-      variant: variant,
+      asset: asset,
     );
   }
 
@@ -73,7 +82,6 @@ class ReaderBubbleMetrics {
   static const overflowThreshold = 99;
 }
 
-/// Displays the comment count at the end of a paragraph.
 class ReaderParagraphBubble extends StatelessWidget {
   final int count;
   final ReaderBubbleMetrics metrics;
@@ -102,16 +110,15 @@ class ReaderParagraphBubble extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          Container(
-            width: size.width - 3,
-            height: size.height - 3,
-            decoration: BoxDecoration(
-              color: size.variant == ParagraphBubbleVariant.plain
-                  ? null
-                  : color.withValues(alpha: 0.13),
-              border: Border.all(color: color),
-              borderRadius: BorderRadius.circular(8),
-            ),
+          Image.asset(
+            size.asset,
+            width: size.width,
+            height: size.height,
+            fit: BoxFit.fill,
+            color: color,
+            colorBlendMode: BlendMode.srcIn,
+            gaplessPlayback: true,
+            semanticLabel: null,
           ),
           Text(
             label,

@@ -365,6 +365,92 @@ pub(crate) fn request_for_capability(
     installed_request_with_asset_cache(root, source, path, query, method, body, asset_cache)
 }
 
+fn extend_metadata(summary: &mut Value, meta: Value) {
+    if let (Some(summary), Value::Object(meta)) = (summary.as_object_mut(), meta) {
+        summary.extend(meta);
+    }
+}
+
+fn load(path: &Path, allow_legacy: bool) -> Result<Package, String> {
+    let size = fs::metadata(path).map_err(|_| "书源尚未安装")?.len();
+    if size > package::MAX_ARCHIVE as u64 {
+        return Err("书源 ZIP 过大".into());
+    }
+    read_package(
+        &fs::read(path).map_err(|_| "无法读取书源 ZIP")?,
+        allow_legacy,
+    )
+}
+
+fn load_pinned(
+    path: &Path,
+    id: &str,
+    publisher: &str,
+    allow_legacy: bool,
+) -> Result<Package, String> {
+    let package = load(path, allow_legacy)?;
+    if package.manifest.source_id != id || package.manifest.publisher != publisher {
+        return Err("书源与安装记录不匹配".into());
+    }
+    Ok(package)
+}
+
+fn pin_path(root: &Path, id: &str) -> PathBuf {
+    root.join(format!("{id}.publisher"))
+}
+
+fn pinned_publisher(root: &Path, id: &str) -> Result<Option<String>, String> {
+    match fs::read_to_string(pin_path(root, id)) {
+        Ok(publisher) if publisher.len() == 44 => Ok(Some(publisher)),
+        Ok(_) => Err("书源发布者记录无效".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("无法读取书源发布者记录".into()),
+    }
+}
+
+fn package_path(root: &Path, id: &str, publisher: &str) -> PathBuf {
+    let key = hex::encode(Sha256::digest(publisher.as_bytes()));
+    root.join(format!("{id}-{key}.zip"))
+}
+
+fn installed_path(root: &Path, id: &str, publisher: &str) -> Option<PathBuf> {
+    let current = package_path(root, id, publisher);
+    if current.is_file() {
+        return Some(current);
+    }
+    let legacy = root.join(format!("{id}.zip"));
+    load(&legacy, true)
+        .ok()
+        .filter(|plugin| plugin.manifest.source_id == id && plugin.manifest.publisher == publisher)
+        .map(|_| legacy)
+}
+
+fn encode(value: &Value) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(value).map_err(|_| "无法编码书源信息".into())
+}
+
+fn write_atomic(target: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    let temporary = target.with_extension(format!(
+        "{}.tmp",
+        target
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default(),
+    ));
+    let write = || -> std::io::Result<()> {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        fs::rename(&temporary, target)
+    };
+    write().map_err(|_| {
+        let _ = fs::remove_file(&temporary);
+        "保存书源文件失败".into()
+    })
+}
+
 #[cfg(test)]
 mod signed_session_fixture {
     use super::*;
@@ -495,90 +581,4 @@ mod signed_session_fixture {
         assert!(request("/v1/search").is_err());
         fs::remove_dir_all(root).unwrap();
     }
-}
-
-fn extend_metadata(summary: &mut Value, meta: Value) {
-    if let (Some(summary), Value::Object(meta)) = (summary.as_object_mut(), meta) {
-        summary.extend(meta);
-    }
-}
-
-fn load(path: &Path, allow_legacy: bool) -> Result<Package, String> {
-    let size = fs::metadata(path).map_err(|_| "书源尚未安装")?.len();
-    if size > package::MAX_ARCHIVE as u64 {
-        return Err("书源 ZIP 过大".into());
-    }
-    read_package(
-        &fs::read(path).map_err(|_| "无法读取书源 ZIP")?,
-        allow_legacy,
-    )
-}
-
-fn load_pinned(
-    path: &Path,
-    id: &str,
-    publisher: &str,
-    allow_legacy: bool,
-) -> Result<Package, String> {
-    let package = load(path, allow_legacy)?;
-    if package.manifest.source_id != id || package.manifest.publisher != publisher {
-        return Err("书源与安装记录不匹配".into());
-    }
-    Ok(package)
-}
-
-fn pin_path(root: &Path, id: &str) -> PathBuf {
-    root.join(format!("{id}.publisher"))
-}
-
-fn pinned_publisher(root: &Path, id: &str) -> Result<Option<String>, String> {
-    match fs::read_to_string(pin_path(root, id)) {
-        Ok(publisher) if publisher.len() == 44 => Ok(Some(publisher)),
-        Ok(_) => Err("书源发布者记录无效".into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err("无法读取书源发布者记录".into()),
-    }
-}
-
-fn package_path(root: &Path, id: &str, publisher: &str) -> PathBuf {
-    let key = hex::encode(Sha256::digest(publisher.as_bytes()));
-    root.join(format!("{id}-{key}.zip"))
-}
-
-fn installed_path(root: &Path, id: &str, publisher: &str) -> Option<PathBuf> {
-    let current = package_path(root, id, publisher);
-    if current.is_file() {
-        return Some(current);
-    }
-    let legacy = root.join(format!("{id}.zip"));
-    load(&legacy, true)
-        .ok()
-        .filter(|plugin| plugin.manifest.source_id == id && plugin.manifest.publisher == publisher)
-        .map(|_| legacy)
-}
-
-fn encode(value: &Value) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(value).map_err(|_| "无法编码书源信息".into())
-}
-
-fn write_atomic(target: &Path, data: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-
-    let temporary = target.with_extension(format!(
-        "{}.tmp",
-        target
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default(),
-    ));
-    let write = || -> std::io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(data)?;
-        file.sync_all()?;
-        fs::rename(&temporary, target)
-    };
-    write().map_err(|_| {
-        let _ = fs::remove_file(&temporary);
-        "保存书源文件失败".into()
-    })
 }

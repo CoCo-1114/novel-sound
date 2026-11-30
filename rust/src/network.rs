@@ -70,17 +70,22 @@ pub(crate) fn apply(config: &NetworkProxy) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(test, source_handlers))]
 pub(crate) fn policy() -> Policy {
     POLICY.read().expect("network policy lock").clone()
 }
 
 impl Policy {
+    #[cfg(any(test, source_handlers))]
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     pub(crate) fn configure(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         builder
     }
 
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[cfg(all(
+        any(test, source_handlers),
+        any(target_os = "windows", target_os = "linux")
+    ))]
     pub(crate) fn configure(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         match &self.proxy {
             Some(proxy) => builder.no_proxy().proxy(proxy.clone()),

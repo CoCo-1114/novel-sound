@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,13 +12,13 @@ import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/search_history_store.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/search/classic_search_content_toolbar.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
 import 'package:fqapp/widgets/search/classic_search_scope_bar.dart';
 import 'package:fqapp/widgets/search/search_media_tile.dart';
-import 'package:fqapp/widgets/search/search_score_filter.dart';
 import 'package:fqapp/widgets/wenku/book_collection_layout.dart';
 
 import 'support/app_ui_host.dart';
@@ -24,8 +26,8 @@ import 'support/search_finders.dart';
 
 /// 经典主题的搜索页。
 ///
-/// 这里只验证展示分支与当前业务 State 的连接：关键词/ID、番茄/书旗、分类、
-/// 分页/取消、评分、列表/网格、样式来回切换和详情入口。档案主题的原有断言
+/// 这里只验证展示分支与当前业务 State 的连接：关键词/ID、分类、分页/取消、
+/// 插件评分筛选、列表/网格、样式来回切换和详情入口。档案主题的原有断言
 /// 仍在 search_*_test.dart 里跑，本文件末尾另加一条 archive 回归。
 void main() {
   setUp(() {
@@ -123,17 +125,20 @@ void main() {
     expect(requests, ['旧词', '新词'], reason: '换样式不重发请求');
   });
 
-  testWidgets('classic categories and the source switch reuse one state', (
+  testWidgets('classic categories and completed branches reuse one state', (
     tester,
   ) async {
     final requests = <(String, int, int)>[];
-    final shuqiCalls = <String>[];
     await tester.pumpWidget(
       _host(
         AppThemeStyle.classic,
         SearchPage(
           initialQuery: '测试',
-          searchLoader: _loader((query, {required tabType, required offset}) {
+          searchLoader: _loader((
+            query, {
+            required int tabType,
+            required int offset,
+          }) {
             requests.add((query, tabType, offset));
             return [
               SearchTab(
@@ -143,10 +148,6 @@ void main() {
               ),
             ];
           }),
-          shuqiSearchLoader: (query) async {
-            shuqiCalls.add(query);
-            return _shuqiPayload('书旗作品');
-          },
         ),
       ),
     );
@@ -158,40 +159,33 @@ void main() {
     expect(requests.last, ('测试', 3, 0));
     expect(find.text('3 分类作品'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('search-shuqi-source')));
+    await tester.tap(searchSegment('综合'));
     await tester.pumpAndSettle();
-    expect(shuqiCalls, ['测试']);
-    expect(find.text('书旗作品'), findsOneWidget);
-    expect(find.text('书旗来源暂不提供评分'), findsOneWidget);
-    expect(requests, hasLength(2), reason: '书旗不请求番茄分类');
-
-    await tester.tap(find.byKey(const Key('search-source-fanqie')));
-    await tester.pumpAndSettle();
-    expect(shuqiCalls, ['测试']);
-    expect(requests.last, ('测试', 3, 0));
-    expect(find.text('3 分类作品'), findsOneWidget);
+    expect(requests, hasLength(2), reason: '完成过的分类保留缓存');
+    expect(find.text('1 分类作品'), findsOneWidget);
   });
 
-  testWidgets('classic rating filter only filters loaded results', (
+  testWidgets('classic rating filter only filters loaded plugin results', (
     tester,
   ) async {
+    var requests = 0;
+    final registry = _pluginRegistry(const [_scoredPlugin], (arguments) async {
+      requests++;
+      return _httpResponse({
+        'items': [
+          _pluginItem('low', '低分作品', score: 8.2),
+          _pluginItem('high', '高分作品', score: 9.3),
+        ],
+        'nextCursor': null,
+      });
+    });
     await tester.pumpWidget(
       _host(
         AppThemeStyle.classic,
         SearchPage(
           initialQuery: '评分',
-          searchLoader: _loader((query, {required tabType, required offset}) {
-            return [
-              SearchTab(
-                title: '综合',
-                items: [
-                  _item('low', '低分作品', score: 8.2),
-                  _item('high', '高分作品', score: 9.3),
-                ],
-                hasMore: false,
-              ),
-            ];
-          }),
+          initialCategory: SearchCategory.book,
+          novelRegistry: registry,
         ),
       ),
     );
@@ -199,15 +193,15 @@ void main() {
     expect(find.text('低分作品'), findsOneWidget);
     expect(find.text('高分作品'), findsOneWidget);
 
-    await _selectClassicScore(tester, '9 分及以上');
+    await _selectPluginFilter(tester, '评分筛选', '9 分及以上');
     expect(find.text('低分作品'), findsNothing);
     expect(find.text('高分作品'), findsOneWidget);
-    expect(
-      (await SharedPreferences.getInstance()).getDouble('search_minimum_score'),
-      9,
-    );
+    expect(requests, 1, reason: '评分筛选只作用于已加载结果');
 
-    await _selectClassicScore(tester, '评分不限');
+    await tester.tap(find.text('9 分及以上'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('评分筛选').last);
+    await tester.pumpAndSettle();
     expect(find.text('低分作品'), findsOneWidget);
     expect(find.text('高分作品'), findsOneWidget);
   });
@@ -226,7 +220,11 @@ void main() {
             ids.add(id);
             return _item(id, 'ID 作品');
           },
-          searchLoader: _loader((query, {required tabType, required offset}) {
+          searchLoader: _loader((
+            query, {
+            required int tabType,
+            required int offset,
+          }) {
             keywords.add(query);
             return [
               SearchTab(
@@ -263,7 +261,11 @@ void main() {
         AppThemeStyle.classic,
         SearchPage(
           initialQuery: '分页',
-          searchLoader: _loader((query, {required tabType, required offset}) {
+          searchLoader: _loader((
+            query, {
+            required int tabType,
+            required int offset,
+          }) {
             offsets.add(offset);
             return [
               SearchTab(
@@ -366,7 +368,11 @@ void main() {
               HotSearchEntry(title: '第二条热搜'),
             ],
           ),
-          searchLoader: _loader((query, {required tabType, required offset}) {
+          searchLoader: _loader((
+            query, {
+            required int tabType,
+            required int offset,
+          }) {
             queries.add(query);
             return [
               SearchTab(
@@ -414,16 +420,24 @@ void main() {
   testWidgets('classic category results open the shared detail route', (
     tester,
   ) async {
+    final registry = _pluginRegistry(const [
+      _scoredPlugin,
+    ], (_) async => _httpResponse({'items': <Object?>[], 'nextCursor': null}));
     await tester.pumpWidget(
       _host(
         AppThemeStyle.classic,
         SearchPage(
           initialQuery: '测试',
-          searchLoader: _loader((query, {required tabType, required offset}) {
+          novelRegistry: registry,
+          searchLoader: _loader((
+            query, {
+            required int tabType,
+            required int offset,
+          }) {
             return [
               SearchTab(
                 title: tabType == 3 ? '书籍' : '综合',
-                items: [_item('book', '进入详情')],
+                items: [_item('book', '进入详情').copyWith(source: 'alpha')],
                 hasMore: false,
               ),
             ];
@@ -450,17 +464,25 @@ void main() {
   testWidgets('classic hot board results open the shared detail route', (
     tester,
   ) async {
+    final registry = _pluginRegistry(const [
+      _scoredPlugin,
+    ], (_) async => _httpResponse({'items': <Object?>[], 'nextCursor': null}));
     await tester.pumpWidget(
       _host(
         AppThemeStyle.classic,
         SearchPage(
+          novelRegistry: registry,
           hotSearchLoader: () async =>
               const HotSearch(entries: [HotSearchEntry(title: '热搜词')]),
-          searchLoader: _loader((query, {required tabType, required offset}) {
+          searchLoader: _loader((
+            query, {
+            required int tabType,
+            required int offset,
+          }) {
             return [
               SearchTab(
                 title: '综合',
-                items: [_item('hot-book', '热搜作品')],
+                items: [_item('hot-book', '热搜作品').copyWith(source: 'alpha')],
                 hasMore: false,
               ),
             ];
@@ -483,23 +505,22 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('archive search keeps the existing collection shell', (
+  testWidgets('archive search keeps the collection shell and plugin filters', (
     tester,
   ) async {
+    final registry = _pluginRegistry(const [_scoredPlugin], (arguments) async {
+      return _httpResponse({
+        'items': [_pluginItem('book', '档案作品', score: 9.1)],
+        'nextCursor': null,
+      });
+    });
     await tester.pumpWidget(
       _host(
         AppThemeStyle.archive,
         SearchPage(
           initialQuery: '测试',
-          searchLoader: _loader((query, {required tabType, required offset}) {
-            return [
-              SearchTab(
-                title: '综合',
-                items: [_item('book', '档案作品', score: 9.1)],
-                hasMore: false,
-              ),
-            ];
-          }),
+          initialCategory: SearchCategory.book,
+          novelRegistry: registry,
         ),
       ),
     );
@@ -507,7 +528,7 @@ void main() {
 
     expect(find.byType(BookCollectionView), findsOneWidget);
     expect(find.byType(SearchNovelRow), findsOneWidget);
-    expect(find.byType(SearchScoreFilter), findsOneWidget);
+    expect(find.text('评分筛选'), findsOneWidget);
     expect(find.byType(ClassicSearchScopeBar), findsNothing);
     expect(find.byType(ClassicSearchContentToolbar), findsNothing);
     expect(find.text('档案作品'), findsOneWidget);
@@ -523,10 +544,14 @@ Widget _host(AppThemeStyle style, Widget home) =>
 Widget _hostStore(AppThemeStyleStore store, Widget home) =>
     AppUiHost(store: store, home: home);
 
-Future<void> _selectClassicScore(WidgetTester tester, String label) async {
-  await tester.tap(find.byKey(const Key('search-minimum-score')));
+Future<void> _selectPluginFilter(
+  WidgetTester tester,
+  String filterTitle,
+  String option,
+) async {
+  await tester.tap(find.text(filterTitle));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label).last);
+  await tester.tap(find.text(option).last);
   await tester.pumpAndSettle();
 }
 
@@ -552,21 +577,55 @@ MediaItem _item(String id, String title, {double? score}) => MediaItem(
   score: score,
 );
 
-Map<String, dynamic> _shuqiPayload(String title) => {
-  'source': 'shuqi',
-  'data': [
+NovelPluginRegistry _pluginRegistry(
+  List<Map<String, Object?>> plugins,
+  Future<Uint8List> Function(Map<String, String> arguments) onRequest,
+) {
+  final registry = NovelPluginRegistry(
+    supportsZipPackages: true,
+    bridge: (action, arguments, archive) async {
+      if (action == 'list') return _jsonResponse({'value': plugins});
+      return onRequest(arguments);
+    },
+  );
+  addTearDown(registry.dispose);
+  return registry;
+}
+
+Map<String, Object?> _pluginItem(
+  String id,
+  String title, {
+  required double score,
+}) => {'bookId': id, 'title': title, 'author': '作者', 'score': score};
+
+const Map<String, Object?> _scoredPlugin = {
+  'sourceId': 'alpha',
+  'name': '第一书源',
+  'version': '1.0.0',
+  'publisher': 'fixture-publisher',
+  'protocol': 'json-v1',
+  'searchFilters': [
     {
-      'bookId': '34078',
-      'name': title,
-      'author': '忘语',
-      'coverUrl': '',
-      'intro': '',
-      'wordCount': '2451万字',
-      'status': '完结',
-      'kind': '玄幻',
+      'id': 'rating',
+      'title': '评分筛选',
+      'field': 'score',
+      'options': [
+        {'id': 'nine', 'title': '9 分及以上', 'min': 9},
+      ],
     },
   ],
 };
+
+Uint8List _jsonResponse(Object value) =>
+    Uint8List.fromList(utf8.encode(jsonEncode(value)));
+
+Uint8List _httpResponse(Map<String, Object?> value) {
+  final body = utf8.encode(jsonEncode(value));
+  final response = Uint8List(4 + body.length);
+  ByteData.sublistView(response).setInt32(0, 200);
+  response.setRange(4, response.length, body);
+  return response;
+}
 
 class _MemoryHistory implements SearchHistoryRepository {
   _MemoryHistory(List<String> initial) : items = [...initial];

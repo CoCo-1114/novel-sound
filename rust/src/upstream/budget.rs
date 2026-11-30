@@ -28,16 +28,19 @@ pub(crate) async fn within<F: Future>(limit: Duration, work: F) -> Result<F::Out
         .await
 }
 
+#[cfg(any(test, source_handlers))]
 pub(crate) fn remaining() -> Option<Duration> {
     DEADLINE
         .try_with(|deadline| deadline.saturating_duration_since(Instant::now()))
         .ok()
 }
 
+#[cfg(any(test, source_handlers))]
 pub(crate) fn cap_timeout(limit: Duration) -> Duration {
     remaining().map_or(limit, |left| left.min(limit))
 }
 
+#[cfg(any(test, source_handlers))]
 pub(crate) async fn retry_pause(delay: Duration) -> bool {
     if remaining().is_some_and(|left| left <= delay) {
         return false;

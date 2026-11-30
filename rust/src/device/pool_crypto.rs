@@ -131,6 +131,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Encrypts pool JSON with the provisioned key.
+#[cfg(any(test, source_handlers))]
 pub fn encrypt_pool_file(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let key =
         Zeroizing::new(pool_key().ok_or_else(|| "no device pool key provisioned".to_string())?);
@@ -162,6 +163,7 @@ pub(crate) fn encrypt_pool_file_with_key(
 
 /// Decrypts an encrypted pool file. Any tampering, truncation, wrong key,
 /// or non-encrypted input is an error.
+#[cfg(any(test, source_handlers))]
 pub fn decrypt_pool_file(data: &[u8]) -> Result<Vec<u8>, String> {
     let key =
         Zeroizing::new(pool_key().ok_or_else(|| "no device pool key provisioned".to_string())?);

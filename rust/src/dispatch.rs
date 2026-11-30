@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::endpoints::{router, Params, RawOut, Server};
+#[cfg(any(test, source_handlers))]
+use crate::endpoints::RawOut;
+use crate::endpoints::{router, Params, Server};
+#[cfg(any(test, source_handlers))]
 use crate::error::ApiError;
 
 #[derive(Debug, Clone, Default)]
@@ -558,6 +561,7 @@ fn method_not_allowed() -> Response {
     response
 }
 
+#[cfg(any(test, source_handlers))]
 fn error_response(e: &ApiError) -> Response {
     Response::json(
         e.status(),

@@ -250,6 +250,8 @@ pub mod server {
     use super::*;
 
     pub fn register_all(s: &mut Server) {
+        #[cfg(not(any(test, source_handlers)))]
+        let _ = s;
         #[cfg(any(test, feature = "source-tests", feature = "novel-android-shuqi"))]
         shuqi::register(s);
         #[cfg(any(test, legacy_catalog_handlers))]
@@ -269,7 +271,7 @@ pub mod server {
             comments::register_novels(s);
             author::register_novels(s);
             reader_video::register(s);
-            home::register_novels(s);
+            home::register_bookstore(s);
             author::register_media(s);
             audio::register(s);
             wkcontent::register(s);

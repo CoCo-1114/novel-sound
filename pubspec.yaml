@@ -108,6 +108,8 @@ flutter:
     - assets/config/config.json
     - assets/images/app_logo.webp
     - assets/images/wechat_reward.png
+    - assets/images/bubble/
+    - assets/images/emoji/
     - assets/images/drama/fullscreen.webp
     - assets/images/drama/hot_comment.webp
     - assets/images/drama/info_arrow.webp

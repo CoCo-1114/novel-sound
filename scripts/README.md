@@ -37,6 +37,8 @@ bash scripts/run_rust_host_tests.sh
 
 Windows 构建开关为 `-SkipCodegen`、`-HostLib`、`-Profile debug`；Shell 版对应 `--skip-codegen`、`--host-lib`、`--profile debug`。宿主测试的 `-SkipBuild` / `--skip-build` 只在宿主库已经更新时使用。
 
+宿主集成脚本使用 `--features source-tests` 构建，启用本地 Mock 上游所需的来源处理器。已有 Rust 来源集成目标在 Cargo 清单声明相同的必需 feature，CI 仍对默认构建和来源测试构建分别执行 `--all-targets` 严格 Clippy，并在来源测试构建中运行完整用例。
+
 FRB 绑定发生变化时，还需再次生成并比较内容哈希，确认可复现。生成的文件位置见本地 `docs/project-structure.md`（不入库）。
 
 ## 统一代码格式
@@ -103,7 +105,8 @@ C/C++、Kotlin/Java、Python、PowerShell/Shell 的自动格式化留待各自�
 ```powershell
 .\scripts\format_all.ps1 -Check -Language rust
 cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
-cargo test --manifest-path rust/Cargo.toml --locked
+cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets --features source-tests -- -D warnings
+cargo test --manifest-path rust/Cargo.toml --locked --features source-tests
 flutter analyze --no-pub
 flutter test --no-pub --concurrency=2
 node --test test/web_assets_test.cjs test/verify_audio_cenc_test.cjs test/build_rust_backend_scripts_test.cjs

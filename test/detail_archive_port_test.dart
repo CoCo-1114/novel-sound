@@ -3,17 +3,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/book_comment.dart';
+import 'package:fqapp/models/book_detail.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/detail_page.dart';
-import 'package:fqapp/pages/shuqi_detail_page.dart';
+import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/catalogue_order_preferences.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 import 'support/fakes.dart';
 
 /// Focused cover for the upstream DetailPage port (Wenku8_Flutter ebcd7f1):
 /// archive header + sections, inline volume catalogue, cache marks, dock, and
-/// the same components on the 书旗 detail page.
+/// plugin-source identity through the shared detail page.
 void main() {
   testWidgets('detail uses the archive header, sections and glass dock', (
     tester,
@@ -118,40 +121,35 @@ void main() {
   testWidgets('书旗 detail adopts the archive layout and keeps 书旗 source', (
     tester,
   ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ShuqiDetailPage(
-          bookId: '34078',
-          bookLoader: (_) async => {
-            'data': {
-              'bookId': '34078',
-              'name': '凡人修仙传',
-              'author': '忘语',
-              'intro': '一个普通山村小子',
-              'kind': '玄幻',
-              'wordCount': '2451万字',
-              'status': '完结',
-              'chapterTotalNum': 1,
-            },
-          },
-          tocLoader: (_) async => {
-            'data': {
-              'path': 'h5',
-              'total': 1,
-              'chapters': [
-                {'chapterId': '2180322', 'title': '第1章 山边小村', 'isVip': false},
-              ],
-            },
-          },
-        ),
+    final source = _FakeShuqiSource(
+      bookDetail: const BookDetail(
+        bookId: '34078',
+        title: '凡人修仙传',
+        author: BookAuthor(name: '忘语'),
+        abstract: '一个普通山村小子',
+        category: '玄幻',
+        creationStatus: 0,
+        wordNumber: 24510000,
+        serialCount: 1,
+        source: 'shuqi',
       ),
+      chapterVolumes: [
+        [Chapter(itemId: '2180322', title: '第1章 山边小村', volumeName: '')],
+      ],
     );
-    await tester.pumpAndSettle();
-    expect(find.text('书籍详情'), findsOneWidget);
+    await _pumpDetail(tester, item: _shuqiItem, bookSource: source);
+
+    expect(find.text('小说详情'), findsOneWidget);
     expect(find.text('02 / CONTENTS'), findsOneWidget);
-    expect(find.textContaining('书旗小说'), findsOneWidget);
-    expect(find.byKey(const ValueKey('shuqi-chapter-0')), findsOneWidget);
+    expect(find.text('凡人修仙传'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('detail-directory-entry-0')),
+      findsOneWidget,
+    );
+    expect(find.text('第1章 山边小村'), findsOneWidget);
     expect(find.text('开始阅读'), findsOneWidget);
+    expect(source.detailIds, ['34078']);
+    expect(source.volumeIds, ['34078']);
   });
 
   testWidgets('the header and meta source follow the content kind', (
@@ -161,8 +159,8 @@ void main() {
     expect(find.text('短剧详情'), findsOneWidget);
     expect(find.text('小说详情'), findsNothing);
     expect(find.text('图书详情'), findsNothing);
-    // The identity meta carries the matching 番茄 source, not 番茄小说.
-    expect(find.textContaining('番茄短剧'), findsOneWidget);
+    // Without installed plugin metadata, the source label follows the kind.
+    expect(find.textContaining('连载中 · 短剧'), findsOneWidget);
     expect(find.textContaining('番茄小说'), findsNothing);
   });
 
@@ -228,37 +226,32 @@ void main() {
   ) async {
     final chapters = List.generate(
       400,
-      (i) => {'chapterId': 'c$i', 'title': '第 ${i + 1} 章', 'isVip': false},
+      (i) => Chapter(itemId: 'c$i', title: '第 ${i + 1} 章', volumeName: ''),
     );
-    await tester.binding.setSurfaceSize(const Size(393, 852));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: ShuqiDetailPage(
-          bookId: '34078',
-          bookLoader: (_) async => {
-            'data': {
-              'bookId': '34078',
-              'name': '凡人修仙传',
-              'author': '忘语',
-              'intro': '一个普通山村小子',
-            },
-          },
-          tocLoader: (_) async => {
-            'data': {'path': 'h5', 'total': 400, 'chapters': chapters},
-          },
-        ),
+    final source = _FakeShuqiSource(
+      bookDetail: const BookDetail(
+        bookId: '34078',
+        title: '凡人修仙传',
+        author: BookAuthor(name: '忘语'),
+        abstract: '一个普通山村小子',
+        source: 'shuqi',
       ),
+      chapterVolumes: [chapters],
     );
-    await tester.pumpAndSettle();
+    await _pumpDetail(tester, item: _shuqiItem, bookSource: source);
     expect(
-      find.byKey(const ValueKey('shuqi-chapter-0'), skipOffstage: false),
+      find.byKey(
+        const ValueKey('detail-directory-entry-0'),
+        skipOffstage: false,
+      ),
       findsOneWidget,
     );
     // A 400-chapter catalogue must not build every row on the first frame.
     expect(
-      find.byKey(const ValueKey('shuqi-chapter-399'), skipOffstage: false),
+      find.byKey(
+        const ValueKey('detail-directory-entry-399'),
+        skipOffstage: false,
+      ),
       findsNothing,
     );
   });
@@ -269,6 +262,7 @@ Future<void> _pumpDetail(
   MemoryChapterCache? cache,
   MediaItem? item,
   DetailExtras? extras,
+  NovelSource? bookSource,
 }) async {
   await tester.binding.setSurfaceSize(const Size(393, 852));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -277,6 +271,7 @@ Future<void> _pumpDetail(
     MaterialApp(
       home: DetailPage(
         item: item ?? _book,
+        bookSource: bookSource,
         readerStore: MemoryReaderStore(),
         chapterCache: cache ?? MemoryChapterCache(),
         extrasLoader: extras == null ? null : (_) async => extras,
@@ -319,6 +314,17 @@ final _book = MediaItem(
   kind: 'book',
 );
 
+final _shuqiItem = MediaItem(
+  id: '34078',
+  title: '凡人修仙传',
+  cover: '',
+  author: '忘语',
+  badge: '',
+  ep: '',
+  kind: 'book',
+  source: 'shuqi',
+);
+
 final _drama = MediaItem(
   id: 'drama',
   title: '短剧标题',
@@ -328,3 +334,49 @@ final _drama = MediaItem(
   ep: '',
   kind: 'video',
 );
+
+class _FakeShuqiSource implements NovelSource {
+  _FakeShuqiSource({required this.bookDetail, required this.chapterVolumes});
+
+  final BookDetail bookDetail;
+  final List<List<Chapter>> chapterVolumes;
+  final detailIds = <String>[];
+  final volumeIds = <String>[];
+
+  @override
+  Future<NovelSearchPage> search(String query, {String? cursor}) async =>
+      (items: const <MediaItem>[], nextCursor: null);
+
+  @override
+  Future<MediaItem> book(String bookId) async => _shuqiItem;
+
+  @override
+  Future<List<Chapter>> directory(String bookId) async => [
+    for (final volume in chapterVolumes) ...volume,
+  ];
+
+  @override
+  Future<ChapterContent> chapter(String bookId, Chapter chapter) async =>
+      ChapterContent.fromPlainText('${chapter.title}\n书旗正文');
+
+  @override
+  Future<BookDetail> detail(String bookId) async {
+    detailIds.add(bookId);
+    return bookDetail;
+  }
+
+  @override
+  Future<List<List<Chapter>>> volumes(String bookId) async {
+    volumeIds.add(bookId);
+    return chapterVolumes;
+  }
+
+  @override
+  ApiClient? get fullApi => null;
+
+  @override
+  NovelSourceCapabilities get optional => const NovelSourceCapabilities();
+
+  @override
+  void close() {}
+}

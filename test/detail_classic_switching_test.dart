@@ -7,13 +7,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/author_profile.dart';
 import 'package:fqapp/models/book_comment.dart';
+import 'package:fqapp/models/book_detail.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/author_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
+import 'package:fqapp/pages/novel_plugins_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
-import 'package:fqapp/pages/shuqi_detail_page.dart';
+import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/app_ui/content_anchor.dart';
@@ -27,6 +31,11 @@ import 'support/fakes.dart';
 /// on every switch. These tests scroll, switch one way and back, and assert the
 /// page comes back to the same *content* (section or row), without re-requesting
 /// data or replacing the page State / route.
+///
+/// 书旗 is no longer a page type. Its source-scoped catalogue and reader are
+/// exercised through `DetailPage(bookSource:)`; the source-specific fixtures
+/// below keep the old depth, route, inset and reader boundaries on the shared
+/// generic detail surface.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory hiveDirectory;
@@ -265,111 +274,103 @@ void main() {
 
   group('书旗 scroll continuity', () {
     testWidgets('keeps the same chapter across 经典 ⇄ 档案', (tester) async {
-      final calls = <String>[];
+      final source = _FakeShuqiSource(chapters: _numberedChapters(40));
+      final history = _shuqiHistory(20);
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.classic);
-      await _size(tester);
+      await _size(tester, const Size(393, 440));
       await tester.pumpWidget(
         _host(
           store: store,
-          home: _shuqiPage(calls: calls),
+          home: _shuqiPage(source: source, readerStore: history),
         ),
       );
       await tester.pumpAndSettle();
 
-      await tester.drag(
-        find.byKey(const Key('shuqi-detail-scroll')),
-        const Offset(0, -600),
-      );
-      await tester.pumpAndSettle();
-      expect(_offset(tester, 'shuqi-detail-scroll'), greaterThan(300));
+      final current = find.byKey(const ValueKey('detail_preview_chapter_c20'));
+      expect(current, findsOneWidget);
+      await _scrollToTop(tester, current, 'detail_scroll');
       final before = _topShuqiRow(tester);
       expect(before, isNotNull);
-      final state = tester.state(find.byType(ShuqiDetailPage));
       final chapter = before!.index;
+      expect(chapter, 20);
       final rowDy = _rowDy(tester, chapter);
       expect(rowDy, isNotNull);
+      expect(rowDy!.abs(), lessThan(4));
+      expect(_offset(tester, 'detail_scroll'), greaterThan(300));
+      final state = tester.state(find.byType(DetailPage));
 
       await store.select(AppThemeStyle.archive);
       await tester.pumpAndSettle();
       expect(find.byType(WenkuPage), findsOneWidget);
       // Same chapter id, same place in the viewport — not the top of the list.
-      expect(_rowDy(tester, chapter), isNotNull);
-      expect((_rowDy(tester, chapter)! - rowDy!).abs(), lessThan(30));
-      expect(_offset(tester, 'shuqi-detail-scroll'), greaterThan(300));
-      expect(calls, ['book:34078', 'toc:34078']);
-      expect(
-        identical(tester.state(find.byType(ShuqiDetailPage)), state),
-        isTrue,
-      );
+      final archivedDy = _rowDy(tester, chapter);
+      expect(archivedDy, isNotNull);
+      expect((archivedDy! - rowDy).abs(), lessThan(30));
+      expect(_offset(tester, 'detail_scroll'), greaterThan(300));
+      expect(source.detailCalls, 1);
+      expect(source.volumeCalls, 1);
+      expect(identical(tester.state(find.byType(DetailPage)), state), isTrue);
 
       await store.select(AppThemeStyle.classic);
       await tester.pumpAndSettle();
-      expect(_rowDy(tester, chapter), isNotNull);
-      expect((_rowDy(tester, chapter)! - rowDy).abs(), lessThan(30));
-      expect(calls, ['book:34078', 'toc:34078']);
-      expect(
-        identical(tester.state(find.byType(ShuqiDetailPage)), state),
-        isTrue,
-      );
+      final backDy = _rowDy(tester, chapter);
+      expect(backDy, isNotNull);
+      expect((backDy! - rowDy).abs(), lessThan(30));
+      expect(source.detailCalls, 1);
+      expect(source.volumeCalls, 1);
+      expect(identical(tester.state(find.byType(DetailPage)), state), isTrue);
     });
   });
 
   group('deep lazy rows', () {
     testWidgets('书旗 keeps a chapter 400 rows in, both ways', (tester) async {
-      final calls = <String>[];
+      final source = _FakeShuqiSource(chapters: _numberedChapters(400));
+      final history = _shuqiHistory(200);
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.classic);
-      await _size(tester);
+      await _size(tester, const Size(393, 440));
       await tester.pumpWidget(
         _host(
           store: store,
-          home: _shuqiPage(calls: calls, chapters: 400),
+          home: _shuqiPage(source: source, readerStore: history),
         ),
       );
       await tester.pumpAndSettle();
 
-      // 2000px deep: the target chapter is far outside the first built batch,
-      // so the incoming layout has to locate it by index before snapping.
-      final controller = tester
-          .widget<CustomScrollView>(
-            find.byKey(const Key('shuqi-detail-scroll')),
-          )
-          .controller!;
-      controller.jumpTo(2000);
-      await tester.pumpAndSettle();
+      // Classic only mounts the saved chapter ±1; the archive catalogue must
+      // still locate that deep index before the lazy sliver builds its row.
+      final current = find.byKey(const ValueKey('detail_preview_chapter_c200'));
+      expect(current, findsOneWidget);
+      await _scrollToTop(tester, current, 'detail_scroll');
       final before = _topShuqiRow(tester);
       expect(before, isNotNull);
-      expect(before!.index, greaterThan(30), reason: 'must be a deep row');
-      final chapter = before.index;
-      final state = tester.state(find.byType(ShuqiDetailPage));
+      expect(before!.index, 200);
+      expect(before.index, greaterThan(30), reason: 'must be a deep row');
+      final state = tester.state(find.byType(DetailPage));
 
       await store.select(AppThemeStyle.archive);
       await tester.pumpAndSettle();
       // The row was not mounted at first; it must be built and placed back at
       // its old depth instead of jumping to the 目录 header.
-      final archived = _rowDy(tester, chapter);
+      final archived = _rowDy(tester, before.index);
       expect(archived, isNotNull, reason: 'the chapter row must be built');
       expect((archived! - before.dy).abs(), lessThan(60));
-      expect(_offset(tester, 'shuqi-detail-scroll'), greaterThan(1500));
-      expect(calls, ['book:34078', 'toc:34078']);
-      expect(
-        identical(tester.state(find.byType(ShuqiDetailPage)), state),
-        isTrue,
-      );
+      expect(_offset(tester, 'detail_scroll'), greaterThan(1500));
+      expect(source.detailCalls, 1);
+      expect(source.volumeCalls, 1);
+      expect(identical(tester.state(find.byType(DetailPage)), state), isTrue);
 
       await store.select(AppThemeStyle.classic);
       await tester.pumpAndSettle();
-      final back = _rowDy(tester, chapter);
+      final back = _rowDy(tester, before.index);
       expect(back, isNotNull, reason: 'the chapter row must be built again');
       expect(back, lessThan(600));
-      expect(calls, ['book:34078', 'toc:34078']);
-      expect(
-        identical(tester.state(find.byType(ShuqiDetailPage)), state),
-        isTrue,
-      );
+      expect(source.detailCalls, 1);
+      expect(source.volumeCalls, 1);
+      expect(identical(tester.state(find.byType(DetailPage)), state), isTrue);
     });
 
     testWidgets('作者 keeps a work 120 rows in, both ways', (tester) async {
@@ -526,37 +527,48 @@ void main() {
     }
 
     testWidgets('书旗 高行→矮行：archive 行内深度不把章节推离视口', (tester) async {
+      final source = _FakeShuqiSource(chapters: _numberedChapters(400));
+      final history = _shuqiHistory(20);
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.archive);
-      await _size(tester);
+      await _size(tester, const Size(393, 440));
       await tester.pumpWidget(
-        _host(store: store, home: _shuqiPage(chapters: 400)),
+        _host(
+          store: store,
+          home: _shuqiPage(source: source, readerStore: history),
+        ),
       );
       await tester.pumpAndSettle();
 
       // Classic rows are shorter than the archive ones. Land near the bottom of
       // an archive row so the copied pixel depth would clear the classic row.
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('detail-directory-entry-0')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       final row0Top = _rowDy(tester, 0)!;
       final archiveExtent = _anchorRect(tester, 'directory/chapter:c0')!.height;
       final pitch = _rowDy(tester, 1)! - _rowDy(tester, 0)!;
       expect(pitch, greaterThan(40));
       expect(archiveExtent, greaterThan(40));
       final controller = tester
-          .widget<CustomScrollView>(
-            find.byKey(const Key('shuqi-detail-scroll')),
-          )
+          .widget<CustomScrollView>(find.byKey(const Key('detail_scroll')))
           .controller!;
-      controller.jumpTo(row0Top + pitch * 20 + archiveExtent - 4);
+      controller.jumpTo(
+        controller.offset + row0Top + pitch * 19 + archiveExtent - 4,
+      );
       await tester.pumpAndSettle();
 
       final anchor = _capturedAnchor(
         tester,
-        find.byType(ShuqiDetailPage),
-        'shuqi-detail-scroll',
+        find.byType(DetailPage),
+        'detail_scroll',
         _shuqiIndexOf,
       );
-      final archiveViewport = _visibleViewport(tester, 'shuqi-detail-scroll');
+      final archiveViewport = _visibleViewport(tester, 'detail_scroll');
       final archiveRect = _anchorRect(tester, anchor);
       expect(archiveRect, isNotNull);
       final depth = archiveViewport.top - archiveRect!.top;
@@ -564,7 +576,7 @@ void main() {
 
       await store.select(AppThemeStyle.classic);
       await tester.pumpAndSettle();
-      final classicViewport = _visibleViewport(tester, 'shuqi-detail-scroll');
+      final classicViewport = _visibleViewport(tester, 'detail_scroll');
       final classicRect = _anchorRect(tester, anchor);
       expect(classicRect, isNotNull);
       // Precondition for the bug: the copied pixels would clear the shorter row.
@@ -575,13 +587,22 @@ void main() {
         reason: 'the chapter row must stay on screen',
       );
       expect(classicRect.top, lessThan(classicViewport.bottom));
+      expect(
+        _capturedAnchor(
+          tester,
+          find.byType(DetailPage),
+          'detail_scroll',
+          _shuqiIndexOf,
+        ),
+        anchor,
+      );
 
       // And the round trip returns to (about) the same in-row depth.
       await store.select(AppThemeStyle.archive);
       await tester.pumpAndSettle();
-      final backViewport = _visibleViewport(tester, 'shuqi-detail-scroll');
+      final backViewport = _visibleViewport(tester, 'detail_scroll');
       final backRect = _anchorRect(tester, anchor);
-      expect(backRect, isNotNull);
+      expect(backRect, isNotNull, reason: 'round trip must restore $anchor');
       expect(backRect!.bottom, greaterThan(backViewport.top));
       expect(
         (backRect.top -
@@ -596,38 +617,32 @@ void main() {
   group('floating header occlusion', () {
     testWidgets('书旗 classic→档案：章节落在浮动头栏下方且真的可点', (tester) async {
       final observer = _RouteObserver();
+      final source = _FakeShuqiSource(chapters: _numberedChapters(80));
+      final history = _shuqiHistory(20);
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.classic);
-      await _size(tester, const Size(393, 700));
+      await _size(tester, const Size(393, 440));
       await tester.pumpWidget(
         _host(
           store: store,
           observers: [observer],
-          home: _shuqiPage(chapters: 80),
+          home: _shuqiPage(source: source, readerStore: history),
         ),
       );
       await tester.pumpAndSettle();
 
       // Park chapter 21 (index 20) at the visible top of the classic body.
-      final controller = tester
-          .widget<CustomScrollView>(
-            find.byKey(const Key('shuqi-detail-scroll')),
-          )
-          .controller!;
-      final rowTop = _rowDy(tester, 0)!;
-      final pitch = _rowDy(tester, 1)! - rowTop;
-      controller.jumpTo(rowTop + pitch * 20);
-      await tester.pumpAndSettle();
-      expect(_rowDy(tester, 20), closeTo(0, 1));
+      final current = find.byKey(const ValueKey('detail_preview_chapter_c20'));
+      expect(current, findsOneWidget);
+      await _scrollToTop(tester, current, 'detail_scroll');
+      expect(_viewportDy(tester, current, 'detail_scroll').abs(), lessThan(4));
 
       await store.select(AppThemeStyle.archive);
       await tester.pumpAndSettle();
-      final row = find.byKey(const ValueKey('shuqi-chapter-20'));
+      final row = find.byKey(const ValueKey('detail-directory-entry-20'));
       expect(row, findsOneWidget);
-      final viewport = tester.getRect(
-        find.byKey(const Key('shuqi-detail-scroll')),
-      );
+      final viewport = tester.getRect(find.byKey(const Key('detail_scroll')));
       final rect = tester.getRect(row);
       // The row must sit *below* the floating glass bar (FrostedHeader's 56dp
       // toolbar, no status bar in this test), not under it.
@@ -638,13 +653,15 @@ void main() {
       // And it is really tappable there: a tap opens the reader on that chapter.
       await tester.tap(row);
       await tester.idle();
-      final context = tester.element(find.byType(ShuqiDetailPage));
+      await tester.pump();
+      final context = tester.element(find.byType(DetailPage));
       final route = observer.lastRoute;
       expect(route, isA<MaterialPageRoute>());
       final page = (route! as MaterialPageRoute).builder(context);
       expect(page, isA<ReaderPage>());
       expect((page as ReaderPage).startIndex, 20);
-      expect(page.bookId, 'shuqi:34078');
+      expect(page.bookId, 'plugin:shuqi:34078');
+      expect(page.sourceBookId, '34078');
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
@@ -661,6 +678,7 @@ void main() {
           home: AuthorPage(
             authorId: _author.id,
             fallbackName: _author.name,
+            sourceId: 'shuqi',
             loader: (_) async => _author,
           ),
         ),
@@ -691,20 +709,25 @@ void main() {
 
       await tester.tap(row);
       await tester.idle();
+      await tester.pump();
       final context = tester.element(find.byType(AuthorPage));
       final route = observer.lastRoute;
       expect(route, isA<MaterialPageRoute>());
-      final page = (route! as MaterialPageRoute).builder(context);
-      expect(page, isA<DetailPage>());
-      expect((page as DetailPage).item.id, archived.id);
+      final pushed = (route! as MaterialPageRoute).builder(context);
+      // `AuthorPage` has no registry injection. Without an installed source the
+      // shared opener correctly asks for the ZIP plugin instead of fabricating
+      // a detail page that cannot resolve the work.
+      expect(pushed, isA<NovelPluginsPage>());
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('状态栏安全区计入浮动头栏的可见顶部', (tester) async {
+      final source = _FakeShuqiSource(chapters: _numberedChapters(80));
+      final history = _shuqiHistory(20);
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.classic);
-      await _size(tester, const Size(393, 700));
+      await _size(tester, const Size(393, 440));
       await tester.pumpWidget(
         _host(
           store: store,
@@ -714,31 +737,23 @@ void main() {
                 padding: const EdgeInsets.only(top: 24),
                 viewPadding: const EdgeInsets.only(top: 24),
               ),
-              child: _shuqiPage(chapters: 80),
+              child: _shuqiPage(source: source, readerStore: history),
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      final controller = tester
-          .widget<CustomScrollView>(
-            find.byKey(const Key('shuqi-detail-scroll')),
-          )
-          .controller!;
-      final rowTop = _rowDy(tester, 0)!;
-      final pitch = _rowDy(tester, 1)! - rowTop;
-      controller.jumpTo(rowTop + pitch * 20);
-      await tester.pumpAndSettle();
+      final current = find.byKey(const ValueKey('detail_preview_chapter_c20'));
+      expect(current, findsOneWidget);
+      await _scrollToTop(tester, current, 'detail_scroll');
 
       await store.select(AppThemeStyle.archive);
       await tester.pumpAndSettle();
       // status bar 24 + glass toolbar 56.
       const statusBar = 24.0;
-      final row = find.byKey(const ValueKey('shuqi-chapter-20'));
-      final viewport = tester.getRect(
-        find.byKey(const Key('shuqi-detail-scroll')),
-      );
+      final row = find.byKey(const ValueKey('detail-directory-entry-20'));
+      final viewport = tester.getRect(find.byKey(const Key('detail_scroll')));
       expect(
         tester.getRect(row).top,
         greaterThanOrEqualTo(viewport.top + statusBar + _glassBar - 1),
@@ -1051,34 +1066,41 @@ int? _synopsisMaxLines(WidgetTester tester) {
   return text.maxLines;
 }
 
+Finder? _chapterRow(int index) {
+  final preview = find.byKey(
+    ValueKey('detail_preview_chapter_c$index'),
+    skipOffstage: false,
+  );
+  if (preview.evaluate().isNotEmpty) return preview;
+  final archive = find.byKey(
+    ValueKey('detail-directory-entry-$index'),
+    skipOffstage: false,
+  );
+  if (archive.evaluate().isNotEmpty) return archive;
+  return null;
+}
+
 /// The first chapter row whose top edge is inside the viewport.
 ({int index, double dy})? _topShuqiRow(WidgetTester tester) {
   ({int index, double dy})? best;
-  for (var i = 0; i < 60; i++) {
-    final finder = find.byKey(
-      ValueKey('shuqi-chapter-$i'),
-      skipOffstage: false,
-    );
-    if (finder.evaluate().isEmpty) continue;
-    final dy = _viewportDy(tester, finder, 'shuqi-detail-scroll');
+  for (var index = 0; index < 400; index++) {
+    final finder = _chapterRow(index);
+    if (finder == null) continue;
+    final dy = _viewportDy(tester, finder, 'detail_scroll');
     // A row parked exactly at the edge can measure a few ulps above it.
     if (dy < -0.5) continue;
-    if (best == null || dy < best.dy) best = (index: i, dy: dy);
+    if (best == null || dy < best.dy) best = (index: index, dy: dy);
   }
   return best;
 }
 
 /// Position of one 书旗 chapter row relative to the scroll viewport's top edge,
-/// or null when the row is not built. The layout branches put a Material AppBar
-/// above one viewport and a frosted header over the other, so only the
-/// viewport-relative position is comparable.
+/// or null when the row is not built. The classic preview and archive catalogue
+/// use different row keys, but the same content anchor.
 double? _rowDy(WidgetTester tester, int index) {
-  final finder = find.byKey(
-    ValueKey('shuqi-chapter-$index'),
-    skipOffstage: false,
-  );
-  if (finder.evaluate().isEmpty) return null;
-  return _viewportDy(tester, finder, 'shuqi-detail-scroll');
+  final finder = _chapterRow(index);
+  if (finder == null) return null;
+  return _viewportDy(tester, finder, 'detail_scroll');
 }
 
 /// The first work card/row whose top edge is inside the viewport.
@@ -1097,17 +1119,32 @@ double? _rowDy(WidgetTester tester, int index) {
   return best;
 }
 
-Widget _shuqiPage({List<String>? calls, int chapters = 40}) => ShuqiDetailPage(
-  bookId: '34078',
-  bookLoader: (_) async {
-    calls?.add('book:34078');
-    return _shuqiBook;
-  },
-  tocLoader: (_) async {
-    calls?.add('toc:34078');
-    return _shuqiToc(chapters);
+Widget _shuqiPage({
+  required _FakeShuqiSource source,
+  MemoryReaderStore? readerStore,
+}) => DetailPage(
+  item: _shuqiItem,
+  bookSource: source,
+  readerStore: readerStore ?? MemoryReaderStore(),
+  chapterCache: MemoryChapterCache(),
+);
+
+MemoryReaderStore _shuqiHistory(int index) => MemoryReaderStore(
+  entry: {
+    'id': 'plugin:shuqi:34078',
+    'bookId': 'plugin:shuqi:34078',
+    'contentId': '34078',
+    'source': 'shuqi',
+    'kind': 'book',
+    'chapterId': 'c$index',
+    'episode': index,
   },
 );
+
+List<Chapter> _numberedChapters(int count) => [
+  for (var i = 0; i < count; i++)
+    Chapter(itemId: 'c$i', title: '第 ${i + 1} 章 山边小村', volumeName: ''),
+];
 
 List<Chapter> _chapters(int count, {bool volumeNames = true}) => [
   for (var i = 0; i < count; i++)
@@ -1122,29 +1159,92 @@ List<Chapter> _chapters(int count, {bool volumeNames = true}) => [
     ),
 ];
 
-const _shuqiBook = {
-  'data': {
-    'bookId': '34078',
-    'name': '凡人修仙传',
-    'author': '忘语',
-    'intro': '一个普通山村小子',
-    'kind': '玄幻',
-    'coverUrl': '',
-    'wordCount': '2451万字',
-    'status': '完结',
-  },
-};
+final _shuqiItem = MediaItem(
+  id: '34078',
+  title: '凡人修仙传',
+  cover: '',
+  author: '忘语',
+  badge: '',
+  ep: '',
+  kind: 'book',
+  source: 'shuqi',
+);
 
-Map<String, dynamic> _shuqiToc(int count) => {
-  'data': {
-    'path': 'h5',
-    'total': count,
-    'chapters': [
-      for (var i = 0; i < count; i++)
-        {'chapterId': 'c$i', 'title': '第 ${i + 1} 章 山边小村', 'isVip': false},
-    ],
-  },
-};
+class _FakeShuqiSource implements NovelSource {
+  _FakeShuqiSource({required this.chapters});
+
+  final List<Chapter> chapters;
+  int detailCalls = 0;
+  int volumeCalls = 0;
+
+  @override
+  Future<NovelSearchPage> search(String query, {String? cursor}) async =>
+      (items: const <MediaItem>[], nextCursor: null);
+
+  @override
+  Future<MediaItem> book(String bookId) async => _shuqiItem;
+
+  @override
+  Future<List<Chapter>> directory(String bookId) async {
+    expect(bookId, '34078');
+    return chapters;
+  }
+
+  @override
+  Future<ChapterContent> chapter(String bookId, Chapter chapter) async =>
+      ChapterContent.fromPlainText('${chapter.title}\n书旗正文。');
+
+  @override
+  Future<BookDetail> detail(String bookId) async {
+    detailCalls++;
+    expect(bookId, '34078');
+    return BookDetail(
+      bookId: '34078',
+      title: '凡人修仙传',
+      author: const BookAuthor(name: '忘语'),
+      abstract: '一个普通山村小子',
+      creationStatus: 0,
+      wordNumber: 24510000,
+      tags: const ['玄幻'],
+      source: 'shuqi',
+    );
+  }
+
+  @override
+  Future<List<List<Chapter>>> volumes(String bookId) async {
+    volumeCalls++;
+    expect(bookId, '34078');
+    return [chapters];
+  }
+
+  @override
+  ApiClient? get fullApi => null;
+
+  @override
+  NovelSourceCapabilities get optional => const _ReviewCapabilities();
+
+  @override
+  void close() {}
+}
+
+class _ReviewCapabilities extends NovelSourceCapabilities {
+  const _ReviewCapabilities();
+
+  @override
+  bool supports(NovelCapability capability) =>
+      capability == NovelCapability.bookReviews;
+
+  @override
+  Future<BookCommentPage> bookReviews(String bookId, {int offset = 0}) async =>
+      const BookCommentPage(
+        comments: [
+          BookComment(id: 'review-1', text: '很好看的一本书', userName: '读者甲'),
+          BookComment(id: 'review-2', text: '强烈推荐', userName: '读者乙'),
+          BookComment(id: 'review-3', text: '一口气读完', userName: '读者丙'),
+        ],
+        totalCount: 3,
+      );
+}
 
 final _book = MediaItem(
   id: 'book',

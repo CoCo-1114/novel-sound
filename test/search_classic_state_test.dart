@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,19 +11,19 @@ import 'package:fqapp/models/search_discovery.dart';
 import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
 import 'package:fqapp/widgets/search/search_media_tile.dart';
 import 'package:fqapp/widgets/wenku/wenku_glass.dart';
 
 import 'support/app_ui_host.dart';
-import 'support/search_finders.dart';
 
 /// 搜索页在“换展示树”时不能换掉业务状态。
 ///
 /// 这里覆盖审查提出的两类阻塞：结果区的内容锚点（换主题、列表/网格）和
-/// 输入焦点/IME 会话；另外把 pending 首屏/追加请求，以及 source、category、
-/// 评分、视图在两次主题往返里的保持纳入回归。
+/// 输入焦点/IME 会话；另外把 pending 首屏/追加请求，以及插件来源、评分筛选、
+/// 视图在两次主题往返里的保持纳入回归。
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -127,23 +129,24 @@ void main() {
         await tester.pumpAndSettle();
         final scroll = _scroll(tester);
 
-        // 1985 是复审复现点：上一条结果与滚动视口相交，但整条藏在玻璃
-        // 页头后面。邻近位置一起回归，避免只修一个魔法偏移。
-        // 结果区头部多了一行「状态 / 字数」筛选条,同一内容位置对应更大的
-        // 滚动偏移,三个复审点整体下移筛选条的高度,保持原来的边界不变。
-        // 实测筛选条给结果头部增加 38dp(同一行在改动前后的 archive 顶部
-        // 相差 38px),所以三个复审点统一 +38;下面 <1 的行内偏移断言不变。
-        for (final point in <double>[1938, 2023, 2088]) {
+        // 插件筛选条高度不同，按实际行内位置复现页头遮挡，避免旧像素坐标
+        // 把锚点放到较短经典行之外；三个位置仍要求精确保留行内偏移。
+        for (final distance in <double>[12, 36, 60]) {
           if (store.value != AppThemeStyle.archive) {
             await store.select(AppThemeStyle.archive);
             await tester.pumpAndSettle();
           }
-          scroll.jumpTo(point);
+          scroll.jumpTo(1900);
           await tester.pumpAndSettle();
+          final candidate = _topVisibleArchiveRow(tester)!;
+          scroll.jumpTo(scroll.offset + distance - candidate.distance);
+          await tester.pumpAndSettle();
+          final point = scroll.offset;
           final before = _topVisibleArchiveRow(tester);
           expect(before, isNotNull, reason: 'archive offset $point');
+          expect(before!.distance, closeTo(distance, .1));
           expect(
-            before!.distance,
+            before.distance,
             isNot(0),
             reason: 'archive offset $point 首条行应真的跨过有效可见顶',
           );
@@ -426,39 +429,39 @@ void main() {
     });
   });
 
-  testWidgets('category, rating and grid view survive both style switches', (
+  testWidgets('plugin score filter and grid view survive both style switches', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(420, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final store = _store(AppThemeStyle.classic);
-    final requests = <(String, int, int)>[];
+    final requests = <(String, String?, String?)>[];
+    final registry = _pluginRegistry(const [_alphaPlugin], (arguments) async {
+      final query = Uri.splitQueryString(arguments['query'] ?? '');
+      requests.add((arguments['sourceId']!, query['q'], query['cursor']));
+      return _httpResponse({
+        'items': [
+          _pluginItem('low', '低分作品', score: 8.2),
+          _pluginItem('high', '高分作品', score: 9.4),
+        ],
+        'nextCursor': null,
+      });
+    });
     await tester.pumpWidget(
       _host(
         store,
         SearchPage(
           initialQuery: '组合状态',
-          searchLoader: (query, {required int tabType, required int offset}) {
-            requests.add((query, tabType, offset));
-            return Future.value([
-              SearchTab(
-                title: tabType == 3 ? '书籍' : '综合',
-                items: tabType == 3
-                    ? [
-                        _item(1, title: '低分作品', score: 8.2),
-                        _item(2, title: '高分作品', score: 9.4),
-                      ]
-                    : [_item(3, title: '综合作品', score: 9.5)],
-                hasMore: false,
-              ),
-            ]);
-          },
+          initialCategory: SearchCategory.book,
+          novelRegistry: registry,
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(searchSegment('小说'));
-    await tester.pumpAndSettle();
-    expect(requests.last, ('组合状态', 3, 0));
-    await _selectClassicScore(tester, '9 分及以上');
+    expect(find.text('低分作品'), findsOneWidget);
+    expect(find.text('高分作品'), findsOneWidget);
+
+    await _selectPluginFilter(tester, '评分筛选', '9 分及以上');
     expect(find.text('低分作品'), findsNothing);
     expect(find.text('高分作品'), findsOneWidget);
     await tester.tap(find.byKey(const Key('search-layout-toggle')));
@@ -471,9 +474,8 @@ void main() {
     expect(requests.length, calls);
     expect(find.text('高分作品'), findsOneWidget);
     expect(find.text('低分作品'), findsNothing);
-    expect(find.text('综合作品'), findsNothing, reason: '仍停在小说分类');
     expect(find.byType(SearchBookGridTile), findsWidgets, reason: '档案仍是网格视图');
-    expect(find.text('9 分以上'), findsOneWidget, reason: '档案评分筛选仍是 9 分');
+    expect(find.text('9 分及以上'), findsOneWidget, reason: '档案评分筛选仍保留');
 
     await store.select(AppThemeStyle.classic);
     await tester.pumpAndSettle();
@@ -484,51 +486,73 @@ void main() {
     expect(find.text('9 分及以上'), findsOneWidget);
   });
 
-  testWidgets('the shuqi source survives both style switches', (tester) async {
+  testWidgets('the selected plugin source survives both style switches', (
+    tester,
+  ) async {
     final store = _store(AppThemeStyle.classic);
-    final fanqie = <String>[];
-    final shuqi = <String>[];
+    final requests = <String>[];
+    final registry = _pluginRegistry(const [_alphaPlugin, _betaPlugin], (
+      arguments,
+    ) async {
+      final source = arguments['sourceId']!;
+      requests.add(source);
+      return _httpResponse({
+        'items': [
+          _pluginItem(
+            'book',
+            source == 'alpha' ? '第一书源作品' : '第二书源作品',
+            score: 9.1,
+          ),
+        ],
+        'nextCursor': null,
+      });
+    });
     await tester.pumpWidget(
       _host(
         store,
         SearchPage(
           initialQuery: '来源',
-          searchLoader: (query, {required int tabType, required int offset}) {
-            fanqie.add(query);
-            return Future.value([
-              SearchTab(
-                title: '综合',
-                items: [_item(1, title: '番茄作品')],
-                hasMore: false,
-              ),
-            ]);
-          },
-          shuqiSearchLoader: (query) async {
-            shuqi.add(query);
-            return _shuqiPayload('书旗作品');
-          },
+          initialCategory: SearchCategory.book,
+          novelRegistry: registry,
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('search-shuqi-source')));
+    expect(requests, ['alpha']);
+    expect(find.text('第一书源作品'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('search-plugin-source')));
     await tester.pumpAndSettle();
-    expect(shuqi, ['来源']);
-    expect(find.text('书旗作品'), findsOneWidget);
-    expect(fanqie, ['来源']);
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<NovelPlugin>, '第二书源'),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, ['alpha', 'beta']);
+    expect(find.text('第二书源作品'), findsOneWidget);
+    expect(
+      tester
+          .widget<ClassicSearchResultRow>(find.byType(ClassicSearchResultRow))
+          .item
+          .source,
+      'beta',
+    );
 
     await store.select(AppThemeStyle.archive);
     await tester.pumpAndSettle();
-    expect(shuqi, ['来源']);
-    expect(fanqie, ['来源']);
-    expect(find.text('书旗作品'), findsOneWidget);
+    expect(requests, ['alpha', 'beta']);
+    expect(find.text('第二书源作品'), findsOneWidget);
 
     await store.select(AppThemeStyle.classic);
     await tester.pumpAndSettle();
-    expect(shuqi, ['来源']);
-    expect(fanqie, ['来源']);
-    expect(find.text('书旗作品'), findsOneWidget);
-    expect(find.text('书旗来源暂不提供评分'), findsOneWidget);
+    expect(requests, ['alpha', 'beta']);
+    expect(find.text('第二书源作品'), findsOneWidget);
+    expect(
+      tester
+          .widget<ClassicSearchResultRow>(find.byType(ClassicSearchResultRow))
+          .item
+          .source,
+      'beta',
+    );
   });
 }
 
@@ -616,10 +640,14 @@ bool _isOnScreen(WidgetTester tester, String text) {
   return rect.bottom > 0 && rect.top < size.height;
 }
 
-Future<void> _selectClassicScore(WidgetTester tester, String label) async {
-  await tester.tap(find.byKey(const Key('search-minimum-score')));
+Future<void> _selectPluginFilter(
+  WidgetTester tester,
+  String filterTitle,
+  String option,
+) async {
+  await tester.tap(find.text(filterTitle));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label).last);
+  await tester.tap(find.text(option).last);
   await tester.pumpAndSettle();
 }
 
@@ -634,18 +662,60 @@ MediaItem _item(int index, {String? title, double? score}) => MediaItem(
   score: score,
 );
 
-Map<String, dynamic> _shuqiPayload(String title) => {
-  'source': 'shuqi',
-  'data': [
+NovelPluginRegistry _pluginRegistry(
+  List<Map<String, Object?>> plugins,
+  Future<Uint8List> Function(Map<String, String> arguments) onRequest,
+) {
+  final registry = NovelPluginRegistry(
+    supportsZipPackages: true,
+    bridge: (action, arguments, archive) async {
+      if (action == 'list') return _jsonResponse({'value': plugins});
+      return onRequest(arguments);
+    },
+  );
+  addTearDown(registry.dispose);
+  return registry;
+}
+
+Map<String, Object?> _pluginItem(
+  String id,
+  String title, {
+  required double score,
+}) => {'bookId': id, 'title': title, 'author': '作者', 'score': score};
+
+const Map<String, Object?> _alphaPlugin = {
+  'sourceId': 'alpha',
+  'name': '第一书源',
+  'version': '1.0.0',
+  'publisher': 'fixture-publisher',
+  'protocol': 'json-v1',
+  'searchFilters': [
     {
-      'bookId': '34078',
-      'name': title,
-      'author': '忘语',
-      'coverUrl': '',
-      'intro': '',
-      'wordCount': '2451万字',
-      'status': '完结',
-      'kind': '玄幻',
+      'id': 'rating',
+      'title': '评分筛选',
+      'field': 'score',
+      'options': [
+        {'id': 'nine', 'title': '9 分及以上', 'min': 9},
+      ],
     },
   ],
 };
+
+const Map<String, Object?> _betaPlugin = {
+  'sourceId': 'beta',
+  'name': '第二书源',
+  'version': '1.0.0',
+  'publisher': 'fixture-publisher',
+  'protocol': 'json-v1',
+};
+
+Uint8List _jsonResponse(Object value) =>
+    Uint8List.fromList(utf8.encode(jsonEncode(value)));
+
+Uint8List _httpResponse(Map<String, Object?> value) {
+  final body = utf8.encode(jsonEncode(value));
+  final response = Uint8List(4 + body.length);
+  ByteData.sublistView(response).setInt32(0, 200);
+  response.setRange(4, response.length, body);
+  return response;
+}

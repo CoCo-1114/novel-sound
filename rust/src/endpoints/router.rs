@@ -3,7 +3,9 @@
 //! Every request must address an endpoint through its `/api/v1/...` path; the
 //! legacy `?api=<name>` query form is not honored.
 
-use super::{Params, INTERNAL_DEVICE_PIN_KEY};
+use super::Params;
+#[cfg(any(test, source_handlers))]
+use super::INTERNAL_DEVICE_PIN_KEY;
 
 pub struct RouteMatch {
     pub api: &'static str,

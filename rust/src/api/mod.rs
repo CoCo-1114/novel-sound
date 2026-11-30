@@ -151,6 +151,8 @@ pub(crate) async fn init_core(
     mock_origin: Option<String>,
 ) -> Result<String, String> {
     let _guard = INIT_LOCK.lock().await;
+    #[cfg(not(any(test, source_handlers)))]
+    let _ = (&pool_path, &filter_path);
     {
         let guard = CORE.read().await;
         if guard.is_some() {

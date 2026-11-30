@@ -98,14 +98,16 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     root = Directory.systemTemp.createTempSync('fqapp-rust-host-');
-    Directory('${root.path}/config').createSync(recursive: true);
+    for (final runtime in [root.path, '${root.path}/backend']) {
+      Directory('$runtime/config').createSync(recursive: true);
+      File(
+        '$runtime/config/device_pool.json',
+      ).writeAsStringSync(pooledDevicesJson());
+    }
     Directory('${root.path}/src').createSync(recursive: true);
     File('${root.path}/config/config.json').writeAsStringSync(
       '{"algorithm_type":"8404","port":0,"anti_crawler":{"enabled":false,"redirect_url":""}}',
     );
-    File(
-      '${root.path}/config/device_pool.json',
-    ).writeAsStringSync(pooledDevicesJson());
     File('${root.path}/src/ok.txt').writeAsStringSync('0123456789');
     File('${root.path}/outside.txt').writeAsStringSync('OFFLINE_TEST_MARKER');
     mockRequests.clear();
@@ -384,7 +386,7 @@ void main() {
         await request.response.close();
       });
       final backend = BackendService(
-        assets: _HostAssets(pooledDevicesJson()),
+        assets: _HostAssets(),
         supportDirectory: () async => root,
         transport: RustBackendTransport(mockUpstreamOrigin: mockOrigin),
         startupTimeout: const Duration(seconds: 10),
@@ -427,7 +429,7 @@ void main() {
       mockPayload =
           '{"code":0,"data":{"search_tabs":[{"title":"书籍","data":[]}]}}';
       final backend = BackendService(
-        assets: _HostAssets(pooledDevicesJson()),
+        assets: _HostAssets(),
         supportDirectory: () async => root,
         transport: RustBackendTransport(mockUpstreamOrigin: mockOrigin),
         startupTimeout: const Duration(seconds: 10),
@@ -478,17 +480,11 @@ Map<String, dynamic> _videoPayload({bool includeH264 = false}) => {
   },
 };
 
-/// Minimal bundle so BackendService's deployment step has real files to copy.
+/// Minimal app configuration bundle for BackendService's deployment step.
 class _HostAssets extends CachingAssetBundle {
-  _HostAssets(this.poolJson);
-
-  final String poolJson;
-
   Map<String, String> get _contents => <String, String>{
     'assets/config/config.json':
         '{"algorithm_type":"8404","port":0,"anti_crawler":{"enabled":false,"redirect_url":""}}',
-    'assets/config/device_pool.example.json': poolJson,
-    'assets/config/filter.json': '{"routes":{}}',
   };
 
   @override

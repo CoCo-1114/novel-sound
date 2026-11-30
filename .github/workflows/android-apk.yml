@@ -288,7 +288,9 @@ jobs:
         run: bash scripts/format_all.sh --check --language rust
 
       - name: Rust lints
-        run: cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
+        run: |
+          cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
+          cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets --features source-tests -- -D warnings
 
       - name: Rust tests (signing, device crypto, protocol vectors)
         run: cargo test --manifest-path rust/Cargo.toml --locked --features source-tests
@@ -296,7 +298,7 @@ jobs:
       # The host build is what the real Dart -> FRB -> Rust integration tests
       # load; without it those tests are reported as skipped, never as passed.
       - name: Build the host Rust core for the FFI integration tests
-        run: cargo build --manifest-path rust/Cargo.toml
+        run: cargo build --manifest-path rust/Cargo.toml --locked --features source-tests
 
       - name: Host FFI integration tests (Dart -> FRB -> Rust, mock upstream)
         run: bash scripts/run_rust_host_tests.sh --skip-build

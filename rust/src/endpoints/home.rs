@@ -380,37 +380,21 @@ fn series_related<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResu
     })
 }
 
-#[cfg(any(
-    all(target_os = "wasi", feature = "novel-wasm-fanqie"),
-    feature = "novel-android-fanqie",
-    feature = "source-tests"
-))]
+#[cfg(any(test, legacy_catalog_handlers))]
 pub(crate) fn register_bookstore(s: &mut Server) {
     s.add_route("homepage_recommend", novel_bookstore_page);
     s.add_route("series_feed", series_feed);
     register_novels(s);
 }
 
-#[cfg(any(
-    all(target_os = "wasi", feature = "novel-wasm-fanqie"),
-    feature = "novel-android-fanqie",
-    feature = "source-tests"
-))]
+#[cfg(any(test, legacy_catalog_handlers))]
 type NovelFeedCells = std::collections::VecDeque<(String, String)>;
 
-#[cfg(any(
-    all(target_os = "wasi", feature = "novel-wasm-fanqie"),
-    feature = "novel-android-fanqie",
-    feature = "source-tests"
-))]
+#[cfg(any(test, legacy_catalog_handlers))]
 static NOVEL_FEED_CELLS: std::sync::Mutex<NovelFeedCells> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
-#[cfg(any(
-    all(target_os = "wasi", feature = "novel-wasm-fanqie"),
-    feature = "novel-android-fanqie",
-    feature = "source-tests"
-))]
+#[cfg(any(test, legacy_catalog_handlers))]
 fn remember_novel_feed_cell(session: &str, cell: &str) {
     if let Ok(mut cells) = NOVEL_FEED_CELLS.lock() {
         cells.retain(|(key, _)| key != session);
@@ -423,11 +407,7 @@ fn remember_novel_feed_cell(session: &str, cell: &str) {
 
 /// The novel tab's first page stores its cursor inside the book stream block.
 /// Subsequent pages use the cell endpoint with the same bookstore session.
-#[cfg(any(
-    all(target_os = "wasi", feature = "novel-wasm-fanqie"),
-    feature = "novel-android-fanqie",
-    feature = "source-tests"
-))]
+#[cfg(any(test, legacy_catalog_handlers))]
 fn novel_bookstore_page<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         if params.get("tab_type") != Some("25") {
@@ -494,11 +474,7 @@ fn novel_bookstore_page<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, A
     })
 }
 
-#[cfg(any(
-    all(target_os = "wasi", feature = "novel-wasm-fanqie"),
-    feature = "novel-android-fanqie",
-    feature = "source-tests"
-))]
+#[cfg(any(test, legacy_catalog_handlers))]
 fn promote_novel_cursor(tab: &mut Value) {
     let Some(session) = tab["session_id"].as_str().filter(|id| !id.is_empty()) else {
         return;

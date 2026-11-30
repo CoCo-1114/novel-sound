@@ -10,8 +10,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+#[cfg(not(target_os = "wasi"))]
 use aes::cipher::generic_array::GenericArray;
+#[cfg(not(target_os = "wasi"))]
 use aes::cipher::{BlockEncrypt, KeyInit};
+#[cfg(not(target_os = "wasi"))]
 use aes::Aes256;
 use futures::future::BoxFuture;
 use once_cell::sync::Lazy;
@@ -20,12 +23,12 @@ use serde_json::{json, Value};
 #[cfg(not(target_os = "wasi"))]
 use sha2::{Digest, Sha256};
 
-use crate::endpoints::base::{
-    dragon_read_headers, Upstream, UpstreamMode, UpstreamRequestSpec, UA_WINDOWS_BROWSER,
-};
+use crate::endpoints::base::UA_WINDOWS_BROWSER;
+use crate::endpoints::base::{dragon_read_headers, Upstream, UpstreamMode, UpstreamRequestSpec};
 use crate::endpoints::content::full_item_content;
 use crate::endpoints::full;
-use crate::endpoints::util::{default_val, user_agent_headers};
+use crate::endpoints::util::default_val;
+use crate::endpoints::util::user_agent_headers;
 use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
 
@@ -122,7 +125,7 @@ async fn fallback_from_full_chapter(
     }
 
     if content.contains("picInfos") {
-        let (imgs, html) = parse_and_download(ctx, &content, show_html).await;
+        let (imgs, html) = parse_and_download(ctx, &content, show_html).await?;
         if !imgs.is_empty() {
             if show_html {
                 return Ok(json!({ "content": html }));
@@ -315,38 +318,47 @@ struct MangaPicInfo {
 
 /// Manga.parseAndDownload: extracts the picInfos JSON, downloads and decrypts
 /// every image, writes them to the src dir, and returns the served URLs / HTML.
-async fn parse_and_download(ctx: &Ctx, content: &str, show_html: bool) -> (Vec<String>, String) {
+async fn parse_and_download(
+    ctx: &Ctx,
+    content: &str,
+    show_html: bool,
+) -> ApiResult<(Vec<String>, String)> {
     let start = match content.find('{') {
         Some(s) => s,
-        None => return (Vec::new(), String::new()),
+        None => return Ok((Vec::new(), String::new())),
     };
     let end = match content.rfind('}') {
         Some(e) => e,
-        None => return (Vec::new(), String::new()),
+        None => return Ok((Vec::new(), String::new())),
     };
     if end <= start {
-        return (Vec::new(), String::new());
+        return Ok((Vec::new(), String::new()));
     }
 
     let payload: MangaPayload = match serde_json::from_str(&content[start..end + 1]) {
         Ok(p) => p,
-        Err(_) => return (Vec::new(), String::new()),
+        Err(_) => return Ok((Vec::new(), String::new())),
     };
     let pic_infos = payload.pic_infos.unwrap_or_default();
     if payload.encrypt_key.is_empty() || pic_infos.is_empty() {
-        return (Vec::new(), String::new());
+        return Ok((Vec::new(), String::new()));
     }
     let key_bytes = match hex::decode(&payload.encrypt_key) {
         Ok(k) if k.len() == 32 => k,
-        _ => return (Vec::new(), String::new()),
+        _ => return Ok((Vec::new(), String::new())),
     };
 
     #[cfg(not(target_os = "wasi"))]
     if std::fs::create_dir_all(&ctx.src_dir).is_err() {
-        return (Vec::new(), String::new());
+        return Ok((Vec::new(), String::new()));
     }
 
     let downloaded = download::download_pictures(ctx, &key_bytes, &pic_infos).await;
+    if downloaded.iter().any(Option::is_none) {
+        return Err(ApiError::Internal(
+            "漫画图片未完整加载，请重试本章".to_string(),
+        ));
+    }
 
     let mut urls: Vec<String> = Vec::new();
     let mut html = String::new();
@@ -379,7 +391,7 @@ async fn parse_and_download(ctx: &Ctx, content: &str, show_html: bool) -> (Vec<S
     if let Some(last) = last_written {
         crate::endpoints::video::schedule_prune_src_cache(&ctx.src_dir, last);
     }
-    (urls, html)
+    Ok((urls, html))
 }
 
 #[cfg(not(target_os = "wasi"))]
@@ -408,6 +420,7 @@ async fn write_image_once(path: &std::path::Path, image: &[u8]) -> Result<(), St
 }
 
 /// Manga.download: fetches an image body with the Windows browser UA.
+#[cfg(not(target_os = "wasi"))]
 async fn download_image(ctx: &Ctx, url: &str) -> ApiResult<Vec<u8>> {
     Upstream::new(ctx.up.clone())
         .raw(&UpstreamRequestSpec {
@@ -422,6 +435,7 @@ async fn download_image(ctx: &Ctx, url: &str) -> ApiResult<Vec<u8>> {
 /// decryptMangaImage: AES-256-GCM with a 12-byte nonce prefix and a 16-byte tag
 /// suffix. The aes-gcm crate is not a dependency, so GCM is implemented
 /// directly on top of the aes block cipher (NIST SP 800-38D).
+#[cfg(not(target_os = "wasi"))]
 fn decrypt_manga_image(data: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
     if data.len() < 28 {
         return Err("image too short".to_string());
@@ -478,6 +492,7 @@ fn decrypt_manga_image(data: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn aes256_encrypt_block(cipher: &Aes256, block: &[u8; 16]) -> [u8; 16] {
     let mut b = GenericArray::clone_from_slice(block);
     cipher.encrypt_block(&mut b);
@@ -487,6 +502,7 @@ fn aes256_encrypt_block(cipher: &Aes256, block: &[u8; 16]) -> [u8; 16] {
 }
 
 /// Go GCM inc32: increments the last 32 bits big-endian, wrapping.
+#[cfg(not(target_os = "wasi"))]
 fn increment32(block: &mut [u8; 16]) {
     for i in (12..16).rev() {
         block[i] = block[i].wrapping_add(1);
@@ -497,6 +513,7 @@ fn increment32(block: &mut [u8; 16]) {
 }
 
 /// GHASH: Y = (Y ^ X) * H over GF(2^128). data is 16-byte aligned.
+#[cfg(not(target_os = "wasi"))]
 fn ghash(h: &[u8; 16], data: &[u8]) -> [u8; 16] {
     let mut y = [0u8; 16];
     for chunk in data.chunks(16) {
@@ -511,6 +528,7 @@ fn ghash(h: &[u8; 16], data: &[u8]) -> [u8; 16] {
 }
 
 /// Carry-less multiplication in GF(2^128) with the GCM reduction polynomial.
+#[cfg(not(target_os = "wasi"))]
 fn gf_mul(x: &[u8; 16], y: &[u8; 16]) -> [u8; 16] {
     let mut z = [0u8; 16];
     let mut v = *y;
@@ -3027,7 +3045,7 @@ fn handle<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value
             return Ok(json!({ "content": content }));
         }
 
-        let (imgs, html) = parse_and_download(ctx, &content, show_html).await;
+        let (imgs, html) = parse_and_download(ctx, &content, show_html).await?;
         if show_html {
             return Ok(json!({ "content": html }));
         }

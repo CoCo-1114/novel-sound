@@ -80,7 +80,10 @@ fn book(data: &Value) -> Value {
     } else {
         cover.to_owned()
     };
-    let tags = data["kind"].as_str().unwrap_or_default().split(',')
+    let tags = data["kind"]
+        .as_str()
+        .unwrap_or_default()
+        .split(',')
         .map(str::trim)
         .filter(|tag| !tag.is_empty())
         .collect::<Vec<_>>();

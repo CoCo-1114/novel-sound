@@ -15,10 +15,10 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response as AxumResponse};
 use axum::Router;
-use fqapi_core::config::Config;
 use fqapi_core::device::DevicePool;
 use fqapi_core::endpoints::{Ctx, Server};
 use fqapi_core::filter::FilterManager;
+use fqapi_core::novel_source_config::SourceConfig;
 use fqapi_core::sign::Manager;
 use fqapi_core::upstream::UpstreamClient;
 
@@ -115,7 +115,7 @@ pub async fn build_server_with_config(
         dir.write(&format!("src/{rel}"), contents);
     }
 
-    let cfg: Config =
+    let cfg: SourceConfig =
         serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).expect("config json");
     let pool = match mock_origin.clone() {
         Some(origin) => DevicePool::with_mock_origin(&pool_path, origin)

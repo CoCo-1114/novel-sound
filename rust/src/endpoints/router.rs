@@ -177,7 +177,7 @@ fn match_books(parts: &[&str], q: &Params) -> Option<RouteMatch> {
                             params: p,
                         });
                     }
-                    "catalog" => {
+                    "catalog" | "fanqie" => {
                         return Some(RouteMatch {
                             api: "book",
                             params: p,
@@ -256,8 +256,13 @@ fn match_search(parts: &[&str], q: &Params) -> Option<RouteMatch> {
             api: "search",
             params: p,
         }),
-        "catalog" => {
-            p.set("search_type", "catalog");
+        "catalog" | "fanqie" => {
+            let search_type = if parts[0] == "fanqie" {
+                "fanqie"
+            } else {
+                "catalog"
+            };
+            p.set("search_type", search_type);
             set_query_alias(&mut p, "query", "q");
             Some(RouteMatch {
                 api: "search",

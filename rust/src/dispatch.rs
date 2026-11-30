@@ -209,37 +209,63 @@ async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) ->
     let api = read_route.as_ref().map(|route| route.api);
     if let Some(route) = read_route.as_ref() {
         let provider_route = match route.api {
-            "audio_book_detail" | "audio_chapter_info" | "audio_play"
-            | "audio_timeline" | "audio_timepoint" | "wkcontent" | "tones" =>
-                Some(("audioProvider", path)),
-            "search" if route.params.get("tab_type") == Some("2")
-                && route.params.get("search_type") != Some("catalog") =>
-                Some(("audioProvider", "/api/v1/search/media")),
-            "homepage_recommend" if route.params.get("tab_type") == Some("5") =>
-                Some(("audioProvider", "/api/v1/recommend/media-home")),
+            "audio_book_detail" | "audio_chapter_info" | "audio_play" | "audio_timeline"
+            | "audio_timepoint" | "wkcontent" | "tones" => Some(("audioProvider", path)),
+            "search"
+                if route.params.get("tab_type") == Some("2")
+                    && !matches!(route.params.get("search_type"), Some("catalog" | "fanqie")) =>
+            {
+                Some(("audioProvider", "/api/v1/search/media"))
+            }
+            "homepage_recommend" if route.params.get("tab_type") == Some("5") => {
+                Some(("audioProvider", "/api/v1/recommend/media-home"))
+            }
             "book_detail_legacy" | "directory"
-                if in_process && route.params.get("tab") == Some("听书")
+                if in_process
+                    && route.params.get("tab") == Some("听书")
                     && route.params.get("api_type") != Some("novel") =>
-                Some(("audioProvider", path)),
-            "search" if matches!(route.params.get("tab_type"), Some("8" | "11"))
-                && route.params.get("search_type") != Some("catalog") =>
-                Some(("mediaCatalog", "/api/v1/search/media")),
-            "homepage_recommend" if matches!(route.params.get("tab_type"), Some("8" | "16" | "24")) =>
-                Some(("mediaCatalog", "/api/v1/recommend/media-home")),
+            {
+                Some(("audioProvider", path))
+            }
+            "search"
+                if matches!(route.params.get("tab_type"), Some("8" | "11"))
+                    && !matches!(route.params.get("search_type"), Some("catalog" | "fanqie")) =>
+            {
+                Some(("mediaCatalog", "/api/v1/search/media"))
+            }
+            "homepage_recommend"
+                if matches!(route.params.get("tab_type"), Some("8" | "16" | "24")) =>
+            {
+                Some(("mediaCatalog", "/api/v1/recommend/media-home"))
+            }
             "book_detail_legacy" | "directory"
-                if in_process && matches!(route.params.get("tab"), Some("短剧" | "漫剧" | "漫画"))
+                if in_process
+                    && matches!(route.params.get("tab"), Some("短剧" | "漫剧" | "漫画"))
                     && route.params.get("api_type") != Some("novel") =>
-                Some(("mediaCatalog", path)),
-            "series_feed" | "channel_tabs" | "series_related" | "video_detail" | "pseries" |
-            "playlet_comments" | "playlet_comment_replies" | "playlet_danmaku" |
-            "playlet_hot_comments" | "playlet_share" | "share_short_url" |
-            "playlet_comment_add" | "playlet_comment_digg" | "playlet_comment_reply" =>
-                Some(("mediaCatalog", path)),
+            {
+                Some(("mediaCatalog", path))
+            }
+            "series_feed"
+            | "channel_tabs"
+            | "series_related"
+            | "video_detail"
+            | "pseries"
+            | "playlet_comments"
+            | "playlet_comment_replies"
+            | "playlet_danmaku"
+            | "playlet_hot_comments"
+            | "playlet_share"
+            | "share_short_url"
+            | "playlet_comment_add"
+            | "playlet_comment_digg"
+            | "playlet_comment_reply" => Some(("mediaCatalog", path)),
             "manga" | "video" => Some(("mediaCatalog", path)),
             _ => None,
         };
         if let Some((capability, path)) = provider_route {
-            if DEVICE_BOUND_WRITE_APIS.contains(&route.api) && !req.method.eq_ignore_ascii_case("POST") {
+            if DEVICE_BOUND_WRITE_APIS.contains(&route.api)
+                && !req.method.eq_ignore_ascii_case("POST")
+            {
                 return Some(method_not_allowed());
             }
             let path = path.to_owned();
@@ -249,52 +275,104 @@ async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) ->
                 .then(|| std::path::PathBuf::from(&server.ctx.src_dir));
             let result = tokio::task::spawn_blocking(move || {
                 crate::novel_wasm::request_for_capability(
-                    &root, capability, &path, &query, &method, &[], asset_cache.as_deref(),
+                    &root,
+                    capability,
+                    &path,
+                    &query,
+                    &method,
+                    &[],
+                    asset_cache.as_deref(),
                 )
-            }).await;
+            })
+            .await;
             return Some(match result {
                 Ok(Ok((status, bytes))) => Response::text(status, JSON_CT, bytes),
-                Ok(Err(message)) => Response::json(503, &json!({"success": false, "error": message})),
-                Err(_) => Response::json(503, &json!({"success": false, "error": "书源运行环境不可用"})),
+                Ok(Err(message)) => {
+                    Response::json(503, &json!({"success": false, "error": message}))
+                }
+                Err(_) => Response::json(
+                    503,
+                    &json!({"success": false, "error": "书源运行环境不可用"}),
+                ),
             });
         }
     }
     // Existing media pages share these metadata routes. The in-app caller can
     // identify the kind explicitly; a loopback query is not that context.
-    let media_tab = in_process && matches!(query.get("tab"), Some("短剧" | "漫剧" | "漫画" | "听书"));
+    let media_tab =
+        in_process && matches!(query.get("tab"), Some("短剧" | "漫剧" | "漫画" | "听书"));
     let (capability, plugin_path) = match path {
         ACCOUNT_HISTORY_PATH => ("accountImport", "/v1/account/history"),
         ACCOUNT_LIBRARY_PATH => ("accountImport", "/v1/account/library"),
         _ if read_route.as_ref().is_some_and(|route| {
-            route.api == "search" && route.params.get("search_type") == Some("catalog")
-        }) => ("bookstoreFeed", "/api/v1/search"),
+            route.api == "search"
+                && matches!(route.params.get("search_type"), Some("catalog" | "fanqie"))
+        }) =>
+        {
+            ("bookstoreFeed", "/api/v1/search")
+        }
         _ if api == Some("search") => ("bookstoreFeed", "/api/v1/search"),
-        _ if api == Some("homepage_recommend") =>
-            ("bookstoreFeed", "/api/v1/recommend/homepage"),
+        _ if api == Some("homepage_recommend") => ("bookstoreFeed", "/api/v1/recommend/homepage"),
         _ if api == Some("ugc_stories") => ("bookstoreFeed", "/api/v1/recommend/ugc-stories"),
         _ if read_route.as_ref().is_some_and(|route| {
             matches!(route.api, "book_detail_legacy" | "directory")
                 && (!media_tab || route.params.get("api_type") == Some("novel"))
-        }) => ("bookstoreFeed", path),
-        _ if matches!(api, Some(
-            "search_predict" | "hot_search" | "search_cue" | "category_front" | "rank_data" |
-            "book" | "novel_detail" | "book_share" | "item_info" |
-            "book_reviews" | "book_comments_legacy" | "chapter_summary" | "comment_replies" |
-            "reader_video_match" | "idea_list" | "author_info" | "author_bookshelf" | "related" |
-            "content" | "full" | "toutiao" | "forum_id"
-        )) => ("bookstoreFeed", path),
+        }) =>
+        {
+            ("bookstoreFeed", path)
+        }
+        _ if matches!(
+            api,
+            Some(
+                "search_predict"
+                    | "hot_search"
+                    | "search_cue"
+                    | "category_front"
+                    | "rank_data"
+                    | "book"
+                    | "novel_detail"
+                    | "book_share"
+                    | "item_info"
+                    | "book_reviews"
+                    | "book_comments_legacy"
+                    | "chapter_summary"
+                    | "comment_replies"
+                    | "reader_video_match"
+                    | "idea_list"
+                    | "author_info"
+                    | "author_bookshelf"
+                    | "related"
+                    | "content"
+                    | "full"
+                    | "toutiao"
+                    | "forum_id"
+            )
+        ) =>
+        {
+            ("bookstoreFeed", path)
+        }
         _ => return None,
     };
     let is_account = matches!(path, ACCOUNT_HISTORY_PATH | ACCOUNT_LIBRARY_PATH);
     if is_account && req.method != "POST" {
-        let mut response = Response::json(405, &json!({"success": false, "error": "请使用 POST 导入书源账号"}));
+        let mut response = Response::json(
+            405,
+            &json!({"success": false, "error": "请使用 POST 导入书源账号"}),
+        );
         response.headers.push(("allow".into(), "POST".into()));
-        response.headers.push(("cache-control".into(), "no-store".into()));
+        response
+            .headers
+            .push(("cache-control".into(), "no-store".into()));
         return Some(response);
     }
     if is_account && (!req.query.is_empty() || req.body.len() > ACCOUNT_REQUEST_BODY_LIMIT) {
-        let mut response = Response::json(400, &json!({"success": false, "error": "账号导入参数无效或过长"}));
-        response.headers.push(("cache-control".into(), "no-store".into()));
+        let mut response = Response::json(
+            400,
+            &json!({"success": false, "error": "账号导入参数无效或过长"}),
+        );
+        response
+            .headers
+            .push(("cache-control".into(), "no-store".into()));
         return Some(response);
     }
     let query = req.query.clone();
@@ -307,22 +385,40 @@ async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) ->
     };
     let result = tokio::task::spawn_blocking(move || {
         crate::novel_wasm::request_for_capability(
-            &root, capability, &plugin_path, &query, &method, &body, None,
+            &root,
+            capability,
+            &plugin_path,
+            &query,
+            &method,
+            &body,
+            None,
         )
-    }).await;
+    })
+    .await;
     let mut response = match result {
-        Ok(Ok((404, bytes))) if serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+        Ok(Ok((404, bytes)))
+            if serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
                 .and_then(|value| value["error"].as_str().map(str::to_owned))
-                .as_deref() == Some("不支持此书源请求") =>
+                .as_deref()
+                == Some("不支持此书源请求") =>
         {
-            Response::json(503, &json!({"success":false,"error":"当前书源插件不支持此接口，请更新对应的 ZIP"}))
+            Response::json(
+                503,
+                &json!({"success":false,"error":"当前书源插件不支持此接口，请更新对应的 ZIP"}),
+            )
         }
         Ok(Ok((status, bytes))) => Response::text(status, JSON_CT, bytes),
         Ok(Err(message)) => Response::json(503, &json!({"success": false, "error":message})),
-        Err(_) => Response::json(503, &json!({"success": false, "error":"书源运行环境不可用"})),
+        Err(_) => Response::json(
+            503,
+            &json!({"success": false, "error":"书源运行环境不可用"}),
+        ),
     };
     if is_account {
-        response.headers.push(("cache-control".into(), "no-store".into()));
+        response
+            .headers
+            .push(("cache-control".into(), "no-store".into()));
     }
     Some(response)
 }

@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 
-use crate::config::Config;
 use crate::device::DevicePool;
 use crate::endpoints::Ctx;
 use crate::error::ApiError;
 use crate::filter::FilterManager;
+use crate::novel_source_config::SourceConfig;
 use crate::sign::Manager;
 use crate::upstream::UpstreamClient;
 
@@ -55,7 +55,7 @@ async fn mock_ctx(delay_for: fn(&str) -> Duration) -> (Arc<Ctx>, Arc<Mutex<Vec<S
     let ctx = Ctx {
         up: Arc::new(up),
         pool,
-        cfg: Arc::new(Config::default()),
+        cfg: Arc::new(SourceConfig::default()),
         src_dir: dir.to_string_lossy().into_owned(),
         filters: Arc::new(FilterManager::default()),
     };

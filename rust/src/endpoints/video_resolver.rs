@@ -12,7 +12,9 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha512};
 use tokio::time::Instant;
 
-use crate::endpoints::media_model::{audio_b64_decode, decode_video_model_str, derive_spade_content_key};
+use crate::endpoints::media_model::{
+    audio_b64_decode, decode_video_model_str, derive_spade_content_key,
+};
 use crate::endpoints::util::default_val;
 use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
@@ -2237,7 +2239,6 @@ fn variant_rows_from_entries(
     VariantBatch { rows, counts }
 }
 
-
 fn model_from_video_entry(entry: &Map<String, Value>) -> Option<Map<String, Value>> {
     entry
         .get("video_model")
@@ -2749,7 +2750,6 @@ fn scan_i64(s: &str) -> i64 {
     }
 }
 
-
 fn decrypt_spade_url(value: &str, key_seed: &[u8]) -> String {
     if value.is_empty() {
         return String::new();
@@ -2784,11 +2784,15 @@ fn decrypt_spade_url(value: &str, key_seed: &[u8]) -> String {
         .to_string()
 }
 
-
 /// Plain, unsigned GET with an explicit User-Agent. The body is rejected once
 /// it exceeds `max_bytes`; callers pass the shared API cap for JSON responses
 /// and the per-file video cap for whole-body download fallbacks.
-pub(super) async fn unsigned_get(ctx: &Ctx, url: &str, user_agent: &str, max_bytes: usize) -> Option<Vec<u8>> {
+pub(super) async fn unsigned_get(
+    ctx: &Ctx,
+    url: &str,
+    user_agent: &str,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
     let req = UpstreamRequest {
         method: Some("GET".to_string()),
         url: url.to_string(),

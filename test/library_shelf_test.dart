@@ -58,6 +58,7 @@ void main() {
     // scrolling past the 3D carousel; the default shelfList mode is asserted
     // explicitly in the four-mode test.
     setSingleChapterPrefs({'shelfLayout': 'list'});
+    BookOpenPreferences.instance.resetForTest();
     ShelfViewStore.instance.resetForTest();
     directory = await Directory.systemTemp.createTemp('fqapp-shelf-test-');
     Hive.init(directory.path);
@@ -1008,7 +1009,7 @@ void main() {
         final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
         expect(reader.startIndex, 1);
         expect(reader.title, '最近读过的书');
-        expect(reader.localOnly, isFalse);
+        expect(reader.localOnly, isTrue);
         expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
         expect(connectivityChecks, 0);
         final controller = tester
@@ -1030,7 +1031,7 @@ void main() {
       });
     }
 
-    testWidgets('关闭书架直读时即使有最近章节缓存也先看详情', (tester) async {
+    testWidgets('关闭书架直读时即使有缓存也不跳过插件选择', (tester) async {
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       BookOpenPreferences.instance.resetForTest();
       await BookOpenPreferences.instance.setShelfDirectReader(false);
@@ -1056,19 +1057,17 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
-      expect(
-        tester.widget<DetailPage>(find.byType(DetailPage)).autoOpenReader,
-        isFalse,
-      );
+      await _waitForPluginPicker(tester);
+      expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   });
 
   group('书架离线直读', () {
-    testWidgets('导入章节的小说开启自动续读，普通书籍仍走原入口', (tester) async {
+    testWidgets('缺少书源插件时导入进度保留并提示重新导入书源', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('101', title: '已导入的小说'));
-        await LibraryStore.instance.mergeFanqie([
+        await LibraryStore.instance.mergeImportedHistory([
           {
             'id': '101',
             'bookId': '101',
@@ -1076,7 +1075,7 @@ void main() {
             'time': 100,
             'chapterId': '202',
             'episode': 1,
-            'fanqieImported': true,
+            'accountImported': true,
           },
         ]);
       });
@@ -1090,17 +1089,21 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('shelf-book-book:101')));
       await tester.pump();
       await tester.pump();
-      final detail = tester.widget<DetailPage>(find.byType(DetailPage));
-      expect(detail.autoOpenReader, true);
-      expect(detail.item.id, '101');
+      await _waitForPluginPicker(tester);
+      expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
+      expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
       expect(
         (await LibraryStore.instance.historyEntry('101'))?['chapterId'],
         '202',
       );
+      expect(
+        (await LibraryStore.instance.historyEntry('101'))?['accountImported'],
+        true,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('普通书籍默认直达阅读器，关掉书架开关后停在详情页', (tester) async {
+    testWidgets('缺少书源插件时两种书架直读偏好都进入插件选择页', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('plain', title: '普通小说'));
       });
@@ -1115,39 +1118,15 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('shelf-book-book:plain')));
-        // 详情页停在加载态（转圈动画不会停），所以等 DetailPage 建出来而不是
-        // pumpAndSettle；openBookDetail 先 await 偏好加载，需要真实事件循环的回合。
-        for (
-          var attempt = 0;
-          attempt < 20 &&
-              find.byType(DetailPage, skipOffstage: false).evaluate().isEmpty;
-          attempt++
-        ) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-          await tester.pump();
-        }
+        await _waitForPluginPicker(tester);
+        expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
+        expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
       }
 
       await openPlainBook();
-      expect(
-        tester
-            .widget<DetailPage>(find.byType(DetailPage, skipOffstage: false))
-            .autoOpenReader,
-        isTrue,
-      );
-      await tester.pumpWidget(const SizedBox.shrink());
-
       await BookOpenPreferences.instance.setShelfDirectReader(false);
       await openPlainBook();
-      expect(
-        tester
-            .widget<DetailPage>(find.byType(DetailPage, skipOffstage: false))
-            .autoOpenReader,
-        isFalse,
-      );
-      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('冷启动读取书架直读偏好：关闭时宽屏信息栏显示「查看详情」', (tester) async {
@@ -1200,7 +1179,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('无网但没有缓存时，仍然走详情页', (tester) async {
+    testWidgets('无网且没有缓存、书源未安装时打开插件选择页', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('no-cache-book', title: '没缓存的书'));
       });
@@ -1215,10 +1194,8 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey('shelf-book-book:no-cache-book')),
       );
-      // 详情页会去联网取目录，测试宿主里必然失败；这里只验它被推了出来。
-      await tester.pump();
-      await tester.pump();
-      expect(find.byType(DetailPage, skipOffstage: false), findsOneWidget);
+      await _waitForPluginPicker(tester);
+      expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
       expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -1270,6 +1247,20 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+}
+
+Future<void> _waitForPluginPicker(WidgetTester tester) async {
+  for (
+    var attempt = 0;
+    attempt < 30 && find.text('书源插件').evaluate().isEmpty;
+    attempt++
+  ) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+  }
+  expect(find.text('书源插件'), findsOneWidget);
 }
 
 /// Waits out a write the *page* started itself (`ShelfStore.removeKeys`,

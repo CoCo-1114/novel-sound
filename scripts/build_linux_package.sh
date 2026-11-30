@@ -12,7 +12,7 @@ while [[ $requested == */ && $requested != / ]]; do requested=${requested%/}; do
 output=$(realpath -m -- "$requested")
 case "$output/" in "$root/"*|/) echo 'Output must be outside checkout' >&2; exit 2;; esac
 [[ ! -e $output && ! -L $output ]]
-: "${FLUTTER_ROOT:?Set FLUTTER_ROOT to official Flutter 3.50.0}"
+: "${FLUTTER_ROOT:?Set FLUTTER_ROOT to official Flutter 3.50.1}"
 : "${PUB_CACHE:?Set PUB_CACHE to prepared locked dependencies}"
 for tool in makepkg patchelf python tar zstd readelf desktop-file-validate; do command -v "$tool" >/dev/null; done
 # Atomic reservation refuses existing output, including broken symlinks.
@@ -30,7 +30,7 @@ source_root="$output/source/fqapp"
 export PATH="$FLUTTER_ROOT/bin:$PATH"
 python - "$FLUTTER_ROOT" <<'PY'
 import json, pathlib, sys
-assert json.loads((pathlib.Path(sys.argv[1])/'bin/cache/flutter.version.json').read_text())['frameworkRevision'] == 'ab2912035e160d9cad6306df307576da6128ebdb'
+assert json.loads((pathlib.Path(sys.argv[1])/'bin/cache/flutter.version.json').read_text())['frameworkRevision'] == 'ae9b586f34a8443573f82ef57c3bf914a908cbf7'
 PY
 [[ $(rustc --version) == 'rustc 1.99.1 '* ]]
 (cd "$source_root" && flutter pub get --offline --enforce-lockfile)

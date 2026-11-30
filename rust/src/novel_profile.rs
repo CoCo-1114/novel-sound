@@ -21,10 +21,9 @@ impl NovelPluginProfile {
             "bookstoreFeed": self == Self::Fanqie,
         });
         if self == Self::Fanqie {
-            meta["capabilities"] =
-                serde_json::json!({
-                    "home": 1, "accountImport": 1, "audioProvider": 1, "mediaCatalog": 1
-                });
+            meta["capabilities"] = serde_json::json!({
+                "home": 1, "accountImport": 1, "audioProvider": 1, "mediaCatalog": 1
+            });
             meta["login"] = serde_json::json!({
                 "entryUrl": "https://fanqienovel.com/main/writer/login",
                 "cookieUrl": "https://fanqienovel.com/",
@@ -77,9 +76,9 @@ impl NovelPluginProfile {
         }
         let parts: Vec<_> = path.split('/').collect();
         let required = match parts.as_slice() {
-            ["", "api", "v1", "comments", _, "digg" | "reply" | "replies"] |
-            ["", "api", "v1", "series", _, "comments", "add"] |
-            ["", "api", "v1", "videos", _, "danmaku", "add"] => "POST",
+            ["", "api", "v1", "comments", _, "digg" | "reply" | "replies"]
+            | ["", "api", "v1", "series", _, "comments", "add"]
+            | ["", "api", "v1", "videos", _, "danmaku", "add"] => "POST",
             _ => "GET",
         };
         method == required
@@ -107,62 +106,115 @@ impl NovelPluginProfile {
             ["recommend", "homepage"] => Some(&["offset", "session_id"]),
             ["recommend", "media-home"] => Some(&["offset", "session_id"]),
             ["recommend", "channels"] => Some(&["tab_type", "last_tab_type"]),
-            ["recommend", "series-feed"] => Some(&["cell_id", "offset", "session_id", "tab_type", "client_req_type", "unlimited_selector_change_type", "xigua_category_filter"]),
+            ["recommend", "series-feed"] => Some(&[
+                "cell_id",
+                "offset",
+                "session_id",
+                "tab_type",
+                "client_req_type",
+                "unlimited_selector_change_type",
+                "xigua_category_filter",
+            ]),
             ["recommend", "ugc-stories"] => Some(&["offset", "session_id"]),
-            ["books", id] | ["books", id, "detail" | "directory" | "related" | "tones" | "video-match" | "share"]
-                if valid_novel_id(id) => Some(&[]),
+            ["books", id]
+            | ["books", id, "detail" | "directory" | "related" | "tones" | "video-match" | "share"]
+                if valid_novel_id(id) =>
+            {
+                Some(&[])
+            }
             ["books", id, "directory", "novel" | "catalog"] if valid_novel_id(id) => Some(&[]),
             ["novels", id] if valid_novel_id(id) => Some(&[]),
             ["books", id, "comments"] if valid_novel_id(id) => Some(&["offset", "count"]),
             ["books", id, "reviews"] if valid_novel_id(id) => Some(&[
-                "group_id", "group_type", "comment_source", "comment_type", "server_channel",
-                "para_index", "item_version", "count", "cursor", "comment_ids",
+                "group_id",
+                "group_type",
+                "comment_source",
+                "comment_type",
+                "server_channel",
+                "para_index",
+                "item_version",
+                "count",
+                "cursor",
+                "comment_ids",
             ]),
             ["books", id, "chapters", "summary"] if valid_novel_id(id) => Some(&["item_ids"]),
             ["items", id] if valid_novel_id(id) => Some(&[]),
             ["chapters", "batch" | "full"] => Some(&["book_id", "item_ids"]),
             ["chapters", id] | ["chapters", id, "novel"] if valid_novel_id(id) => Some(&[]),
-            ["chapters", id, "reviews"] if valid_novel_id(id) =>
-                Some(&["comment_source", "item_version"]),
+            ["chapters", id, "reviews"] if valid_novel_id(id) => {
+                Some(&["comment_source", "item_version"])
+            }
             ["chapters", id, "timeline"] if valid_novel_id(id) => Some(&["genre", "tone_id"]),
-            ["chapters", id, "timepoints"] if valid_novel_id(id) =>
-                Some(&["book_id", "req_type", "tone_id"]),
+            ["chapters", id, "timepoints"] if valid_novel_id(id) => {
+                Some(&["book_id", "req_type", "tone_id"])
+            }
             ["audio", "books", id] if valid_novel_id(id) => Some(&[]),
             ["audio", "play"] => Some(&["book_id", "item_ids", "tone_id"]),
             ["audio", "wkcontent", id] if valid_novel_id(id) => Some(&["genre", "tone_id"]),
             ["audio", "books", id, "chapters", chapter]
-                if valid_novel_id(id) && valid_novel_id(chapter) => Some(&["tone_id"]),
-            ["series", id] | ["videos", id, "detail"] if valid_novel_id(id) =>
-                Some(&["video_platform", "video_id_type", "source"]),
+                if valid_novel_id(id) && valid_novel_id(chapter) =>
+            {
+                Some(&["tone_id"])
+            }
+            ["series", id] | ["videos", id, "detail"] if valid_novel_id(id) => {
+                Some(&["video_platform", "video_id_type", "source"])
+            }
             ["series", id, "related"] if valid_novel_id(id) => Some(&[]),
             ["manga", "videos", id] if valid_novel_id(id) => Some(&[]),
             ["manga", id] if valid_novel_id(id) => Some(&["book_id", "api_type", "show_html"]),
-            ["series", id, "share"] if valid_novel_id(id) =>
-                Some(&["album_id", "current_chapter_id", "first_chapter_id", "share_timestamp", "entrance", "video_type"]),
-            ["series", id, "comments"] if valid_novel_id(id) =>
-                Some(&["cursor", "count", "sort", "need_count", "tag", "insert_comment_ids"]),
-            ["series", id, "comments", "add"] if valid_novel_id(id) =>
-                Some(&["text", "comment_type", "data_type", "score", "vid"]),
-            ["series", id, "comments", comment, "replies"] if valid_novel_id(id) && valid_novel_id(comment) =>
-                Some(&["cursor", "count", "ref_reply_id", "insert_reply_ids"]),
-            ["series", id, "hot-comments"] if valid_novel_id(id) =>
-                Some(&["vid", "server_channel", "insert_comment_ids"]),
-            ["videos", vid, "danmaku"] if valid_video_id(vid) =>
-                Some(&["series_id", "start_offset_time", "playlet_item_duration", "cursor"]),
-            ["videos", vid] if valid_video_id(vid) =>
-                Some(&["mode", "transcode", "_playback_purpose"]),
-            ["videos", vid, "danmaku", "add"] if valid_video_id(vid) =>
-                Some(&["series_id", "text", "offset", "comment_type"]),
+            ["series", id, "share"] if valid_novel_id(id) => Some(&[
+                "album_id",
+                "current_chapter_id",
+                "first_chapter_id",
+                "share_timestamp",
+                "entrance",
+                "video_type",
+            ]),
+            ["series", id, "comments"] if valid_novel_id(id) => Some(&[
+                "cursor",
+                "count",
+                "sort",
+                "need_count",
+                "tag",
+                "insert_comment_ids",
+            ]),
+            ["series", id, "comments", "add"] if valid_novel_id(id) => {
+                Some(&["text", "comment_type", "data_type", "score", "vid"])
+            }
+            ["series", id, "comments", comment, "replies"]
+                if valid_novel_id(id) && valid_novel_id(comment) =>
+            {
+                Some(&["cursor", "count", "ref_reply_id", "insert_reply_ids"])
+            }
+            ["series", id, "hot-comments"] if valid_novel_id(id) => {
+                Some(&["vid", "server_channel", "insert_comment_ids"])
+            }
+            ["videos", vid, "danmaku"] if valid_video_id(vid) => Some(&[
+                "series_id",
+                "start_offset_time",
+                "playlet_item_duration",
+                "cursor",
+            ]),
+            ["videos", vid] if valid_video_id(vid) => {
+                Some(&["mode", "transcode", "_playback_purpose"])
+            }
+            ["videos", vid, "danmaku", "add"] if valid_video_id(vid) => {
+                Some(&["series_id", "text", "offset", "comment_type"])
+            }
             ["comments", "short-url"] => Some(&["target"]),
-            ["comments", id, "digg"] if valid_novel_id(id) =>
-                Some(&["liked", "target_type", "book_id"]),
-            ["comments", id, "reply"] if valid_novel_id(id) =>
-                Some(&["text", "series_id", "reply_to_user_id", "reply_to_reply_id"]),
-            ["comments", id, "replies"] if valid_novel_id(id) =>
-                Some(&["group_id", "book_id", "comment_source", "count"]),
+            ["comments", id, "digg"] if valid_novel_id(id) => {
+                Some(&["liked", "target_type", "book_id"])
+            }
+            ["comments", id, "reply"] if valid_novel_id(id) => {
+                Some(&["text", "series_id", "reply_to_user_id", "reply_to_reply_id"])
+            }
+            ["comments", id, "replies"] if valid_novel_id(id) => {
+                Some(&["group_id", "book_id", "comment_source", "count"])
+            }
             ["authors", id] if valid_novel_id(id) => Some(&[]),
-            ["rank", id] if valid_novel_id(id) =>
-                Some(&["algo_type", "rank_sub_info_id", "offset"]),
+            ["rank", id] if valid_novel_id(id) => {
+                Some(&["algo_type", "rank_sub_info_id", "offset"])
+            }
             _ => None,
         }
     }
@@ -176,7 +228,8 @@ impl NovelPluginProfile {
         );
         if self == Self::Fanqie && path == "/api/v1/search/media" {
             if !url::form_urlencoded::parse(raw.as_bytes())
-                .any(|(key, value)| key == "tab_type" && matches!(value.as_ref(), "2" | "8" | "11")) {
+                .any(|(key, value)| key == "tab_type" && matches!(value.as_ref(), "2" | "8" | "11"))
+            {
                 return "tab_type=3&count=0".to_owned();
             }
             query.append_pair("count", "10");
@@ -285,7 +338,10 @@ mod novel_plugin_tests {
             "/api/v1/chapters/9/timepoints",
             "/api/v1/audio/books/42/chapters/9",
         ] {
-            assert!(Fanqie.allows(path) && Fanqie.allows_method(path, "GET"), "{path}");
+            assert!(
+                Fanqie.allows(path) && Fanqie.allows_method(path, "GET"),
+                "{path}"
+            );
             assert!(!Shuqi.allows(path), "{path}");
         }
         let replies = "/api/v1/comments/9/replies";
@@ -321,8 +377,11 @@ mod novel_plugin_tests {
 }
 
 fn valid_video_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128
-        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 pub(crate) fn valid_novel_id(id: &str) -> bool {

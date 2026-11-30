@@ -26,9 +26,6 @@ pub mod crypto;
 pub mod device;
 #[cfg(any(test, source_handlers))]
 pub(crate) use device::pool_crypto;
-#[cfg(not(any(test, source_handlers)))]
-#[path = "device/pool_crypto.rs"]
-mod pool_crypto;
 #[cfg(not(target_os = "wasi"))]
 pub mod dispatch;
 pub mod endpoints;
@@ -38,17 +35,27 @@ pub mod filter;
 pub mod json;
 #[cfg(not(target_os = "wasi"))]
 mod network;
-#[cfg(any(target_os = "wasi", feature = "novel-android-fanqie", feature = "novel-android-shuqi"))]
-mod novel_profile;
+#[cfg(all(
+    target_os = "android",
+    any(feature = "novel-android-fanqie", feature = "novel-android-shuqi")
+))]
+mod novel_android;
 #[cfg(target_os = "wasi")]
 mod novel_guest;
+#[cfg(any(
+    target_os = "wasi",
+    feature = "novel-android-fanqie",
+    feature = "novel-android-shuqi"
+))]
+mod novel_profile;
 #[cfg(any(test, source_handlers))]
 #[path = "novel_guest/source_config.rs"]
 pub mod novel_source_config;
 #[cfg(all(not(target_os = "wasi"), any(feature = "app", feature = "service")))]
 mod novel_wasm;
-#[cfg(all(target_os = "android", any(feature = "novel-android-fanqie", feature = "novel-android-shuqi")))]
-mod novel_android;
+#[cfg(not(any(test, source_handlers)))]
+#[path = "device/pool_crypto.rs"]
+mod pool_crypto;
 #[cfg(feature = "app")]
 pub mod server;
 #[cfg(feature = "service")]

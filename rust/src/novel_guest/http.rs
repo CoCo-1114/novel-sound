@@ -124,14 +124,25 @@ pub fn account_transport() -> Result<HttpTransport, String> {
 #[cfg(feature = "novel-wasm-fanqie")]
 impl HttpTransport {
     pub async fn request_bounded(
-        &self, method: &str, url: &str, headers: &[(String, String)], limit: usize,
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        limit: usize,
     ) -> Result<RawResponse, TransportError> {
-        self.request_with_limit(method, url, headers, None, None, Some(limit)).await
+        self.request_with_limit(method, url, headers, None, None, Some(limit))
+            .await
     }
 
     pub async fn request_body_bounded(
-        &self, method: &str, url: &str, headers: &[(String, String)], body: Vec<u8>, limit: usize,
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Vec<u8>,
+        limit: usize,
     ) -> Result<RawResponse, TransportError> {
-        self.request_with_limit(method, url, headers, Some(body), None, Some(limit)).await
+        self.request_with_limit(method, url, headers, Some(body), None, Some(limit))
+            .await
     }
 }

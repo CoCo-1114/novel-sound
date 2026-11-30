@@ -186,7 +186,10 @@ pub(crate) async fn init_core(
     let (pool_path, filter_path) = {
         let fixture_path = |path: String, file: &str| {
             if path.is_empty() {
-                root.join("config").join(file).to_string_lossy().into_owned()
+                root.join("config")
+                    .join(file)
+                    .to_string_lossy()
+                    .into_owned()
             } else {
                 path
             }
@@ -871,7 +874,9 @@ mod tests {
                 )
             }
         });
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await });
         let dir = runtime_dir("source-plugin-only");
@@ -879,7 +884,9 @@ mod tests {
             .await
             .unwrap();
         let ctx = Arc::new(Ctx {
-            up: Arc::new(UpstreamClient::with_mock_origin(pool.clone(), Manager::new(), origin).unwrap()),
+            up: Arc::new(
+                UpstreamClient::with_mock_origin(pool.clone(), Manager::new(), origin).unwrap(),
+            ),
             pool,
             cfg: Arc::new(serde_json::from_str("{}").unwrap()),
             src_dir: String::new(),
@@ -892,12 +899,22 @@ mod tests {
             .await
             .unwrap();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let base = format!("http://127.0.0.1:{}/_session/{}", loopback.port, loopback.token);
+        let base = format!(
+            "http://127.0.0.1:{}/_session/{}",
+            loopback.port, loopback.token
+        );
 
         let route = |path: &str, query: &str| Request {
-            method: "GET".into(), path: path.into(), query: query.into(), ..Request::default()
+            method: "GET".into(),
+            path: path.into(),
+            query: query.into(),
+            ..Request::default()
         };
-        let _ = dispatch(&native_server, &route("/api/v1/search", "tab_type=11&query=sample")).await;
+        let _ = dispatch(
+            &native_server,
+            &route("/api/v1/search", "tab_type=11&query=sample"),
+        )
+        .await;
         assert!(calls.swap(0, Ordering::Relaxed) > 0);
 
         let routes = [
@@ -916,14 +933,39 @@ mod tests {
             ("/api/v1/audio/books/42", ""),
         ];
         for (path, query) in routes {
-            assert_eq!(dispatch_in_process(&server, &route(path, query)).await.status, 503, "{path}");
-            assert_eq!(client.get(format!("{base}{path}?{query}")).send().await.unwrap().status(), 503, "{path}");
+            assert_eq!(
+                dispatch_in_process(&server, &route(path, query))
+                    .await
+                    .status,
+                503,
+                "{path}"
+            );
+            assert_eq!(
+                client
+                    .get(format!("{base}{path}?{query}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                503,
+                "{path}"
+            );
         }
         for path in ["/api/v1/account/history", "/api/v1/account/library"] {
             let public = format!("http://127.0.0.1:{}{path}", loopback.port);
-            let denied = client.post(public).body(r#"{"use_current_session":true}"#).send().await.unwrap();
+            let denied = client
+                .post(public)
+                .body(r#"{"use_current_session":true}"#)
+                .send()
+                .await
+                .unwrap();
             assert_eq!(denied.status(), 401, "{path}");
-            let scoped = client.post(format!("{base}{path}")).body(r#"{"use_current_session":true}"#).send().await.unwrap();
+            let scoped = client
+                .post(format!("{base}{path}"))
+                .body(r#"{"use_current_session":true}"#)
+                .send()
+                .await
+                .unwrap();
             assert_eq!(scoped.status(), 503, "{path}");
             assert_eq!(scoped.headers()["cache-control"], "no-store");
         }
@@ -935,12 +977,21 @@ mod tests {
         let zip = plugin_root.join(format!("example-{key}.zip"));
         std::fs::write(&zip, b"corrupt test package").unwrap();
         for (path, query) in routes {
-            assert_eq!(dispatch(&server, &route(path, query)).await.status, 503, "{path}");
+            assert_eq!(
+                dispatch(&server, &route(path, query)).await.status,
+                503,
+                "{path}"
+            );
         }
-        crate::novel_wasm::operate(&plugin_root, "uninstall", r#"{"sourceId":"example"}"#, &[]).unwrap();
+        crate::novel_wasm::operate(&plugin_root, "uninstall", r#"{"sourceId":"example"}"#, &[])
+            .unwrap();
         assert!(!zip.exists());
         for (path, query) in routes {
-            assert_eq!(dispatch(&server, &route(path, query)).await.status, 503, "{path}");
+            assert_eq!(
+                dispatch(&server, &route(path, query)).await.status,
+                503,
+                "{path}"
+            );
         }
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         loopback.task.abort();

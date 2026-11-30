@@ -210,7 +210,8 @@ class LibraryBackup {
       final record = _map(value);
       final source = _historySource(record);
       final novelPlugin = record['novelPlugin'] == true;
-      if ((source != ShelfIdentity.defaultSource || novelPlugin) && version != 3) {
+      if ((source != ShelfIdentity.defaultSource || novelPlugin) &&
+          version != 3) {
         throw const FormatException('旧版备份不能携带来源限定的历史进度');
       }
       final clean = _common(record);
@@ -388,7 +389,8 @@ class LibraryBackup {
       final prefix = '$source:';
       result['bookId'] =
           parseNovelPluginBookId(storedBookId)?.bookId ??
-          (source != ShelfIdentity.defaultSource && storedBookId.startsWith(prefix)
+          (source != ShelfIdentity.defaultSource &&
+                  storedBookId.startsWith(prefix)
               ? storedBookId.substring(prefix.length)
               : storedBookId);
     }

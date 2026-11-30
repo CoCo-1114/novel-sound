@@ -2637,6 +2637,13 @@ Future<void> openBookDetail(
   NovelPluginRegistry? novelRegistry,
 }) async {
   if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
+  final preferences = BookOpenPreferences.instance;
+  await preferences.load();
+  if (!context.mounted || !DramaFeaturePreferences.allowsKind(item.kind)) {
+    return;
+  }
+  final direct =
+      allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   NovelSource? bookSource;
   ApiClient? novelApi;
   if (item.kind == 'book') {
@@ -2672,7 +2679,7 @@ Future<void> openBookDetail(
       if (!context.mounted) return;
     }
 
-    if (allowAutoOpen &&
+    if (direct &&
         (package == null ||
             !(await (connectivity ?? currentConnectivity)()).online)) {
       CachedBook? cached;
@@ -2700,13 +2707,6 @@ Future<void> openBookDetail(
       return;
     }
   }
-  final preferences = BookOpenPreferences.instance;
-  await preferences.load();
-  if (!context.mounted || !DramaFeaturePreferences.allowsKind(item.kind)) {
-    return;
-  }
-  final direct =
-      allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   if (direct &&
       bookSource != null &&
       await openRecentBook(

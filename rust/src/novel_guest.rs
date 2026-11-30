@@ -12,13 +12,13 @@ use crate::{
     novel_profile::NovelPluginProfile,
 };
 
-pub(crate) mod storage;
-#[cfg(feature = "novel-wasm-shuqi")]
-mod shuqi_protocol;
 #[cfg(feature = "novel-wasm-fanqie")]
 mod account_records;
 #[cfg(feature = "novel-wasm-fanqie-json")]
 mod fanqie_protocol;
+#[cfg(feature = "novel-wasm-shuqi")]
+mod shuqi_protocol;
+pub(crate) mod storage;
 
 static RUNTIME: OnceCell<tokio::runtime::Runtime> = OnceCell::new();
 static SERVER: tokio::sync::OnceCell<Server> = tokio::sync::OnceCell::const_new();
@@ -73,21 +73,33 @@ pub unsafe extern "C" fn novel_request(ptr: *const u8, len: usize) -> u64 {
         NovelPluginProfile::Shuqi
     };
     let (status, response) = match serde_json::from_slice::<Request>(input) {
-        Ok(request) if request.path == "/v1/meta" && request.method == "GET" =>
-            (200, guest_meta(profile)),
-        Ok(request) if (profile.allows(&request.path)
-            && profile.allows_method(&request.path, &request.method)
-            && request.query.len() <= 4096 && request.body.is_none()) ||
-            ((profile == NovelPluginProfile::Shuqi || cfg!(feature = "novel-wasm-fanqie-json"))
-                && request.path.starts_with("/v1/")
-                && request.method == "GET" && request.query.len() <= 4096 && request.body.is_none()) ||
-            (profile == NovelPluginProfile::Fanqie && request.method == "POST"
-                && request.query.is_empty() && request.body.is_some()
-                && matches!(request.path.as_str(),
-                    "/v1/account/history" | "/v1/account/library" |
-                    "/v1/account/records" |
-                    "/v1/auth/complete" | "/v1/auth/clear"
-                )) => {
+        Ok(request) if request.path == "/v1/meta" && request.method == "GET" => {
+            (200, guest_meta(profile))
+        }
+        Ok(request)
+            if (profile.allows(&request.path)
+                && profile.allows_method(&request.path, &request.method)
+                && request.query.len() <= 4096
+                && request.body.is_none())
+                || ((profile == NovelPluginProfile::Shuqi
+                    || cfg!(feature = "novel-wasm-fanqie-json"))
+                    && request.path.starts_with("/v1/")
+                    && request.method == "GET"
+                    && request.query.len() <= 4096
+                    && request.body.is_none())
+                || (profile == NovelPluginProfile::Fanqie
+                    && request.method == "POST"
+                    && request.query.is_empty()
+                    && request.body.is_some()
+                    && matches!(
+                        request.path.as_str(),
+                        "/v1/account/history"
+                            | "/v1/account/library"
+                            | "/v1/account/records"
+                            | "/v1/auth/complete"
+                            | "/v1/auth/clear"
+                    )) =>
+        {
             let runtime = RUNTIME.get_or_init(|| {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_time()
@@ -139,8 +151,10 @@ async fn request_book(profile: NovelPluginProfile, request: Request) -> (u16, Va
         return shuqi_protocol::request(server, &request.path, &request.query).await;
     }
     #[cfg(feature = "novel-wasm-fanqie-json")]
-    if profile == NovelPluginProfile::Fanqie && request.method == "GET"
-        && request.path.starts_with("/v1/") {
+    if profile == NovelPluginProfile::Fanqie
+        && request.method == "GET"
+        && request.path.starts_with("/v1/")
+    {
         return fanqie_protocol::request(server, &request.path, &request.query).await;
     }
     #[cfg(feature = "novel-wasm-fanqie")]
@@ -173,7 +187,12 @@ async fn request_book(profile: NovelPluginProfile, request: Request) -> (u16, Va
     native_request(server, profile, &request.path, &request.query).await
 }
 
-async fn native_request(server: &Server, profile: NovelPluginProfile, path: &str, raw_query: &str) -> (u16, Value) {
+async fn native_request(
+    server: &Server,
+    profile: NovelPluginProfile,
+    path: &str,
+    raw_query: &str,
+) -> (u16, Value) {
     let query = Params::parse(&profile.query(path, raw_query));
     let route_path = match path {
         "/api/v1/search/media" => "/api/v1/search",

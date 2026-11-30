@@ -43,8 +43,8 @@ void main() {
     expect(archiveFileCode(_item('local_1')), 'FQ-local_1');
     expect(archiveFileCode(_item('1'), cached: true), 'FQ-00001 · 缓存');
     expect(
-      archiveFileCode(_item('1'), fanqieImported: true),
-      'FQ-00001 · 番茄导入',
+      archiveFileCode(_item('1'), accountImported: true),
+      'FQ-00001 · 账号导入',
     );
   });
 
@@ -141,14 +141,14 @@ void main() {
               item: _item('3'),
               onTap: () {},
               meta: '作者',
-              fanqieImported: true,
+              accountImported: true,
             ),
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('作者 · 番茄导入'), findsOneWidget);
+    expect(find.text('作者 · 账号导入'), findsOneWidget);
   });
 
   testWidgets('编辑态隐藏封面角标并显示选中标记', (tester) async {

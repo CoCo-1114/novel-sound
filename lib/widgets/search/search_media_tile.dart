@@ -11,24 +11,11 @@ import '../wenku/wenku_archive.dart';
 import '../wenku/wenku_glass.dart';
 import '../wenku/wenku_icons.dart';
 
-String _fileCode(MediaItem item) {
-  final prefix = item.source.toUpperCase();
-  final numeric = int.tryParse(item.id);
-  if (numeric != null) {
-    return '$prefix-${numeric.toString().padLeft(5, '0')}';
-  }
-  final id = item.id.trim();
-  return id.isEmpty ? '$prefix-UNFILED' : '$prefix-$id';
-}
-
 String searchMediaMeta(MediaItem item) => joinMetaSegments([
   if (item.author.isNotEmpty) item.author,
   kindLabels[item.kind] ?? item.kind,
   mediaLengthLabel(item),
-  if (item.score != null)
-    '${item.score!.toStringAsFixed(1)}分'
-  else
-    '暂无评分',
+  if (item.score != null) '${item.score!.toStringAsFixed(1)}分' else '暂无评分',
 ]);
 
 /// MediaItem adapter for the upstream `NovelRow` result grammar.
@@ -76,7 +63,7 @@ class SearchNovelRow extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (style.showDecorativeCodes) ...[
-                      ArchiveCode(_fileCode(item)),
+                      ArchiveCode(mediaFileCode(item)),
                       const SizedBox(height: 4),
                     ],
                     Text(

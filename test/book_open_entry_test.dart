@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
+import 'package:fqapp/services/novel_plugins.dart';
+
+import 'support/fakes.dart';
 
 /// `openBookDetail` 的入口分流（issue #103）：书架入口读书架那条偏好，发现入口
 /// 读发现那条。DetailPage 自身「进不进阅读器」的行为由 detail_page_test 覆盖，
@@ -35,13 +41,46 @@ void main() {
 }
 
 Future<bool> _autoOpenReaderOf(WidgetTester tester, BookOpenEntry entry) async {
+  final registry = NovelPluginRegistry(
+    supportsZipPackages: true,
+    bridge: (action, arguments, archive) async {
+      final value = action == 'list'
+          ? {
+              'value': [
+                {
+                  'sourceId': 'catalog',
+                  'name': '测试书源',
+                  'version': '1.0.0',
+                  'publisher': 'fixture-publisher',
+                  'protocol': 'json-v1',
+                },
+              ],
+            }
+          : {'value': <String, Object?>{}};
+      final body = utf8.encode(jsonEncode(value));
+      if (action != 'request') return Uint8List.fromList(body);
+      final response = Uint8List(4 + body.length);
+      ByteData.sublistView(response).setInt32(0, 200);
+      response.setRange(4, response.length, body);
+      return response;
+    },
+  );
+  addTearDown(registry.dispose);
   await tester.pumpWidget(
     MaterialApp(
       home: Builder(
         builder: (context) => Scaffold(
           body: Center(
             child: ElevatedButton(
-              onPressed: () => openBookDetail(context, _book, entry: entry),
+              onPressed: () => openBookDetail(
+                context,
+                _book,
+                entry: entry,
+                novelRegistry: registry,
+                connectivity: () async => (online: true, metered: false),
+                cache: MemoryChapterCache(),
+                readerStore: MemoryReaderStore(),
+              ),
               child: const Text('open'),
             ),
           ),

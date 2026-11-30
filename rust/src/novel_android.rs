@@ -31,16 +31,31 @@ pub extern "system" fn Java_com_fqapp_novel_NovelSourceProvider_request<'local>(
 ) -> JByteArray<'local> {
     env.with_env(|env| -> jni::errors::Result<_> {
         let key = zeroize::Zeroizing::new(env.convert_byte_array(&pool_key)?);
-        let response = request(&source.to_string(), &files.to_string(), &key, &method.to_string(), &path.to_string(), &query.to_string());
+        let response = request(
+            &source.to_string(),
+            &files.to_string(),
+            &key,
+            &method.to_string(),
+            &path.to_string(),
+            &query.to_string(),
+        );
         let mut payload = (i32::from(response.status)).to_be_bytes().to_vec();
         if let ResponseBody::Bytes(body) = response.body {
             payload.extend(body);
         }
         env.byte_array_from_slice(&payload)
-    }).resolve::<jni::errors::LogErrorAndDefault>()
+    })
+    .resolve::<jni::errors::LogErrorAndDefault>()
 }
 
-fn request(source: &str, files: &str, key: &[u8], method: &str, path: &str, query: &str) -> Response {
+fn request(
+    source: &str,
+    files: &str,
+    key: &[u8],
+    method: &str,
+    path: &str,
+    query: &str,
+) -> Response {
     let profile = match source {
         #[cfg(feature = "novel-android-fanqie")]
         "fanqie" => NovelPluginProfile::Fanqie,
@@ -55,12 +70,18 @@ fn request(source: &str, files: &str, key: &[u8], method: &str, path: &str, quer
         return failure(404, "不支持此书源请求");
     }
     let Ok(runtime) = RUNTIME.get_or_try_init(|| {
-        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
     }) else {
         return failure(502, "书源初始化失败");
     };
     runtime.block_on(async {
-        let server = match SERVER.get_or_try_init(|| init(profile, Path::new(files), key)).await {
+        let server = match SERVER
+            .get_or_try_init(|| init(profile, Path::new(files), key))
+            .await
+        {
             Ok(server) => server,
             Err(error) => {
                 log::warn!("novel source initialization failed: {error}");
@@ -73,8 +94,12 @@ fn request(source: &str, files: &str, key: &[u8], method: &str, path: &str, quer
             query: profile.query(path, query),
             ..Request::default()
         };
-        crate::upstream::budget::within(crate::upstream::budget::HTTP_REQUEST_TIMEOUT, dispatch(server, &request))
-            .await.unwrap_or_else(|()| failure(504, "书源请求超时"))
+        crate::upstream::budget::within(
+            crate::upstream::budget::HTTP_REQUEST_TIMEOUT,
+            dispatch(server, &request),
+        )
+        .await
+        .unwrap_or_else(|()| failure(504, "书源请求超时"))
     })
 }
 
@@ -91,7 +116,10 @@ async fn init(profile: NovelPluginProfile, files: &Path, key: &[u8]) -> Result<S
         _ => DevicePool::new(PathBuf::new()).await?,
     };
     let mut server = Server::empty(Arc::new(Ctx {
-        up: Arc::new(crate::upstream::UpstreamClient::new(pool.clone(), crate::sign::Manager::new())?),
+        up: Arc::new(crate::upstream::UpstreamClient::new(
+            pool.clone(),
+            crate::sign::Manager::new(),
+        )?),
         pool,
         cfg: Arc::new(config),
         src_dir: String::new(),

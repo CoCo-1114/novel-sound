@@ -104,7 +104,7 @@ fn handle<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value
         }
         let offset = crate::endpoints::util::default_val(&params.get_str("offset"), "0");
         #[cfg(any(test, legacy_catalog_handlers))]
-        if params.get_str("search_type") == "catalog" {
+        if matches!(params.get_str("search_type").as_str(), "catalog" | "fanqie") {
             return search_fanqie(ctx, &query, &offset).await;
         }
         search_reading(ctx, &query, &offset, params).await

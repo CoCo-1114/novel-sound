@@ -19,7 +19,11 @@ pub(crate) struct GuestAccountResponse {
 #[cfg(all(target_os = "wasi", feature = "novel-wasm-fanqie"))]
 impl GuestAccountResponse {
     fn json(status: u16, value: &serde_json::Value) -> Self {
-        Self { status, value: value.clone(), headers: Vec::new() }
+        Self {
+            status,
+            value: value.clone(),
+            headers: Vec::new(),
+        }
     }
 }
 #[cfg(any(test, legacy_catalog_handlers))]
@@ -44,10 +48,10 @@ pub mod dhcontent;
 pub mod full;
 #[cfg(any(test, source_handlers))]
 pub mod home;
-#[cfg(any(test, source_handlers))]
-mod media_model;
 #[cfg(any(test, legacy_catalog_handlers))]
 pub mod manga;
+#[cfg(any(test, source_handlers))]
+mod media_model;
 #[cfg(any(test, legacy_catalog_handlers))]
 pub mod reader_video;
 pub mod router;
@@ -246,11 +250,7 @@ pub mod server {
     use super::*;
 
     pub fn register_all(s: &mut Server) {
-        #[cfg(any(
-            test,
-            feature = "source-tests",
-            feature = "novel-android-shuqi"
-        ))]
+        #[cfg(any(test, feature = "source-tests", feature = "novel-android-shuqi"))]
         shuqi::register(s);
         #[cfg(any(test, legacy_catalog_handlers))]
         {

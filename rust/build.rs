@@ -4,14 +4,23 @@ fn main() {
     // Every platform's Flutter application routes source requests to ZIPs.
     println!("cargo:rustc-check-cfg=cfg(legacy_catalog_handlers)");
     println!("cargo:rustc-check-cfg=cfg(source_handlers)");
-    if target_os == "wasi" || ["SOURCE_TESTS", "NOVEL_ANDROID_FANQIE", "NOVEL_ANDROID_SHUQI"]
-        .iter().any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some()) {
+    if target_os == "wasi"
+        || [
+            "SOURCE_TESTS",
+            "NOVEL_ANDROID_FANQIE",
+            "NOVEL_ANDROID_SHUQI",
+        ]
+        .iter()
+        .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some())
+    {
         println!("cargo:rustc-cfg=source_handlers");
     }
     let legacy_catalog_handlers = match target_os.as_str() {
         "wasi" => std::env::var_os("CARGO_FEATURE_NOVEL_WASM_FANQIE").is_some(),
-        "android" => std::env::var_os("CARGO_FEATURE_SOURCE_TESTS").is_some()
-            || std::env::var_os("CARGO_FEATURE_NOVEL_ANDROID_FANQIE").is_some(),
+        "android" => {
+            std::env::var_os("CARGO_FEATURE_SOURCE_TESTS").is_some()
+                || std::env::var_os("CARGO_FEATURE_NOVEL_ANDROID_FANQIE").is_some()
+        }
         _ => std::env::var_os("CARGO_FEATURE_SOURCE_TESTS").is_some(),
     };
     if legacy_catalog_handlers {

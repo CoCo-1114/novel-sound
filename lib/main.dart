@@ -74,6 +74,7 @@ import 'services/playlet_share.dart';
 import 'services/poster_cache.dart';
 import 'services/shelf_group_store.dart';
 import 'services/shelf_store.dart';
+import 'services/secure_key_provider.dart';
 import 'services/novel_plugins.dart';
 import 'services/shelf_view_store.dart';
 import 'services/swipe_guide_store.dart';
@@ -563,8 +564,9 @@ class _AppBootstrapState extends State<AppBootstrap> {
     _initialize();
   }
 
-  Future<void> _initialize() async {
+  Future<void> _initialize({bool retry = false}) async {
     if (_initializing || _ready) return;
+    if (retry) SecureKeyProvider.instance.retryFailedKey();
     setState(() {
       _initializing = true;
       _failed = false;
@@ -580,10 +582,8 @@ class _AppBootstrapState extends State<AppBootstrap> {
     try {
       await (widget.initializer ?? _initializeLocalData)();
       if (mounted) setState(() => _ready = true);
-    } catch (_) {
-      // 这里不写日志：启动失败发生在持久化开启之前，而 AppLog 的写入会排到
-      // 那条尚未完成的 I/O 之后（test/app_bootstrap_test.dart 的失败路径用例
-      // 因此会挂到超时）。失败本身已经由界面的重试入口与 runZonedGuarded 呈现。
+    } catch (error, stack) {
+      AppLog.e('startup', '本地数据初始化失败', error: error, stack: stack);
       if (mounted) setState(() => _failed = true);
     } finally {
       _initializing = false;
@@ -612,7 +612,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
                   const Text('请检查设备可用空间后重试。', textAlign: TextAlign.center),
                   const SizedBox(height: 16),
                   OutlinedButton(
-                    onPressed: _initialize,
+                    onPressed: () => _initialize(retry: true),
                     child: const Text('重试'),
                   ),
                 ],

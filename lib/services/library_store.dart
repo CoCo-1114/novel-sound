@@ -373,7 +373,8 @@ class LibraryStore implements ReaderStore {
       final record = _historyRecord(_histBox.get(key), id: key.toString());
       if (record != null) {
         final (source, _, contentId) = _historyIdentity(record);
-        if (source == ShelfIdentity.defaultSource && !contentId.startsWith('local_')) {
+        if (source == ShelfIdentity.defaultSource &&
+            !contentId.startsWith('local_')) {
           oldKeys.add(key);
         }
       }
@@ -459,7 +460,8 @@ class LibraryStore implements ReaderStore {
           'id': key,
           'source': source,
           if (key != contentId) 'contentId': contentId,
-          if (plugin || (source != ShelfIdentity.defaultSource && kind == 'book'))
+          if (plugin ||
+              (source != ShelfIdentity.defaultSource && kind == 'book'))
             if (entry['bookId'] != null) 'bookId': key,
         });
         identities.add(identity);

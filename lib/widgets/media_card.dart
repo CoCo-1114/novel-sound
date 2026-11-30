@@ -47,5 +47,11 @@ String mediaLengthLabel(MediaItem item) {
 String joinMetaSegments(List<String> segments) =>
     segments.where((s) => s.isNotEmpty).join(' · ');
 
-String? sourceMarker(MediaItem item, {required bool isClassic}) =>
-    isClassic ? NovelPluginRegistry.instance.plugin(item.source)?.name : null;
+String? sourceMarker(MediaItem item, {required bool isClassic}) => isClassic
+    ? NovelPluginRegistry.instance.plugin(item.source)?.name ??
+          switch (item.source) {
+            'fanqie' => '番茄',
+            'shuqi' => '书旗',
+            _ => null,
+          }
+    : null;

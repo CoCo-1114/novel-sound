@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 #[cfg(any(test, legacy_catalog_handlers))]
 use std::time::Duration;
 
+#[cfg(test)]
+use base64::Engine;
 use once_cell::sync::Lazy;
 #[cfg(any(test, legacy_catalog_handlers))]
 use tokio::io::AsyncWriteExt;

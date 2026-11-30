@@ -54,7 +54,7 @@ concurrency:
 
 env:
   # pubspec.lock 与所有构建平台使用同一 Flutter 工具链，避免解析结果漂移。
-  FLUTTER_VERSION: '3.50.0'
+  FLUTTER_VERSION: '3.50.1'
   # Pinned flutter_rust_bridge toolchain. The Rust crate, the generated bindings
   # and the codegen binary must all be the same version.
   FRB_VERSION: '2.13.0'

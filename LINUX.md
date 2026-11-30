@@ -6,8 +6,8 @@ experimental upstream package, not a formal release. Linux video remains gated. 
 
 ## Build one revision
 
-Use an Arch x86_64 environment, official Flutter 3.50.0
-(framework ab2912035e160d9cad6306df307576da6128ebdb), Rust 1.99.1,
+Use an Arch x86_64 environment, official Flutter 3.50.1
+(framework ae9b586f34a8443573f82ef57c3bf914a908cbf7), Rust 1.99.1,
 base-devel, clang, cmake, ninja, pkgconf, gtk3, webkit2gtk-4.1, libsoup3, libsecret, mpv, libspeechd,
 python, patchelf, desktop-file-utils, zstd and git. See
 [dependency contract](packaging/arch/DEPENDENCIES.md) for runtime consumers.

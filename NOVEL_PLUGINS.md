@@ -4,7 +4,7 @@
 
 Android、iOS、Windows、macOS 和 Linux 使用同一个 ZIP 插件协议。可从首页 **导入插件** 或 **设置 → 书源插件** 打开管理页。确认插件名称、版本、公钥和可访问的站点后，软件会启用已导入的书源。
 
-同一份 ZIP 可在这五个平台导入。旧发行签名可在确认后迁移到当前受信发行签名，新插件以空白私有存储启动。同一签名的正常更新需要更高版本。旧原生版书旗 ZIP 需要更新为 `json-v1`。登录、账号导入、听书、短剧和漫画需要插件声明并实现相应能力。
+同一份 ZIP 可在这五个平台导入。更换发行签名时，旧发行版和旧 `fanqie_compat` 签名均可在用户确认后迁移到当前受信发行签名。迁移只清空该插件的私有存储；书架、阅读进度、书签和离线缓存由稳定的 `sourceId` 与作品 ID 标识，不随签名变化。同一签名的正常更新需要更高版本。旧原生版书旗 ZIP 需要更新为 `json-v1`。登录、账号导入、听书、短剧和漫画需要插件声明并实现相应能力。
 
 每个 ZIP 的根目录包含三个文件。
 
@@ -30,27 +30,42 @@ Android、iOS、Windows、macOS 和 Linux 使用同一个 ZIP 插件协议。可
 
 插件用 `"mediaCatalog": 1` 声明短剧、漫剧和漫画接口。模块提供搜索、频道、剧集、评论、弹幕以及图片和播放地址。漫画分章请求可调用操作 4，把最多 8 MiB 的 PNG、JPEG、GIF 或 WebP 写入宿主的媒体缓存。宿主返回文件名，模块可用 `/src/<文件名>` 引用。旧版番茄 ZIP 需要更新才能提供这些媒体能力。
 
+操作 5 接收 `{"key":"64位十六进制 AES-256 密钥","urls":["HTTPS 图片地址"],"headers":[["User-Agent","浏览器 UA"]]}`。宿主最多并发处理四张图片，使用相同的 HTTPS 域名、公网地址、请求头和响应大小校验，按 12 字节 nonce、密文、16 字节认证标签的布局执行 AES-256-GCM 校验解密，并缓存有效图片。返回与输入顺序一致的文件名数组，单张失败为 `null`。操作本身及每张图片的网络请求均计入原有 64 次调用上限，共享 18 秒请求预算；密钥和图片 URL 不写日志。番茄 1.0.17 ZIP 需要配套支持操作 5 的新版应用。
+
 ### 构建番茄和书旗 ZIP
 
-安装 Rust 的 `wasm32-wasip1` 目标。分别执行下列命令，在构建第二个源之前保存第一个 `fqapi_core.wasm`，再用 `scripts/package_novel_zip.ps1` 打包。
+安装 Rust 的 `wasm32-wasip1` 目标。发行版维护者分别构建各个模块，并用离线保管的发行私钥签名。首次生成 `fanqie`、`fanqie_compat` 和 `shuqi` ZIP 时应使用不同的模块；每次构建后先保存模块，再构建下一个。
 
 ```text
 cargo build --manifest-path rust/Cargo.toml --locked --release --lib --target wasm32-wasip1 --no-default-features --features novel-wasm-fanqie
+Copy-Item rust/target/wasm32-wasip1/release/fqapi_core.wasm $env:TEMP/fanqie.wasm
+pwsh ./scripts/package_novel_zip.ps1 -Source fanqie -Module $env:TEMP/fanqie.wasm -SigningKey $env:FQ_NOVEL_WASM_SIGNING_KEY_FILE -Version 1.0.18 -Output plugin/fanqie-plugin-1.0.18.zip
+$env:FQ_FANQIE_JSON_SOURCE_ID = 'fanqie_compat'
+cargo build --manifest-path rust/Cargo.toml --locked --release --lib --target wasm32-wasip1 --no-default-features --features novel-wasm-fanqie-json
+Copy-Item rust/target/wasm32-wasip1/release/fqapi_core.wasm $env:TEMP/fanqie-compat.wasm
+pwsh ./scripts/package_novel_zip.ps1 -Source fanqie -FanqieJson -JsonSourceId fanqie_compat -Module $env:TEMP/fanqie-compat.wasm -SigningKey $env:FQ_NOVEL_WASM_SIGNING_KEY_FILE -Version 1.0.18 -Output plugin/fanqie-compat-plugin-1.0.18.zip
 cargo build --manifest-path rust/Cargo.toml --locked --release --lib --target wasm32-wasip1 --no-default-features --features novel-wasm-shuqi
-pwsh ./scripts/package_novel_zip.ps1 -Source fanqie -Module path/to/fanqie.wasm -SigningKey path/to/publisher.pem -Version 1.0.0 -Output out/fanqie.zip
+Copy-Item rust/target/wasm32-wasip1/release/fqapi_core.wasm $env:TEMP/shuqi.wasm
+pwsh ./scripts/package_novel_zip.ps1 -Source shuqi -Module $env:TEMP/shuqi.wasm -SigningKey $env:FQ_NOVEL_WASM_SIGNING_KEY_FILE -Version 1.0.18 -Output plugin/shuqi-plugin-1.0.18.zip
 ```
 
 主程序内置随发行版使用的公钥。自建变体可在编译各平台的 Rust 核心时设置 `FQ_NOVEL_WASM_PUBLISHER`。迁移自有签名时，用 `FQ_NOVEL_WASM_LEGACY_PUBLISHER` 指定旧公钥。两个变量只接收公钥。更新同一发布者的包时，递增版本并沿用对应的 Ed25519 私钥。
 
-番茄 `json-v1` 适配版适用于 Android 1.0.207（2214 / 1214），通过现有的通用页面提供小说发现、搜索、详情、目录、正文和评论。登录、账号导入、听书、短剧和漫画仍由插件处理。适配版使用独立的 `fanqie_compat` 书源 ID，旧书源的本地记录保留原有书源 ID。每个书源首次导入后，APK 会记住该书源的发布公钥。后续更新需沿用私钥并递增版本。
+1.0.16 起采用维护者自有发行密钥；应用内置对应公钥，之前的发行公钥保留为需用户确认的迁移来源。私钥保存在仓库之外，通过 `FQ_NOVEL_WASM_SIGNING_KEY_FILE` 指定文件路径，后续版本沿用并离线备份。旧发布者迁入时，升级应用并导入对应的 1.0.18 ZIP，明确确认发布者迁移后才会重置插件私有登录态和设备状态；书架、阅读进度、书签和缓存的来源身份保持不变。已经使用该自有签名的 1.0.16 及以后版本，导入同一发布者的新版本 ZIP 属于正常升级，无需再次重置插件状态。
 
-安装 Rust 的 `wasm32-wasip1` 目标和 OpenSSL 后，在仓库根目录构建。首次签名时用 `openssl genpkey -algorithm ED25519 -out path/to/compat-publisher.pem` 在仓库外生成私钥。
+Windows 中，若当前终端在设置用户级变量前已经打开，构建前先将保存的路径读入当前进程：
 
 ```powershell
-$env:FQ_FANQIE_JSON_SOURCE_ID = 'fanqie_compat'
-cargo build --manifest-path rust/Cargo.toml --locked --release --lib --target wasm32-wasip1 --no-default-features --features novel-wasm-fanqie-json
-pwsh ./scripts/package_novel_zip.ps1 -Source fanqie -FanqieJson -JsonSourceId fanqie_compat -Module rust/target/wasm32-wasip1/release/fqapi_core.wasm -SigningKey path/to/compat-publisher.pem -Version 1.0.14 -Output plugin/fanqie-compat-plugin-1.0.14.zip
+$env:FQ_NOVEL_WASM_SIGNING_KEY_FILE = [Environment]::GetEnvironmentVariable('FQ_NOVEL_WASM_SIGNING_KEY_FILE', 'User')
 ```
+
+番茄 `json-v1` 适配版适用于 Android 1.0.207（2214 / 1214），通过现有的通用页面提供小说发现、搜索、详情、目录、正文和评论；清单中的 `fanqie_compat` `sourceId` 和书籍 ID 必须保持稳定。较新的客户端如需完整的账号导入、听书、短剧和漫画功能，还应导入 `native-v1` 的 `fanqie` ZIP。签名轮换后，使用与应用发行版相同的维护者密钥，递增插件版本并重新打包；不得提交私钥。旧 `fanqie_compat` ZIP 已加入需要用户明确确认的旧发布者迁移。插件签名迁移不会更改书架、进度、书签或缓存的来源 ID。
+
+所有 ZIP 均由上述发行私钥签名；不得在本地生成临时签名者密钥、提交私钥或覆盖已有版本的 ZIP。
+
+短剧匿名取流需要 `log5-applog-lq.fqnovel.com` 注册设备及 `log5-applog-lf.fqnovel.com` 激活设备，随后通过 `vas-lf-x.snssdk.com` 获取播放信息；加密漫画图片使用 `p3-novel1-sign.byteimg.com`、`p6-novel1-sign.byteimg.com` 和 `p9-novel1-sign.byteimg.com`。这些实测的精确域名由打包脚本写入番茄插件清单。1.0.15 的清单缺少注册及图片域名，1.0.16 仍缺少后续取流域名；须导入维护者自有密钥签发的 1.0.18 ZIP。旧发布者升级还需确认迁移；仅更新 APK 不会改变已安装插件的网络权限。
+
+1.0.18 起，加密漫画章节中任一图片下载、认证解密或缓存失败，整章返回可重试错误，不再将成功的少数图片压缩成页数减少的“完整章节”。恢复网络后在阅读器点击“重新加载本章”，所有图片成功后才显示章节，保留原始页序与页数。
 
 ## 书籍详情与内容协议
 

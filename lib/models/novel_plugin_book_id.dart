@@ -12,6 +12,7 @@ String novelPluginBookId(String source, String bookId) =>
   final parts = key.split(':');
   if (parts.length != 3 ||
       parts.first != 'plugin' ||
+      parts[1] == ShelfIdentity.defaultSource ||
       !ShelfIdentity.isValidSource(parts[1]) ||
       !ShelfIdentity.isValidContentId(parts[2])) {
     return null;

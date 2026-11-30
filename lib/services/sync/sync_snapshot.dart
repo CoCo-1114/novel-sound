@@ -12,7 +12,8 @@ class SyncSnapshot {
   // preserves other sources in the shared backup.
   static bool _legacySource(Map<dynamic, dynamic> record) =>
       record['novelPlugin'] != true &&
-      (record['source'] == null || record['source'] == ShelfIdentity.defaultSource);
+      (record['source'] == null ||
+          record['source'] == ShelfIdentity.defaultSource);
 
   factory SyncSnapshot.fromBackup(LibraryBackup backup) {
     final raw = backup.toJson();

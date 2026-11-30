@@ -9,6 +9,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use futures::{stream, StreamExt};
 use once_cell::sync::Lazy;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -49,7 +50,7 @@ struct Context {
     source_id: String,
     probing: bool,
     account_request: bool,
-    trace_bookstore: bool,
+    trace_scope: Option<&'static str>,
 }
 
 pub(super) struct Runtime {
@@ -86,7 +87,7 @@ impl Runtime {
             source_id: plugin.manifest.source_id.clone(),
             probing: true,
             account_request: false,
-            trace_bookstore: false,
+            trace_scope: None,
         };
         let mut store = Store::new(&ENGINE, context);
         store.limiter(|context| &mut context.limits);
@@ -136,7 +137,11 @@ impl Runtime {
     }
 
     pub fn request_with_asset_cache(
-        &mut self, method: &str, path: &str, query: &str, cache: &Path,
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        cache: &Path,
     ) -> Result<(u16, Vec<u8>), String> {
         self.store.data_mut().asset_cache = Some(cache.to_path_buf());
         let response = self.request(method, path, query);
@@ -153,14 +158,17 @@ impl Runtime {
         self.store.data_mut().probing = false;
         let (status, body) = result?;
         let meta: Value = serde_json::from_slice(&body).map_err(|_| "书源元数据无效")?;
-        if status != 200 || meta["sourceId"] != id || meta["apiVersion"] != 1
+        if status != 200
+            || meta["sourceId"] != id
+            || meta["apiVersion"] != 1
             || (full && meta["bookstoreFeed"] != true)
         {
             return Err("模块与书源清单不匹配".into());
         }
         let mut summary = serde_json::Map::new();
         if let Some(capabilities) = meta["capabilities"].as_object() {
-            let supported = capabilities.iter()
+            let supported = capabilities
+                .iter()
                 .filter(|(name, value)| name.len() <= 48 && value.as_u64() == Some(1))
                 .take(32)
                 .map(|(name, version)| (name.clone(), version.clone()))
@@ -168,15 +176,19 @@ impl Runtime {
             summary.insert("capabilities".into(), Value::Object(supported));
         }
         if let Some(channels) = meta["channels"].as_array() {
-            let channels = channels.iter().take(32).filter_map(|channel| {
-                let id = channel["id"].as_str()?;
-                let title = channel["title"].as_str()?;
-                let kind = channel["kind"].as_str().unwrap_or("book");
-                if id.is_empty() || id.len() > 128 || title.len() > 128 || kind.len() > 24 {
-                    return None;
-                }
-                Some(json!({"id": id, "title": title, "kind": kind}))
-            }).collect();
+            let channels = channels
+                .iter()
+                .take(32)
+                .filter_map(|channel| {
+                    let id = channel["id"].as_str()?;
+                    let title = channel["title"].as_str()?;
+                    let kind = channel["kind"].as_str().unwrap_or("book");
+                    if id.is_empty() || id.len() > 128 || title.len() > 128 || kind.len() > 24 {
+                        return None;
+                    }
+                    Some(json!({"id": id, "title": title, "kind": kind}))
+                })
+                .collect();
             summary.insert("channels".into(), Value::Array(channels));
         }
         if let Some(filters) = meta["searchFilters"].as_array() {
@@ -191,7 +203,10 @@ impl Runtime {
                 summary.insert("login".into(), meta["login"].clone());
             }
         }
-        if let Some(template) = meta["bookShareUrl"].as_str().filter(|value| value.len() <= 2048) {
+        if let Some(template) = meta["bookShareUrl"]
+            .as_str()
+            .filter(|value| value.len() <= 2048)
+        {
             summary.insert("bookShareUrl".into(), Value::String(template.to_owned()));
         }
         let summary = Value::Object(summary);
@@ -199,33 +214,51 @@ impl Runtime {
         Ok(summary)
     }
 
-    pub fn request(&mut self, method: &str, path: &str, query: &str) -> Result<(u16, Vec<u8>), String> {
+    pub fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+    ) -> Result<(u16, Vec<u8>), String> {
         self.request_with_body(method, path, query, &[])
     }
 
     pub fn request_with_body(
-        &mut self, method: &str, path: &str, query: &str, body: &[u8],
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: &[u8],
     ) -> Result<(u16, Vec<u8>), String> {
         self.store.data_mut().account_request = !body.is_empty();
-        let trace = path == "/api/v1/recommend/homepage";
-        self.store.data_mut().trace_bookstore = trace;
+        let trace = match path {
+            "/api/v1/recommend/homepage" => Some("bookstore"),
+            path if path.starts_with("/api/v1/videos/") => Some("video"),
+            path if path.starts_with("/api/v1/manga/") => Some("manga"),
+            _ => None,
+        };
+        self.store.data_mut().trace_scope = trace;
         let started = Instant::now();
         let response = self.request_frame(method, path, query, body);
-        if trace {
+        if let Some(scope) = trace {
             let status = response.as_ref().map(|(status, _)| *status).unwrap_or(0);
             log::info!(
-                "novel bookstore stage=guest status={status} calls={} elapsed_ms={}",
+                "novel {scope} stage=guest status={status} calls={} elapsed_ms={}",
                 self.store.data().calls,
                 started.elapsed().as_millis()
             );
         }
         self.store.data_mut().account_request = false;
-        self.store.data_mut().trace_bookstore = false;
+        self.store.data_mut().trace_scope = None;
         response
     }
 
     fn request_frame(
-        &mut self, method: &str, path: &str, query: &str, body: &[u8],
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: &[u8],
     ) -> Result<(u16, Vec<u8>), String> {
         let failed = |error: wasmi::Error| match error.as_trap_code() {
             Some(TrapCode::OutOfFuel) => "插件执行超出 WebAssembly 指令预算".to_owned(),
@@ -315,6 +348,10 @@ fn invoke(mut caller: Caller<'_, Context>, operation: i32, pointer: i32, size: i
         }
         1..=3 => storage(state, operation, &input),
         4 => cache_image(state, &input),
+        5 => {
+            let Ok(runtime) = IO.as_ref() else { return -1 };
+            runtime.block_on(cache_encrypted_images(state, &input))
+        }
         _ => Err(-1),
     };
     match result {
@@ -323,7 +360,15 @@ fn invoke(mut caller: Caller<'_, Context>, operation: i32, pointer: i32, size: i
             state.reply = bytes;
             len
         }
-        Err(code) => code,
+        Err(code) => {
+            if let Some(scope) = state.trace_scope {
+                log::warn!(
+                    "novel {scope} stage=capability operation={operation} result={code} call={}",
+                    state.calls,
+                );
+            }
+            code
+        }
     }
 }
 
@@ -354,6 +399,66 @@ fn cache_image(state: &Context, input: &[u8]) -> Result<Vec<u8>, i32> {
         }
     }
     Ok(name.into_bytes())
+}
+
+#[derive(Deserialize)]
+struct EncryptedImagesRequest {
+    key: String,
+    urls: Vec<String>,
+    headers: Vec<(String, String)>,
+}
+
+async fn cache_encrypted_images(state: &mut Context, input: &[u8]) -> Result<Vec<u8>, i32> {
+    if state.asset_cache.is_none() {
+        return Err(-1);
+    }
+    let request: EncryptedImagesRequest = serde_json::from_slice(input).map_err(|_| -1)?;
+    let calls = state.calls.checked_add(request.urls.len()).ok_or(-1)?;
+    if request.urls.is_empty() || calls > 64 {
+        return Err(-1);
+    }
+    let key = hex::decode(&request.key).map_err(|_| -1)?;
+    let key = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key).map_err(|_| -1)?;
+    let key = ring::aead::LessSafeKey::new(key);
+    state.calls = calls;
+    let requested = request.urls.len();
+    let headers = request.headers;
+    let state = &*state;
+    let names: Vec<Option<String>> = stream::iter(request.urls)
+        .map(|url| {
+            let key = &key;
+            let headers = headers.clone();
+            async move {
+                let request = HttpRequest {
+                    method: "GET".into(),
+                    url,
+                    headers,
+                    body: None,
+                    timeout_ms: 12_000,
+                    limit: MAX_BODY,
+                };
+                let mut response = https_request(state, request).await.ok()?;
+                if response.status != 200 || response.body.len() < 28 {
+                    return None;
+                }
+                let nonce =
+                    ring::aead::Nonce::try_assume_unique_for_key(&response.body[..12]).ok()?;
+                let plain = key
+                    .open_in_place(nonce, ring::aead::Aad::empty(), &mut response.body[12..])
+                    .ok()?;
+                String::from_utf8(cache_image(state, plain).ok()?).ok()
+            }
+        })
+        .buffered(4)
+        .collect()
+        .await;
+    if let Some(scope) = state.trace_scope {
+        log::info!(
+            "novel {scope} stage=image_cache requested={requested} cached={}",
+            names.iter().flatten().count()
+        );
+    }
+    serde_json::to_vec(&names).map_err(|_| -1)
 }
 
 fn receive(mut caller: Caller<'_, Context>, pointer: i32, size: i32) -> i32 {
@@ -443,8 +548,8 @@ fn storage(state: &Context, operation: i32, input: &[u8]) -> Result<Vec<u8>, i32
         .into();
     let mut entries: BTreeMap<String, Vec<u8>> = match fs::read(&state.storage) {
         Ok(bytes) if bytes.len() <= MAX_STORAGE + 128 => {
-            let plain = crate::pool_crypto::decrypt_pool_file_with_key(&bytes, &key)
-                .map_err(|_| -1)?;
+            let plain =
+                crate::pool_crypto::decrypt_pool_file_with_key(&bytes, &key).map_err(|_| -1)?;
             serde_json::from_slice(&plain).map_err(|_| -1)?
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
@@ -479,13 +584,32 @@ struct HttpRequest {
     limit: usize,
 }
 
+struct HttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
 async fn https(state: &Context, bytes: &[u8]) -> Result<Vec<u8>, i32> {
     let request: HttpRequest = serde_json::from_slice(bytes).map_err(|_| -1)?;
+    let response = https_request(state, request).await?;
+    encode(&json!({
+        "status": response.status,
+        "headers": response.headers,
+        "body": STANDARD.encode(response.body),
+    }))
+    .map_err(|_| -1)
+}
+
+async fn https_request(state: &Context, request: HttpRequest) -> Result<HttpResponse, i32> {
     let url = reqwest::Url::parse(&request.url).map_err(|_| -1)?;
-    let host = url
-        .domain()
-        .filter(|host| state.hosts.contains(*host))
-        .ok_or(-1)?;
+    let host = url.domain().ok_or(-1)?;
+    if !state.hosts.contains(host) {
+        if let Some(scope) = state.trace_scope {
+            log::warn!("novel {scope} stage=host_policy outcome=denied host={host}");
+        }
+        return Err(-1);
+    }
     if url.scheme() != "https"
         || url.port_or_known_default() != Some(443)
         || !url.username().is_empty()
@@ -502,6 +626,8 @@ async fn https(state: &Context, bytes: &[u8]) -> Result<Vec<u8>, i32> {
         .min(Duration::from_millis(request.timeout_ms.min(12_000)));
     let started = Instant::now();
     let mut stage = "dns";
+    let mut response_status = 0;
+    let mut response_bytes = 0;
     let result = tokio::time::timeout(budget, async {
         let addresses: Vec<_> = tokio::net::lookup_host((host, 443))
             .await
@@ -524,8 +650,11 @@ async fn https(state: &Context, bytes: &[u8]) -> Result<Vec<u8>, i32> {
         let mut outgoing = transport.request(method, url.clone());
         for (name, value) in request.headers {
             let name = name.to_ascii_lowercase();
-            let limit = if state.account_request
-                && name == "cookie" { 12 * 1024 } else { 8192 };
+            let limit = if state.account_request && name == "cookie" {
+                12 * 1024
+            } else {
+                8192
+            };
             if matches!(
                 name.as_str(),
                 "host" | "content-length" | "connection" | "transfer-encoding"
@@ -546,13 +675,15 @@ async fn https(state: &Context, bytes: &[u8]) -> Result<Vec<u8>, i32> {
         stage = "connect_or_headers";
         let mut response = outgoing.send().await.map_err(|_| -1)?;
         let status = response.status().as_u16();
+        response_status = status;
         stage = "response_body";
         let headers: Vec<_> = response
             .headers()
             .iter()
-            .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+            })
             .collect();
-        let headers = serde_json::to_value(headers).map_err(|_| -1)?;
         let limit = request.limit.min(MAX_BODY);
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| -1)? {
@@ -560,19 +691,23 @@ async fn https(state: &Context, bytes: &[u8]) -> Result<Vec<u8>, i32> {
                 return Err(-2);
             }
             body.extend_from_slice(&chunk);
+            response_bytes = body.len();
         }
-        encode(&json!({"status": status, "headers": headers, "body": STANDARD.encode(body)}))
-            .map_err(|_| -1)
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
+        })
     })
     .await;
-    if state.trace_bookstore {
+    if let Some(scope) = state.trace_scope {
         let outcome = match &result {
             Ok(Ok(_)) => "ok",
             Ok(Err(_)) => "error",
             Err(_) => "deadline",
         };
         log::info!(
-            "novel bookstore method={} stage={stage} outcome={outcome} elapsed_ms={}",
+            "novel {scope} method={} host={host} stage={stage} outcome={outcome} status={response_status} bytes={response_bytes} elapsed_ms={}",
             request.method,
             started.elapsed().as_millis()
         );

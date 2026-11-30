@@ -1,16 +1,17 @@
 package com.fqapp.fqapp
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 import java.security.KeyStore
-import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -37,18 +38,25 @@ class SecureKeyPlugin :
     MethodChannel.MethodCallHandler {
     private lateinit var context: Context
     private lateinit var channel: MethodChannel
-    private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
-        channel = MethodChannel(binding.binaryMessenger, CHANNEL)
+        val taskQueue =
+            binding.binaryMessenger.makeBackgroundTaskQueue(
+                BinaryMessenger.TaskQueueOptions().setIsSerial(true),
+            )
+        channel =
+            MethodChannel(
+                binding.binaryMessenger,
+                CHANNEL,
+                StandardMethodCodec.INSTANCE,
+                taskQueue,
+            )
         channel.setMethodCallHandler(this)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
-        worker.shutdown()
     }
 
     override fun onMethodCall(
@@ -62,7 +70,7 @@ class SecureKeyPlugin :
         }
         when (call.method) {
             "read" -> {
-                submit(result) { read(name) }
+                submit("read", result) { read(name) }
             }
 
             "write" -> {
@@ -71,14 +79,14 @@ class SecureKeyPlugin :
                     result.error(ERROR, "缺少 value", null)
                     return
                 }
-                submit(result) {
+                submit("write", result) {
                     write(name, value)
                     null
                 }
             }
 
             "delete" -> {
-                submit(result) {
+                submit("delete", result) {
                     delete(name)
                     null
                 }
@@ -90,21 +98,34 @@ class SecureKeyPlugin :
         }
     }
 
-    /** Crypto runs off the platform thread; results still arrive on it. */
+    /** The serial channel queue owns crypto and replies without waiting for the UI thread. */
     private fun submit(
+        operation: String,
         result: MethodChannel.Result,
         body: () -> String?,
     ) {
-        worker.execute {
-            try {
-                val value: String? = body()
-                main.post { result.success(value) }
-            } catch (error: Throwable) {
-                val message = error.message ?: error.javaClass.simpleName
-                // Keystore failures can be Errors on some OEM builds; catching
-                // Throwable keeps a wedged key from killing the process.
-                main.post { result.error(ERROR, message, null) }
-            }
+        val startedAt = SystemClock.elapsedRealtime()
+        Log.i(LOG_TAG, "operation=$operation request=$startedAt stage=started")
+        var value: String? = null
+        var failure: Throwable? = null
+        try {
+            value = body()
+        } catch (error: Throwable) {
+            // Keystore failures can be Errors on some OEM builds; catching
+            // Throwable keeps a wedged key from killing the process.
+            failure = error
+        }
+        val outcome = if (failure == null) "ok" else "error"
+        Log.i(
+            LOG_TAG,
+            "operation=$operation request=$startedAt stage=complete " +
+                "work_ms=${SystemClock.elapsedRealtime() - startedAt} outcome=$outcome",
+        )
+        val error = failure
+        if (error == null) {
+            result.success(value)
+        } else {
+            result.error(ERROR, error.message ?: error.javaClass.simpleName, null)
         }
     }
 
@@ -184,6 +205,7 @@ class SecureKeyPlugin :
 
     private companion object {
         const val CHANNEL = "fqapp/secure_keys"
+        const val LOG_TAG = "FqSecureKeys"
         const val ERROR = "KEYSTORE"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val ALIAS = "fqapp_secure_keys_v1"

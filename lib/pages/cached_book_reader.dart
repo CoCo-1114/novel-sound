@@ -280,11 +280,7 @@ Future<bool> openCachedBook(
         // to the online loader or silently become a network request.
         chapterLoader: sourceId == null
             ? null
-            : (_) => Future<String>.error(
-                StateError(
-                  '此章节未缓存，请联网后从书源详情打开',
-                ),
-              ),
+            : (_) => Future<String>.error(StateError('此章节未缓存，请联网后从书源详情打开')),
       ),
     ),
   );
@@ -305,9 +301,7 @@ Future<CachedBook?> cachedBookForOfflineOpen(
   }
   CachedBook? catalogue;
   try {
-    catalogue = await cache.cachedBook(
-      novelBookCacheId(item.source, item.id),
-    );
+    catalogue = await cache.cachedBook(novelBookCacheId(item.source, item.id));
     catalogue ??= await cache.cachedBook(
       historyStorageKeyFor(item.id, 'book', source: item.source),
     );

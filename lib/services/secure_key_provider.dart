@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
+import 'app_log.dart';
 import 'native_secure_key_storage.dart';
 import 'secure_key_storage.dart';
 
@@ -49,37 +51,60 @@ class SecureKeyProvider {
 
   /// Cooldown after a failed key load: lookups within one startup return the
   /// cached failure instead of each waiting out the full storage timeout.
-  /// A later retry (e.g. the bootstrap retry button after the cooldown)
-  /// attempts the platform channel again.
+  /// Explicit retries can clear completed failures; unfinished storage calls
+  /// retain ownership until they settle, even after their timeout.
   static const _failureCooldown = Duration(seconds: 30);
 
   final SecureKeyStorage _storage;
   final Map<String, Uint8List> _cache = {};
   final Map<String, Future<Uint8List?>> _pending = {};
+  final Map<String, Future<void>> _storageOperations = {};
   final Map<String, DateTime> _failedAt = {};
 
   Future<Uint8List?> getOrCreateKey({String name = hiveBoxKeyName}) {
     final cached = _cache[name];
     if (cached != null) return Future.value(cached);
+    final pending = _pending[name];
+    if (pending != null) return pending;
+    if (_storageOperations.containsKey(name)) return Future.value(null);
     final failedAt = _failedAt[name];
     if (failedAt != null &&
         DateTime.now().difference(failedAt) < _failureCooldown) {
       return Future.value(null);
     }
-    return _pending[name] ??= _loadOrCreate(name).then((key) {
+    return _pending[name] = _loadOrCreate(name).then((key) {
       _pending.remove(name);
       return key;
     });
   }
 
+  /// Explicit retries preserve loaded keys and never overlap a timed-out write.
+  void retryFailedKey({String name = hiveBoxKeyName}) {
+    if (!_pending.containsKey(name) && !_storageOperations.containsKey(name)) {
+      _failedAt.remove(name);
+    }
+  }
+
+  Future<T> _waitForStorage<T>(String name, Future<T> operation) {
+    final settled = operation.then<void>((_) {}, onError: (Object _) {});
+    _storageOperations[name] = settled;
+    unawaited(
+      settled.then((_) {
+        if (identical(_storageOperations[name], settled)) {
+          _storageOperations.remove(name);
+        }
+      }),
+    );
+    return defaultTargetPlatform == TargetPlatform.linux
+        ? operation
+        : operation.timeout(storageTimeout);
+  }
+
   Future<Uint8List?> _loadOrCreate(String name) async {
     try {
-      final read = _storage.read(name);
       // Linux key operations retain ownership until completion; a timed-out
       // write must never race a retry which creates a different key.
-      final stored = await (defaultTargetPlatform == TargetPlatform.linux
-          ? read
-          : read.timeout(storageTimeout));
+      final stored = await _waitForStorage(name, _storage.read(name));
       if (stored != null) {
         try {
           final decoded = base64Decode(stored);
@@ -96,23 +121,21 @@ class SecureKeyProvider {
         throw StateError('密钥损坏，拒绝替换现有 Linux 密钥');
       }
       final fresh = Uint8List.fromList(Hive.generateSecureKey());
-      final write = _storage.write(name, base64Encode(fresh));
-      await (defaultTargetPlatform == TargetPlatform.linux
-          ? write
-          : write.timeout(storageTimeout));
+      await _waitForStorage(name, _storage.write(name, base64Encode(fresh)));
       if (defaultTargetPlatform == TargetPlatform.linux &&
           await _storage.read(name) != base64Encode(fresh)) {
         throw StateError('Linux 密钥写入确认失败');
       }
       _cache[name] = fresh;
       return fresh;
-    } catch (_) {
+    } catch (error, stack) {
       // Secure storage unavailable (or wedged past the timeout): record the
       // failure so the rest of this startup degrades immediately instead of
       // each caller waiting out another timeout. Callers decide how to
       // degrade. The generated-but-unpersisted key is deliberately NOT
       // returned: persisting it is what makes it usable next launch.
       _failedAt[name] = DateTime.now();
+      AppLog.w('keys', '本机密钥加载失败', error: error, stack: stack);
       return null;
     }
   }
@@ -125,6 +148,7 @@ class SecureKeyProvider {
   void resetForTest() {
     _cache.clear();
     _pending.clear();
+    _storageOperations.clear();
     _failedAt.clear();
   }
 }

@@ -8,6 +8,21 @@ import 'dart:isolate';
 
 bool isVideoKind(String kind) => kind == 'video' || kind == 'manju';
 
+String mediaFileCode(MediaItem item) {
+  final prefix = switch (item.source) {
+    'fanqie' => 'FQ',
+    'shuqi' => 'SQ',
+    _ => item.source.toUpperCase(),
+  };
+  final numeric = int.tryParse(item.id);
+  final id = item.id.trim();
+  return numeric != null
+      ? '$prefix-${numeric.toString().padLeft(5, '0')}'
+      : id.isEmpty
+      ? '$prefix-UNFILED'
+      : '$prefix-$id';
+}
+
 /// Runs [parseMediaItems] on a background isolate so deep recursive payload
 /// traversal never janks the UI thread.
 Future<List<MediaItem>> parseMediaItemsAsync(Map<String, dynamic> payload) =>
@@ -24,10 +39,7 @@ Future<List<List<Chapter>>> parseDirectoryAsync(Map<String, dynamic> payload) =>
 class MediaItem {
   static final _videoRe = RegExp(r'短剧|短片|剧集|video|drama', caseSensitive: false);
   static final _mangaRe = RegExp(r'漫画|轻漫|条漫|comic|manga', caseSensitive: false);
-  static final _audioRe = RegExp(
-    r'有声|听书|音频|朗读|audio',
-    caseSensitive: false,
-  );
+  static final _audioRe = RegExp(r'有声|听书|音频|朗读|audio', caseSensitive: false);
 
   final String id;
   final String title;

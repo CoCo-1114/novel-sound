@@ -16,12 +16,12 @@ use regex::Regex;
 use serde_json::json;
 use serde_json::Value;
 
-#[cfg(any(test, legacy_catalog_handlers))]
-use crate::endpoints::base::{dragon_read_json_headers, HOST_NOVEL_SNSSDK};
 use crate::endpoints::base::{
     dragon_read_headers, Upstream, UpstreamMode, UpstreamRequestSpec, HOST_FQNOVEL,
     UA_ANDROID_BROWSER,
 };
+#[cfg(any(test, legacy_catalog_handlers))]
+use crate::endpoints::base::{dragon_read_json_headers, HOST_NOVEL_SNSSDK};
 #[cfg(any(test, legacy_catalog_handlers))]
 use crate::endpoints::util::{clean_item_ids, default_val};
 use crate::endpoints::util::{go_query_escape, user_agent_headers};

@@ -350,6 +350,7 @@ class NovelPluginRegistry extends ChangeNotifier {
               ...item.toJson(),
               'bookId': bookId,
               'time': time,
+              'accountImported': true,
               if (source != ShelfIdentity.defaultSource) 'novelPlugin': true,
             };
           }

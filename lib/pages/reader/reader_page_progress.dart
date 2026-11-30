@@ -387,7 +387,10 @@ extension _ReaderPageProgress on _ReaderPageState {
       'kind': 'book',
       'title': widget.title,
       'bookId': widget.bookId,
-      if (scopedBook != null) ...{'contentId': scopedBook.bookId, 'source': scopedBook.source},
+      if (scopedBook != null) ...{
+        'contentId': scopedBook.bookId,
+        'source': scopedBook.source,
+      },
       if (pluginBook != null) ...{
         'contentId': pluginBook.bookId,
         'source': pluginBook.source,

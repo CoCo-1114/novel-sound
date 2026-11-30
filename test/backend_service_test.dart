@@ -193,49 +193,42 @@ void main() {
     expect(backend.isRunning, isFalse);
   });
 
-  test(
-    'refreshes nested filters and preserves the device pool and retired files',
-    () async {
-      final transport = _FakeRustTransport();
-      final backend = createBackend(transport: transport);
-      await backend.start();
+  test('deploys current config and preserves retired runtime files', () async {
+    final transport = _FakeRustTransport();
+    final backend = createBackend(transport: transport);
+    final filter = File('${directory.path}/backend/filters/nested/book.js');
+    await filter.parent.create(recursive: true);
+    await filter.writeAsString('retired filter');
 
-      for (final path in _BackendAssets.runtimeAssets) {
-        final file = File(
-          '${directory.path}/backend/${path.substring('assets/'.length)}',
-        );
-        expect(await file.readAsString(), '{}', reason: path);
-      }
+    final pluginPage = File('${directory.path}/backend/plugins/player.html');
+    await pluginPage.parent.create(recursive: true);
+    await pluginPage.writeAsString('old plugin page');
 
-      final pluginPage = File('${directory.path}/backend/plugins/player.html');
-      expect(await pluginPage.exists(), isFalse);
-      final filter = File('${directory.path}/backend/filters/nested/book.js');
-      await filter.writeAsString('outdated filter');
+    final pool = File('${directory.path}/backend/config/device_pool.json');
+    await pool.parent.create(recursive: true);
+    await pool.writeAsString('registered-device');
 
-      // Retired files from an old installation are neither deployed nor deleted.
-      await pluginPage.parent.create(recursive: true);
-      await pluginPage.writeAsString('old plugin page');
-      // The pool holds real device credentials: a restart must not overwrite it.
-      final pool = File('${directory.path}/backend/config/device_pool.json');
-      await pool.writeAsString('registered-device');
-      await backend.stop();
+    await backend.start();
+    expect(await filter.readAsString(), 'retired filter');
+    expect(await pool.readAsString(), 'registered-device');
+    expect(await pluginPage.readAsString(), 'old plugin page');
+    await backend.stop();
 
-      await backend.start();
-      expect(await pool.readAsString(), 'registered-device');
-      expect(await filter.readAsString(), '{}');
-      expect(await pluginPage.readAsString(), 'old plugin page');
-      await backend.stop();
-    },
-  );
+    await backend.start();
+    expect(await filter.readAsString(), 'retired filter');
+    expect(await pool.readAsString(), 'registered-device');
+    expect(await pluginPage.readAsString(), 'old plugin page');
+    await backend.stop();
+  });
 
-  test('the core is initialized with the deployed runtime paths', () async {
+  test('the core receives only current runtime paths', () async {
     final transport = _FakeRustTransport();
     final backend = createBackend(transport: transport);
     await backend.start();
 
     expect(transport.configPath, endsWith('/backend/config/config.json'));
-    expect(transport.poolPath, endsWith('/backend/config/device_pool.json'));
-    expect(transport.filterPath, endsWith('/backend/config/filter.json'));
+    expect(transport.poolPath, isEmpty);
+    expect(transport.filterPath, isEmpty);
     expect(transport.runtimeDir, endsWith('/backend'));
     await backend.stop();
   });
@@ -344,9 +337,9 @@ class _FakeRustTransport extends RustBackendTransport {
   @override
   Future<String> start({
     required String configPath,
-    required String poolPath,
-    required String filterPath,
     required String runtimeDir,
+    String poolPath = '',
+    String filterPath = '',
     int? listenPort,
     bool lanShare = false,
   }) async {
@@ -401,24 +394,11 @@ class _BackendAssets extends CachingAssetBundle {
   final int? configPort;
   final loadEntered = Completer<void>();
   final allowLoad = Completer<void>();
-  static const runtimeAssets = [
-    'assets/filters/book.js',
-    'assets/filters/nested/book.js',
-  ];
-
   @override
   Future<ByteData> load(String key) async {
     if (!loadEntered.isCompleted) {
       loadEntered.complete();
       if (blockFirstLoad) await allowLoad.future;
-    }
-    if (key == 'AssetManifest.bin') {
-      return const StandardMessageCodec().encodeMessage({
-        for (final path in runtimeAssets)
-          path: [
-            {'asset': path},
-          ],
-      })!;
     }
     if (key == 'assets/config/config.json') {
       final port = configPort;

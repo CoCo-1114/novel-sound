@@ -13,12 +13,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
 #[cfg(target_os = "wasi")]
 use crate::novel_guest::storage as fs;
+use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "wasi"))]
 use tokio::fs;
+use tokio::sync::Mutex;
 
 use register::Registrar;
 

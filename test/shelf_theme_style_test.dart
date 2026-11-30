@@ -43,7 +43,7 @@ void main() {
         meta: '测试作者',
         progress: '第5章 · 共20章',
         cached: true,
-        fanqieImported: true,
+        accountImported: true,
         onTap: () {},
       );
       await tester.pumpWidget(_host(style, SingleChildScrollView(child: row)));
@@ -68,7 +68,7 @@ void main() {
       expect(find.text('第5章 · 共20章'), findsOneWidget);
       expect(find.text('更新'), findsOneWidget);
       expect(find.textContaining('缓存'), findsOneWidget);
-      expect(find.textContaining('番茄导入'), findsOneWidget);
+      expect(find.textContaining('账号导入'), findsOneWidget);
       if (source == 'shuqi') {
         expect(find.textContaining('书旗'), findsOneWidget);
       }
@@ -168,7 +168,7 @@ void main() {
           progress: '第5章 · 共20章',
           meta: '测试作者',
           cached: true,
-          fanqieImported: true,
+          accountImported: true,
           onTap: () {},
         ),
         emptyBuilder: (_) => const SizedBox.shrink(),
@@ -189,7 +189,7 @@ void main() {
         expect(find.text('第5章 · 共20章'), findsOneWidget);
         expect(find.text('更新'), findsOneWidget);
         expect(find.textContaining('缓存'), findsOneWidget);
-        expect(find.textContaining('番茄导入'), findsOneWidget);
+        expect(find.textContaining('账号导入'), findsOneWidget);
         final view = tester.widget<BookCollectionView>(
           find.byType(BookCollectionView),
         );
@@ -234,6 +234,7 @@ void main() {
           await ShelfStore.instance.add(_item());
           await LibraryStore.instance.addHistory({
             'id': '123',
+            'source': 'fanqie',
             'kind': 'book',
             'title': '测试书籍',
             'episode': 4,
@@ -250,7 +251,9 @@ void main() {
         await tester.pumpAndSettle();
         final state = tester.state(find.byType(LibraryPage));
         final tileKey = ValueKey(
-          mode.isGrid ? 'shelf-grid-book-book:123' : 'shelf-book-book:123',
+          mode.isGrid
+              ? 'shelf-grid-book-fanqie/book:123'
+              : 'shelf-book-fanqie/book:123',
         );
         final tile = find.byKey(tileKey);
         await tester.ensureVisible(tile);
@@ -274,7 +277,7 @@ void main() {
         );
         expect(find.text('已选择 1 本'), findsOneWidget);
         final classic = tester.widget<BookshelfGridCard>(
-          find.byKey(const ValueKey('shelf-grid-book:123')),
+          find.byKey(const ValueKey('shelf-grid-fanqie/book:123')),
         );
         expect(classic.item, same(archiveItem));
         expect(classic.editing, isTrue);

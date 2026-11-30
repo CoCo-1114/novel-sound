@@ -1,4 +1,4 @@
-use super::super::*;
+use super::*;
 
 #[test]
 fn merge_variant_rows_keeps_the_fallback_only_top_tier() {

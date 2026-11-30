@@ -55,4 +55,3 @@ fn p17_temp_dir(tag: &str) -> PathBuf {
 mod cache;
 mod decrypt;
 mod download;
-mod variants;

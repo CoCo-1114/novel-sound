@@ -46,14 +46,7 @@ String archiveFileCode(
   bool cached = false,
   bool accountImported = false,
 }) {
-  final prefix = item.source.toUpperCase();
-  final numeric = int.tryParse(item.id);
-  final id = item.id.trim();
-  final code = numeric != null
-      ? '$prefix-${numeric.toString().padLeft(5, '0')}'
-      : id.isEmpty
-      ? '$prefix-UNFILED'
-      : '$prefix-$id';
+  final code = mediaFileCode(item);
   final marks = [if (cached) '缓存', if (accountImported) '账号导入'];
   return marks.isEmpty ? code : '$code · ${marks.join(' · ')}';
 }

@@ -143,7 +143,8 @@ fn patch_playinfo_keys(v: &mut Value) {
             Some(s) if !s.is_empty() => s.to_string(),
             _ => continue,
         };
-        let Some(mut model) = crate::endpoints::media_model::decode_video_model_str(&raw_model) else {
+        let Some(mut model) = crate::endpoints::media_model::decode_video_model_str(&raw_model)
+        else {
             continue;
         };
         if !patch_model_stream_keys(&mut model) {
@@ -178,7 +179,8 @@ fn patch_encrypted_audio_keys(v: &mut Value) {
             Some(s) if !s.is_empty() => s.to_string(),
             _ => continue,
         };
-        let Some(mut model) = crate::endpoints::media_model::decode_video_model_str(&raw_model) else {
+        let Some(mut model) = crate::endpoints::media_model::decode_video_model_str(&raw_model)
+        else {
             continue;
         };
         if !patch_model_stream_keys(&mut model) {

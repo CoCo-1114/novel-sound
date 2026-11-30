@@ -11,7 +11,12 @@ import 'package:fqapp/widgets/home/home_skeleton.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/pump_until.dart';
+
 void main() {
+  setUp(() => AppLog.instance.resetForTest());
+  tearDown(() => AppLog.instance.resetForTest());
+
   testWidgets('retrying initialization retains existing Hive history', (
     tester,
   ) async {
@@ -79,6 +84,8 @@ void main() {
   testWidgets('bootstrap mounts business pages only after a successful retry', (
     tester,
   ) async {
+    AppLog.instance.clear();
+    addTearDown(AppLog.instance.clear);
     final first = Completer<void>();
     final retry = Completer<void>();
     var attempts = 0;
@@ -100,6 +107,15 @@ void main() {
     first.completeError(StateError('cannot open stored data'));
     await tester.pump();
     expect(find.text('无法读取本地数据'), findsOneWidget);
+    expect(
+      AppLog.instance.entries.any(
+        (entry) =>
+            entry.tag == 'startup' &&
+            entry.level == LogLevel.error &&
+            entry.message.contains('cannot open stored data'),
+      ),
+      isTrue,
+    );
     final button = tester.widget<OutlinedButton>(find.byType(OutlinedButton));
     button.onPressed!();
     button.onPressed!();
@@ -180,6 +196,7 @@ void main() {
   testWidgets('main renders a retryable screen when the data directory fails', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({});
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     var attempts = 0;
     final messenger =
@@ -195,13 +212,12 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    app.main();
     // main() 接管了 debugPrint 与 FlutterError.onError，把应用日志收进缓冲。
     // flutter_test 会在测试体结束时断言这两个 foundation 调试变量未被改动，
     // 所以必须在**测试体内**还原（addTearDown 跑在不变量检查之后，太晚）。
     try {
-      await tester.pump();
-      await tester.pump();
+      await app.main();
+      await pumpUntilFound(tester, find.text('无法读取本地数据'));
       expect(tester.takeException(), isNull);
       expect(find.text('无法读取本地数据'), findsOneWidget);
       expect(find.textContaining('private-storage-path'), findsNothing);
@@ -213,7 +229,7 @@ void main() {
       expect(find.text('无法读取本地数据'), findsOneWidget);
       expect(tester.takeException(), isNull);
     } finally {
-      await AppLog.instance.resetForTest();
+      AppLog.instance.uninstall();
     }
   });
 }

@@ -488,7 +488,9 @@ class DesktopPlatform with WindowListener {
         return _speech(method, args);
       case 'fqapp/source_login':
         if (!isWindowsDesktop) {
-          return MethodChannel(channel).invokeMethod<dynamic>(method, arguments);
+          return MethodChannel(
+            channel,
+          ).invokeMethod<dynamic>(method, arguments);
         }
         final profile = args['profile'];
         if (profile is! String ||
@@ -497,8 +499,9 @@ class DesktopPlatform with WindowListener {
         }
         if (method == 'login') {
           final cookieUrl = args['cookieUrl'];
-          final cookieHost =
-              cookieUrl is String ? Uri.tryParse(cookieUrl)?.host : null;
+          final cookieHost = cookieUrl is String
+              ? Uri.tryParse(cookieUrl)?.host
+              : null;
           final login = SourceLogin.parse(args, {?cookieHost});
           final title = args['title'];
           if (login == null || title is! String || title.isEmpty) {

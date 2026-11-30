@@ -10,9 +10,9 @@ use crate::endpoints::base::{
     dragon_read_json_headers, reading724_params, Upstream, UpstreamMode, UpstreamRequestSpec,
     HOST_FQNOVEL,
 };
+use crate::endpoints::util::int_default;
 #[cfg(any(test, legacy_catalog_handlers))]
 use crate::endpoints::util::{clean_item_ids, default_val};
-use crate::endpoints::util::int_default;
 use crate::endpoints::{Ctx, Params, Server};
 use crate::error::{ApiError, ApiResult};
 

@@ -8,7 +8,7 @@ iOS 端支持搜书、书架和阅读，并通过进程内 `media_kit` 接入视
 |---|---|---|
 | macOS | 26 | iOS 构建需在本机 Mac 上完成 |
 | Xcode | 26.6 | 本地选择 `/Applications/Xcode_26.6.app/Contents/Developer` |
-| Flutter | **3.50.0** | 与 `pubspec.lock`、Android / Windows / Linux CI 保持一致 |
+| Flutter | **3.50.1** | 与 `pubspec.lock`、Android / Windows / Linux CI 保持一致 |
 | CocoaPods | 1.17.0 | `brew install cocoapods`（系统 Ruby 太旧，别用 gem 装） |
 | Rust | 1.99.1 | `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios` |
 | flutter_rust_bridge_codegen | 2.13.0 | 必须与 `rust/Cargo.toml` 里的版本一致 |
@@ -96,5 +96,5 @@ BUNDLE_ID=com.fqapp.fqapp IPA=/tmp/pack/fqapp_ios_unsigned.ipa ./your-sign-scrip
 
 ## 与 Android 构建的关系
 
-当前仓库统一使用 Flutter 3.50.0 / Dart 3.14.0；Android、Windows 和 Linux CI 使用同一工具链。
+当前仓库统一使用 Flutter 3.50.1 / Dart 3.14.0；Android、Windows 和 Linux CI 使用同一工具链。
 iOS 构建需在 Mac 本地完成。

@@ -38,7 +38,7 @@ async fn test_ctx(origin: String, dir: &Path) -> Ctx {
     Ctx {
         up: Arc::new(up),
         pool,
-        cfg: Arc::new(crate::config::Config::default()),
+        cfg: Arc::new(crate::novel_source_config::SourceConfig::default()),
         src_dir: dir.to_string_lossy().into_owned(),
         filters: Arc::new(crate::filter::FilterManager::default()),
     }

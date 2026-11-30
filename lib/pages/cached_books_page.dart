@@ -44,9 +44,9 @@ class CachedBooksPage extends StatefulWidget {
   final Future<String> Function(Chapter chapter)? exportChapterLoader;
 
   final Future<List<Chapter>> Function(String source, String bookId)?
-      exportSourceDirectoryLoader;
+  exportSourceDirectoryLoader;
   final Future<String> Function(String source, String bookId, Chapter chapter)?
-      exportSourceChapterLoader;
+  exportSourceChapterLoader;
   final TxtSink? exportSink;
 
   const CachedBooksPage({
@@ -314,7 +314,9 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
 
   String _sourceLabel(CachedBook book) {
     final plugin = parseScopedBookId(book.id);
-    if (plugin == null) return NovelPluginRegistry.instance.catalogPlugin?.name ?? '本地缓存';
+    if (plugin == null) {
+      return NovelPluginRegistry.instance.catalogPlugin?.name ?? '本地缓存';
+    }
     return NovelPluginRegistry.instance.plugin(plugin.source)?.name ??
         plugin.source;
   }

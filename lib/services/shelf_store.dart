@@ -82,7 +82,8 @@ class ShelfStore {
       final scoped = parseScopedBookId(id);
       if (scoped == null) continue;
       final bookId = scoped.bookId;
-      if ((raw['source'] != null && raw['source'] != ShelfIdentity.defaultSource) ||
+      if ((raw['source'] != null &&
+              raw['source'] != ShelfIdentity.defaultSource) ||
           raw['seriesId'] != null ||
           raw['episodeId'] != null) {
         continue;

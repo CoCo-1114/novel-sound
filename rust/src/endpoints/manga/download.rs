@@ -1,5 +1,6 @@
 //! Bounded-concurrency download pass for manga chapter images.
 
+#[cfg(not(target_os = "wasi"))]
 use futures::{future, stream::FuturesUnordered, StreamExt};
 
 use super::*;
@@ -7,10 +8,12 @@ use super::*;
 /// How many chapter images are downloaded, decrypted and written at once.
 /// Each image is independent and network-bound, so a small window hides the
 /// round-trip latency without opening an unbounded number of connections.
+#[cfg(not(target_os = "wasi"))]
 const IMAGE_DOWNLOAD_CONCURRENCY: usize = 4;
 
 /// Keeps up to `limit` downloads active, refilling on any completion rather
 /// than waiting for a slow image's batch. Results retain their input order.
+#[cfg(not(target_os = "wasi"))]
 pub(super) async fn bounded_map<T, U, F, Fut>(
     items: &[T],
     limit: usize,
@@ -40,6 +43,7 @@ where
 /// it to disk. Results preserve picInfos order, so the served URLs and the
 /// HTML stay stable. Any per-picture failure is skipped, like the serial loop
 /// this replaced.
+#[cfg(not(target_os = "wasi"))]
 pub(super) async fn download_pictures(
     ctx: &Ctx,
     key_bytes: &[u8],
@@ -58,9 +62,6 @@ pub(super) async fn download_pictures(
                 return None;
             }
             let dec = decrypt_manga_image(&enc, key_bytes).ok()?;
-            #[cfg(target_os = "wasi")]
-            let name = String::from_utf8(crate::novel_guest::capability(4, &dec).ok()?).ok()?;
-            #[cfg(not(target_os = "wasi"))]
             let name = {
                 let format = detect_image_format(&dec, &pic.pic_url);
                 let name = image_file_name(&dec, &format);
@@ -72,6 +73,29 @@ pub(super) async fn download_pictures(
         },
     )
     .await
+}
+
+#[cfg(target_os = "wasi")]
+pub(super) async fn download_pictures(
+    _ctx: &Ctx,
+    key_bytes: &[u8],
+    pic_infos: &[MangaPicInfo],
+) -> Vec<Option<(usize, String)>> {
+    let request = json!({
+        "key": hex::encode(key_bytes),
+        "urls": pic_infos.iter().map(|pic| pic.pic_url.as_str()).collect::<Vec<_>>(),
+        "headers": user_agent_headers(UA_WINDOWS_BROWSER),
+    });
+    let names = crate::novel_guest::capability(5, request.to_string().as_bytes())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<Option<String>>>(&bytes).ok())
+        .filter(|names| names.len() == pic_infos.len())
+        .unwrap_or_else(|| vec![None; pic_infos.len()]);
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| name.map(|name| (index, name)))
+        .collect()
 }
 
 #[cfg(test)]

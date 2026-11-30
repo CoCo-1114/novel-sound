@@ -37,6 +37,7 @@ import 'package:fqapp/widgets/dock_auto_hide.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 import 'support/controlled_player.dart';
+import 'support/fakes.dart';
 
 MediaItem _item(
   String label, {
@@ -1251,6 +1252,8 @@ void main() {
   });
 
   testWidgets('the bottom bar lists 短剧 right after 首页', (tester) async {
+    final registry = pluginHomeRegistry();
+    addTearDown(registry.dispose);
     // 显式钉住 Android：接线守卫需要 disabledProbe 返回 false，
     // 若 CI 将来复用本文件跑桌面平台则 disabledProbe 会短路、拖拽不翻转。
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -1263,7 +1266,9 @@ void main() {
 
     await tester.pumpWidget(
       _scope(
-        child: MaterialApp(home: RootShell(backendStarter: () async {})),
+        child: MaterialApp(
+          home: RootShell(backendStarter: () async {}, registry: registry),
+        ),
       ),
     );
     await tester.pumpAndSettle();

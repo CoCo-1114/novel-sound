@@ -3,12 +3,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/player_style_config.dart';
 
-/// 官方播放页开关的解析用例。
+/// 播放器配置的解析用例。
 ///
-/// 键名与官方服务端配置一致（见
-/// .agents/notes/proposed/architecture/2026-09-25-f01-f03-official-evidence.md §1）：
-/// `PlayerBottomStyleConfig.a()` 是「或」，`func_reverse_of_clear_screen_v691`
-/// 与 `landscape_func_config_v705` 各自独立，默认全部关闭。
+/// `assets/config/config.json` 由插件配置归一化为 `player_style` 节；
+/// `newBottomStyle` 是「或」，清屏反转、横屏锁定与更多面板样式各自独立，
+/// 默认全部关闭。
 void main() {
   tearDown(() => PlayerStyleConfig.instance = PlayerStyleConfig.defaults);
 
@@ -38,15 +37,15 @@ void main() {
     );
   });
 
-  test('parses the official keys out of config.json', () {
+  test('parses the bundled player_style keys out of config.json', () {
     final config = PlayerStyleConfig.fromJson({
-      'player_bottom_style_config': {
-        'use_new_player_bottom_style': true,
+      'player_style': {
+        'use_new_bottom_style': true,
         'has_banner': false,
+        'reverse_clear_screen': true,
+        'landscape_lock_enabled': true,
+        'pad_new_bottom_style': true,
       },
-      'func_reverse_of_clear_screen_v691': {'reverse': true},
-      'landscape_func_config_v705': {'enable_lock': true},
-      'pad_new_player_bottom_style': true,
     });
     expect(config.useNewPlayerBottomStyle, isTrue);
     expect(config.hasBanner, isFalse);
@@ -62,8 +61,8 @@ void main() {
     expect(config.landscapeLockEnabled, isFalse);
   });
 
-  test('play_control_panel_style_v681 未下发或 style=0 走浅色面板', () {
-    // 官方 MorePanelV681.d()：style 为 null（键缺失/空配置/未下发）或 0
+  test('more_panel_style 未下发或 style=0 走浅色面板', () {
+    // style 为 null（键缺失/空配置/未下发）或 0
     // 都是浅色支（用户设备命中的形态）；d() 只看 style，enable 不参与。
     expect(
       PlayerStyleConfig.fromJson({'port': 18921}).morePanelDarkStyle,
@@ -71,36 +70,36 @@ void main() {
     );
     expect(
       PlayerStyleConfig.fromJson({
-        'play_control_panel_style_v681': <String, dynamic>{},
+        'player_style': <String, dynamic>{},
       }).morePanelDarkStyle,
       isFalse,
     );
     expect(
       PlayerStyleConfig.fromJson({
-        'play_control_panel_style_v681': {'style': 0},
+        'player_style': {'more_panel_style': 0},
       }).morePanelDarkStyle,
       isFalse,
     );
     // enable=false 不改变分支（官方 c() 默认 true，与 d() 正交）；style=0
     // 照实解析进字段，浅色判定由 morePanelDarkStyle 收口。
     final zero = PlayerStyleConfig.fromJson({
-      'play_control_panel_style_v681': {'style': 0, 'enable': false},
+      'player_style': {'more_panel_style': 0, 'enable': false},
     });
     expect(zero.morePanelStyle, 0);
     expect(zero.morePanelDarkStyle, isFalse);
   });
 
-  test('play_control_panel_style_v681 style=1/2 走深色面板', () {
-    // 2026-09-26 复刻的深色 V2 分支由这两个值开门。
+  test('more_panel_style style=1/2 走深色面板', () {
+    // 深色 V2 分支由这两个值开门。
     expect(
       PlayerStyleConfig.fromJson({
-        'play_control_panel_style_v681': {'style': 1},
+        'player_style': {'more_panel_style': 1},
       }).morePanelDarkStyle,
       isTrue,
     );
     expect(
       PlayerStyleConfig.fromJson({
-        'play_control_panel_style_v681': {'style': 2},
+        'player_style': {'more_panel_style': 2},
       }).morePanelDarkStyle,
       isTrue,
     );
@@ -112,8 +111,10 @@ void main() {
       final loaded = await PlayerStyleConfig.load(
         bundle: _StringBundle('''
 {
-  "player_bottom_style_config": {"use_new_player_bottom_style": true},
-  "landscape_func_config_v705": {"enable_lock": true}
+  "player_style": {
+    "use_new_bottom_style": true,
+    "landscape_lock_enabled": true
+  }
 }
 '''),
       );

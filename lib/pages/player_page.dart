@@ -32,6 +32,7 @@ import '../services/connectivity_status.dart';
 import 'drama_download_sheet.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart';
+import '../services/novel_plugins.dart';
 import '../services/playback_issue.dart';
 import '../services/player_failure_report.dart';
 import '../services/player_history.dart';
@@ -69,6 +70,7 @@ class PlayerPage extends StatefulWidget {
   final ReaderStore? historyStore;
   final SeriesDetail? initialSeriesDetail;
   final PlayerLoadDiagnostics? loadDiagnostics;
+  final NovelPluginRegistry? novelRegistry;
 
   /// 底部 band 装饰数据的可注入 loader（默认走 ApiClient，best-effort：
   /// 失败就缺省，不打扰播放）。测试注入用。
@@ -118,6 +120,7 @@ class PlayerPage extends StatefulWidget {
     this.loadDiagnostics,
     this.seriesLoader,
     this.initialSeriesDetail,
+    this.novelRegistry,
     this.danmakuFetcher,
     this.hotCommentsLoader,
     this.shortSeries = false,
@@ -842,6 +845,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             ep: '',
             kind: 'book',
           ),
+          novelRegistry: widget.novelRegistry,
         ),
       ),
     );

@@ -21,6 +21,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/playlet_share.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_device.dart';
@@ -440,7 +441,48 @@ void main() {
     final store = AppThemeStyleStore();
     addTearDown(store.dispose);
     await store.select(AppThemeStyle.classic);
-    await _mountReader(tester, store);
+    final registry = NovelPluginRegistry(
+      supportsZipPackages: true,
+      bridge: (action, arguments, archive) async {
+        if (action != 'list') {
+          throw StateError('unexpected plugin action: $action');
+        }
+        return Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'value': [
+                {
+                  'sourceId': 'fanqie',
+                  'name': '番茄',
+                  'version': '1.0.18',
+                  'publisher': 'shell-fixture',
+                  'protocol': 'json-v1',
+                  'bookShareUrl': 'https://fanqienovel.com/page/{bookId}',
+                  'httpsHosts': ['fanqienovel.com'],
+                },
+              ],
+            }),
+          ),
+        );
+      },
+    );
+    addTearDown(registry.dispose);
+    await registry.load();
+    await _mountReader(
+      tester,
+      store,
+      novelRegistry: registry,
+      shelfItem: MediaItem(
+        id: 'reader-classic-chrome',
+        title: '经典外壳测试',
+        cover: '',
+        author: '',
+        badge: '',
+        ep: '',
+        kind: 'book',
+        source: 'fanqie',
+      ),
+    );
     await _openControls(tester);
     await tester.tap(find.byKey(const ValueKey('reader-share')));
     await tester.pumpAndSettle();
@@ -1232,7 +1274,7 @@ void main() {
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.classic);
-      await _mountReader(tester, store);
+      await _mountReader(tester, store, novelApi: ApiClient.instance);
       await _openControls(tester);
       expect(
         apiPaths,
@@ -1391,6 +1433,9 @@ Future<void> _mountReader(
   ReaderBookmarkStore? bookmarkStore,
   ChapterIdeasLoader? ideasLoader,
   ParagraphCommentResolver? commentResolver,
+  NovelPluginRegistry? novelRegistry,
+  ApiClient? novelApi,
+  MediaItem? shelfItem,
   Map<String, Object> preferences = const {},
   bool disableAnimations = false,
   bool audioScope = false,
@@ -1418,6 +1463,9 @@ Future<void> _mountReader(
     bookmarkStore: bookmarkStore,
     ideasLoader: ideasLoader,
     commentResolver: commentResolver,
+    novelRegistry: novelRegistry,
+    novelApi: novelApi,
+    shelfItem: shelfItem,
     chapterLoader: (chapter) async {
       loads?.add(chapter.itemId);
       if (chapterLoader != null) return chapterLoader(chapter);

@@ -12,7 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/main.dart';
 import 'package:fqapp/models/homepage_page.dart';
 import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/pages/home_page.dart';
+import 'package:fqapp/pages/plugin_home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
@@ -24,6 +24,7 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
@@ -57,9 +58,11 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Directory hiveDirectory;
+  late NovelPluginRegistry registry;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    registry = pluginHomeRegistry();
     // Isolated, empty local data. Boxes are opened outside the widget test's
     // fake-async zone so the injected AppBootstrap initializer can finish.
     hiveDirectory = await Directory.systemTemp.createTemp('fqapp-ui-nav-');
@@ -71,6 +74,7 @@ void main() {
   });
 
   tearDown(() async {
+    registry.dispose();
     await Hive.close();
     if (hiveDirectory.existsSync()) {
       await hiveDirectory.delete(recursive: true);
@@ -82,12 +86,18 @@ void main() {
     addTearDown(() => preferences.enabled.value = true);
     await tester.pumpWidget(
       _withFakeHome(
-        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+        FqApp(
+          initializer: _isolatedStartup,
+          backendStarter: () async {},
+          registry: registry,
+        ),
       ),
     );
     await tester.pumpAndSettle();
-    Finder homeTab(String label) =>
-        find.descendant(of: find.byType(HomePage), matching: find.text(label));
+    Finder homeTab(String label) => find.descendant(
+      of: find.byType(PluginHomePage),
+      matching: find.text(label),
+    );
     final dock = find.byType(ShellDock);
     final dockDrama = find.descendant(of: dock, matching: find.text('短剧'));
     expect(dockDrama, findsOneWidget);
@@ -134,6 +144,7 @@ void main() {
       _withFakeHome(
         FqApp(
           initializer: _isolatedStartup,
+          registry: registry,
           backendStarter: () async {},
           styleStore: store,
         ),
@@ -179,6 +190,7 @@ void main() {
       _withFakeHome(
         FqApp(
           initializer: _isolatedStartup,
+          registry: registry,
           backendStarter: backend,
           styleStore: store,
         ),
@@ -189,13 +201,13 @@ void main() {
     expect(find.byType(RootShell), findsOneWidget);
     expect(find.byKey(const ValueKey('root-page-stack')), findsOneWidget);
     expect(backendStarts, isNotEmpty);
-    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(PluginHomePage), findsOneWidget);
 
     final rootShellState = tester.state(find.byType(RootShell));
     final stackElement = tester.element(
       find.byKey(const ValueKey('root-page-stack')),
     );
-    final homeState = tester.state(find.byType(HomePage));
+    final homeState = tester.state(find.byType(PluginHomePage));
     final rootNavigator = tester.state<NavigatorState>(
       find.byType(Navigator).first,
     );
@@ -259,7 +271,7 @@ void main() {
         reason: label,
       );
       expect(
-        tester.state(find.byType(HomePage, skipOffstage: false)),
+        tester.state(find.byType(PluginHomePage, skipOffstage: false)),
         same(homeState),
         reason: label,
       );
@@ -304,8 +316,8 @@ void main() {
         'root stack': tester.element(
           find.byKey(const ValueKey('root-page-stack'), skipOffstage: false),
         ),
-        'HomePage tab': tester.element(
-          find.byType(HomePage, skipOffstage: false),
+        'PluginHomePage tab': tester.element(
+          find.byType(PluginHomePage, skipOffstage: false),
         ),
         'LibraryPage tab': tester.element(
           find.byType(LibraryPage, skipOffstage: false),
@@ -372,6 +384,7 @@ void main() {
         _withFakeHome(
           FqApp(
             initializer: _isolatedStartup,
+            registry: registry,
             backendStarter: () async {},
             styleStore: store,
           ),

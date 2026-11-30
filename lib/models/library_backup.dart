@@ -287,6 +287,13 @@ class LibraryBackup {
         if (record[key] is! bool) throw FormatException('备份字段 $key 无效');
         clean[key] = record[key];
       }
+      final legacyImported = record['fanqieImported'];
+      if (legacyImported != null) {
+        if (legacyImported is! bool) {
+          throw const FormatException('备份字段 fanqieImported 无效');
+        }
+        clean.putIfAbsent('accountImported', () => legacyImported);
+      }
       history.add(Map.unmodifiable(clean));
     }
     final watched = <String, Map<String, int>>{};

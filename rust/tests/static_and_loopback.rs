@@ -291,17 +291,17 @@ async fn loopback_adapter_forwards_account_post_bodies() {
     // handler saw the body instead of an empty one.
     let cases = [
         (
-            "/api/v1/account/fanqie/history",
+            "/api/v1/account/history",
             r#"{"cookie":"not-a-session","offset":0,"last_min_read_timestamp_ms":0,"is_first_load":true}"#,
         ),
         (
-            "/api/v1/account/fanqie/library",
+            "/api/v1/account/library",
             r#"{"cookie":"not-a-session","resource":"history"}"#,
         ),
     ];
     for (path, body) in cases {
         let resp = client
-            .post(lb.bare_url(path))
+            .post(lb.url(path))
             .body(body)
             .send()
             .await
@@ -324,7 +324,7 @@ async fn loopback_adapter_refuses_an_oversized_account_body() {
 
     let body = "x".repeat(fqapi_core::dispatch::ACCOUNT_REQUEST_BODY_LIMIT + 1);
     let resp = client
-        .post(lb.bare_url("/api/v1/account/fanqie/history"))
+        .post(lb.url("/api/v1/account/history"))
         .body(body)
         .send()
         .await

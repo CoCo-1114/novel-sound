@@ -9,6 +9,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use common::{build_server, pool_json, start_loopback, Loopback, MockReply, MockUpstream, TempDir};
@@ -206,7 +207,7 @@ async fn show_html_returns_img_tags_pointing_at_the_served_files() {
 }
 
 #[tokio::test]
-async fn a_tampered_image_is_skipped_instead_of_being_published() {
+async fn a_tampered_image_fails_the_chapter_without_being_published() {
     let (_dir, server, _mock, _plain, _key) = manga_fixture().await;
     // Corrupt the tag of the downloaded image.
     IMAGE.with(|i| {
@@ -216,12 +217,23 @@ async fn a_tampered_image_is_skipped_instead_of_being_published() {
     });
 
     let (status, body) = body_string(&server, &request("/api/v1/manga/1", "")).await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 500, "body: {body}");
     let parsed: serde_json::Value = serde_json::from_str(&body).expect("json");
     assert_eq!(
-        parsed["images"].as_array().map(|a| a.len()),
-        Some(0),
-        "a payload that fails authentication must not be served: {body}"
+        parsed,
+        serde_json::json!({
+            "success": false,
+            "error": "漫画图片未完整加载，请重试本章"
+        }),
+        "a tampered chapter must fail as a whole and remain retryable"
+    );
+    let published: Vec<_> = std::fs::read_dir(&server.ctx.src_dir)
+        .expect("src dir")
+        .map(|entry| entry.expect("src entry").file_name())
+        .collect();
+    assert!(
+        published.is_empty(),
+        "a payload that fails authentication must not be published: {published:?}"
     );
 }
 
@@ -310,7 +322,7 @@ async fn several_pictures_are_served_in_picinfo_order() {
 }
 
 #[tokio::test]
-async fn a_failed_image_is_skipped_without_reordering_the_rest() {
+async fn a_failed_image_fails_the_chapter_and_remains_retryable() {
     let fixture = fixture();
     let f = &fixture["manga_image"];
     let image_key_hex = f["key_hex"].as_str().expect("key_hex").to_string();
@@ -326,8 +338,10 @@ async fn a_failed_image_is_skipped_without_reordering_the_rest() {
 
     let dir = TempDir::new("manga-skip");
     let wire_for_mock = wire.clone();
+    let missing_available = Arc::new(AtomicBool::new(false));
+    let available_for_mock = missing_available.clone();
     let mock = MockUpstream::start(move |req| {
-        if req.path.contains("/missing") {
+        if req.path.contains("/missing") && !available_for_mock.load(Ordering::SeqCst) {
             return MockReply::status(404);
         }
         if req.path.contains("/origin/") {
@@ -342,46 +356,77 @@ async fn a_failed_image_is_skipped_without_reordering_the_rest() {
         }))
     })
     .await;
-    let server = build_server(&dir, Some(mock.origin.clone()), &[], &[], &pool_json(5)).await;
+    // The chapter is encrypted with one device key. Make the mock pool
+    // device-agnostic so a retry still reaches the same chapter after the
+    // first attempt has rotated the pool's least-recently-used device.
+    let mut pool: serde_json::Value = serde_json::from_str(&pool_json(5)).expect("pool json");
+    for device in pool["android"].as_array_mut().expect("android pool") {
+        device["secret_key"] = serde_json::json!("00000000000000000000000000000000");
+    }
+    let server = build_server(&dir, Some(mock.origin.clone()), &[], &[], &pool.to_string()).await;
 
     let (status, body) = body_string(&server, &request("/api/v1/manga/1", "")).await;
-    assert_eq!(status, 200, "body: {body}");
+    assert_eq!(status, 500, "body: {body}");
     let parsed: serde_json::Value = serde_json::from_str(&body).expect("json");
-    let images: Vec<&str> = parsed["images"]
-        .as_array()
-        .expect("images array")
-        .iter()
-        .map(|v| v.as_str().expect("served url"))
-        .collect();
-    let formats: Vec<&str> = images
-        .iter()
-        .map(|u| u.rsplit_once('.').expect("extension").1)
+    assert_eq!(
+        parsed,
+        serde_json::json!({
+            "success": false,
+            "error": "漫画图片未完整加载，请重试本章"
+        }),
+        "an incomplete chapter must fail as a whole instead of serving missing pages"
+    );
+    let paths: Vec<String> = mock.requests().iter().map(|r| r.path.clone()).collect();
+    for path in ["/ok-1.png", "/missing.jpg", "/ok-2.gif"] {
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|request| request.contains(path))
+                .count(),
+            1,
+            "every picture must be requested exactly once: {paths:?}"
+        );
+    }
+    let cached: Vec<Vec<u8>> = std::fs::read_dir(&server.ctx.src_dir)
+        .expect("src dir")
+        .map(|entry| std::fs::read(entry.expect("src entry").path()).expect("cached image"))
         .collect();
     assert_eq!(
-        formats,
-        ["png", "gif"],
-        "a failed download must be skipped, not reorder the others: {images:?}"
+        cached.len(),
+        2,
+        "only complete, authenticated images may be cached"
     );
     assert!(
+        cached.iter().all(|image| image == &plain),
+        "cached images must be the complete decrypted payloads"
+    );
+
+    missing_available.store(true, Ordering::SeqCst);
+    let (retry_status, retry_body) = body_string(&server, &request("/api/v1/manga/1", "")).await;
+    assert_eq!(retry_status, 200, "body: {retry_body}");
+    let retry_parsed: serde_json::Value = serde_json::from_str(&retry_body).expect("json");
+    let retry_images = retry_parsed["images"].as_array().expect("images");
+    assert_eq!(retry_images.len(), urls.len(), "body: {retry_body}");
+    assert_eq!(
         mock.requests()
             .iter()
-            .any(|r| r.path.contains("/missing.jpg")),
-        "the failing image must still have been requested"
+            .filter(|request| request.path.contains("/missing.jpg"))
+            .count(),
+        2,
+        "retry must request the previously missing picture again"
     );
-    assert_eq!(
-        std::fs::read(
-            std::path::Path::new(&server.ctx.src_dir).join(images[0].trim_start_matches("/src/"))
-        )
-        .unwrap(),
-        plain
-    );
-    assert_eq!(
-        std::fs::read(
-            std::path::Path::new(&server.ctx.src_dir).join(images[1].trim_start_matches("/src/"))
-        )
-        .unwrap(),
-        plain
-    );
+    for image in retry_images {
+        let name = image
+            .as_str()
+            .expect("served URL")
+            .trim_start_matches("/src/");
+        assert_eq!(
+            std::fs::read(std::path::Path::new(&server.ctx.src_dir).join(name))
+                .expect("cached image"),
+            plain,
+            "retry must publish complete authenticated images"
+        );
+    }
 }
 
 /// Regression for issue #241: when the primary manga content path fails, the

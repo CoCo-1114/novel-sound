@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart'
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/main.dart';
 import 'package:fqapp/models/homepage_page.dart';
@@ -22,6 +23,8 @@ import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/dock_auto_hide.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
+
+import 'support/fakes.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -53,6 +56,9 @@ void main() {
   testWidgets('shell dock hides on scroll and a route pop brings it back', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({});
+    final registry = pluginHomeRegistry();
+    addTearDown(registry.dispose);
     // 桌面平台会让 disabledProbe 短路，拖拽不再收起 dock。
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await tester.binding.setSurfaceSize(const Size(400, 800));
@@ -69,7 +75,9 @@ void main() {
             () => notifier(initialTabIndex: dramaTabIndex),
           ),
         ],
-        child: MaterialApp(home: RootShell(backendStarter: () async {})),
+        child: MaterialApp(
+          home: RootShell(backendStarter: () async {}, registry: registry),
+        ),
       ),
     );
     await tester.pumpAndSettle();

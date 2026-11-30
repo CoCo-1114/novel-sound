@@ -27,6 +27,7 @@ Future<bool> openRecentBook(
   ReaderStore? readerStore,
   BookDirectoryLoader? directoryLoader,
   NovelSource? bookSource,
+  NovelPluginRegistry? novelRegistry,
 }) async {
   final kind = item.kind;
   // Shelf/history items carry the upstream ID and source. Only the local
@@ -106,6 +107,7 @@ Future<bool> openRecentBook(
               readerStore: baseStore,
               item: item,
               bookSource: bookSource,
+              novelRegistry: novelRegistry,
               directoryLoader:
                   directoryLoader ??
                   (bookSource == null
@@ -125,6 +127,7 @@ class _RecentBookReader extends StatefulWidget {
   final ReaderStore readerStore;
   final MediaItem item;
   final NovelSource? bookSource;
+  final NovelPluginRegistry? novelRegistry;
   final BookDirectoryLoader? directoryLoader;
 
   const _RecentBookReader({
@@ -134,6 +137,7 @@ class _RecentBookReader extends StatefulWidget {
     required this.readerStore,
     required this.item,
     this.bookSource,
+    this.novelRegistry,
     required this.directoryLoader,
   });
 
@@ -186,6 +190,7 @@ class _RecentBookReaderState extends State<_RecentBookReader>
     final bookId = widget.item.id;
     return ReaderPage(
       novelApi: source?.fullApi,
+      novelRegistry: widget.novelRegistry,
       novelCapabilities: source?.optional,
       sourceBookId: bookId,
       bookDetailLoader: source == null ? null : () => source.detail(bookId),

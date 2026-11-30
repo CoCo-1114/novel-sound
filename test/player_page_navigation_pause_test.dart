@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +13,7 @@ import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/pages/series_detail_page.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 
@@ -188,23 +190,72 @@ Widget _app({
   required ControlledNativePlayer player,
   required SeriesDetail detail,
   ControlledNativePlayer Function()? playerFactory,
-}) => MaterialApp(
-  home: PlayerPage(
-    bookId: 'series-1',
-    title: '抽象三国第一季',
-    kind: 'duanju',
-    eps: [
-      Chapter(itemId: '1', title: '第 1 集', volumeName: ''),
-      Chapter(itemId: '2', title: '第 2 集', volumeName: ''),
-    ],
-    startIndex: 0,
-    shortSeries: true,
-    historyStore: store,
-    contentLoader: (chapter) async => _source(chapter.itemId),
-    playerFactory: playerFactory ?? () => player,
-    initialSeriesDetail: detail,
-    seriesLoader: (_) async => detail,
-  ),
+}) {
+  final registry = _catalogRegistry();
+  addTearDown(registry.dispose);
+  return MaterialApp(
+    home: PlayerPage(
+      bookId: 'series-1',
+      title: '抽象三国第一季',
+      kind: 'duanju',
+      eps: [
+        Chapter(itemId: '1', title: '第 1 集', volumeName: ''),
+        Chapter(itemId: '2', title: '第 2 集', volumeName: ''),
+      ],
+      startIndex: 0,
+      shortSeries: true,
+      historyStore: store,
+      contentLoader: (chapter) async => _source(chapter.itemId),
+      playerFactory: playerFactory ?? () => player,
+      initialSeriesDetail: detail,
+      seriesLoader: (_) async => detail,
+      novelRegistry: registry,
+    ),
+  );
+}
+
+NovelPluginRegistry _catalogRegistry() => NovelPluginRegistry(
+  supportsZipPackages: true,
+  bridge: (action, arguments, archive) async {
+    if (action == 'list') {
+      return Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'value': [
+              {
+                'sourceId': 'catalog',
+                'name': '目录测试书源',
+                'version': '1.0.0',
+                'publisher': 'fixture-publisher',
+                'protocol': 'json-v1',
+              },
+            ],
+          }),
+        ),
+      );
+    }
+    if (action != 'request') {
+      throw StateError('unexpected plugin action: $action');
+    }
+    final payload = switch (arguments['path']) {
+      '/v1/books/book-1' => {
+        'bookId': 'book-1',
+        'title': '原著书名',
+        'coverUrl': '',
+        'author': '',
+        'intro': '',
+      },
+      '/v1/books/book-1/chapters' => {
+        'items': [
+          {'chapterId': 'book-1-1', 'title': '原著第一章'},
+        ],
+        'nextCursor': null,
+      },
+      _ => <String, Object?>{},
+    };
+    final body = utf8.encode(jsonEncode(payload));
+    return Uint8List.fromList(<int>[0, 0, 0, 200, ...body]);
+  },
 );
 
 Map<String, dynamic> _source(String id) => {

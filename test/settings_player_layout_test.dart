@@ -235,7 +235,9 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     try {
       await mountSettings(tester, window: const Size(1280, 800));
-      // Windows 走桌面设置台，默认侧栏已选中外观。
+      // Windows 走桌面设置台；首个分类现在是书源插件，需显式切到外观。
+      await tester.tap(find.text('外观'));
+      await tester.pumpAndSettle();
       expect(find.text('主题模式'), findsOneWidget);
       expect(find.text('播放页布局'), findsNothing);
     } finally {

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../comment_emoji.dart';
 import '../comment_images.dart';
 import '../home/home_design.dart';
 
@@ -63,8 +64,8 @@ class PlayletDiscussionTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 if (text.isNotEmpty)
-                  Text(
-                    text,
+                  CommentEmojiText(
+                    text: text,
                     style: TextStyle(fontSize: 15, color: palette.ink),
                   ),
                 if (imageUrls.isNotEmpty) ...[

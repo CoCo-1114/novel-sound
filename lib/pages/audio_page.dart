@@ -38,6 +38,7 @@ import '../services/library_store.dart';
 import '../services/listening_session.dart';
 import '../services/media_history_store.dart';
 import '../services/native_player.dart';
+import '../services/novel_plugins.dart';
 import '../services/playback_format.dart';
 import '../services/reader_preferences.dart';
 import '../services/shelf_store.dart';
@@ -137,10 +138,12 @@ class AudioPage extends StatefulWidget {
   final AudioDownloadStore? downloadStore;
 
   final ApiClient? novelApi;
+  final NovelPluginRegistry? novelRegistry;
 
   const AudioPage({
     super.key,
     this.novelApi,
+    this.novelRegistry,
     required this.bookId,
     required this.title,
     required this.chapters,
@@ -1773,6 +1776,7 @@ class _AudioPageState extends State<AudioPage> {
           ep: '',
           kind: work.kind == 'video' ? 'video' : 'book',
         ),
+        novelRegistry: widget.novelRegistry,
       );
     } catch (_) {
       if (!mounted) return;

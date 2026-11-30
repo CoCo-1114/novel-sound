@@ -187,8 +187,12 @@ class LibraryStore implements ReaderStore {
     // Copy typed legacy media before a novel can reuse its original key.
     // The originals remain available if a write fails or migration is retried.
     for (final key in _histBox.keys.toList()) {
-      final record = _historyRecord(_histBox.get(key), id: key.toString());
+      final raw = _histBox.get(key);
+      final record = _historyRecord(raw, id: key.toString());
       if (record == null) continue;
+      if (raw is Map && raw.containsKey('fanqieImported')) {
+        await _histBox.put(key, record);
+      }
       try {
         await _preserveLegacyMedia(record);
       } catch (_) {
@@ -1207,6 +1211,10 @@ class LibraryStore implements ReaderStore {
     final recordId = id ?? record['id']?.toString();
     if (recordId == null || recordId.isEmpty) return null;
     record['id'] = recordId;
+    final legacyImported = record.remove('fanqieImported');
+    if (!record.containsKey('accountImported') && legacyImported is bool) {
+      record['accountImported'] = legacyImported;
+    }
     for (final key in [
       'time',
       'episode',

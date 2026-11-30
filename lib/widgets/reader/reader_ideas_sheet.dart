@@ -7,6 +7,7 @@ import '../../models/book_comment.dart';
 import '../../models/chapter_ideas.dart';
 import '../../models/comment_reply.dart';
 import '../../services/reader_preferences.dart';
+import '../comment_emoji.dart';
 import '../comment_images.dart';
 import '../home/home_design.dart';
 import 'reader_theme.dart';
@@ -694,8 +695,8 @@ class _CommentRowState extends State<_CommentRow> {
                 ),
                 const SizedBox(height: 6),
                 if (comment.text.isNotEmpty)
-                  Text(
-                    comment.text,
+                  CommentEmojiText(
+                    text: comment.text,
                     style: TextStyle(
                       color: textColor,
                       fontSize: 16,
@@ -895,8 +896,9 @@ class _ReplyTile extends StatelessWidget {
                           style: TextStyle(color: mutedColor, fontSize: 11.5),
                         ),
                       // Image-only replies would otherwise leave a blank line.
+                      if (reply.text.isNotEmpty) const TextSpan(text: '\n'),
                       if (reply.text.isNotEmpty)
-                        TextSpan(text: '\n${reply.text}'),
+                        ...commentEmojiSpans(reply.text, fontSize: 13.5),
                     ],
                   ),
                 ),

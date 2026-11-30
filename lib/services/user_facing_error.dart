@@ -20,6 +20,15 @@ String userFacingError(Object error) {
     // Local features and plugins can provide localized error messages.
     final message = error.message.trim();
     if (message.isNotEmpty && _hasCuratedText.hasMatch(message)) return message;
+    // Only this registration stage uses log.snssdk.com; other pool failures
+    // (storage, invalid replies, key registration) need different diagnostics.
+    if (message.startsWith('get device:')) {
+      if (message.contains('device_register:') &&
+          message.contains('Network(')) {
+        return '设备注册连接失败，请检查 log.snssdk.com:443 的网络与拦截规则后重试，无需关闭代理';
+      }
+      return '设备初始化失败，请稍后重试';
+    }
     return '加载失败，请稍后重试';
   }
   if (error is TimeoutException) return '加载超时，请检查网络后重试';

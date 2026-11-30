@@ -35,7 +35,7 @@ void main() {
           'imported-$index': {
             'id': 'imported-$index',
             'time': index,
-            'fanqieImported': true,
+            'accountImported': true,
           },
       });
       final buildsBefore = store.historySnapshotBuilds;
@@ -55,7 +55,7 @@ void main() {
         'imported-$index': {
           'id': 'imported-$index',
           'time': -index,
-          'fanqieImported': true,
+          'accountImported': true,
         },
       for (var index = 0; index < 100; index++)
         'local-$index': {'id': 'local-$index', 'time': index},
@@ -67,7 +67,7 @@ void main() {
     expect(await store.historyEntry('local-new'), isNotNull);
     expect(
       store.historySnapshot().where((entry) {
-        return entry['fanqieImported'] != true;
+        return entry['accountImported'] != true;
       }),
       hasLength(50),
     );

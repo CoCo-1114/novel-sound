@@ -19,6 +19,7 @@ import '../services/api_client.dart';
 import '../services/app_theme_style.dart';
 import '../services/audio_history.dart';
 import '../services/book_open_preferences.dart';
+import '../services/book_updates.dart';
 import '../services/catalogue_order_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
@@ -105,6 +106,7 @@ Future<_Captured<T>> _capture<T>(Future<T> future) async {
 class DetailPage extends StatefulWidget {
   final MediaItem item;
   final ApiClient? novelApi;
+  final NovelPluginRegistry? novelRegistry;
   final NovelSource? bookSource;
   final Future<Map<String, dynamic>> Function(String bookId, {String tab})?
   detailLoader;
@@ -132,6 +134,7 @@ class DetailPage extends StatefulWidget {
     super.key,
     required this.item,
     this.novelApi,
+    this.novelRegistry,
     this.bookSource,
     this.detailLoader,
     this.directoryLoader,
@@ -304,7 +307,9 @@ class _DetailPageState extends State<DetailPage> {
   String get _pageTitle => '${kindLabels[widget.item.kind] ?? '小说'}详情';
 
   String get _sourceLabel =>
-      NovelPluginRegistry.instance.plugin(widget.item.source)?.name ??
+      (widget.novelRegistry ?? NovelPluginRegistry.instance)
+          .plugin(widget.item.source)
+          ?.name ??
       kindLabels[widget.item.kind] ??
       '小说';
 
@@ -2161,6 +2166,7 @@ class _DetailPageState extends State<DetailPage> {
       await _push(
         AudioPage(
           novelApi: audio?.api ?? widget.novelApi,
+          novelRegistry: widget.novelRegistry,
           bookId: audioBook,
           title: _displayItem.title,
           cover: _displayItem.cover,
@@ -2506,6 +2512,7 @@ class _DetailPageState extends State<DetailPage> {
     final startIndex = index < 0 ? 0 : index;
     final page = switch (widget.item.kind) {
       'video' || 'manju' => PlayerPage(
+        novelRegistry: widget.novelRegistry,
         bookId: _contentId,
         kind: widget.item.kind,
         title: _displayItem.title,
@@ -2519,6 +2526,7 @@ class _DetailPageState extends State<DetailPage> {
         shortSeries: true,
       ),
       'audio' => AudioPage(
+        novelRegistry: widget.novelRegistry,
         bookId: _contentId,
         title: _displayItem.title,
         cover: _displayItem.cover,
@@ -2539,6 +2547,7 @@ class _DetailPageState extends State<DetailPage> {
       ),
       _ => ReaderPage(
         novelApi: widget.novelApi,
+        novelRegistry: widget.novelRegistry,
         novelCapabilities: _novelCapabilities,
         sourceBookId: widget.bookSource == null ? null : _contentId,
         bookDetail: _bookDetail,
@@ -2635,6 +2644,7 @@ Future<void> openBookDetail(
   ReaderStore? readerStore,
   Future<ConnectivityView> Function()? connectivity,
   NovelPluginRegistry? novelRegistry,
+  BookDirectoryLoader? directoryLoader,
 }) async {
   if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
   final preferences = BookOpenPreferences.instance;
@@ -2680,7 +2690,7 @@ Future<void> openBookDetail(
     }
 
     if (direct &&
-        (package == null ||
+        ((package == null && directoryLoader == null) ||
             !(await (connectivity ?? currentConnectivity)()).online)) {
       CachedBook? cached;
       try {
@@ -2701,20 +2711,23 @@ Future<void> openBookDetail(
       }
     }
     if (!context.mounted) return;
-    if (bookSource == null ||
-        !identical(package, registry.plugin(item.source))) {
+    if (directoryLoader == null &&
+        (bookSource == null ||
+            !identical(package, registry.plugin(item.source)))) {
       await openNovelPlugins(context, registry: registry);
       return;
     }
   }
   if (direct &&
-      bookSource != null &&
+      (bookSource != null || directoryLoader != null) &&
       await openRecentBook(
         context,
         item,
         cache: cache,
         readerStore: readerStore,
         bookSource: bookSource,
+        directoryLoader: directoryLoader,
+        novelRegistry: novelRegistry,
       )) {
     return;
   }
@@ -2725,11 +2738,17 @@ Future<void> openBookDetail(
       builder: (_) => DetailPage(
         item: item,
         novelApi: novelApi,
+        novelRegistry: novelRegistry,
         bookSource: bookSource,
         readerStore: readerStore,
         chapterCache: cache,
         connectivity: connectivity,
         autoOpenReader: direct,
+        directoryLoader: directoryLoader == null
+            ? null
+            : (bookId, {String tab = '小说'}) async => [
+                await directoryLoader(bookId),
+              ],
       ),
     ),
   );

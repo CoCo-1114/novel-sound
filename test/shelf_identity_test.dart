@@ -7,7 +7,7 @@ import 'package:fqapp/models/shelf_identity.dart';
 void main() {
   group('ShelfIdentity', () {
     test(
-      'fanqie keys stay byte-identical to the existing storage contract',
+      'catalog keys stay unqualified while plugin sources remain distinct',
       () {
         expect(ShelfIdentity.contentKeyFor('book', '123'), 'book:123');
         expect(ShelfIdentity.storageKeyFor('book', '123'), 'shelf_v1:book:123');
@@ -17,12 +17,12 @@ void main() {
         );
         expect(
           ShelfIdentity.contentKeyFor('book', '123', source: 'fanqie'),
-          'book:123',
+          'fanqie/book:123',
         );
       },
     );
 
-    test('non-fanqie sources are qualified and unknown sources fall back', () {
+    test('non-catalog sources are qualified and unknown sources fall back', () {
       expect(
         ShelfIdentity.contentKeyFor('book', '123', source: 'shuqi'),
         'shuqi/book:123',
@@ -66,7 +66,7 @@ void main() {
 
     test('content keys round-trip through parse', () {
       expect(ShelfIdentity.parseContentKey('book:123'), (
-        source: 'fanqie',
+        source: 'catalog',
         kind: 'book',
         contentId: '123',
       ));
@@ -165,7 +165,7 @@ MediaItem _item({
   required String id,
   String kind = 'book',
   String? seriesId,
-  String source = 'fanqie',
+  String source = 'catalog',
 }) => MediaItem(
   id: id,
   title: 'T-$id',

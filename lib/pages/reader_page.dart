@@ -162,6 +162,7 @@ class ReaderPage extends StatefulWidget {
   final bool readOfflineCache;
   final ApiClient? novelApi;
   final NovelSourceCapabilities? novelCapabilities;
+  final NovelPluginRegistry? novelRegistry;
   final String? sourceBookId;
   final ChapterTextLoader? chapterLoader;
   final ReaderStore? readerStore;
@@ -201,6 +202,7 @@ class ReaderPage extends StatefulWidget {
     this.readOfflineCache = false,
     this.novelApi,
     this.novelCapabilities,
+    this.novelRegistry,
     this.sourceBookId,
     this.chapterLoader,
     this.readerStore,

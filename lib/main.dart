@@ -352,6 +352,7 @@ class FqApp extends StatefulWidget {
     this.initializer,
     this.backendStarter,
     this.styleStore,
+    this.registry,
   });
 
   /// Test seams for the real production tree. Production leaves them null:
@@ -363,6 +364,7 @@ class FqApp extends StatefulWidget {
   final Future<void> Function()? backendStarter;
   @visibleForTesting
   final AppThemeStyleStore? styleStore;
+  final NovelPluginRegistry? registry;
 
   @override
   State<FqApp> createState() => _FqAppState();
@@ -501,7 +503,10 @@ class _FqAppState extends State<FqApp> {
                           widget.backendStarter ??
                           BackendService.instance.start,
                       initializer: _initializeData,
-                      child: RootShell(backendStarter: widget.backendStarter),
+                      child: RootShell(
+                        backendStarter: widget.backendStarter,
+                        registry: widget.registry,
+                      ),
                     ),
                   ),
                 );
@@ -663,14 +668,17 @@ class _AppBootstrapState extends State<AppBootstrap> {
 
 class RootShell extends StatefulWidget {
   final Future<void> Function()? backendStarter;
+  final NovelPluginRegistry? registry;
 
-  const RootShell({super.key, this.backendStarter});
+  const RootShell({super.key, this.backendStarter, this.registry});
 
   @override
   State<RootShell> createState() => _RootShellState();
 }
 
 class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
+  NovelPluginRegistry get _registry =>
+      widget.registry ?? NovelPluginRegistry.instance;
   int _index = 0;
   bool _legacyNoticeScheduled = false;
 
@@ -820,8 +828,11 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   Widget _buildTabChild(int index) {
     switch (index) {
       case 0:
-        if (NovelPluginRegistry.instance.supportsZipPackages) {
-          return PluginHomePage(scrollController: _homeScroll);
+        if (_registry.supportsZipPackages) {
+          return PluginHomePage(
+            registry: _registry,
+            scrollController: _homeScroll,
+          );
         }
         return HomePage(
           scrollController: _homeScroll,
@@ -1001,7 +1012,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     // ZIP 书源和本地书架不依赖本地 HTTP 服务。保持它们挂载，服务失败时
     // 仍能浏览首页快照和离线章节。
     final backendFailed = _backendError != null;
-    if (backendFailed && !NovelPluginRegistry.instance.supportsZipPackages) {
+    if (backendFailed && !_registry.supportsZipPackages) {
       return _backendFailureView(context);
     }
     // 成功路径不再整屏遮罩：壳层与首页立刻出现，本地服务在后台静默启动，
@@ -1015,7 +1026,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
           return LazyIndexedStack(
             index: index,
             children: [
-              const PluginHomePage(),
+              PluginHomePage(registry: _registry),
               if (DramaFeaturePreferences.instance.enabled.value)
                 backendFailed ? _backendFailureView(context) : const DramaPage()
               else

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/widgets/audio/audio_sections.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
@@ -204,12 +206,14 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
 
 Future<void> _mount(WidgetTester tester, _Session session) async {
   await tester.binding.setSurfaceSize(const Size(430, 932));
+  final registry = _catalogRegistry();
+  addTearDown(registry.dispose);
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox.shrink());
     await _flush(tester);
     await tester.binding.setSurfaceSize(null);
   });
-  await tester.pumpWidget(session.app());
+  await tester.pumpWidget(session.app(registry));
   await _flush(tester);
 }
 
@@ -217,6 +221,51 @@ AudioSource _source(String itemId) => AudioSource(
   itemId: itemId,
   url: 'https://cdn.example/$itemId.m4a',
   toneId: '0',
+);
+
+NovelPluginRegistry _catalogRegistry() => NovelPluginRegistry(
+  supportsZipPackages: true,
+  bridge: (action, arguments, archive) async {
+    if (action == 'list') {
+      return Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'value': [
+              {
+                'sourceId': 'catalog',
+                'name': '目录测试书源',
+                'version': '1.0.0',
+                'publisher': 'fixture-publisher',
+                'protocol': 'json-v1',
+                'capabilities': {'audio': 1},
+              },
+            ],
+          }),
+        ),
+      );
+    }
+    if (action != 'request') {
+      throw StateError('unexpected plugin action: $action');
+    }
+    final payload = switch (arguments['path']) {
+      '/v1/books/novel' => {
+        'bookId': 'novel',
+        'title': '关联原著',
+        'coverUrl': '',
+        'author': '',
+        'intro': '',
+      },
+      '/v1/books/novel/chapters' => {
+        'items': [
+          {'chapterId': 'novel-1', 'title': '原著第一章'},
+        ],
+        'nextCursor': null,
+      },
+      _ => <String, Object?>{},
+    };
+    final body = utf8.encode(jsonEncode(payload));
+    return Uint8List.fromList(<int>[0, 0, 0, 200, ...body]);
+  },
 );
 
 class _Session {
@@ -229,7 +278,7 @@ class _Session {
 
   _Session({this.firstPlayer, this.sourceLoader});
 
-  Widget app() => MaterialApp(
+  Widget app(NovelPluginRegistry registry) => MaterialApp(
     navigatorKey: navigator,
     navigatorObservers: [pushes],
     home: AudioPage(
@@ -250,6 +299,7 @@ class _Session {
       voicesLoader: () async => const [AudioVoice(id: '0', label: '默认音色')],
       sourceLoader: sourceLoader ?? (itemId, {toneId}) async => _source(itemId),
       extrasLoader: (_) async => const AudioExtras(related: [_related]),
+      novelRegistry: registry,
     ),
   );
 }

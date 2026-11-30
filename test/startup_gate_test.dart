@@ -2,7 +2,7 @@
 //
 // 成功路径上，AppBootstrap（本地数据）与 RootShell（本地服务）都不再整屏
 // 遮罩：界面先出来，初始化在后台静默完成，等待反馈交给页面内的骨架。
-// 失败路径必须原样保留：原因、重试，以及服务面板/离线阅读入口。
+// 后端失败仅影响依赖它的短剧页；ZIP 首页仍可用，错误页保留原因与恢复入口。
 
 import 'dart:async';
 
@@ -14,10 +14,23 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/main.dart';
 import 'package:fqapp/pages/api_service_page.dart';
 import 'package:fqapp/pages/cached_books_page.dart';
-import 'package:fqapp/pages/home_page.dart';
+import 'package:fqapp/pages/drama_page.dart';
+import 'package:fqapp/pages/plugin_home_page.dart';
+import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/widgets/home/home_skeleton.dart';
 
 import 'support/pump_until.dart';
+
+Future<void> openBackendFailure(WidgetTester tester) async {
+  expect(find.byType(PluginHomePage), findsOneWidget);
+  expect(find.text('启动失败'), findsNothing);
+  await tester.tap(
+    find.descendant(of: find.byType(ShellDock), matching: find.text('短剧')),
+  );
+  await tester.pump();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+}
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -61,13 +74,13 @@ void main() {
     await tester.pump();
 
     // 首页已经挂上来，等待反馈由页面内的骨架承担。
-    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(PluginHomePage), findsOneWidget);
     expect(find.text('正在启动本地服务...'), findsNothing);
     expect(find.text('启动失败'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('本地服务启动失败仍保留错误页与重试、服务面板入口', (tester) async {
+  testWidgets('本地服务失败不阻塞 ZIP 首页，短剧仍有错误页与恢复入口', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
@@ -81,13 +94,14 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
+    await openBackendFailure(tester);
 
     expect(find.text('启动失败'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
     expect(find.text('服务面板'), findsOneWidget);
     expect(find.text('离线阅读'), findsOneWidget);
-    // 失败页整屏接管，首页不再挂在下面。
-    expect(find.byType(HomePage), findsNothing);
+    expect(find.byType(PluginHomePage), findsNothing);
+    expect(find.byType(PluginHomePage, skipOffstage: false), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -125,6 +139,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
+    await openBackendFailure(tester);
 
     expect(find.textContaining('端口被占'), findsOneWidget);
   });
@@ -143,6 +158,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
+    await openBackendFailure(tester);
 
     await tester.tap(find.text('服务面板'));
     await tester.pump();
@@ -166,6 +182,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
+    await openBackendFailure(tester);
 
     await tester.tap(find.text('离线阅读'));
     await tester.pump();
@@ -179,7 +196,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('重试成功后失败页消失、首页回来', (tester) async {
+  testWidgets('重试成功后短剧恢复，返回 ZIP 首页保留原有状态', (tester) async {
     var attempts = 0;
     await tester.pumpWidget(
       ProviderScope(
@@ -195,6 +212,8 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
+    final homeState = tester.state(find.byType(PluginHomePage));
+    await openBackendFailure(tester);
     expect(find.text('启动失败'), findsOneWidget);
 
     await tester.tap(find.text('重试'));
@@ -202,7 +221,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('启动失败'), findsNothing);
-    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(DramaPage), findsOneWidget);
+    await tester.tap(
+      find.descendant(of: find.byType(ShellDock), matching: find.text('首页')),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(PluginHomePage), findsOneWidget);
+    expect(tester.state(find.byType(PluginHomePage)), same(homeState));
     expect(attempts, 2);
     expect(tester.takeException(), isNull);
   });

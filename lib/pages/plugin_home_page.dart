@@ -10,6 +10,7 @@ import '../models/home_cell.dart';
 import '../models/media_item.dart';
 import '../services/app_style_tokens.dart';
 import '../services/book_open_preferences.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_feed_cache.dart';
 import '../services/library_store.dart';
@@ -70,6 +71,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
   void initState() {
     super.initState();
     _registry.addListener(_packagesChanged);
+    DramaFeaturePreferences.instance.enabled.addListener(_channelsChanged);
     final library = LibraryStore.instance;
     if (library.isInitialized) {
       _history = library.historyListenable..addListener(_historyChanged);
@@ -98,6 +100,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
   @override
   void dispose() {
     _registry.removeListener(_packagesChanged);
+    DramaFeaturePreferences.instance.enabled.removeListener(_channelsChanged);
     _history?.removeListener(_historyChanged);
     _storyScroll.dispose();
     HomeContinuePreferences.instance.dismissedId.removeListener(
@@ -182,8 +185,15 @@ class _PluginHomePageState extends State<PluginHomePage> {
 
   List<NovelHomeChannel> _visibleChannels() => [
     for (final item in _configuredChannels())
-      if (item.visible) item.channel,
+      if (item.visible &&
+          DramaFeaturePreferences.allowsKind(item.channel.kind) &&
+          DramaFeaturePreferences.allowsLabel(item.channel.title))
+        item.channel,
   ];
+
+  void _channelsChanged() {
+    if (mounted) _selectSource(_plugin);
+  }
 
   void _selectChannel(String id) {
     if (_channel == id) return;
@@ -474,7 +484,10 @@ class _PluginHomePageState extends State<PluginHomePage> {
     if (mounted && identical(plugin, _plugin)) _selectSource(plugin);
   }
 
-  void _open(MediaItem item) => unawaited(openBookDetail(context, item));
+  void _open(MediaItem item) {
+    if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
+    unawaited(openBookDetail(context, item, novelRegistry: _registry));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -511,6 +524,10 @@ class _PluginHomePageState extends State<PluginHomePage> {
     );
     final channel = _channel;
     final feed = _feeds[(plugin, channel)];
+    final items = [
+      for (final item in feed?.items.values ?? const <MediaItem>[])
+        if (DramaFeaturePreferences.allowsKind(item.kind)) item,
+    ];
     final storyApi = channel == 'stories' ? capabilities?.storyFeedApi : null;
     final now = plugin != null && channel == 'recommended'
         ? latestReadingNow(sourceId: plugin.id)
@@ -621,6 +638,9 @@ class _PluginHomePageState extends State<PluginHomePage> {
                                 physics: const AlwaysScrollableScrollPhysics(),
                                 slivers: [
                                   if (now != null &&
+                                      DramaFeaturePreferences.allowsKind(
+                                        now.item.kind,
+                                      ) &&
                                       !HomeContinuePreferences.instance
                                           .isDismissed(now.item))
                                     SliverToBoxAdapter(
@@ -631,6 +651,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
                                             context,
                                             now.item,
                                             entry: BookOpenEntry.shelf,
+                                            novelRegistry: _registry,
                                           ),
                                         ),
                                         onDismiss: () => HomeContinuePreferences
@@ -681,12 +702,12 @@ class _PluginHomePageState extends State<PluginHomePage> {
                                         onTap: openRanks,
                                       ),
                                     ),
-                                  if (feed.items.isNotEmpty &&
+                                  if (items.isNotEmpty &&
                                       channel == 'recommended')
                                     const SliverToBoxAdapter(
                                       child: HomeSectionHeader(title: '为你推荐'),
                                     ),
-                                  if (feed.items.isNotEmpty)
+                                  if (items.isNotEmpty)
                                     SliverPadding(
                                       padding: const EdgeInsets.fromLTRB(
                                         homeGutter,
@@ -699,10 +720,9 @@ class _PluginHomePageState extends State<PluginHomePage> {
                                           context,
                                           width,
                                         ),
-                                        itemCount: feed.items.length,
+                                        itemCount: items.length,
                                         itemBuilder: (_, index) {
-                                          final item = feed.items.values
-                                              .elementAt(index);
+                                          final item = items[index];
                                           return HomeMediaCard(
                                             item: item,
                                             coverWidth: homeShelfCardWidth(

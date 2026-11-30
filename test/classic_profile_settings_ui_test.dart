@@ -52,6 +52,7 @@ void main() {
         .widgetList<SettingsRow>(find.byType(SettingsRow))
         .toList();
     expect(rows.map((row) => row.title), [
+      '书源插件',
       '外观',
       '主题',
       '阅读',
@@ -62,7 +63,11 @@ void main() {
       '关于',
     ]);
     expect(rows.every((row) => row.iconTile), isTrue);
-    expect(rows.first.icon, LucideIcons.palette);
+    expect(rows.first.icon, Icons.extension_outlined);
+    expect(
+      rows.firstWhere((row) => row.title == '外观').icon,
+      LucideIcons.palette,
+    );
     expect(
       rows.firstWhere((row) => row.title == '阅读').icon,
       LucideIcons.book_open,

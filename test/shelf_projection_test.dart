@@ -127,12 +127,12 @@ void main() {
       );
     });
 
-    test('cached waits for the scan, then requires fanqie book rows', () {
-      final fanqie = _row('book:123');
+    test('cached waits for the scan, then matches source-qualified books', () {
+      final fanqie = _row('fanqie/book:123', source: 'fanqie');
       final shuqi = _row('shuqi/book:123', source: 'shuqi');
       final manga = _row('manga:123', kind: 'manga');
       const facts = ShelfFilterFacts(
-        cachedContentKeys: {'book:123'},
+        cachedContentKeys: {'fanqie/book:123'},
         cacheScanComplete: true,
       );
       expect(
@@ -152,7 +152,7 @@ void main() {
         ShelfProjection.matchesSource(
           ShelfSourceFilter.cached,
           fanqie,
-          const ShelfFilterFacts(cachedContentKeys: {'book:123'}),
+          const ShelfFilterFacts(cachedContentKeys: {'fanqie/book:123'}),
         ),
         isFalse,
         reason: 'an incomplete scan must not claim "not cached"',
@@ -225,7 +225,7 @@ class _Row implements ShelfProjectable {
   _Row(
     this.contentKey, {
     this.kind = 'book',
-    this.source = 'fanqie',
+    this.source = 'catalog',
     this.author = '',
     this.title = '',
     this.readTime,
@@ -256,7 +256,7 @@ class _Row implements ShelfProjectable {
 _Row _row(
   String contentKey, {
   String kind = 'book',
-  String source = 'fanqie',
+  String source = 'catalog',
   String author = '',
   String title = '',
   int? readTime,

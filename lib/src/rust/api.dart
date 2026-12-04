@@ -18,7 +18,7 @@ Future<String> version() => RustLib.instance.api.crateApiVersion();
 
 /// Idempotent initialization. A second call while running returns `"running"`.
 ///
-/// The optional mock URL and fixture paths are used by host integration tests.
+/// The fixture arguments remain in the bridge signature for existing callers.
 Future<String> init({
   required String configPath,
   required String poolPath,
@@ -44,7 +44,12 @@ Future<String> init({
 /// running. Safe to call repeatedly.
 Future<void> shutdown() => RustLib.instance.api.crateApiShutdown();
 
-/// Runs ZIP management and source calls on the native application host.
+/// `"running"` or `"starting"`.
+///
+/// The three-value `failed: <message>` shape this used to advertise (inherited
+/// from the Kotlin/JNI bridge) was never reachable: a failed start travels back
+/// through `init_android`'s `Result`, so `status()` only ever observes a live
+/// core or none at all.
 Future<Uint8List> novelZipOperate({
   required String supportDir,
   required String action,
@@ -57,7 +62,6 @@ Future<Uint8List> novelZipOperate({
   archive: archive,
 );
 
-/// Returns `"running"` when the core is live and `"starting"` otherwise.
 Future<String> status() => RustLib.instance.api.crateApiStatus();
 
 /// Base URL of the loopback adapter, for resource URLs (`absoluteUrl`).

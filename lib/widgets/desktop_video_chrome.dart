@@ -5,7 +5,6 @@ import '../models/media_item.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -148,16 +147,6 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
 
   Future<void> _full() =>
       DesktopPlatform.instance.setFullscreen(!DesktopPlatform.fullscreen.value);
-
-  /// 画面区滚轮：宿主接了切剧回调才响应，纵向滚动转 ±1（下滚下一条）。
-  /// 监听层只盖画面区，停靠面板的选集网格不在其命中路径内，照常自滚。
-  void _onPointerSignal(PointerEvent event) {
-    final navigate = c.onWheelNavigate;
-    if (navigate == null || event is! PointerScrollEvent) return;
-    final dy = event.scrollDelta.dy;
-    if (dy == 0) return;
-    navigate(dy > 0 ? 1 : -1);
-  }
 
   KeyEventResult _key(FocusNode _, KeyEvent event) {
     if (event is! KeyDownEvent || c.interactionBlocked) {
@@ -507,12 +496,6 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                                   ? c.player!.videoWidth / c.player!.videoHeight
                                   : 16 / 9,
                               child: c.child,
-                            ),
-                          ),
-                          Positioned.fill(
-                            child: Listener(
-                              behavior: HitTestBehavior.translucent,
-                              onPointerSignal: _onPointerSignal,
                             ),
                           ),
                           if (c.danmakuEnabled)

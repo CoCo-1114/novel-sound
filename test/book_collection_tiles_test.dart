@@ -37,14 +37,14 @@ Widget _host(Widget child) => MaterialApp(
 );
 
 void main() {
-  test('file code 使用 FQ-/SQ- 前缀并可带缓存/导入标记', () {
-    expect(archiveFileCode(_item('1')), 'FQ-00001');
-    expect(archiveFileCode(_item('1', source: 'shuqi')), 'SQ-00001');
-    expect(archiveFileCode(_item('local_1')), 'FQ-local_1');
-    expect(archiveFileCode(_item('1'), cached: true), 'FQ-00001 · 缓存');
+  test('档案编号使用书源 ID 前缀并可带缓存和账号导入标记', () {
+    expect(archiveFileCode(_item('1')), 'FANQIE-00001');
+    expect(archiveFileCode(_item('1', source: 'shuqi')), 'SHUQI-00001');
+    expect(archiveFileCode(_item('local_1')), 'FANQIE-local_1');
+    expect(archiveFileCode(_item('1'), cached: true), 'FANQIE-00001 · 缓存');
     expect(
       archiveFileCode(_item('1'), accountImported: true),
-      'FQ-00001 · 账号导入',
+      'FANQIE-00001 · 账号导入',
     );
   });
 
@@ -64,7 +64,7 @@ void main() {
     final cover = tester.widget<ShelfCoverImage>(find.byType(ShelfCoverImage));
     expect(cover.width, 56);
     expect(cover.height, 76);
-    expect(find.text('FQ-00001'), findsOneWidget);
+    expect(find.text('FANQIE-00001'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
         (widget) => widget is AppText && widget.data == '测试书',
@@ -130,7 +130,7 @@ void main() {
     expect(border.bottom.color, theme.dividerColor);
   });
 
-  testWidgets('宫格条目也显示番茄导入标记', (tester) async {
+  testWidgets('宫格条目也显示账号导入标记', (tester) async {
     await tester.pumpWidget(
       _host(
         Align(

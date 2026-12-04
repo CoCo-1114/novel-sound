@@ -18,7 +18,6 @@ import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/connectivity_status.dart';
-import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
@@ -58,7 +57,6 @@ void main() {
     // scrolling past the 3D carousel; the default shelfList mode is asserted
     // explicitly in the four-mode test.
     setSingleChapterPrefs({'shelfLayout': 'list'});
-    BookOpenPreferences.instance.resetForTest();
     ShelfViewStore.instance.resetForTest();
     directory = await Directory.systemTemp.createTemp('fqapp-shelf-test-');
     Hive.init(directory.path);
@@ -138,53 +136,6 @@ void main() {
   });
 
   group('LibraryPage', () {
-    testWidgets('关闭短剧后隐藏书架和历史入口，重新打开时原记录还在', (tester) async {
-      final enabled = DramaFeaturePreferences.instance.enabled;
-      addTearDown(() => enabled.value = true);
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('novel', title: '架上小说'));
-        await ShelfStore.instance.add(
-          _item('series', title: '架上短剧', kind: 'video'),
-        );
-        await ShelfStore.instance.add(
-          _item('animated', title: '架上漫剧', kind: 'manju'),
-        );
-        await LibraryStore.instance.addHistory({
-          'id': 'series',
-          'kind': 'video',
-          'title': '观看记录',
-          'time': DateTime.now().millisecondsSinceEpoch,
-        });
-      });
-
-      await tester.pumpWidget(_app());
-      await tester.pumpAndSettle();
-      expect(find.text('架上短剧'), findsWidgets);
-      expect(find.text('架上漫剧'), findsWidgets);
-      await tester.tap(find.text('收藏'));
-      await tester.pumpAndSettle();
-      expect(find.text('架上短剧'), findsWidgets);
-
-      enabled.value = false;
-      await tester.pumpAndSettle();
-      expect(find.text('收藏'), findsNothing);
-      expect(find.byKey(const Key('library-shelf-kind-video')), findsNothing);
-      expect(find.byKey(const Key('library-shelf-kind-manju')), findsNothing);
-      expect(find.text('架上小说'), findsWidgets);
-      expect(find.text('架上短剧'), findsNothing);
-      expect(find.text('架上漫剧'), findsNothing);
-      await tester.tap(find.text('浏览历史'));
-      await tester.pumpAndSettle();
-      expect(find.text('观看记录'), findsNothing);
-      expect(ShelfStore.instance.records(), hasLength(3));
-      expect(LibraryStore.instance.historySnapshot(), hasLength(1));
-
-      enabled.value = true;
-      await tester.pumpAndSettle();
-      expect(find.text('观看记录'), findsWidgets);
-      expect(find.text('收藏'), findsOneWidget);
-    });
-
     testWidgets('书架 tab 读本地收藏，浏览历史 tab 读阅读历史', (tester) async {
       // 真实的 Hive 文件 I/O 只能在真实异步区里完成：testWidgets 的测试体跑在
       // fake async 区，直接 await store 会永久挂住整份测试。
@@ -559,27 +510,23 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('收藏为空：空态文案随筛选变化，「找短剧」触发回调', (tester) async {
-      var findDramaCalls = 0;
+    testWidgets('收藏为空：空态文案随筛选变化', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(
           _item('v1', title: '追的短剧', kind: 'video'),
         );
       });
-      await tester.pumpWidget(_app(onFindDrama: () => findDramaCalls++));
+      await tester.pumpWidget(_app());
       await tester.pumpAndSettle();
       await tester.tap(find.text('收藏'));
       await tester.pumpAndSettle();
 
-      // 有短剧、无漫剧：切到漫剧筛选是「暂无漫剧」+ 找短剧入口。
+      // 有短剧、无漫剧：切到漫剧筛选显示「暂无漫剧」。
       await tester.tap(
         find.byKey(const Key('library-collection-filter-manju')),
       );
       await tester.pumpAndSettle();
       expect(find.text('暂无漫剧'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('collection-find-drama-button')));
-      await tester.pumpAndSettle();
-      expect(findDramaCalls, 1);
       expect(tester.takeException(), isNull);
     });
 
@@ -1009,7 +956,7 @@ void main() {
         final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
         expect(reader.startIndex, 1);
         expect(reader.title, '最近读过的书');
-        expect(reader.localOnly, isTrue);
+        expect(reader.localOnly, isFalse);
         expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
         expect(connectivityChecks, 0);
         final controller = tester
@@ -1031,7 +978,7 @@ void main() {
       });
     }
 
-    testWidgets('关闭书架直读时即使有缓存也不跳过插件选择', (tester) async {
+    testWidgets('关闭书架直读时即使有最近章节缓存也先看详情', (tester) async {
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       BookOpenPreferences.instance.resetForTest();
       await BookOpenPreferences.instance.setShelfDirectReader(false);
@@ -1057,14 +1004,16 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
-      await _waitForPluginPicker(tester);
-      expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
+      expect(
+        tester.widget<DetailPage>(find.byType(DetailPage)).autoOpenReader,
+        isFalse,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
     });
   });
 
   group('书架离线直读', () {
-    testWidgets('缺少书源插件时导入进度保留并提示重新导入书源', (tester) async {
+    testWidgets('导入章节的小说开启自动续读，普通书籍仍走原入口', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('101', title: '已导入的小说'));
         await LibraryStore.instance.mergeImportedHistory([
@@ -1089,21 +1038,17 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('shelf-book-book:101')));
       await tester.pump();
       await tester.pump();
-      await _waitForPluginPicker(tester);
-      expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
-      expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
+      final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(detail.autoOpenReader, true);
+      expect(detail.item.id, '101');
       expect(
         (await LibraryStore.instance.historyEntry('101'))?['chapterId'],
         '202',
       );
-      expect(
-        (await LibraryStore.instance.historyEntry('101'))?['accountImported'],
-        true,
-      );
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('缺少书源插件时两种书架直读偏好都进入插件选择页', (tester) async {
+    testWidgets('普通书籍默认直达阅读器，关掉书架开关后停在详情页', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('plain', title: '普通小说'));
       });
@@ -1118,15 +1063,39 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('shelf-book-book:plain')));
-        await _waitForPluginPicker(tester);
-        expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
-        expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
-        await tester.pumpWidget(const SizedBox.shrink());
+        // 详情页停在加载态（转圈动画不会停），所以等 DetailPage 建出来而不是
+        // pumpAndSettle；openBookDetail 先 await 偏好加载，需要真实事件循环的回合。
+        for (
+          var attempt = 0;
+          attempt < 20 &&
+              find.byType(DetailPage, skipOffstage: false).evaluate().isEmpty;
+          attempt++
+        ) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
       }
 
       await openPlainBook();
+      expect(
+        tester
+            .widget<DetailPage>(find.byType(DetailPage, skipOffstage: false))
+            .autoOpenReader,
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+
       await BookOpenPreferences.instance.setShelfDirectReader(false);
       await openPlainBook();
+      expect(
+        tester
+            .widget<DetailPage>(find.byType(DetailPage, skipOffstage: false))
+            .autoOpenReader,
+        isFalse,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('冷启动读取书架直读偏好：关闭时宽屏信息栏显示「查看详情」', (tester) async {
@@ -1179,7 +1148,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('无网且没有缓存、书源未安装时打开插件选择页', (tester) async {
+    testWidgets('无网但没有缓存时，仍然走详情页', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('no-cache-book', title: '没缓存的书'));
       });
@@ -1194,8 +1163,10 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey('shelf-book-book:no-cache-book')),
       );
-      await _waitForPluginPicker(tester);
-      expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
+      // 详情页会去联网取目录，测试宿主里必然失败；这里只验它被推了出来。
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(DetailPage, skipOffstage: false), findsOneWidget);
       expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -1249,20 +1220,6 @@ void main() {
   });
 }
 
-Future<void> _waitForPluginPicker(WidgetTester tester) async {
-  for (
-    var attempt = 0;
-    attempt < 30 && find.text('书源插件').evaluate().isEmpty;
-    attempt++
-  ) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump();
-  }
-  expect(find.text('书源插件'), findsOneWidget);
-}
-
 /// Waits out a write the *page* started itself (`ShelfStore.removeKeys`,
 /// `LibraryStore.clearHistory`).
 ///
@@ -1297,14 +1254,12 @@ Future<void> _chooseMode(WidgetTester tester, String storageValue) async {
 
 Widget _app({
   VoidCallback? onBrowse,
-  VoidCallback? onFindDrama,
   ChapterCache? cache,
   ReaderStore? readerStore,
   Future<ConnectivityView> Function()? connectivity,
 }) => MaterialApp(
   home: LibraryPage(
     onBrowse: onBrowse,
-    onFindDrama: onFindDrama,
     cacheStore: cache,
     readerStore: readerStore,
     connectivity: connectivity,

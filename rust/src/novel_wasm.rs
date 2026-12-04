@@ -36,22 +36,14 @@ fn runtime_for<'a>(
         let runtime = Runtime::new(path.with_extension("data"), &load_package()?)?;
         *instance = Some((path.to_path_buf(), runtime));
     }
-    instance
-        .as_mut()
-        .map(|(_, runtime)| runtime)
-        .ok_or_else(|| "书源运行环境不可用".into())
+    instance.as_mut().map(|(_, runtime)| runtime).ok_or_else(|| "书源运行环境不可用".into())
 }
 
-pub(crate) fn operate(
-    root: &Path,
-    action: &str,
-    args: &str,
-    archive: &[u8],
-) -> Result<Vec<u8>, String> {
+pub(crate) fn operate(root: &Path, action: &str, args: &str, archive: &[u8]) -> Result<Vec<u8>, String> {
     operate_with_asset_cache(root, action, args, archive, None)
 }
 
-fn operate_with_asset_cache(
+pub(crate) fn operate_with_asset_cache(
     root: &Path,
     action: &str,
     args: &str,
@@ -72,20 +64,12 @@ fn operate_with_asset_cache(
             if file.extension().and_then(|ext| ext.to_str()) != Some("publisher") {
                 continue;
             }
-            let Some(id) = file
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .filter(|id| valid_id(id))
-            else {
+            let Some(id) = file.file_stem().and_then(|name| name.to_str()).filter(|id| valid_id(id)) else {
                 continue;
             };
             let slot = source_slot(root, id)?;
-            let Ok(mut instance) = slot.lock() else {
-                continue;
-            };
-            let Ok(Some(publisher)) = pinned_publisher(root, id) else {
-                continue;
-            };
+            let Ok(mut instance) = slot.lock() else { continue };
+            let Ok(Some(publisher)) = pinned_publisher(root, id) else { continue };
             if let Some(path) = installed_path(root, id, &publisher) {
                 if let Ok(plugin) = load_pinned(&path, id, &publisher, true) {
                     let mut summary = plugin.manifest.summary();
@@ -136,20 +120,13 @@ fn operate_with_asset_cache(
         let resetting = pinned.as_ref().is_some_and(|old| old != publisher);
         if resetting {
             let old = pinned.as_deref().unwrap_or_default();
-            if !package::can_replace_publisher(old, publisher)
-                || args["resetPublisher"].as_str() != Some(old)
-            {
+            if !package::can_replace_publisher(old, publisher) || args["resetPublisher"].as_str() != Some(old) {
                 return Err("请先确认重置原书源发布者".into());
             }
         }
-        let previous = pinned
-            .as_ref()
-            .and_then(|old| installed_path(root, id, old));
-        if let Some(installed) = previous
-            .as_ref()
-            .filter(|_| !resetting)
-            .and_then(|path| load_pinned(path, id, publisher, false).ok())
-        {
+        let previous = pinned.as_ref().and_then(|old| installed_path(root, id, old));
+        if let Some(installed) = previous.as_ref().filter(|_| !resetting)
+            .and_then(|path| load_pinned(path, id, publisher, false).ok()) {
             if candidate.manifest.revision()? <= installed.manifest.revision()? {
                 return Err("插件更新需要更高版本".into());
             }
@@ -157,9 +134,7 @@ fn operate_with_asset_cache(
         let current = if resetting {
             package_path(root, id, publisher)
         } else {
-            previous
-                .clone()
-                .unwrap_or_else(|| package_path(root, id, publisher))
+            previous.clone().unwrap_or_else(|| package_path(root, id, publisher))
         };
         let mut runtime = Runtime::new(current.with_extension("data"), &candidate)?;
         let meta = runtime.check_meta(id, candidate.manifest.bookstore_feed)?;
@@ -193,11 +168,9 @@ fn operate_with_asset_cache(
     let slot = source_slot(root, id)?;
     let waiting = Instant::now();
     let mut instance = slot.lock().map_err(|_| "书源运行环境不可用")?;
-    if action == "request" && args["path"] == "/api/v1/recommend/homepage" {
-        log::info!(
-            "novel bookstore stage=lock elapsed_ms={}",
-            waiting.elapsed().as_millis()
-        );
+    if action == "request" && args["path"] == "/api/v1/recommend/homepage"
+    {
+        log::info!("novel bookstore stage=lock elapsed_ms={}", waiting.elapsed().as_millis());
     }
     let publisher = pinned_publisher(root, id)?.ok_or("书源尚未安装")?;
     let path = installed_path(root, id, &publisher).ok_or("书源尚未安装")?;
@@ -233,45 +206,37 @@ fn operate_with_asset_cache(
     if waiting.elapsed() >= REQUEST_BUDGET {
         return Err("书源请求排队超时".into());
     }
-    let runtime = runtime_for(&mut instance, &path, || {
-        load_pinned(&path, id, &publisher, false)
-    })?;
+    let runtime = runtime_for(&mut instance, &path, || load_pinned(&path, id, &publisher, false))?;
     if runtime.version() != expected {
         return Err("书源已更新，请重试".into());
     }
     let method = args["method"].as_str().unwrap_or("GET");
-    let account = method == "POST"
-        && query.is_empty()
-        && matches!(
-            route,
-            "/v1/account/history" | "/v1/account/library" | "/v1/account/records"
-        );
-    let auth = method == "POST"
-        && query.is_empty()
+    let account = method == "POST" && query.is_empty()
+        && matches!(route, "/v1/account/history" | "/v1/account/library" | "/v1/account/records");
+    let auth = method == "POST" && query.is_empty()
         && matches!(route, "/v1/auth/complete" | "/v1/auth/clear");
-    if method != "GET"
-        && !account
-        && !auth
-        && (method != "POST"
-            || !(crate::dispatch::requires_capability(route)
-                || (route.starts_with("/api/v1/comments/") && route.ends_with("/replies"))))
+    if method != "GET" && !account && !auth && (method != "POST"
+        || !(crate::dispatch::requires_capability(route)
+            || (route.starts_with("/api/v1/comments/") && route.ends_with("/replies"))))
     {
         return Err("书源不支持此请求方法".into());
     }
     if ((account || auth) && (archive.is_empty() || archive.len() > 16 * 1024))
-        || (!account && !auth && !archive.is_empty())
-    {
+        || (!account && !auth && !archive.is_empty()) {
         return Err("书源请求正文无效".into());
     }
     let frame = if account || auth {
         let meta = runtime.check_meta(id, false)?;
         if (account && meta["capabilities"]["accountImport"].as_u64() != Some(1))
-            || (auth && !meta["login"].is_object())
-        {
+            || (auth && !meta["login"].is_object()) {
             return Err("当前书源插件不支持此账号操作".into());
         }
         runtime.request_with_body(method, route, query, archive)
-    } else if let Some(cache) = asset_cache {
+    } else if let Some(cache) = asset_cache.filter(|_| {
+        method == "GET" && route.strip_prefix("/api/v1/manga/").is_some_and(|item| {
+            !item.is_empty() && !item.contains('/')
+        })
+    }) {
         runtime.request_with_asset_cache(method, route, query, cache)
     } else {
         runtime.request(method, route, query)
@@ -287,12 +252,7 @@ fn operate_with_asset_cache(
 
 #[cfg(any(test, feature = "service"))]
 pub(crate) fn installed_request(
-    root: &Path,
-    id: &str,
-    path: &str,
-    query: &str,
-    method: &str,
-    body: &[u8],
+    root: &Path, id: &str, path: &str, query: &str, method: &str, body: &[u8],
 ) -> Result<(u16, Vec<u8>), String> {
     installed_request_with_asset_cache(root, id, path, query, method, body, None)
 }
@@ -301,12 +261,7 @@ pub(crate) fn installed_request(
 pub(crate) use package::{valid_id as valid_source_id, MAX_ARCHIVE as MAX_PACKAGE_BYTES};
 
 fn installed_request_with_asset_cache(
-    root: &Path,
-    id: &str,
-    path: &str,
-    query: &str,
-    method: &str,
-    body: &[u8],
+    root: &Path, id: &str, path: &str, query: &str, method: &str, body: &[u8],
     asset_cache: Option<&Path>,
 ) -> Result<(u16, Vec<u8>), String> {
     if !valid_id(id) {
@@ -324,11 +279,8 @@ fn installed_request_with_asset_cache(
         "method": method,
     });
     let response = operate_with_asset_cache(root, "request", &args.to_string(), body, asset_cache)?;
-    let code = response
-        .get(..4)
-        .and_then(|value| value.try_into().ok())
-        .map(i32::from_be_bytes)
-        .and_then(|value| u16::try_from(value).ok())
+    let code = response.get(..4).and_then(|value| value.try_into().ok())
+        .map(i32::from_be_bytes).and_then(|value| u16::try_from(value).ok())
         .ok_or("书源未返回有效响应")?;
     Ok((code, response[4..].to_vec()))
 }
@@ -350,8 +302,7 @@ pub(crate) fn request_for_capability(
         .iter()
         .filter(|entry| {
             if capability == "bookstoreFeed" {
-                entry["bookstoreFeed"] == true
-                    && entry["protocol"] == "native-v1"
+                entry["bookstoreFeed"] == true && entry["protocol"] == "native-v1"
                     && entry["legacyPublisher"] != true
             } else {
                 entry["capabilities"][capability].as_u64() == Some(1)
@@ -365,6 +316,93 @@ pub(crate) fn request_for_capability(
     installed_request_with_asset_cache(root, source, path, query, method, body, asset_cache)
 }
 
+#[cfg(test)]
+mod signed_session_fixture {
+    use super::*;
+
+    #[test]
+    #[ignore = "Set NOVEL_LOGIN_FIXTURE to a signed account-capable test package"]
+    fn a_signed_plugin_owns_its_session_and_media_requests() {
+        let fixture = std::env::var_os("NOVEL_LOGIN_FIXTURE").expect("test ZIP path");
+        let bytes = fs::read(fixture).unwrap();
+        let root = std::env::temp_dir().join(format!("novel-login-test-{}", std::process::id()));
+        let inspected: Value =
+            serde_json::from_slice(&operate(&root, "inspect", "{}", &bytes).unwrap()).unwrap();
+        let source = inspected["value"]["sourceId"].as_str().unwrap();
+        let arguments = json!({"fingerprint": hex::encode(Sha256::digest(&bytes))});
+        let installed: Value = serde_json::from_slice(
+            &operate(&root, "install", &arguments.to_string(), &bytes).unwrap(),
+        )
+        .unwrap();
+        assert!(installed["value"]["login"].is_object());
+        let _ = crate::pool_crypto::provision_pool_key(vec![39; 32]);
+        let login = |path, body| installed_request(&root, source, path, "", "POST", body);
+        assert_eq!(login("/v1/auth/complete", br#"{"cookie":""}"#).unwrap().0, 400);
+        assert_eq!(
+            login("/v1/auth/complete", br#"{"cookie":"sessionid=local-fixture"}"#)
+                .unwrap().0,
+            200
+        );
+        let stored = installed_path(&root, source, inspected["value"]["publisher"].as_str().unwrap())
+            .unwrap().with_extension("data");
+        assert!(!fs::read(stored).unwrap().windows(b"local-fixture".len()).any(|part| part == b"local-fixture"));
+        assert_eq!(
+            request_for_capability(&root, "audioProvider", "/api/v1/audio/play", "", "GET", &[], None)
+                .unwrap().0,
+            400
+        );
+        let series_feed = || request_for_capability(
+            &root, "mediaCatalog", "/api/v1/recommend/series-feed", "", "GET", &[], None,
+        );
+        assert_eq!(series_feed().unwrap().0, 400);
+        assert_eq!(login("/v1/auth/clear", b"{}").unwrap().0, 200);
+        assert_eq!(
+            login("/v1/account/records", br#"{"collection":"history","use_current_session":true}"#)
+                .unwrap().0,
+            401
+        );
+        assert_eq!(
+            login("/v1/account/library", br#"{"resource":"shelf_list","use_current_session":true}"#)
+                .unwrap().0,
+            401
+        );
+        let package = installed_path(&root, source, inspected["value"]["publisher"].as_str().unwrap())
+            .unwrap();
+        fs::write(&package, b"invalid package").unwrap();
+        assert!(series_feed().is_err());
+        fs::write(&package, &bytes).unwrap();
+        let uninstall_args = json!({"sourceId": source});
+        operate(&root, "uninstall", &uninstall_args.to_string(), &[]).unwrap();
+        assert!(series_feed().is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Set NOVEL_NORMALIZED_FIXTURE to a signed JSON-protocol test package"]
+    fn a_signed_source_can_implement_the_normalized_book_protocol() {
+        let fixture = std::env::var_os("NOVEL_NORMALIZED_FIXTURE").expect("test ZIP path");
+        let bytes = fs::read(fixture).unwrap();
+        let root = std::env::temp_dir().join(format!("novel-normalized-test-{}", std::process::id()));
+        let args = json!({"fingerprint": hex::encode(Sha256::digest(&bytes))});
+        let installed: Value = serde_json::from_slice(
+            &operate(&root, "install", &args.to_string(), &bytes).unwrap(),
+        ).unwrap();
+        assert_eq!(installed["value"]["protocol"], "json-v1");
+        let source = installed["value"]["sourceId"].as_str().unwrap();
+        let publisher = installed["value"]["publisher"].as_str().unwrap();
+        let request = |path| installed_request(&root, source, path, "", "GET", &[]);
+        assert_eq!(request("/v1/search").unwrap().0, 400);
+        assert_eq!(request("/v1/books/not-an-id/chapters").unwrap().0, 404);
+        let package = installed_path(&root, source, publisher).unwrap();
+        fs::write(&package, b"invalid package").unwrap();
+        assert!(request("/v1/search").is_err());
+        let uninstall_args = json!({"sourceId": source});
+        operate(&root, "uninstall", &uninstall_args.to_string(), &[]).unwrap();
+        assert!(request("/v1/search").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 fn extend_metadata(summary: &mut Value, meta: Value) {
     if let (Some(summary), Value::Object(meta)) = (summary.as_object_mut(), meta) {
         summary.extend(meta);
@@ -376,18 +414,10 @@ fn load(path: &Path, allow_legacy: bool) -> Result<Package, String> {
     if size > package::MAX_ARCHIVE as u64 {
         return Err("书源 ZIP 过大".into());
     }
-    read_package(
-        &fs::read(path).map_err(|_| "无法读取书源 ZIP")?,
-        allow_legacy,
-    )
+    read_package(&fs::read(path).map_err(|_| "无法读取书源 ZIP")?, allow_legacy)
 }
 
-fn load_pinned(
-    path: &Path,
-    id: &str,
-    publisher: &str,
-    allow_legacy: bool,
-) -> Result<Package, String> {
+fn load_pinned(path: &Path, id: &str, publisher: &str, allow_legacy: bool) -> Result<Package, String> {
     let package = load(path, allow_legacy)?;
     if package.manifest.source_id != id || package.manifest.publisher != publisher {
         return Err("书源与安装记录不匹配".into());
@@ -449,136 +479,4 @@ fn write_atomic(target: &Path, data: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&temporary);
         "保存书源文件失败".into()
     })
-}
-
-#[cfg(test)]
-mod signed_session_fixture {
-    use super::*;
-
-    #[test]
-    #[ignore = "Set NOVEL_LOGIN_FIXTURE to a signed account-capable test package"]
-    fn a_signed_plugin_owns_its_session_and_media_requests() {
-        let fixture = std::env::var_os("NOVEL_LOGIN_FIXTURE").expect("test ZIP path");
-        let bytes = fs::read(fixture).unwrap();
-        let root = std::env::temp_dir().join(format!("novel-login-test-{}", std::process::id()));
-        let inspected: Value =
-            serde_json::from_slice(&operate(&root, "inspect", "{}", &bytes).unwrap()).unwrap();
-        let source = inspected["value"]["sourceId"].as_str().unwrap();
-        let arguments = json!({"fingerprint": hex::encode(Sha256::digest(&bytes))});
-        let installed: Value = serde_json::from_slice(
-            &operate(&root, "install", &arguments.to_string(), &bytes).unwrap(),
-        )
-        .unwrap();
-        assert!(installed["value"]["login"].is_object());
-        let _ = crate::pool_crypto::provision_pool_key(vec![39; 32]);
-        let login = |path, body| installed_request(&root, source, path, "", "POST", body);
-        assert_eq!(
-            login("/v1/auth/complete", br#"{"cookie":""}"#).unwrap().0,
-            400
-        );
-        assert_eq!(
-            login(
-                "/v1/auth/complete",
-                br#"{"cookie":"sessionid=local-fixture"}"#
-            )
-            .unwrap()
-            .0,
-            200
-        );
-        let stored = installed_path(
-            &root,
-            source,
-            inspected["value"]["publisher"].as_str().unwrap(),
-        )
-        .unwrap()
-        .with_extension("data");
-        assert!(!fs::read(stored)
-            .unwrap()
-            .windows(b"local-fixture".len())
-            .any(|part| part == b"local-fixture"));
-        assert_eq!(
-            request_for_capability(
-                &root,
-                "audioProvider",
-                "/api/v1/audio/play",
-                "",
-                "GET",
-                &[],
-                None
-            )
-            .unwrap()
-            .0,
-            400
-        );
-        let series_feed = || {
-            request_for_capability(
-                &root,
-                "mediaCatalog",
-                "/api/v1/recommend/series-feed",
-                "",
-                "GET",
-                &[],
-                None,
-            )
-        };
-        assert_eq!(series_feed().unwrap().0, 400);
-        assert_eq!(login("/v1/auth/clear", b"{}").unwrap().0, 200);
-        assert_eq!(
-            login(
-                "/v1/account/records",
-                br#"{"collection":"history","use_current_session":true}"#
-            )
-            .unwrap()
-            .0,
-            401
-        );
-        assert_eq!(
-            login(
-                "/v1/account/library",
-                br#"{"resource":"shelf_list","use_current_session":true}"#
-            )
-            .unwrap()
-            .0,
-            401
-        );
-        let package = installed_path(
-            &root,
-            source,
-            inspected["value"]["publisher"].as_str().unwrap(),
-        )
-        .unwrap();
-        fs::write(&package, b"invalid package").unwrap();
-        assert!(series_feed().is_err());
-        fs::write(&package, &bytes).unwrap();
-        let uninstall_args = json!({"sourceId": source});
-        operate(&root, "uninstall", &uninstall_args.to_string(), &[]).unwrap();
-        assert!(series_feed().is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    #[ignore = "Set NOVEL_NORMALIZED_FIXTURE to a signed JSON-protocol test package"]
-    fn a_signed_source_can_implement_the_normalized_book_protocol() {
-        let fixture = std::env::var_os("NOVEL_NORMALIZED_FIXTURE").expect("test ZIP path");
-        let bytes = fs::read(fixture).unwrap();
-        let root =
-            std::env::temp_dir().join(format!("novel-normalized-test-{}", std::process::id()));
-        let args = json!({"fingerprint": hex::encode(Sha256::digest(&bytes))});
-        let installed: Value =
-            serde_json::from_slice(&operate(&root, "install", &args.to_string(), &bytes).unwrap())
-                .unwrap();
-        assert_eq!(installed["value"]["protocol"], "json-v1");
-        let source = installed["value"]["sourceId"].as_str().unwrap();
-        let publisher = installed["value"]["publisher"].as_str().unwrap();
-        let request = |path| installed_request(&root, source, path, "", "GET", &[]);
-        assert_eq!(request("/v1/search").unwrap().0, 400);
-        assert_eq!(request("/v1/books/not-an-id/chapters").unwrap().0, 404);
-        let package = installed_path(&root, source, publisher).unwrap();
-        fs::write(&package, b"invalid package").unwrap();
-        assert!(request("/v1/search").is_err());
-        let uninstall_args = json!({"sourceId": source});
-        operate(&root, "uninstall", &uninstall_args.to_string(), &[]).unwrap();
-        assert!(request("/v1/search").is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
 }

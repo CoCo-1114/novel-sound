@@ -42,6 +42,7 @@ class LibraryBackupPage extends StatefulWidget {
 class _LibraryBackupPageState extends State<LibraryBackupPage> {
   final _service = LibraryBackupService();
   LibraryBackup? _preview;
+  bool _accountPreview = false;
   String? _busy;
   String? _message;
   bool _error = false;
@@ -195,7 +196,10 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
   }
 
   Future<void> _pick() => _run('请选择备份文件，读取后会显示预览…', () async {
-    setState(() => _preview = null);
+    setState(() {
+      _preview = null;
+      _accountPreview = false;
+    });
     final backup = await _service.pick();
     if (!mounted) return;
     setState(() {
@@ -227,10 +231,16 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
       ),
     );
     if (id == null || !mounted) return;
-    final backup = await registry.readAccountLibrary(id);
+    final backup = await registry.readAccountLibrary(
+      id,
+      onShelfMetadataProgress: (completed, total) {
+        if (mounted) setState(() => _busy = '正在补全书名 $completed/$total…');
+      },
+    );
     if (!mounted) return;
     setState(() {
       _preview = backup;
+      _accountPreview = backup != null;
       if (backup == null) _message = '已取消账号导入';
     });
   });
@@ -239,10 +249,14 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
     final backup = _preview;
     if (backup == null) return;
     await _run('正在恢复，请稍候…', () async {
-      final result = await _service.restore(backup);
+      final result = await _service.restore(
+        backup,
+        fillMissingShelfMetadata: _accountPreview,
+      );
       if (!mounted) return;
       setState(() {
         _preview = null;
+        _accountPreview = false;
         final groups = backup.groupsIncluded
             ? '、${result.groups} 个分组（${result.assignments} 条分类归属）'
             : '';

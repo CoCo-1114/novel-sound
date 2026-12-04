@@ -11,6 +11,7 @@ Future<List<Chapter>> loadVideoCatalogue({
   required String tab,
   String? episodeId,
   String title = '',
+  ApiClient? api,
   Future<List<List<Chapter>>> Function()? loader,
 }) async {
   Future<List<Chapter>> fallback() async {
@@ -43,7 +44,7 @@ Future<List<Chapter>> loadVideoCatalogue({
   try {
     final volumes =
         await (loader?.call() ??
-            ApiClient.instance.directoryChapters(seriesId, tab: tab));
+            (api ?? ApiClient.instance).directoryChapters(seriesId, tab: tab));
     final episodes = volumes.expand((volume) => volume).toList(growable: false);
     if (episodes.isNotEmpty) return episodes;
   } catch (error) {

@@ -32,6 +32,12 @@
         <activity android:name=".CloudLoginActivity" android:exported="false"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode|density|fontScale"
             android:theme="@style/NormalTheme" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name=".SourceLoginWorkerActivity" android:exported="false"
+            android:process=":source_login"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode|density|fontScale"
+            android:theme="@style/NormalTheme" android:windowSoftInputMode="adjustResize"/>
+        <service android:name=".SourceLoginWorkerService" android:exported="false"
+            android:process=":source_login"/>
         <service
             android:name=".ListenKeepAliveService"
             android:exported="false"

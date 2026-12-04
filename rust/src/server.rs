@@ -220,7 +220,7 @@ async fn handler(State(state): State<AppState>, req: axum::extract::Request) -> 
     // The returned stream observes shutdown, not a whole-file time limit.
     match race_dispatch(
         &token,
-        Some(crate::upstream::budget::HTTP_REQUEST_TIMEOUT),
+        Some(crate::request_budget::HTTP_REQUEST_TIMEOUT),
         handle_request(state, req),
     )
     .await

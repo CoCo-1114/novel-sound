@@ -22,7 +22,6 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/playlet_comment.dart';
-import '../comment_emoji.dart';
 
 class PlayletHotCommentBar extends StatefulWidget {
   const PlayletHotCommentBar({
@@ -183,8 +182,8 @@ class _PlayletHotCommentBarState extends State<PlayletHotCommentBar>
             color: const Color(0x4DFFFFFF),
           ),
           Flexible(
-            child: CommentEmojiText(
-              text: _label(comment),
+            child: Text(
+              _label(comment),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 14, color: Color(0xB3FFFFFF)),
@@ -222,28 +221,12 @@ class _PlayletHotCommentBarState extends State<PlayletHotCommentBar>
 
     const fixed = 16.0 + 2.0 + 13.0;
     final reserved = fixed + measure('热评') + 6.0 + measure('展开');
-    final fontSize = style.fontSize ?? 14;
-    final spans = commentEmojiSpans(_label(comment), fontSize: fontSize);
     final painter = TextPainter(
-      text: TextSpan(style: style, children: spans),
+      text: TextSpan(text: _label(comment), style: style),
       textDirection: TextDirection.ltr,
       textScaler: scaler,
       maxLines: 1,
-    );
-    final placeholderCount = spans.whereType<WidgetSpan>().length;
-    if (placeholderCount > 0) {
-      final imageSize = scaler.scale(fontSize) * 1.4;
-      painter.setPlaceholderDimensions(
-        List.generate(
-          placeholderCount,
-          (_) => PlaceholderDimensions(
-            size: Size(imageSize, imageSize),
-            alignment: PlaceholderAlignment.middle,
-          ),
-        ),
-      );
-    }
-    painter.layout(maxWidth: math.max(1.0, maxWidth - reserved));
+    )..layout(maxWidth: math.max(1.0, maxWidth - reserved));
     return painter.didExceedMaxLines;
   }
 

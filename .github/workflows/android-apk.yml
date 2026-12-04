@@ -54,7 +54,7 @@ concurrency:
 
 env:
   # pubspec.lock 与所有构建平台使用同一 Flutter 工具链，避免解析结果漂移。
-  FLUTTER_VERSION: '3.50.1'
+  FLUTTER_VERSION: '3.50.0'
   # Pinned flutter_rust_bridge toolchain. The Rust crate, the generated bindings
   # and the codegen binary must all be the same version.
   FRB_VERSION: '2.13.0'
@@ -288,19 +288,17 @@ jobs:
         run: bash scripts/format_all.sh --check --language rust
 
       - name: Rust lints
-        run: |
-          cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
-          cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets --features source-tests -- -D warnings
+        run: cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
 
-      - name: Rust tests (signing, device crypto, protocol vectors)
-        run: cargo test --manifest-path rust/Cargo.toml --locked --features source-tests
+      - name: Rust host tests
+        run: cargo test --manifest-path rust/Cargo.toml --locked
 
       # The host build is what the real Dart -> FRB -> Rust integration tests
       # load; without it those tests are reported as skipped, never as passed.
       - name: Build the host Rust core for the FFI integration tests
-        run: cargo build --manifest-path rust/Cargo.toml --locked --features source-tests
+        run: cargo build --manifest-path rust/Cargo.toml
 
-      - name: Host FFI integration tests (Dart -> FRB -> Rust, mock upstream)
+      - name: Host FFI integration tests (Dart -> FRB -> Rust)
         run: bash scripts/run_rust_host_tests.sh --skip-build
 
       - name: Generate the bridge bindings and verify they are reproducible

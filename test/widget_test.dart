@@ -6,13 +6,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/main.dart';
-import 'package:fqapp/widgets/shell_dock.dart';
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
   testWidgets('long startup failures stay scrollable and retryable', (
     tester,
   ) async {
@@ -37,12 +34,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(tester.takeException(), isNull);
-    await tester.tap(
-      find.descendant(of: find.byType(ShellDock), matching: find.text('短剧')),
-    );
-    await tester.pump();
-    await tester.pump();
-    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('重试'));
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();

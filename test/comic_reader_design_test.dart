@@ -84,6 +84,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
+    await _showMenus(tester);
 
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
     expect(scaffold.backgroundColor, Colors.white);
@@ -124,6 +125,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump();
+      await _showMenus(tester);
       expect(
         tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
         palette.canvas,
@@ -159,6 +161,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await _showMenus(tester);
     await tester.tap(find.byTooltip('目录'));
     await tester.pumpAndSettle();
 
@@ -184,6 +187,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
+    await _showMenus(tester);
     await tester.tap(find.byTooltip('目录'));
     await tester.pumpAndSettle();
 
@@ -213,6 +217,11 @@ List<ComicImage> _images({int count = 6}) => List.generate(
   count,
   (index) => ComicImage(url: 'memory://comic/$index', width: 100, height: 200),
 );
+
+Future<void> _showMenus(WidgetTester tester) async {
+  await tester.tapAt(tester.getCenter(find.byType(ComicReaderPage)));
+  await tester.pump();
+}
 
 Widget _app({
   required ComicChapterLoader chapterLoader,

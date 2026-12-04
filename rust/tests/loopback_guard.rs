@@ -1,35 +1,13 @@
-//! Loopback Host/Origin guard, request body limit and the anti-crawler
-//! redirect.
-//!
-//! The guard lives in the HTTP adapter only (the FFI path has no headers), so
-//! every guard case goes over a real socket. Refusals must happen before any
-//! upstream request, proven against a recording mock upstream.
+//! Loopback Host/Origin, capability and request body limits over real sockets.
+
+#![cfg(feature = "app")]
 
 mod common;
 
-use common::{build_server, build_server_with_config, pool_json, start_listener, start_loopback};
-use common::{Loopback, MockReply, MockUpstream, TempDir};
-use fqapi_core::dispatch::{dispatch, Request};
-use serde_json::json;
+use common::{build_server, loopback_client, start_listener, start_loopback, Loopback, TempDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const COMMENT_ADD: &str = "/api/v1/series/123/comments/add?text=x";
-
-async fn comment_server(
-    name: &str,
-) -> (
-    TempDir,
-    MockUpstream,
-    std::sync::Arc<fqapi_core::endpoints::Server>,
-) {
-    let upstream = MockUpstream::start(|_| {
-        MockReply::json(json!({"code": 0, "data": {"comment_info": {"comment_id": "c9"}}}))
-    })
-    .await;
-    let dir = TempDir::new(name);
-    let server = build_server(&dir, Some(upstream.origin.clone()), &[], &[], &pool_json(5)).await;
-    (dir, upstream, server)
-}
 
 /// Sends raw request bytes and returns the status code and full response.
 /// reqwest always derives `Host` from the URL, so forged or missing `Host`
@@ -56,7 +34,7 @@ async fn raw(port: u16, request: &str) -> (u16, String) {
 #[tokio::test]
 async fn own_hosts_are_served() {
     let dir = TempDir::new("guard-own-host");
-    let server = build_server(&dir, None, &[], &[], &pool_json(3)).await;
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
     // The capability rides in the path so this stays a pure Host-guard test:
     // The capability rides in the path so this stays a pure Host-guard test:
@@ -74,11 +52,11 @@ async fn own_hosts_are_served() {
         )
         .await;
         assert_eq!(status, 200, "host {host}");
-        assert!(text.contains("\"devices\":3"), "host {host}: {text}");
+        assert!(text.contains("\"status\":\"ok\""), "host {host}: {text}");
     }
 
     // Same-origin browser request (Web UI) and a real client both pass.
-    let client = reqwest::Client::new();
+    let client = loopback_client();
     let response = client
         .get(lb.url("/health"))
         .header("origin", lb.origin())
@@ -92,7 +70,7 @@ async fn own_hosts_are_served() {
 #[tokio::test]
 async fn foreign_or_missing_hosts_are_refused_without_a_body() {
     let dir = TempDir::new("guard-foreign-host");
-    let server = build_server(&dir, None, &[], &[], &pool_json(3)).await;
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
 
     // The target stays capability-free on purpose: a foreign Host must still
@@ -128,10 +106,11 @@ async fn foreign_or_missing_hosts_are_refused_without_a_body() {
 }
 
 #[tokio::test]
-async fn cross_origin_writes_never_reach_upstream() {
-    let (_dir, upstream, server) = comment_server("guard-foreign-origin").await;
+async fn cross_origin_writes_are_refused_before_plugin_dispatch() {
+    let dir = TempDir::new("guard-foreign-origin");
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
-    let client = reqwest::Client::new();
+    let client = loopback_client();
     // Capability-free on purpose: a foreign Origin must still answer 403, so
     // this pins the Origin guard ahead of the session gate.
     let bare = lb.bare_url(COMMENT_ADD);
@@ -157,7 +136,6 @@ async fn cross_origin_writes_never_reach_upstream() {
         let body: serde_json::Value = response.json().await.expect("json refusal");
         assert_eq!(body["error"], "origin not allowed", "origin {origin}");
     }
-    assert!(upstream.requests().is_empty());
 
     // Positive control: the same write from this listener's own origin, and
     // from a native client that sends no Origin, both go through.
@@ -168,16 +146,15 @@ async fn cross_origin_writes_never_reach_upstream() {
             builder = builder.header("origin", origin);
         }
         let response = builder.send().await.expect("own-origin POST");
-        assert_eq!(response.status().as_u16(), 200, "origin {origin:?}");
+        assert_plugin_required(response).await;
     }
-    assert_eq!(upstream.requests().len(), 2);
     lb.task.abort();
-    upstream.shutdown();
 }
 
 #[tokio::test]
 async fn oversized_bodies_are_refused_and_moderate_ones_accepted() {
-    let (_dir, upstream, server) = comment_server("guard-body-limit").await;
+    let dir = TempDir::new("guard-body-limit");
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
 
     // Announced oversize: refused from the header, before any body is read.
@@ -195,67 +172,20 @@ async fn oversized_bodies_are_refused_and_moderate_ones_accepted() {
     )
     .await;
     assert_eq!(status, 413, "{text}");
-    assert!(upstream.requests().is_empty());
 
     // Above axum's default body limit but inside our cap: accepted and drained
     // by the adapter without buffering/copying the body into a Vec.
-    let client = reqwest::Client::new();
+    let client = loopback_client();
     let response = client
         .post(lb.url(COMMENT_ADD))
         .body(vec![b' '; 3 * 1024 * 1024])
         .send()
         .await
         .expect("3 MiB POST");
-    assert_eq!(response.status().as_u16(), 200);
-    assert_eq!(upstream.requests().len(), 1);
-    lb.task.abort();
-    upstream.shutdown();
-}
-
-#[tokio::test]
-async fn anti_crawler_redirect_carries_a_location_header() {
-    let dir = TempDir::new("anti-crawler");
-    let server = build_server_with_config(
-        &dir,
-        None,
-        &[],
-        &[],
-        &pool_json(1),
-        r#"{"algorithm_type":"8404","port":0,
-            "anti_crawler":{"enabled":true,"redirect_url":"https://www.example.com/"}}"#,
-    )
-    .await;
-    let request = Request {
-        method: "GET".to_string(),
-        path: "/no/such/route".to_string(),
-        ..Request::default()
-    };
-    let response = dispatch(&server, &request).await;
-    assert_eq!(response.status, 302);
-    assert!(response
-        .headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("location") && v == "https://www.example.com/"));
-
-    // Over the socket the client sees a real redirect, not a body.
-    let lb = start_loopback(server).await;
-    let (status, text) = raw(
-        lb.port,
-        &format!(
-            "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-            lb.scoped_path("/no/such/route"),
-            lb.port
-        ),
-    )
-    .await;
-    assert_eq!(status, 302, "{text}");
-    assert!(
-        text.to_ascii_lowercase()
-            .contains("location: https://www.example.com/"),
-        "{text}"
-    );
+    assert_plugin_required(response).await;
     lb.task.abort();
 }
+
 // --- Read routes are open, device-bound writes are not --------------------
 //
 // External readers (Legado book sources, local tooling) cannot know the
@@ -267,9 +197,9 @@ async fn anti_crawler_redirect_carries_a_location_header() {
 #[tokio::test]
 async fn read_routes_answer_a_capability_free_local_client() {
     let dir = TempDir::new("gate-open-reads");
-    let server = build_server(&dir, None, &[], &[], &pool_json(3)).await;
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
-    let client = reqwest::Client::new();
+    let client = loopback_client();
 
     // What a Legado book source sends: no capability, no Origin, no cookie.
     let response = client
@@ -279,7 +209,7 @@ async fn read_routes_answer_a_capability_free_local_client() {
         .expect("bare GET");
     assert_eq!(response.status().as_u16(), 200);
     let text = response.text().await.expect("health body");
-    assert!(text.contains("\"devices\":3"), "{text}");
+    assert!(text.contains("\"status\":\"ok\""), "{text}");
 
     // A leading `/_session/<capability>` is still stripped for callers that do
     // carry one (Flutter's resource URLs), so both shapes reach the dispatcher.
@@ -294,9 +224,10 @@ async fn read_routes_answer_a_capability_free_local_client() {
 
 #[tokio::test]
 async fn a_device_bound_write_without_a_capability_is_refused() {
-    let (_dir, upstream, server) = comment_server("gate-write-no-capability").await;
+    let dir = TempDir::new("gate-write-no-capability");
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
-    let client = reqwest::Client::new();
+    let client = loopback_client();
 
     // A sibling app on the same phone can reach the listener, so the write
     // routes must not become a way to post as this installation's device.
@@ -308,14 +239,10 @@ async fn a_device_bound_write_without_a_capability_is_refused() {
     assert_eq!(response.status().as_u16(), 401);
     let body: serde_json::Value = response.json().await.expect("json refusal");
     assert_eq!(body["error"], "session required");
-    assert!(
-        upstream.requests().is_empty(),
-        "no upstream call may be made"
-    );
 
     // A wrong capability is refused on the same route, exactly, never as a
     // prefix match. A near-miss prefix is not stripped, so the path reaches the
-    // dispatcher unchanged and 404s; either way nothing reaches upstream.
+    // dispatcher unchanged and 404s; either way the plugin route is unavailable to that caller.
     let truncated = &lb.token[..lb.token.len() / 2];
     let extended = format!("{}0", lb.token);
     let unrelated = "0".repeat(lb.token.len());
@@ -325,11 +252,13 @@ async fn a_device_bound_write_without_a_capability_is_refused() {
             .send()
             .await
             .expect("scoped POST");
-        assert_ne!(response.status().as_u16(), 200, "capability {capability:?}");
+        assert!(
+            matches!(response.status().as_u16(), 401 | 404),
+            "capability {capability:?}"
+        );
         let body: serde_json::Value = response.json().await.expect("json refusal");
         assert_eq!(body["success"], false, "capability {capability:?}");
     }
-    assert!(upstream.requests().is_empty());
 
     // The real capability goes through, so the refusal above is the gate and
     // not a broken route.
@@ -338,19 +267,17 @@ async fn a_device_bound_write_without_a_capability_is_refused() {
         .send()
         .await
         .expect("scoped POST");
-    assert_eq!(response.status().as_u16(), 200);
-    assert_eq!(upstream.requests().len(), 1);
+    assert_plugin_required(response).await;
     lb.task.abort();
-    upstream.shutdown();
 }
 
 #[tokio::test]
 async fn a_bearer_header_is_accepted_on_a_bare_path() {
     let dir = TempDir::new("gate-bearer");
-    let server = build_server(&dir, None, &[], &[], &pool_json(3)).await;
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
 
-    let response = reqwest::Client::new()
+    let response = loopback_client()
         .get(lb.bare_url("/health"))
         .header("authorization", format!("Bearer {}", lb.token))
         .send()
@@ -358,16 +285,16 @@ async fn a_bearer_header_is_accepted_on_a_bare_path() {
         .expect("bearer GET");
     assert_eq!(response.status().as_u16(), 200);
     let text = response.text().await.expect("health body");
-    assert!(text.contains("\"devices\":3"), "{text}");
+    assert!(text.contains("\"status\":\"ok\""), "{text}");
     lb.task.abort();
 }
 
 #[tokio::test]
 async fn a_near_miss_session_prefix_is_not_treated_as_scoped() {
     let dir = TempDir::new("gate-prefix-near-miss");
-    let server = build_server(&dir, None, &[], &[], &pool_json(3)).await;
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
-    let client = reqwest::Client::new();
+    let client = loopback_client();
 
     // Only end-of-path or a following '/' closes the capability. A longer
     // segment, a relative hop and an encoded separator must all stay unscoped
@@ -409,7 +336,7 @@ async fn lan_loopback(
     Loopback,
 ) {
     let dir = TempDir::new(name);
-    let server = build_server(&dir, None, &[], &[], &pool_json(3)).await;
+    let server = build_server(&dir, &[]);
     let lb = start_listener(server.clone(), fqapi_core::server::ListenMode::Lan).await;
     (dir, server, lb)
 }
@@ -430,7 +357,7 @@ async fn lan_mode_answers_a_lan_ip_host_on_a_read_route() {
         )
         .await;
         assert_eq!(status, 200, "host {host}: {text}");
-        assert!(text.contains("\"devices\":3"), "host {host}: {text}");
+        assert!(text.contains("\"status\":\"ok\""), "host {host}: {text}");
     }
     lb.task.abort();
 }
@@ -463,7 +390,7 @@ async fn lan_mode_still_refuses_a_domain_host() {
 #[tokio::test]
 async fn loopback_mode_refuses_a_lan_ip_host() {
     let dir = TempDir::new("loopback-refuses-lan-ip");
-    let server = build_server(&dir, None, &[], &[], &pool_json(3)).await;
+    let server = build_server(&dir, &[]);
     let lb = start_loopback(server).await;
 
     // Sharing off must stay private: a LAN address in Host is refused even
@@ -481,9 +408,10 @@ async fn loopback_mode_refuses_a_lan_ip_host() {
 
 #[tokio::test]
 async fn lan_mode_refuses_a_foreign_origin_but_accepts_a_lan_one() {
-    let (_dir, upstream, server) = comment_server("lan-origin").await;
+    let dir = TempDir::new("lan-origin");
+    let server = build_server(&dir, &[]);
     let lb = start_listener(server, fqapi_core::server::ListenMode::Lan).await;
-    let client = reqwest::Client::new();
+    let client = loopback_client();
     let ok_host = format!("192.168.1.23:{}", lb.port);
 
     // A cross-site form POST from a foreign page is still refused.
@@ -496,8 +424,6 @@ async fn lan_mode_refuses_a_foreign_origin_but_accepts_a_lan_one() {
         .expect("foreign-origin POST");
     assert_eq!(response.status().as_u16(), 403);
 
-    assert!(upstream.requests().is_empty());
-
     // A matching LAN origin still needs the per-launch capability.
     let response = client
         .post(lb.bare_url(COMMENT_ADD))
@@ -507,9 +433,8 @@ async fn lan_mode_refuses_a_foreign_origin_but_accepts_a_lan_one() {
         .await
         .expect("capability-free LAN POST");
     assert_eq!(response.status().as_u16(), 401);
-    assert!(upstream.requests().is_empty());
 
-    // With the capability, the request reaches only the local mock upstream.
+    // With the capability, the request reaches the plugin dispatcher.
     let response = client
         .post(format!(
             "http://127.0.0.1:{}{}",
@@ -521,8 +446,12 @@ async fn lan_mode_refuses_a_foreign_origin_but_accepts_a_lan_one() {
         .send()
         .await
         .expect("lan-origin POST");
-    assert_eq!(response.status().as_u16(), 200);
-    assert_eq!(upstream.requests().len(), 1);
+    assert_plugin_required(response).await;
     lb.task.abort();
-    upstream.shutdown();
+}
+
+async fn assert_plugin_required(response: reqwest::Response) {
+    assert_eq!(response.status().as_u16(), 503);
+    let body: serde_json::Value = response.json().await.expect("plugin dispatcher reply");
+    assert_eq!(body["error"], "请先导入支持此功能的书源插件");
 }

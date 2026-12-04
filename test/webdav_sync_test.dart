@@ -45,7 +45,7 @@ const config = WebDavConfig(
 MediaItem item(
   String id, {
   String kind = 'book',
-  String source = 'catalog',
+  String source = 'fanqie',
   String? title,
 }) => MediaItem(
   id: id,
@@ -664,7 +664,7 @@ void main() {
     );
 
     test(
-      'preview counts only catalog records owned by the unified sync domain',
+      'preview counts only fanqie records owned by the unified sync domain',
       () async {
         dav.seed(
           WebDavSyncDocument(
@@ -738,7 +738,7 @@ void main() {
     });
 
     test(
-      'catalog sync preserves legacy owners, groups and local assignments',
+      'fanqie sync preserves legacy owners, groups and local assignments',
       () async {
         final groups = ShelfGroupStore.instance;
         await groups.init();
@@ -891,7 +891,7 @@ void main() {
     });
 
     test(
-      'local-only and source-qualified records survive catalog application',
+      'local-only and source-qualified records survive fanqie application',
       () async {
         final imported = item('local_100_abcd');
         final shuqi = item('123', source: 'shuqi');
@@ -978,7 +978,7 @@ void main() {
     );
 
     test(
-      'a fresh device conditionally applies the online catalog shelf',
+      'a fresh device conditionally applies the online fanqie shelf',
       () async {
         dav.seed(
           WebDavSyncDocument(
@@ -1128,7 +1128,7 @@ void main() {
     );
 
     test(
-      'catalog shelf removal uses a tombstone and preserves legacy owners',
+      'fanqie shelf removal uses a tombstone and preserves legacy owners',
       () async {
         final fanqie = item('fanqie');
         final legacy = item('123', source: 'shuqi');

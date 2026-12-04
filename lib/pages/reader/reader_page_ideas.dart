@@ -135,14 +135,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
             },
             // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
             // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
-            replyLoader: replyLoader == null
-                ? null
-                : (comment) => replyLoader(comment.id),
-            autoPreviewReplies: true,
-            authorId: widget.bookDetail?.author.id ?? '',
-            loadAuthorId: replyLoader == null
-                ? null
-                : () async => (await _loadReaderBookDetail()).author.id,
+            replyLoader: replyLoader,
             loadMoreReplies:
                 widget.novelCapabilities?.canPageCommentReplies == true
                 ? replyLoader
@@ -201,11 +194,10 @@ extension _ReaderPageIdeas on _ReaderPageState {
     }
     final api = widget.novelApi;
     if (api == null) throw const ApiException('请先导入此书源的 ZIP 插件');
-    final version = chapter.version.isNotEmpty ? chapter.version : ideaVersion;
     return api.paragraphComments(
       widget.bookId,
       chapter.itemId,
-      itemVersion: version,
+      itemVersion: chapter.version.isNotEmpty ? chapter.version : ideaVersion,
       paraIndex: paragraph.paraIndex,
       cursor: cursor,
     );
@@ -238,7 +230,8 @@ extension _ReaderPageIdeas on _ReaderPageState {
     return (commentId, [cursor]) => api.commentReplies(
       widget.bookId,
       commentId,
-      groupId: chapter.itemId,
+      groupId: widget.bookId,
+      // 段评在 503 命名空间，书评是 501；用错会拿到空列表。
       commentSource: 503,
     );
   }

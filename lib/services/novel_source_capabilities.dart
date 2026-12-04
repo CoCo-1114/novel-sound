@@ -13,8 +13,10 @@ enum NovelCapability {
   author,
   relatedWorks,
   audio,
+  audioProvider,
   audioTimeline,
   adaptation,
+  mediaCatalog,
   accountImport,
 }
 
@@ -26,107 +28,11 @@ class NovelHomeChannel {
   final String kind;
 }
 
-class NovelSearchFilter {
-  const NovelSearchFilter(this.id, this.title, this.field, this.options);
-
-  final String id;
-  final String title;
-
-  /// Null means the plugin applies the selected option on its search endpoint.
-  final String? field;
-  final List<NovelSearchFilterOption> options;
-
-  bool matches(MediaItem item, NovelSearchFilterOption option) {
-    final value = switch (field) {
-      'score' => item.score,
-      'creationStatus' => item.creationStatus < 0 ? null : item.creationStatus,
-      'wordNumber' => item.wordNumber > 0 ? item.wordNumber : null,
-      _ => null,
-    };
-    return value != null &&
-        (option.min == null || value >= option.min!) &&
-        (option.max == null || value < option.max!);
-  }
-}
-
-class NovelSearchFilterOption {
-  const NovelSearchFilterOption(this.id, this.title, this.min, this.max);
-
-  final String id;
-  final String title;
-  final num? min;
-  final num? max;
-}
-
-List<NovelSearchFilter> _readSearchFilters(
-  Object? raw, {
-  required bool native,
-}) {
-  if (raw is! List) return const [];
-  final filters = <NovelSearchFilter>[];
-  final ids = <String>{};
-  for (final row in raw.take(8)) {
-    if (row is! Map) continue;
-    final id = _text(row['id']);
-    final title = _text(row['title']).trim();
-    final field = row['field'];
-    final options = row['options'];
-    if (!ShelfIdentity.isValidContentId(id) ||
-        id.length > 32 ||
-        title.isEmpty ||
-        title.length > 32 ||
-        (field == null
-            ? native
-            : !const {
-                'score',
-                'creationStatus',
-                'wordNumber',
-              }.contains(field)) ||
-        options is! List ||
-        !ids.add(id)) {
-      continue;
-    }
-    final parsed = <NovelSearchFilterOption>[];
-    final optionIds = <String>{};
-    for (final option in options.take(24)) {
-      if (option is! Map) continue;
-      final optionId = _text(option['id']);
-      final label = _text(option['title']).trim();
-      final lower = option['min'];
-      final upper = option['max'];
-      if (!ShelfIdentity.isValidContentId(optionId) ||
-          optionId.length > 32 ||
-          label.isEmpty ||
-          label.length > 32 ||
-          (lower != null && (lower is! num || !lower.isFinite)) ||
-          (upper != null && (upper is! num || !upper.isFinite)) ||
-          (field != null && lower == null && upper == null) ||
-          (lower is num && upper is num && lower >= upper) ||
-          !optionIds.add(optionId)) {
-        continue;
-      }
-      parsed.add(
-        NovelSearchFilterOption(optionId, label, lower as num?, upper as num?),
-      );
-    }
-    if (parsed.isNotEmpty) {
-      filters.add(
-        NovelSearchFilter(
-          id,
-          title,
-          field as String?,
-          List.unmodifiable(parsed),
-        ),
-      );
-    }
-  }
-  return List.unmodifiable(filters);
-}
-
 typedef NovelHomePage = ({
   List<MediaItem> items,
   List<HomeCell> cells,
   String? nextCursor,
+  List<NovelSearchFilter>? filters,
 });
 
 const _legacyChannels = [
@@ -178,11 +84,12 @@ class NovelSourceCapabilities {
     String query, {
     String? cursor,
     required Map<String, String> selections,
+    String category = 'book',
   }) {
     if (_legacy case final legacy?) return legacy.search(query, cursor: cursor);
     final filters = {
       for (final filter in _plugin!.searchFilters)
-        if (filter.field == null)
+        if (filter.field == null && filter.appliesToSearch(category))
           for (final option in filter.options)
             if (selections[filter.id] == option.id) filter.id: option.id,
     };
@@ -203,10 +110,14 @@ class NovelSourceCapabilities {
         NovelCapability.chapterReviews ||
         NovelCapability.author ||
         NovelCapability.relatedWorks ||
-        NovelCapability.audio ||
         NovelCapability.audioTimeline ||
         NovelCapability.adaptation => _plugin?.hasNativeCatalog == true,
-        NovelCapability.accountImport => false,
+        NovelCapability.audio =>
+          _declares(NovelCapability.audioProvider) ||
+              _plugin?.hasNativeCatalog == true,
+        NovelCapability.accountImport ||
+        NovelCapability.audioProvider ||
+        NovelCapability.mediaCatalog => false,
       };
 
   String _allowedMediaUrl(Object? value) {
@@ -240,19 +151,33 @@ class NovelSourceCapabilities {
       ? _legacy?._api
       : null;
 
-  Future<NovelHomePage> home(String channel, {String? cursor}) async {
+  Future<NovelHomePage> home(
+    String channel, {
+    String? cursor,
+    Map<String, String> filters = const {},
+  }) async {
     if (!channels.any((entry) => entry.id == channel)) {
       throw const FormatException('此书源没有该栏目');
     }
     if (_declares(NovelCapability.home) && _legacy == null) {
-      final result = await _json!._get(['home', channel], {'cursor': ?cursor});
+      final result = await _json!._get(
+        ['home', channel],
+        {
+          'cursor': ?cursor,
+          if (filters.isNotEmpty) 'filters': jsonEncode(filters),
+        },
+      );
       final items = [
         for (final raw in _list(result['items'])) ?_homeItem(_object(raw)),
       ];
+      final rawFilters = result['filters'];
       return (
         items: items,
         cells: const <HomeCell>[],
         nextCursor: _cursor(result['nextCursor']),
+        filters: rawFilters is List
+            ? parseNovelFilters(rawFilters, native: false)
+            : null,
       );
     }
     final state = cursor == null ? null : _object(jsonDecode(cursor));
@@ -267,6 +192,7 @@ class NovelSourceCapabilities {
       nextCursor: page.nextOffset == null
           ? null
           : jsonEncode({'offset': page.nextOffset, 'session': page.sessionId}),
+      filters: null,
     );
   }
 
@@ -277,8 +203,12 @@ class NovelSourceCapabilities {
           ._item(value)
           .copyWith(cover: _allowedMediaUrl(value['coverUrl']));
     }
-    if (_plugin?.hasNativeCatalog != true ||
-        !const {'video', 'manju', 'manga', 'audio', 'ugc'}.contains(kind)) {
+    final capability = switch (kind) {
+      'video' || 'manju' || 'manga' => NovelCapability.mediaCatalog,
+      'audio' => NovelCapability.audioProvider,
+      _ => null,
+    };
+    if (capability == null || !supports(capability)) {
       return null;
     }
     return MediaItem(
@@ -287,7 +217,10 @@ class NovelSourceCapabilities {
       cover: _allowedMediaUrl(value['coverUrl']),
       author: _text(value['author']),
       badge: _text(value['badge']),
-      ep: _text(value['episodes']),
+      ep: _countText(value['episodes']),
+      score: _itemScore(value['score']),
+      readCount: _countText(value['readCount']),
+      categories: _stringList(value['tags']),
       kind: kind,
       seriesId: value['seriesId'] == null ? null : _id(value['seriesId']),
       episodeId: value['episodeId'] == null ? null : _id(value['episodeId']),
@@ -308,6 +241,10 @@ class NovelSourceCapabilities {
       return _legacy!._api.categoryFront(tab: tab);
     }
     final data = await _json!._get(['categories'], {'tab': '$tab'});
+    final rawGroups = data['groups'];
+    final groups = [
+      for (final row in _entries(rawGroups)) ?CategoryGroup.fromRaw(row),
+    ];
     return CategoryFront(
       tabs: [
         for (final row in _entries(data['tabs'])) ?CategoryTab.fromRaw(row),
@@ -316,14 +253,39 @@ class NovelSourceCapabilities {
         for (final row in _entries(data['dims'])) ?CategoryDim.fromRaw(row),
       ],
       tiles: [
-        for (final row in _entries(data['tiles']))
-          CategoryTile(
-            name: _requiredText(row['name']),
-            dim: _text(row['dim']),
-            id: _text(row['id']),
-            hot: row['hot'] == true,
-          ),
+        for (final row in _entries(data['tiles'])) ?CategoryTile.fromRaw(row),
       ],
+      groups: rawGroups is List && (rawGroups.isEmpty || groups.isNotEmpty)
+          ? groups
+          : null,
+      filters: parseNovelFilters(data['filters'], native: false),
+    );
+  }
+
+  Future<NovelCategoryResultsPage> categoryResults(
+    String selection, {
+    String? cursor,
+    Map<String, String> filters = const {},
+  }) async {
+    final source = _json;
+    if (source == null || !_declares(NovelCapability.categories)) {
+      throw const FormatException('此书源没有分类结果页');
+    }
+    final data = await source._get(
+      ['category-results'],
+      {
+        'selection': selection,
+        'cursor': ?cursor,
+        if (filters.isNotEmpty) 'filters': jsonEncode(filters),
+      },
+    );
+    final rawFilters = data['filters'];
+    return (
+      items: [for (final row in _entries(data['items'])) ?_homeItem(row)],
+      nextCursor: _cursor(data['nextCursor']),
+      filters: rawFilters is List
+          ? parseNovelFilters(rawFilters, native: false)
+          : null,
     );
   }
 
@@ -521,7 +483,11 @@ class NovelSourceCapabilities {
   NovelAudioSession? audioSession(String bookId, List<Chapter> chapters) {
     if (!supports(NovelCapability.audio)) return null;
     if (!_declares(NovelCapability.audio)) {
-      return NovelAudioSession(bookId, chapters, _legacy!._api);
+      return NovelAudioSession(
+        bookId,
+        chapters,
+        _legacy?._api ?? _json!._mediaApi,
+      );
     }
     final source = _plugin!.id;
     final scopedBook = _audioId([source, bookId]);

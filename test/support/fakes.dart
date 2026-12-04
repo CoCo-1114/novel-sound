@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Size;
 
@@ -11,61 +10,6 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/native_player.dart';
-import 'package:fqapp/services/novel_plugins.dart';
-
-NovelPluginRegistry pluginHomeRegistry({int itemCount = 24}) =>
-    NovelPluginRegistry(
-      supportsZipPackages: true,
-      bridge: (action, arguments, archive) async {
-        if (action == 'list') {
-          return Uint8List.fromList(
-            utf8.encode(
-              jsonEncode({
-                'value': [
-                  {
-                    'sourceId': 'fanqie',
-                    'name': '番茄',
-                    'version': '1.0.18',
-                    'publisher': 'shell-fixture',
-                    'protocol': 'json-v1',
-                    'capabilities': {'home': 1},
-                    'channels': [
-                      {'id': 'recommended', 'title': '推荐'},
-                      {'id': 'novels', 'title': '小说'},
-                      {'id': 'drama', 'title': '短剧', 'kind': 'video'},
-                      {'id': 'manju', 'title': '漫剧', 'kind': 'manju'},
-                      {'id': 'manga', 'title': '漫画', 'kind': 'manga'},
-                    ],
-                  },
-                ],
-              }),
-            ),
-          );
-        }
-        if (action != 'request' ||
-            !arguments['path']!.startsWith('/v1/home/')) {
-          throw StateError('unexpected plugin action: $action');
-        }
-        final body = utf8.encode(
-          jsonEncode({
-            'items': [
-              for (var index = 0; index < itemCount; index++)
-                {
-                  'bookId': 'shell-$index',
-                  'title': '作品 $index',
-                  'author': '作者',
-                  'coverUrl': '',
-                },
-            ],
-            'nextCursor': null,
-          }),
-        );
-        final result = Uint8List(4 + body.length);
-        ByteData.sublistView(result).setInt32(0, 200);
-        result.setRange(4, result.length, body);
-        return result;
-      },
-    );
 
 /// Fixtures that assert the legacy single-chapter list explicitly opt into
 /// direct switching. Joined-reader tests use normal preferences and defaults.

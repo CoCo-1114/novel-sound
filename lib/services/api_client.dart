@@ -14,7 +14,6 @@ import '../models/backend_resource_url.dart';
 import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/chapter_ideas.dart';
-import '../models/channel_tab.dart';
 import '../models/chapter_media.dart';
 import '../models/chapter_summary.dart';
 import '../models/comment_reply.dart';
@@ -34,6 +33,7 @@ import 'backend_service.dart';
 import 'backend_transport.dart';
 import 'chapter_text_formatter.dart';
 import 'request_gate.dart';
+import 'source_router.dart';
 
 export '../models/homepage_page.dart';
 part 'reader_video_api.dart';
@@ -64,10 +64,13 @@ class ApiClient {
   ApiClient({
     http.Client? client,
     BackendTransport? transport,
+    this.resourceTransport,
     String? baseUrl,
+    SourceRouter? sourceRouter,
     this._timeout = const Duration(seconds: 20),
     this._comicTimeout = const Duration(seconds: 90),
-  }) : _transport =
+  }) : _sourceRouter = sourceRouter ?? SourceRouter(),
+       _transport =
            transport ??
            (client != null || baseUrl != null
                ? HttpBackendTransport(
@@ -107,6 +110,11 @@ class ApiClient {
   /// which shares the same Rust dispatcher.
   final BackendTransport _transport;
 
+  /// Source routing decision point (A1). Consulted once per dispatch in
+  /// [_get]; under the default configuration every group resolves to the
+  /// local core, so this never changes behavior yet.
+  final SourceRouter _sourceRouter;
+
   /// 视频 tab（短剧 feed）的 cell id，按 tab_type 缓存：官方第二段
   /// `bookmall/cell/change` 必须带这个 tab 的 cell，而它只出现在第一段的响应里。
   /// 每个 tab 一个值，几天内都不会变；取不到时按老路径走，所以缓存过期只会
@@ -140,8 +148,12 @@ class ApiClient {
   /// `/`, which is what lets [resolveBackendResource] re-anchor a root-relative
   /// `/src/...` under it. JSON API paths keep using [_base]: they travel over
   /// FFI, which never crosses the socket and so needs no capability.
-  String get _resourceBase =>
-      backendResourceBase(_transport.baseUrl, _transport.capability);
+  final BackendTransport? resourceTransport;
+
+  String get _resourceBase {
+    final transport = resourceTransport ?? _transport;
+    return backendResourceBase(transport.baseUrl, transport.capability);
+  }
 
   /// Converts a backend-relative resource (`/src/foo.mp4`) into a URL the
   /// Flutter networking plugins can consume. JSON API paths stay untouched.
@@ -217,6 +229,9 @@ class ApiClient {
         // 追加本地用途参数发生在 gate key 形成之后:同 URL 的
         // foreground/prefetch 仍共享一次在飞请求,用途代表实际发起者。
         final target = _withPlaybackPurpose(url, playbackPurpose);
+        // A1 传输路由：默认全 local，此处恒放行；某组被配置切到 remote 时
+        // 在远程执行器落地前以 StateError 明确失败，不静默回落。
+        _sourceRouter.requireLocal(target);
         final response = await _transport.send(
           method,
           target,
@@ -331,6 +346,7 @@ class ApiClient {
     int? tabType,
     int? offset,
     bool pluginMedia = false,
+    Map<String, String> filters = const {},
   }) async {
     final searchOffset = offset ?? (page > 1 ? page - 1 : 0) * 10;
     final url = _url(pluginMedia ? '/api/v1/search/media' : '/api/v1/search', {
@@ -338,6 +354,7 @@ class ApiClient {
       if (tabType != null) 'tab_type': '$tabType',
       'offset': '${searchOffset < 0 ? 0 : searchOffset}',
       'count': '10',
+      if (filters.isNotEmpty) 'filters': jsonEncode(filters),
     });
     final r = await _get(url);
     final statusCode = r.statusCode;
@@ -975,29 +992,15 @@ class ApiClient {
 
   /// Replies to one review. All three ids are required by the backend.
   ///
-  /// 上游按 `(comment_source, comment_type, group_type[, server_channel])` 四元组
-  /// 切分评论数据空间，四个值错一个都不会报错：照样回 HTTP 200 + `code=0`，只是
-  /// `reply_list` 为空、`comment_list_info.total=0`，界面上就是「有 N 条回复但点开
-  /// 空白」。各链路的实际取值（2026-11-27 在真机 loopback 上逐组实测）：
-  ///
-  /// - 书评列表 `(1, 2, 1, 7)`、段评列表 `(2, 1, 15, 38)`
-  /// - 书评回复 `(501, 2, 1, 7)`、段评回复 `(503, 1, 1, 38)`
-  ///
-  /// 决定性的字段是 [commentType]：同一个段评 comment_id 用 `503 + type 2` 探针
-  /// 返回 0 条，换 `503 + type 1` 才拿到全部回复。因此这里把后三个值做成可选透传，
-  /// 不传时请求体与既往版本完全一致（书评调用方无需改动）。
+  /// [commentSource] 是上游的评论命名空间：书评 `501`、段评 `503`（官方 7.0.9.32
+  /// 抓包）。传错空间不会报错，只会拿到空的 `reply_list` 和 `total=0`，看起来就像
+  /// 这条评论没有回复。
   Future<CommentReplyPage> commentReplies(
     String bookId,
     String commentId, {
     required String groupId,
     int commentSource = 501,
     int count = 20,
-    int? commentType,
-    int? groupType,
-    int? serverChannel,
-    String? itemId,
-    int? paraIndex,
-    String? itemVersion,
   }) async {
     final response = await _get(
       _url('/api/v1/comments/${Uri.encodeComponent(commentId)}/replies', {
@@ -1006,17 +1009,6 @@ class ApiClient {
         'book_id': bookId,
         'comment_source': '$commentSource',
         'count': '$count',
-        // 上游按 (comment_source, comment_type, group_type[, server_channel])
-        // 四元组切数据空间，书评是 (501, 2, 1)，段评是 (2, 1, 15, 38)。
-        if (commentType != null) 'comment_type': '$commentType',
-        if (groupType != null) 'group_type': '$groupType',
-        if (serverChannel != null) 'server_channel': '$serverChannel',
-        // 段评回复可能还需要段落上下文（官方段评会话必带 item_id/item_version），
-        // 书评调用方不传，请求体就与旧行为完全一致。
-        if (itemId != null && itemId.isNotEmpty) 'item_id': itemId,
-        if (paraIndex != null) 'para_index': '$paraIndex',
-        if (itemVersion != null && itemVersion.isNotEmpty)
-          'item_version': itemVersion,
       }),
       method: 'POST',
     );
@@ -1025,62 +1017,6 @@ class ApiClient {
     return Isolate.run(
       () => CommentReplyPage.fromPayload(_decodeEnvelope(status, bytes)),
     );
-  }
-
-  // Prefer the namespace that worked for the last book, never another book's.
-  String? _bookWithReviewReplies;
-
-  Future<CommentReplyPage> paragraphCommentReplies(
-    String bookId,
-    String chapterId,
-    BookComment comment, {
-    int? paraIndex,
-    String? itemVersion,
-  }) async {
-    final paragraphGroups = {
-      if (comment.groupId.isNotEmpty) comment.groupId,
-      if (chapterId.isNotEmpty) chapterId,
-      bookId,
-    };
-    final bookReview = (paragraph: false, group: bookId);
-    final preferReview = _bookWithReviewReplies == bookId;
-    final attempts = [
-      if (preferReview) bookReview,
-      for (final group in paragraphGroups) (paragraph: true, group: group),
-      if (!preferReview) bookReview,
-    ];
-    Exception? failure;
-    for (final attempt in attempts) {
-      final paragraph = attempt.paragraph;
-      try {
-        final page = await commentReplies(
-          bookId,
-          comment.id,
-          groupId: attempt.group,
-          commentSource: paragraph ? 503 : 501,
-          commentType: paragraph ? 1 : 2,
-          groupType: 1,
-          serverChannel: paragraph ? 38 : null,
-          itemId: paragraph ? chapterId : null,
-          paraIndex: paragraph ? paraIndex : null,
-          itemVersion: paragraph ? itemVersion : null,
-        );
-        if (page.isNotEmpty) {
-          if (!paragraph) {
-            _bookWithReviewReplies = bookId;
-          } else if (_bookWithReviewReplies == bookId) {
-            _bookWithReviewReplies = null;
-          }
-          return page;
-        }
-      } on Exception catch (error) {
-        // Another namespace may still have replies. A failed lookup isn't
-        // evidence that the comment is empty if no other lookup finds them.
-        failure ??= error;
-      }
-    }
-    if (failure != null) throw failure;
-    return CommentReplyPage.empty;
   }
 
   /// Chapter previews for the given chapter item ids.
@@ -1746,33 +1682,6 @@ class ApiClient {
     'unlimited_selector_change_type': offset > 0 ? '1' : '2',
     if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
   });
-
-  /// 读取书源频道及默认选中位置。加载失败时由调用方使用本地频道。
-  Future<ChannelTable> channelTabs({
-    int tabType = 16,
-    int lastTabType = -1,
-  }) async {
-    try {
-      final r = await _get(
-        _url('/api/v1/recommend/channels', {
-          'tab_type': '$tabType',
-          'last_tab_type': '$lastTabType',
-        }),
-      );
-      final statusCode = r.statusCode;
-      final bodyBytes = r.bodyBytes;
-      return await Isolate.run(() {
-        try {
-          final payload = _decodeEnvelope(statusCode, bodyBytes);
-          return ChannelTable.fromPayload(payload);
-        } catch (_) {
-          return ChannelTable.empty;
-        }
-      });
-    } catch (_) {
-      return ChannelTable.empty;
-    }
-  }
 
   String _homepageUrl(
     int tabType,

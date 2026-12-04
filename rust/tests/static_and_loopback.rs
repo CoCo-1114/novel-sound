@@ -4,16 +4,18 @@
 //! exercised, because the FFI path materialises the body while the HTTP path
 //! streams it.
 
+#![cfg(feature = "app")]
+
 mod common;
 
-use common::{build_server, pool_json, start_loopback, Loopback, TempDir};
+use common::{build_server, loopback_client, start_loopback, Loopback, TempDir};
 use fqapi_core::dispatch::{dispatch, Request, ResponseBody};
 
 const MARKER: &str = "OFFLINE_TEST_MARKER_OUTSIDE_SRC";
 
 async fn fixture() -> (TempDir, std::sync::Arc<fqapi_core::endpoints::Server>) {
     let dir = TempDir::new("static");
-    let server = build_server(&dir, None, &[], &[("ok.txt", "0123456789")], &pool_json(5)).await;
+    let server = build_server(&dir, &[("ok.txt", "0123456789")]);
     // A sibling of src/ that must never be reachable through /src/.
     dir.write("outside.txt", MARKER);
     (dir, server)
@@ -212,7 +214,7 @@ async fn http_get(
     path: &str,
     range: Option<&str>,
 ) -> (u16, Vec<(String, String)>, Vec<u8>) {
-    let client = reqwest::Client::builder().build().expect("client");
+    let client = loopback_client();
     let mut builder = client.get(lb.url(path));
     if let Some(r) = range {
         builder = builder.header("range", r);
@@ -278,49 +280,11 @@ async fn loopback_adapter_refuses_traversal_over_a_real_socket() {
 
 // --- Loopback request bodies ------------------------------------------------
 
-/// The account routes read their credentials from a POST body. The adapter
-/// must forward it: draining every body sent these requests to the handlers
-/// empty, which rejected them as unparseable.
-#[tokio::test]
-async fn loopback_adapter_forwards_account_post_bodies() {
-    let (_dir, server) = fixture().await;
-    let lb = start_loopback(server).await;
-    let client = reqwest::Client::builder().build().expect("client");
-
-    // Both bodies parse; they fail only the cookie check, which proves the
-    // handler saw the body instead of an empty one.
-    let cases = [
-        (
-            "/api/v1/account/history",
-            r#"{"cookie":"not-a-session","offset":0,"last_min_read_timestamp_ms":0,"is_first_load":true}"#,
-        ),
-        (
-            "/api/v1/account/library",
-            r#"{"cookie":"not-a-session","resource":"history"}"#,
-        ),
-    ];
-    for (path, body) in cases {
-        let resp = client
-            .post(lb.url(path))
-            .body(body)
-            .send()
-            .await
-            .expect("loopback post");
-        assert_eq!(resp.status().as_u16(), 400, "path {path}");
-        let text = resp.text().await.expect("response body");
-        assert!(
-            text.contains("未取得有效登录态"),
-            "path {path}: handler did not see the POST body: {text}"
-        );
-    }
-    lb.task.abort();
-}
-
 #[tokio::test]
 async fn loopback_adapter_refuses_an_oversized_account_body() {
     let (_dir, server) = fixture().await;
     let lb = start_loopback(server).await;
-    let client = reqwest::Client::builder().build().expect("client");
+    let client = loopback_client();
 
     let body = "x".repeat(fqapi_core::dispatch::ACCOUNT_REQUEST_BODY_LIMIT + 1);
     let resp = client
@@ -340,7 +304,7 @@ async fn loopback_adapter_refuses_an_oversized_account_body() {
 #[tokio::test]
 async fn loopback_adapter_streams_a_large_file_in_bounded_chunks() {
     let dir = TempDir::new("static-large");
-    let server = build_server(&dir, None, &[], &[], &pool_json(5)).await;
+    let server = build_server(&dir, &[]);
     // 4 MiB is far beyond any single read buffer.
     let big = vec![b'x'; 4 * 1024 * 1024];
     let mut tail = big.clone();
@@ -385,22 +349,22 @@ fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> std::io::Re
     std::os::unix::fs::symlink(target, link)
 }
 
-/// Fixture with the boundary cases: an index symlinked out of the root, a
-/// symlink that stays inside it, an empty media file, and a plain subdirectory.
-async fn boundary_fixture() -> (TempDir, std::sync::Arc<fqapi_core::endpoints::Server>) {
+/// Shared files for the directory and range boundary tests.
+fn boundary_fixture() -> (TempDir, std::sync::Arc<fqapi_core::endpoints::Server>) {
     let dir = TempDir::new("boundary");
     let server = build_server(
         &dir,
-        None,
-        &[],
         &[
             ("ok.txt", "0123456789"),
             ("empty.mp4", ""),
             ("sub/index.html", "<html>sub</html>"),
         ],
-        &pool_json(5),
-    )
-    .await;
+    );
+    (dir, server)
+}
+
+fn symlinked_boundary_fixture() -> (TempDir, std::sync::Arc<fqapi_core::endpoints::Server>) {
+    let (dir, server) = boundary_fixture();
     dir.write("outside.txt", MARKER);
 
     let linked = dir.join("src/linked");
@@ -417,7 +381,7 @@ async fn boundary_fixture() -> (TempDir, std::sync::Arc<fqapi_core::endpoints::S
 
 #[tokio::test]
 async fn directory_index_inside_the_root_is_served() {
-    let (_dir, server) = boundary_fixture().await;
+    let (_dir, server) = boundary_fixture();
     let (status, body, _) = body_string(&server, &get("/src/sub/", &[])).await;
     assert_eq!(status, 200);
     assert_eq!(body, "<html>sub</html>");
@@ -425,7 +389,7 @@ async fn directory_index_inside_the_root_is_served() {
 
 #[tokio::test]
 async fn an_index_symlinked_out_of_the_root_is_refused() {
-    let (_dir, server) = boundary_fixture().await;
+    let (_dir, server) = symlinked_boundary_fixture();
 
     for path in ["/src/linked/", "/src/linked/index.html"] {
         let (status, body, _) = body_string(&server, &get(path, &[])).await;
@@ -439,7 +403,7 @@ async fn an_index_symlinked_out_of_the_root_is_refused() {
 
 #[tokio::test]
 async fn a_symlink_that_stays_inside_the_root_is_still_served() {
-    let (_dir, server) = boundary_fixture().await;
+    let (_dir, server) = symlinked_boundary_fixture();
     let (status, body, _) = body_string(&server, &get("/src/inside-link.txt", &[])).await;
     assert_eq!(status, 200);
     assert_eq!(body, "0123456789");
@@ -447,7 +411,7 @@ async fn a_symlink_that_stays_inside_the_root_is_still_served() {
 
 #[tokio::test]
 async fn empty_file_ranges_are_ignored_with_consistent_headers() {
-    let (_dir, server) = boundary_fixture().await;
+    let (_dir, server) = boundary_fixture();
 
     for range in ["bytes=0-", "bytes=0-0", "bytes=-1", "bytes=99-"] {
         let (status, body, headers) =
@@ -481,7 +445,7 @@ async fn empty_file_ranges_are_ignored_with_consistent_headers() {
 
 #[tokio::test]
 async fn declared_length_always_matches_the_body() {
-    let (_dir, server) = boundary_fixture().await;
+    let (_dir, server) = boundary_fixture();
 
     let cases: [(&str, u16, usize); 4] = [
         ("bytes=2-5", 206, 4),
@@ -507,7 +471,7 @@ async fn declared_length_always_matches_the_body() {
 
 #[tokio::test]
 async fn loopback_adapter_refuses_a_symlinked_index_and_serves_empty_files() {
-    let (_dir, server) = boundary_fixture().await;
+    let (_dir, server) = symlinked_boundary_fixture();
     let lb = start_loopback(server).await;
 
     let (status, _, body) = http_get(&lb, "/src/linked/", None).await;
@@ -561,7 +525,7 @@ async fn encrypted_video_server(
     with_key: bool,
 ) -> (TempDir, std::sync::Arc<fqapi_core::endpoints::Server>) {
     let dir = TempDir::new("cenc");
-    let server = build_server(&dir, None, &[], &[], &pool_json(5)).await;
+    let server = build_server(&dir, &[]);
     let (encrypted, key, _, _) = cenc_fixture();
     std::fs::write(dir.join("src/vid1.mp4"), &encrypted).expect("write encrypted cache");
     if with_key {

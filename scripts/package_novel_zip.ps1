@@ -1,17 +1,13 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('fanqie', 'shuqi')][string]$Source,
+    [Parameter(Mandatory)][ValidateSet('qimao')][string]$Source,
     [Parameter(Mandatory)][string]$Module,
     [Parameter(Mandatory)][string]$SigningKey,
     [Parameter(Mandatory)][string]$Output,
     [ValidatePattern('^\d{1,9}\.\d{1,9}\.\d{1,9}$')][string]$Version = '1.0.0',
-    [string]$OpenSsl = 'openssl',
-    [ValidatePattern('^[a-z][a-z0-9_-]{0,31}$')][string]$JsonSourceId,
-    [switch]$FanqieJson
+    [string]$OpenSsl = 'openssl'
 )
 
 $ErrorActionPreference = 'Stop'
-if ($FanqieJson -and $Source -ne 'fanqie') { throw '-FanqieJson requires -Source fanqie' }
-if ($JsonSourceId -and !$FanqieJson) { throw '-JsonSourceId requires -FanqieJson' }
 $Module = (Resolve-Path -LiteralPath $Module).Path
 $SigningKey = (Resolve-Path -LiteralPath $SigningKey).Path
 $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
@@ -28,42 +24,16 @@ try {
         throw 'The signing key must be Ed25519'
     }
     $publisher = [Convert]::ToBase64String($key[12..43])
-    $hosts = if ($Source -eq 'fanqie') {
-        'api.fanqiesdk.com'
-        'api-sinfonlinea.fanqiesdk.com'
-        'api3-normal-sinfonlineb.fqnovel.com'
-        'api3-normal-sinfonlinea.fqnovel.com'
-        'api5-normal-sinfonlinea.fqnovel.com'
-        'api5-normal-sinfonlineb.fqnovel.com'
-        'api5-normal-sinfonlinec.fqnovel.com'
-        'fanqienovel.com'
-        'ichannel.snssdk.com'
-        'log5-applog-lq.fqnovel.com'
-        'log5-applog-lf.fqnovel.com'
-        'log.snssdk.com'
-        'novel.snssdk.com'
-        'novelfm-hl.snssdk.com'
-        'p3-novel.byteimg.com'
-        'p3-novel1-sign.byteimg.com'
-        'p6-novel1-sign.byteimg.com'
-        'p9-novel1-sign.byteimg.com'
-        'reading.snssdk.com'
-        'vas-lf-x.snssdk.com'
-    } else {
-        'ocean.shuqireader.com'
-        'c1.shuqireader.com'
-        'c2.shuqireader.com'
-        'www.shuqi.com'
-    }
+    $hosts = @('api-bc.wtzw.com', 'api-cmnt.wtzw.com', 'api-ks.wtzw.com', 'cdn.wtzw.com')
     $manifestData = [ordered]@{
         manifestVersion = 1
         apiVersion = 1
-        sourceId = if ($JsonSourceId) { $JsonSourceId } else { $Source }
-        name = if ($JsonSourceId -and $JsonSourceId -ne $Source) { '番茄（适配版）' } else { @{fanqie = '番茄'; shuqi = '书旗'}[$Source] }
+        sourceId = $Source
+        name = '七猫小说'
         version = $Version
-        protocol = if ($Source -eq 'fanqie' -and !$FanqieJson) { 'native-v1' } else { 'json-v1' }
-        bookstoreFeed = $Source -eq 'fanqie' -and !$FanqieJson
-        httpsHosts = @($hosts)
+        protocol = 'json-v1'
+        bookstoreFeed = $false
+        httpsHosts = $hosts
         publisher = $publisher
         moduleSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Module).Hash.ToLowerInvariant()
     }

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:fqapp/widgets/wenku/sliver_masonry_grid.dart';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,11 +73,10 @@ void main() {
   }
 
   int gridColumns(WidgetTester tester) {
-    final grid = tester.widget<SliverGrid>(
-      find.byType(SliverGrid, skipOffstage: false),
+    final grid = tester.widget<SliverMasonryGrid>(
+      find.byType(SliverMasonryGrid, skipOffstage: false),
     );
-    return (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
-        .crossAxisCount;
+    return grid.columns;
   }
 
   Map<Key, HomeEntrance> entrances(WidgetTester tester) => {
@@ -93,7 +94,7 @@ void main() {
       findsNothing,
       reason: 'a sliver-scoped measurement rebuilds the grid every frame',
     );
-    expect(find.byType(SliverGrid), findsOneWidget);
+    expect(find.byType(SliverMasonryGrid), findsOneWidget);
     // The feed hands the cell width down, so cards skip their own measurement.
     final cards = tester
         .widgetList<HomeMediaCard>(find.byType(HomeMediaCard))

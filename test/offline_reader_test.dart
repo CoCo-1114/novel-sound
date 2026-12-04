@@ -28,7 +28,7 @@ void main() {
       '没有阅读记录': null,
       '记录属于听书': {'kind': 'audio', 'chapterId': '1'},
       '原章节正文已清除': {'chapterId': '2', 'episode': 0},
-      '目录不含原章节': {'chapterId': 'gone', 'episode': 0, 'fanqieImported': true},
+      '目录不含原章节': {'chapterId': 'gone', 'episode': 0, 'accountImported': true},
       '旧下标无效': {'episode': -1},
       '缓存不可读': {'chapterId': '1'},
     }.entries) {

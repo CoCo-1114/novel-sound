@@ -39,6 +39,7 @@ class PlayletCommentPanel extends StatefulWidget {
   const PlayletCommentPanel({
     super.key,
     required this.seriesId,
+    this.mediaApi,
     this.loader,
     this.initialTotal = 0,
     this.focusCommentId = '',
@@ -49,6 +50,7 @@ class PlayletCommentPanel extends StatefulWidget {
   });
 
   final String seriesId;
+  final ApiClient? mediaApi;
 
   /// 嵌进播放页分屏时置 true：填满父级高度、隐藏「剧评」标题与关闭钮，
   /// 筛选、分页、回复子面板保持不变。回复子面板的返回箭头仍回到评论列表；
@@ -79,6 +81,7 @@ class PlayletCommentPanel extends StatefulWidget {
   static Future<void> show(
     BuildContext context, {
     required String seriesId,
+    ApiClient? mediaApi,
     PlayletCommentPageLoader? loader,
     int total = 0,
     String focusCommentId = '',
@@ -93,6 +96,7 @@ class PlayletCommentPanel extends StatefulWidget {
     shape: homeSheetShape(HomePalette.of(context), top: 16),
     builder: (context) => PlayletCommentPanel(
       seriesId: seriesId,
+      mediaApi: mediaApi,
       loader: loader,
       initialTotal: total,
       focusCommentId: focusCommentId,
@@ -175,7 +179,7 @@ class _PlayletCommentPanelState extends State<PlayletCommentPanel> {
     if (loader != null) {
       return loader(sort: sort, count: count, cursor: cursor, tag: tag);
     }
-    return ApiClient.instance.playletComments(
+    return (widget.mediaApi ?? ApiClient.instance).playletComments(
       widget.seriesId,
       sort: sort,
       count: count,
@@ -283,6 +287,7 @@ class _PlayletCommentPanelState extends State<PlayletCommentPanel> {
         key: ValueKey(replyTarget.id),
         seriesId: widget.seriesId,
         comment: replyTarget,
+        mediaApi: widget.mediaApi,
         loader: widget.replyLoader,
         // 回复型热评定位：父评论正是焦点评论时带上回复 id。
         focusReplyId: replyTarget.id == widget.focusCommentId

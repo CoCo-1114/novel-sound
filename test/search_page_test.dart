@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,13 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/search_page.dart';
-import 'package:fqapp/services/app_theme_style.dart';
-import 'package:fqapp/services/drama_feature_preferences.dart';
-import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/search_history_store.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
-import 'support/app_ui_host.dart';
 import 'support/search_finders.dart';
 
 void main() {
@@ -22,45 +16,6 @@ void main() {
   setUp(
     () => SharedPreferences.setMockInitialValues({'search_list_view': false}),
   );
-
-  testWidgets('关闭短剧会过滤已载入的综合结果，重新打开会恢复', (tester) async {
-    final enabled = DramaFeaturePreferences.instance.enabled;
-    addTearDown(() => enabled.value = true);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: SearchPage(
-          searchLoader: (query, {required tabType, required offset}) async => [
-            SearchTab(
-              title: '综合',
-              items: [
-                _item('novel', '搜索里的小说'),
-                _item('series', '搜索里的短剧', kind: 'video'),
-                _item('animated', '搜索里的漫剧', kind: 'manju'),
-              ],
-              hasMore: false,
-            ),
-          ],
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '作品');
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pumpAndSettle();
-    expect(searchVisibleKinds(tester), ['book', 'video', 'manju']);
-
-    enabled.value = false;
-    await tester.pumpAndSettle();
-    expect(searchSegment('短剧'), findsNothing);
-    expect(searchSegment('漫剧'), findsNothing);
-    expect(searchVisibleKinds(tester), ['book']);
-
-    enabled.value = true;
-    await tester.pumpAndSettle();
-    expect(searchVisibleKinds(tester), ['book', 'video', 'manju']);
-    expect(searchSegment('短剧'), findsOneWidget);
-    expect(searchSegment('漫剧'), findsOneWidget);
-  });
 
   testWidgets(
     'a category can be chosen before search and survives new queries',
@@ -104,68 +59,6 @@ void main() {
     },
   );
 
-  testWidgets('rating-empty plugin pages keep manual continuation at cursors', (
-    tester,
-  ) async {
-    final cursors = <String?>[];
-    final registry = _pluginRegistry(const [_scoredPlugin], (arguments) async {
-      final cursor = Uri.splitQueryString(arguments['query'] ?? '')['cursor'];
-      cursors.add(cursor);
-      return _httpResponse({
-        'items': switch (cursor) {
-          null => [_pluginItem('low', '低分作品', score: 8.2)],
-          '14' => [_pluginItem('unknown', '未评分作品')],
-          _ => [_pluginItem('high', '高分作品', score: 9.3)],
-        },
-        'nextCursor': switch (cursor) {
-          null => '14',
-          '14' => '27',
-          _ => null,
-        },
-      });
-    });
-    final store = AppThemeStyleStore()..value = AppThemeStyle.classic;
-    addTearDown(store.dispose);
-    await tester.pumpWidget(
-      AppUiHost(
-        store: store,
-        home: SearchPage(
-          initialCategory: SearchCategory.book,
-          novelRegistry: registry,
-          historyStore: _DelayedHistory()..initial.complete([]),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await _selectPluginFilter(tester, '评分筛选', '9 分及以上');
-
-    await tester.enterText(find.byKey(const Key('search-input')), '评分');
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pumpAndSettle();
-    expect(cursors, [null]);
-    expect(searchResultTiles, findsNothing);
-    expect(find.text(searchLoadMore), findsOneWidget);
-    await tester.tap(find.text(searchLoadMore));
-    await tester.pumpAndSettle();
-    expect(cursors, [null, '14']);
-    expect(searchGridTiles, findsNothing);
-    await tester.tap(find.text(searchLoadMore));
-    await tester.pumpAndSettle();
-    expect(cursors, [null, '14', '27']);
-    expect(find.text('高分作品'), findsOneWidget);
-    expect(find.textContaining('9.3分'), findsOneWidget);
-    expect(find.text('没有更多了'), findsOneWidget);
-
-    await tester.tap(find.text('9 分及以上'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('评分筛选').last);
-    await tester.pumpAndSettle();
-    expect(find.text('低分作品'), findsOneWidget);
-    expect(find.text('未评分作品'), findsOneWidget);
-    expect(find.text('高分作品'), findsOneWidget);
-    expect(cursors, [null, '14', '27']);
-  });
-
   testWidgets('cover-free list reuses results and persists on reopening', (
     tester,
   ) async {
@@ -206,60 +99,6 @@ void main() {
     expect(find.byTooltip('切换为封面视图'), findsOneWidget);
   });
 
-  testWidgets('switching plugin source clears its filter and reloads', (
-    tester,
-  ) async {
-    final requests = <String>[];
-    final registry = _pluginRegistry(
-      const [_scoredPlugin, _secondScoredPlugin],
-      (arguments) async {
-        final source = arguments['sourceId']!;
-        requests.add(source);
-        return _httpResponse({
-          'items': source == 'alpha'
-              ? [
-                  _pluginItem('low', '低分作品', score: 8.2),
-                  _pluginItem('high', '高分作品', score: 9.3),
-                ]
-              : [_pluginItem('second', '第二书源作品', score: 9.6)],
-          'nextCursor': null,
-        });
-      },
-    );
-    final store = AppThemeStyleStore()..value = AppThemeStyle.classic;
-    addTearDown(store.dispose);
-    await tester.pumpWidget(
-      AppUiHost(
-        store: store,
-        home: SearchPage(
-          initialQuery: '来源',
-          initialCategory: SearchCategory.book,
-          novelRegistry: registry,
-          historyStore: _DelayedHistory()..initial.complete([]),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(requests, ['alpha']);
-
-    await _selectPluginFilter(tester, '评分筛选', '9 分及以上');
-    expect(find.text('低分作品'), findsNothing);
-    expect(find.text('高分作品'), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('search-plugin-source')));
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.widgetWithText(CheckedPopupMenuItem<NovelPlugin>, '第二书源'),
-    );
-    await tester.pumpAndSettle();
-
-    expect(requests, ['alpha', 'beta']);
-    expect(find.text('低分作品'), findsNothing);
-    expect(find.text('高分作品'), findsNothing);
-    expect(find.text('第二书源作品'), findsOneWidget);
-    expect(find.text('评分筛选'), findsOneWidget, reason: '换来源会清空来源筛选');
-  });
-
   testWidgets('list and grid captions show the work length', (tester) async {
     await tester.pumpWidget(
       _app(
@@ -288,6 +127,10 @@ void main() {
   testWidgets(
     'fixed categories request their own source and filter copied hits',
     (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'search_list_view': false,
+        'drama_feature_enabled': false,
+      });
       final requests = <(String, int, int)>[];
       final mixed = [
         for (final kind in ['book', 'video', 'manju', 'manga', 'audio'])
@@ -834,86 +677,6 @@ List<String> _visibleKinds(WidgetTester tester) => searchVisibleKinds(tester);
 int _gridCount(WidgetTester tester) => tester
     .widget<BookCollectionSliver>(find.byType(BookCollectionSliver))
     .itemCount;
-
-Future<void> _selectPluginFilter(
-  WidgetTester tester,
-  String filterTitle,
-  String option,
-) async {
-  await tester.tap(find.text(filterTitle));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text(option).last);
-  await tester.pumpAndSettle();
-}
-
-NovelPluginRegistry _pluginRegistry(
-  List<Map<String, Object?>> plugins,
-  Future<Uint8List> Function(Map<String, String> arguments) onRequest,
-) {
-  final registry = NovelPluginRegistry(
-    supportsZipPackages: true,
-    bridge: (action, arguments, archive) async {
-      if (action == 'list') return _jsonResponse({'value': plugins});
-      return onRequest(arguments);
-    },
-  );
-  addTearDown(registry.dispose);
-  return registry;
-}
-
-Map<String, Object?> _pluginItem(String id, String title, {double? score}) => {
-  'bookId': id,
-  'title': title,
-  'author': '',
-  'score': ?score,
-};
-
-const Map<String, Object?> _scoredPlugin = {
-  'sourceId': 'alpha',
-  'name': '第一书源',
-  'version': '1.0.0',
-  'publisher': 'fixture-publisher',
-  'protocol': 'json-v1',
-  'searchFilters': [
-    {
-      'id': 'rating',
-      'title': '评分筛选',
-      'field': 'score',
-      'options': [
-        {'id': 'nine', 'title': '9 分及以上', 'min': 9},
-      ],
-    },
-  ],
-};
-
-const Map<String, Object?> _secondScoredPlugin = {
-  'sourceId': 'beta',
-  'name': '第二书源',
-  'version': '1.0.0',
-  'publisher': 'fixture-publisher',
-  'protocol': 'json-v1',
-  'searchFilters': [
-    {
-      'id': 'rating',
-      'title': '评分筛选',
-      'field': 'score',
-      'options': [
-        {'id': 'nine', 'title': '9 分及以上', 'min': 9},
-      ],
-    },
-  ],
-};
-
-Uint8List _jsonResponse(Object value) =>
-    Uint8List.fromList(utf8.encode(jsonEncode(value)));
-
-Uint8List _httpResponse(Map<String, Object?> value) {
-  final body = utf8.encode(jsonEncode(value));
-  final response = Uint8List(4 + body.length);
-  ByteData.sublistView(response).setInt32(0, 200);
-  response.setRange(4, response.length, body);
-  return response;
-}
 
 MediaItem _item(
   String id,

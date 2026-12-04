@@ -28,30 +28,32 @@ void main() {
     oledModeNotifier.value = false;
   });
 
-  testWidgets('frame title is 什锦铺; global search hides on the drama tab', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      const MaterialApp(home: DesktopAppFrame(child: SizedBox.expand())),
-    );
-    await tester.pump();
+  testWidgets(
+    'frame title is 什锦铺; category destination owns its search control',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(home: DesktopAppFrame(child: SizedBox.expand())),
+      );
+      await tester.pump();
 
-    expect(find.text('什锦铺'), findsOneWidget);
-    expect(find.text('番茄小铺'), findsNothing);
-    expect(find.byKey(const Key('desktop-search')), findsOneWidget);
+      expect(find.text('什锦铺'), findsOneWidget);
+      expect(find.text('番茄小铺'), findsNothing);
+      expect(find.byKey(const Key('desktop-search')), findsOneWidget);
 
-    // 短剧分区自带搜索入口：壳层全局搜索隐藏，只留一处搜索。
-    desktopTab.value = 1;
-    await tester.pump();
-    expect(find.byKey(const Key('desktop-search')), findsNothing);
-    expect(find.text('什锦铺'), findsOneWidget);
+      expect(find.byTooltip('分类'), findsOneWidget);
+      // 分类页自带搜索入口：壳层全局搜索隐藏，只留一处搜索。
+      desktopTab.value = 1;
+      await tester.pump();
+      expect(find.byKey(const Key('desktop-search')), findsNothing);
+      expect(find.text('什锦铺'), findsOneWidget);
 
-    // 切回其它分区，全局搜索恢复。
-    desktopTab.value = 0;
-    await tester.pump();
-    expect(find.byKey(const Key('desktop-search')), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      // 切回其它分区，全局搜索恢复。
+      desktopTab.value = 0;
+      await tester.pump();
+      expect(find.byKey(const Key('desktop-search')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('window bar caption buttons and back state react cleanly', (
     tester,

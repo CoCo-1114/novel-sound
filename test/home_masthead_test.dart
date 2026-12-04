@@ -4,8 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/widgets/home/home_archive.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
+import 'package:fqapp/widgets/home/home_theme_toggle.dart';
 
-/// 顶栏：店名 + 档案编号 + 搜索 / 分类两个圆形入口。
+/// 顶栏：店名 + 档案编号 + 搜索 / 主题两个圆形入口。
 ///
 /// 2026-11 重做后不再有搜索胶囊和热搜轮换，热搜词留在搜索页；这里钉住
 /// 身份文案、两个入口的回调与占位、以及窄屏大字号不溢出。
@@ -48,33 +49,34 @@ void main() {
     expect(taps, 1);
   });
 
-  testWidgets('category entry sits right of search and reports taps', (
-    tester,
-  ) async {
-    var taps = 0;
-    await pump(tester, HomeMasthead(onSearch: () {}, onCategory: () => taps++));
-
+  testWidgets('theme entry sits right of search', (tester) async {
+    await pump(
+      tester,
+      HomeMasthead(onSearch: () {}, trailing: const HomeThemeToggle()),
+    );
     expect(
-      tester.getCenter(find.byKey(const Key('home_category_button'))).dx,
+      tester.getCenter(find.byKey(const Key('home_theme_button'))).dx,
       greaterThan(
         tester.getCenter(find.byKey(const Key('home_search_button'))).dx,
       ),
     );
-    await tester.tap(find.byKey(const Key('home_category_button')));
-    await tester.pump();
-    expect(taps, 1);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Tooltip && widget.message == '切换到深色主题',
+      ),
+      findsOneWidget,
+    );
   });
 
-  testWidgets('takes no space without a category callback', (tester) async {
+  testWidgets('takes no space without a trailing action', (tester) async {
     await pump(tester, HomeMasthead(onSearch: () {}));
-
-    expect(find.byKey(const Key('home_category_button')), findsNothing);
+    expect(find.byKey(const Key('home_theme_button')), findsNothing);
   });
 
   testWidgets('fits a 320dp screen at 1.8x text', (tester) async {
     await pump(
       tester,
-      HomeMasthead(onSearch: () {}, onCategory: () {}),
+      HomeMasthead(onSearch: () {}, trailing: const HomeThemeToggle()),
       size: const Size(320, 200),
       textScale: 1.8,
     );

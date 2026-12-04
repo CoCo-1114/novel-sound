@@ -16,60 +16,44 @@ SPEC.loader.exec_module(verifier)
 MISSING_MANIFEST = "DOES NOT VERIFY\nERROR: Missing META-INF/MANIFEST.MF\n"
 
 
-def _uleb128(value):
-    encoded = bytearray()
-    while value >= 0x80:
-        encoded.append((value & 0x7F) | 0x80)
-        value >>= 7
-    encoded.append(value)
-    return bytes(encoded)
+def registrant_dex(*, define_class):
+    descriptor = verifier.FLUTTER_PLUGIN_REGISTRANT
+    encoded = bytes((len(descriptor),)) + descriptor + b"\0"
+    strings, types, classes, string_data = 112, 116, 120, 152
+    dex = bytearray(string_data + len(encoded))
+    dex[:8] = b"dex\n035\0"
+    struct.pack_into("<I", dex, 40, 0x12345678)
+    struct.pack_into("<4I", dex, 56, 1, strings, 1, types)
+    struct.pack_into("<2I", dex, 96, int(define_class), classes)
+    struct.pack_into("<I", dex, strings, string_data)
+    dex[string_data:] = encoded
+    return dex
 
 
-def _dex_with_plugin_registrant(contains_registrant):
-    descriptor = (
-        b"Lio/flutter/plugins/GeneratedPluginRegistrant;"
-        if contains_registrant
-        else b"Lcom/fqapp/Fixture;"
-    )
-    string_ids_offset = 112
-    type_ids_offset = string_ids_offset + 4
-    class_defs_offset = type_ids_offset + 4
-    string_data_offset = class_defs_offset + 32
-    string_data = _uleb128(len(descriptor)) + descriptor + b"\0"
-    file_size = string_data_offset + len(string_data)
+class PluginRegistrationTest(unittest.TestCase):
+    def test_rejects_a_type_reference_without_a_class_definition(self):
+        with self.assertRaisesRegex(verifier.VerificationError, "GeneratedPluginRegistrant"):
+            with tempfile.TemporaryFile() as data, zipfile.ZipFile(data, "w") as archive:
+                archive.writestr("classes.dex", registrant_dex(define_class=False))
+                verifier.verify_flutter_plugin_registrant(archive)
 
-    header = bytearray(112)
-    header[:8] = b"dex\n039\0"
-    struct.pack_into("<I", header, 32, file_size)
-    struct.pack_into("<I", header, 36, 112)
-    struct.pack_into("<I", header, 40, 0x12345678)
-    struct.pack_into("<II", header, 56, 1, string_ids_offset)
-    struct.pack_into("<II", header, 64, 1, type_ids_offset)
-    struct.pack_into("<II", header, 96, 1, class_defs_offset)
-    struct.pack_into("<II", header, 104, len(string_data), string_data_offset)
-
-    return b"".join((
-        header,
-        struct.pack("<I", string_data_offset),
-        struct.pack("<I", 0),
-        struct.pack("<8I", 0, 1, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0, 0, 0),
-        string_data,
-    ))
+    def test_accepts_the_class_in_a_secondary_dex(self):
+        with tempfile.TemporaryFile() as data, zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("classes.dex", registrant_dex(define_class=False))
+            archive.writestr("classes2.dex", registrant_dex(define_class=True))
+            verifier.verify_flutter_plugin_registrant(archive)
 
 
 class SignatureClassificationTest(unittest.TestCase):
     def run_verifier(self, output=MISSING_MANIFEST, material=None, abi=None,
-                     fixture_abi=None, plugin_registrant=True):
+                     fixture_abi=None):
         with tempfile.TemporaryDirectory(prefix="fqapp-apk-signature-") as temporary:
             root = Path(temporary)
             apk = root / "fixture.apk"
             verify_abi = abi or "arm64-v8a"
             required = verifier.REQUIRED_LIBRARIES_BY_ABI[fixture_abi or verify_abi]
             with zipfile.ZipFile(apk, "w") as archive:
-                archive.writestr(
-                    "classes.dex",
-                    _dex_with_plugin_registrant(plugin_registrant),
-                )
+                archive.writestr("classes.dex", registrant_dex(define_class=True))
                 for name in required:
                     archive.writestr(name, b"native fixture; ELF checker is isolated")
                 if material == "v1":
@@ -115,12 +99,6 @@ class SignatureClassificationTest(unittest.TestCase):
         report = self.run_verifier(abi="armeabi-v7a")
         self.assertEqual(report["status"], "passed")
         self.assertEqual(report["abi"], "armeabi-v7a")
-
-    def test_class_reference_without_plugin_registrant_definition_is_rejected(self):
-        with self.assertRaisesRegex(
-                verifier.VerificationError,
-                "does not define Flutter's GeneratedPluginRegistrant"):
-            self.run_verifier(plugin_registrant=False)
 
     def test_arm64_apk_rejected_under_armeabi_v7a(self):
         # An ARM64 APK verified as 32-bit must fail: its native libraries

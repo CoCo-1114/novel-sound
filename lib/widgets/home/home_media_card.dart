@@ -6,7 +6,8 @@ import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/poster_cache.dart';
 import '../cover_tag_chip.dart';
-import '../media_card.dart' show mediaLengthLabel;
+import '../media_card.dart' show formatScore, mediaLengthLabel;
+import '../work_card_details.dart';
 import 'classic_home_cover_artwork.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
@@ -27,10 +28,7 @@ IconData homeKindIcon(String kind) => switch (kind) {
   _ => LucideIcons.book_open,
 };
 
-/// 评分文案：整数不带小数位（`9.3分` / `9分`）。
-String homeScoreText(double score) => score == score.roundToDouble()
-    ? '${score.toStringAsFixed(0)}分'
-    : '${score.toStringAsFixed(1)}分';
+String homeScoreText(double score) => formatScore(score);
 
 class StoryCover extends StatelessWidget {
   final MediaItem item;
@@ -191,7 +189,7 @@ class _CoverArtwork extends CustomPainter {
 /// 书名、作者/评分/一句推荐理由。封面自己就是卡片，阴影和描边都不要——
 /// 画布是 #F4F3EF，封面的色块已经足够把它和背景分开。
 ///
-/// 简介不进网格：网格负责扫，主视觉负责读。
+/// 普通网格保留精简文案，首页插件栏目可以展示更完整的直接返回信息。
 class HomeMediaCard extends StatelessWidget {
   final MediaItem item;
   final VoidCallback onTap;
@@ -203,6 +201,9 @@ class HomeMediaCard extends StatelessWidget {
   /// 副标题里带作品长度（「200万字」「共103集」）。首页的推荐卡不需要它，
   /// 搜索结果需要——长度是判断一本书能不能读下去的关键信息。
   final bool showLength;
+
+  /// Shows all displayable fields already present in the feed item.
+  final bool richDetails;
 
   /// 封面圆角。首页传入主题 token；其他页面可保留自己的圆角。
   final double radius;
@@ -219,6 +220,7 @@ class HomeMediaCard extends StatelessWidget {
     required this.onTap,
     this.coverWidth,
     this.showLength = false,
+    this.richDetails = false,
     this.radius = 12,
     this.titleSize = 15,
     this.archiveCode,
@@ -228,8 +230,7 @@ class HomeMediaCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final pixelRatio = MediaQuery.devicePixelRatioOf(context);
-    final scaler = MediaQuery.textScalerOf(context);
-    final meta = _metaText(item, showLength: showLength);
+    final meta = richDetails ? '' : _metaText(item, showLength: showLength);
     final archiveCode = AppStyleTokens.of(context).showDecorativeCodes
         ? this.archiveCode
         : null;
@@ -270,7 +271,9 @@ class HomeMediaCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                      if (item.ep.isNotEmpty && isVideoKind(item.kind))
+                      if (item.ep.isNotEmpty &&
+                          isVideoKind(item.kind) &&
+                          (!richDetails || mediaLengthLabel(item).isEmpty))
                         Positioned(
                           left: 8,
                           right: 8,
@@ -302,9 +305,14 @@ class HomeMediaCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
-            SizedBox(
-              height: scaler.scale(titleSize) * 1.35 * 2,
-              child: Text(
+            if (richDetails)
+              WorkCardDetails(
+                item: item,
+                titleSize: titleSize,
+                showFeedLabels: true,
+              )
+            else ...[
+              Text(
                 item.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -315,32 +323,32 @@ class HomeMediaCard extends StatelessWidget {
                   color: palette.ink,
                 ),
               ),
-            ),
-            if (archiveCode != null) ...[
-              const SizedBox(height: 5),
-              Text(
-                archiveCode,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: homeCodeStyle(
-                  palette,
-                  size: homeCardCodeSize,
-                  color: palette.muted,
+              if (archiveCode != null) ...[
+                const SizedBox(height: 5),
+                Text(
+                  archiveCode,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: homeCodeStyle(
+                    palette,
+                    size: homeCardCodeSize,
+                    color: palette.muted,
+                  ),
                 ),
-              ),
-            ],
-            if (meta.isNotEmpty) ...[
-              SizedBox(height: archiveCode != null ? 2 : 4),
-              Text(
-                meta,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: homeCardMetaSize,
-                  height: 1.3,
-                  color: palette.muted,
+              ],
+              if (meta.isNotEmpty) ...[
+                SizedBox(height: archiveCode != null ? 2 : 4),
+                Text(
+                  meta,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: homeCardMetaSize,
+                    height: 1.3,
+                    color: palette.muted,
+                  ),
                 ),
-              ),
+              ],
             ],
           ],
         ),

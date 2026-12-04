@@ -10,8 +10,7 @@ extension _ReaderPageVideo on _ReaderPageState {
   Future<void> _loadVideoMatch() async {
     final capability = widget.novelCapabilities;
     final api = widget.novelApi;
-    if (!DramaFeaturePreferences.instance.enabled.value ||
-        !supportsVideoPlayback ||
+    if (!supportsVideoPlayback ||
         widget.localOnly ||
         (capability?.supports(NovelCapability.adaptation) ?? (api != null)) ==
             false ||
@@ -49,8 +48,7 @@ extension _ReaderPageVideo on _ReaderPageState {
 
   Future<void> _openReaderVideo() async {
     final match = _videoMatch;
-    if (!DramaFeaturePreferences.instance.enabled.value ||
-        !supportsVideoPlayback ||
+    if (!supportsVideoPlayback ||
         _openingVideo ||
         match == null ||
         !match.available ||
@@ -65,10 +63,16 @@ extension _ReaderPageVideo on _ReaderPageState {
     final sync = _preferences.videoChapterSync;
     final mapped = sync ? match.chapters[chapterId] : null;
     final seriesId = mapped?.seriesId ?? match.seriesId;
+    final source = widget.shelfItem?.source ?? ShelfIdentity.defaultSource;
+    final registry = widget.novelRegistry ?? NovelPluginRegistry.instance;
     final request = BackendRequest();
     _setState(() => _videoOpenRequest = request);
     try {
-      final api = ApiClient.instance;
+      if (source != ShelfIdentity.defaultSource) await registry.load();
+      final api = source == ShelfIdentity.defaultSource
+          ? ApiClient.instance
+          : registry.mediaApi(source);
+      if (api == null) throw const ApiException('当前书源无法播放改编剧集');
       final (directory, detail) = await api.withCancellation(request, () async {
         return (
           await api.directory(seriesId, tab: '短剧'),
@@ -80,13 +84,15 @@ extension _ReaderPageVideo on _ReaderPageState {
       if (episodes.isEmpty) throw const ApiException('暂无可播放的改编剧集');
       Map<String, dynamic>? saved;
       try {
-        saved = await PlayerHistory(_readerStore).load(seriesId);
+        saved = await PlayerHistory(
+          _readerStore,
+          source: source,
+        ).load(seriesId);
       } catch (_) {
         // Local history is optional; never synthesize a progress record.
       }
       if (!mounted ||
           request.isCancelled ||
-          !DramaFeaturePreferences.instance.enabled.value ||
           !_controlsVisible ||
           chapterId != _chapter.itemId) {
         return;
@@ -116,7 +122,6 @@ extension _ReaderPageVideo on _ReaderPageState {
       await _persistProgress();
       if (!mounted ||
           request.isCancelled ||
-          !DramaFeaturePreferences.instance.enabled.value ||
           !_controlsVisible ||
           !_preferences.showVideoButton ||
           ModalRoute.of(context)?.isCurrent != true ||
@@ -133,6 +138,9 @@ extension _ReaderPageVideo on _ReaderPageState {
         context,
         MaterialPageRoute(
           builder: (_) => PlayerPage(
+            mediaApi: api,
+            source: source,
+            novelRegistry: widget.novelRegistry,
             bookId: seriesId,
             kind: parseMediaIdResult(directory, seriesId)?.kind == 'manju'
                 ? 'manju'

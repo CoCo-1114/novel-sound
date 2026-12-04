@@ -30,6 +30,10 @@ class ShelfStore {
   static final ShelfStore instance = ShelfStore._();
 
   static const boxName = 'shelf';
+  static const _unknownTitle = '未知作品';
+
+  static bool isMissingTitle(String title) =>
+      title.trim().isEmpty || title.trim() == _unknownTitle;
 
   Box<dynamic>? _box;
   final ValueNotifier<int> _revision = ValueNotifier<int>(0);
@@ -82,8 +86,7 @@ class ShelfStore {
       final scoped = parseScopedBookId(id);
       if (scoped == null) continue;
       final bookId = scoped.bookId;
-      if ((raw['source'] != null &&
-              raw['source'] != ShelfIdentity.defaultSource) ||
+      if ((raw['source'] != null && raw['source'] != ShelfIdentity.defaultSource) ||
           raw['seriesId'] != null ||
           raw['episodeId'] != null) {
         continue;
@@ -202,27 +205,49 @@ class ShelfStore {
 
   /// The check and putAll are synchronous up to the first await, so another
   /// shelf action cannot slip between the check and Hive's in-memory update.
-  Future<int> mergeBackup(Iterable<ShelfRecord> records) async {
+  Future<int> mergeBackup(
+    Iterable<ShelfRecord> records, {
+    bool fillMissingMetadata = false,
+  }) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
-    final missing = {
-      for (final record in records)
-        if (box.get(keyOf(record.item)) is! Map)
-          keyOf(record.item): _recordOf(record.item, record.addedAt),
-    };
-    if (missing.isEmpty) {
+    final writes = <String, dynamic>{};
+    var added = 0;
+    for (final record in records) {
+      final item = record.item;
+      final key = keyOf(item);
+      final old = box.get(key);
+      if (old is! Map) {
+        if (!writes.containsKey(key)) added++;
+        writes[key] = _recordOf(item, record.addedAt);
+      } else if (fillMissingMetadata) {
+        final fields = <String, dynamic>{
+          if (isMissingTitle(old['title']?.toString() ?? '') &&
+              !isMissingTitle(item.title))
+            'title': item.title,
+          if ((old['author']?.toString().trim() ?? '').isEmpty &&
+              item.author.trim().isNotEmpty)
+            'author': item.author,
+          if ((old['cover']?.toString().trim() ?? '').isEmpty &&
+              item.cover.trim().isNotEmpty)
+            'cover': item.cover,
+        };
+        if (fields.isNotEmpty) writes[key] = {...old, ...fields};
+      }
+    }
+    if (writes.isEmpty) {
       // A retry after a failed flush must still retry durable persistence.
       await box.flush();
       return 0;
     }
     try {
-      await box.putAll(missing);
+      await box.putAll(writes);
       await box.flush();
     } finally {
       // A failed disk write can still have changed part of the visible box.
       _revision.value++;
     }
-    return missing.length;
+    return added;
   }
 
   /// Reuses the same shelf keys and card model. Enrich existing cards while
@@ -330,7 +355,7 @@ class ShelfStore {
         : _sourceFromStorageKey(storageKey);
     return MediaItem(
       id: id,
-      title: title.isEmpty ? '未知作品' : title,
+      title: isMissingTitle(title) ? _unknownTitle : title,
       cover: raw['cover']?.toString() ?? '',
       author: raw['author']?.toString() ?? '',
       badge: raw['badge']?.toString() ?? '',

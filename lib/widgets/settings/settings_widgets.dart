@@ -1,4 +1,3 @@
-import '../tablet_layout.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -98,7 +97,7 @@ class SettingsScaffold extends StatelessWidget {
       ),
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       bottomNavigationBar: bottomNavigationBar,
-      body: TabletLayout.centered(context, maxWidth: 780, child: body),
+      body: body,
     );
   }
 }
@@ -217,6 +216,7 @@ class SettingsRow extends StatelessWidget {
     this.iconTile = false,
     this.trailing,
     this.value,
+    this.valueKey,
     this.onTap,
     this.enabled = true,
     this.showChevron,
@@ -233,6 +233,7 @@ class SettingsRow extends StatelessWidget {
   final bool iconTile;
   final Widget? trailing;
   final String? value;
+  final Key? valueKey;
   final VoidCallback? onTap;
   final bool enabled;
 
@@ -317,7 +318,11 @@ class SettingsRow extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (value != null)
-          Text(value!, style: TextStyle(fontSize: 13, color: palette.muted)),
+          Text(
+            value!,
+            key: valueKey,
+            style: TextStyle(fontSize: 13, color: palette.muted),
+          ),
         if (value != null && chevron != null) const SizedBox(width: 4),
         ?chevron,
       ],

@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/author_profile.dart';
 import '../models/audio_extra.dart';
@@ -20,6 +21,7 @@ import '../models/book_detail.dart';
 import '../models/category_front.dart';
 import '../models/comment_reply.dart';
 import '../models/home_cell.dart';
+import '../models/novel_filter.dart';
 import '../models/rank.dart';
 import '../models/search_discovery.dart';
 import '../models/media_item.dart';
@@ -32,6 +34,15 @@ import 'chapter_text_formatter.dart';
 import 'secure_key_provider.dart';
 import 'shelf_store.dart';
 import 'source_login.dart';
+import 'backend_service.dart';
+
+export '../models/novel_filter.dart'
+    show
+        NovelSearchFilter,
+        NovelSearchFilterOption,
+        matchesLocalNovelFilters,
+        reconcileNovelFilterSelections,
+        remoteNovelFilterSelections;
 
 part 'novel_source_capabilities.dart';
 
@@ -48,7 +59,7 @@ class NovelPlugin {
       channels = _readChannels(data['channels']),
       _loginSpec = data['login'],
       _bookShareUrl = _text(data['bookShareUrl']),
-      searchFilters = _readSearchFilters(
+      searchFilters = parseNovelFilters(
         data['searchFilters'],
         native: data['protocol'] == 'native-v1',
       ),
@@ -98,6 +109,12 @@ class NovelPlugin {
 }
 
 typedef NovelSearchPage = ({List<MediaItem> items, String? nextCursor});
+
+typedef NovelCategoryResultsPage = ({
+  List<MediaItem> items,
+  String? nextCursor,
+  List<NovelSearchFilter>? filters,
+});
 
 typedef NovelBookstorePage = ({
   List<MediaItem> items,
@@ -158,6 +175,7 @@ class NovelPluginRegistry extends ChangeNotifier {
         Platform.isMacOS ||
         Platform.isLinux,
   );
+  static const _homeSourcePreference = 'home.novelSource';
   static const _maximumZipBytes = 16 * 1024 * 1024;
 
   final bool supportsZipPackages;
@@ -167,6 +185,39 @@ class NovelPluginRegistry extends ChangeNotifier {
   Future<void>? _pendingLoad;
   bool _loaded = false;
   Future<void> _writes = Future.value();
+  String? _homeSourceId;
+
+  NovelPlugin? get homeSource {
+    final id = _homeSourceId;
+    return (id == null ? null : plugin(id)) ?? plugins.firstOrNull;
+  }
+
+  Future<void> loadHomeSourcePreference() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      _homeSourceId ??= preferences.getString(_homeSourcePreference);
+    } catch (_) {
+      // The in-memory selection is usable without preferences.
+    }
+  }
+
+  void selectHomeSource(String id) {
+    if (plugin(id) == null || _homeSourceId == id) return;
+    _homeSourceId = id;
+    notifyListeners();
+    unawaited(_saveHomeSource(id));
+  }
+
+  Future<void> _saveHomeSource(String id) async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (_homeSourceId == id) {
+        await preferences.setString(_homeSourcePreference, id);
+      }
+    } catch (_) {
+      // The in-memory selection is already shared with the home page.
+    }
+  }
 
   List<NovelPlugin> get plugins => [
     for (final package in _packages.values)
@@ -210,6 +261,20 @@ class NovelPluginRegistry extends ChangeNotifier {
       ..addAll(next);
     _loaded = true;
     notifyListeners();
+  }
+
+  ApiClient? mediaApi(String id, {String kind = 'video'}) {
+    final capability = kind == 'audio'
+        ? NovelCapability.audioProvider
+        : NovelCapability.mediaCatalog;
+    if (plugin(id)?.capabilities.contains(capability) != true) {
+      return null;
+    }
+    return switch (source(id)) {
+      _NativeNovelSource source => source._api,
+      _JsonNovelSource source => source._mediaApi,
+      _ => null,
+    };
   }
 
   NovelSource source(String id) {
@@ -289,7 +354,10 @@ class NovelPluginRegistry extends ChangeNotifier {
         plugin,
   ];
 
-  Future<LibraryBackup?> readAccountLibrary(String id) async {
+  Future<LibraryBackup?> readAccountLibrary(
+    String id, {
+    void Function(int completed, int total)? onShelfMetadataProgress,
+  }) async {
     await load();
     final package = accountPlugins
         .where((plugin) => plugin.id == id)
@@ -350,7 +418,6 @@ class NovelPluginRegistry extends ChangeNotifier {
               ...item.toJson(),
               'bookId': bookId,
               'time': time,
-              'accountImported': true,
               if (source != ShelfIdentity.defaultSource) 'novelPlugin': true,
             };
           }
@@ -375,6 +442,60 @@ class NovelPluginRegistry extends ChangeNotifier {
     }
     if (shelf.isEmpty && history.isEmpty) {
       throw const FormatException('书源没有返回可导入的账号记录');
+    }
+    for (final entry in shelf.entries.toList()) {
+      final saved = history[entry.key];
+      if (saved == null) continue;
+      final record = entry.value;
+      final item = record.item;
+      final title = _text(saved['title']);
+      shelf[entry.key] = ShelfRecord(
+        item: item.copyWith(
+          title:
+              ShelfStore.isMissingTitle(item.title) &&
+                  !ShelfStore.isMissingTitle(title)
+              ? title
+              : null,
+          cover: item.cover.isEmpty ? _mediaUrl(saved['cover']) : null,
+          author: item.author.trim().isEmpty ? _text(saved['author']) : null,
+        ),
+        addedAt: record.addedAt,
+      );
+    }
+    final unnamed = shelf.values
+        .where((record) => ShelfStore.isMissingTitle(record.item.title))
+        .toList();
+    if (unnamed.isNotEmpty) {
+      final bookSource = this.source(id);
+      final remaining = unnamed.iterator;
+      var completed = 0;
+      onShelfMetadataProgress?.call(completed, unnamed.length);
+      Future<void> completeNames() async {
+        while (remaining.moveNext()) {
+          final record = remaining.current;
+          final item = record.item;
+          try {
+            final detail = await bookSource.book(item.id);
+            if (!ShelfStore.isMissingTitle(detail.title)) {
+              shelf[item.id] = ShelfRecord(
+                item: item.copyWith(
+                  title: detail.title,
+                  cover: item.cover.isEmpty ? detail.cover : null,
+                  author: item.author.trim().isEmpty ? detail.author : null,
+                ),
+                addedAt: record.addedAt,
+              );
+            }
+          } on Exception {
+            // Keep the collection entry when an individual book is unavailable.
+          }
+          onShelfMetadataProgress?.call(++completed, unnamed.length);
+        }
+      }
+
+      // Use the selected source's public detail route. Account cookies stay in
+      // the account routes and are never passed to metadata requests.
+      await Future.wait([completeNames(), completeNames()]);
     }
     return LibraryBackup.capture(
       shelf: shelf.values.toList(),
@@ -533,7 +654,8 @@ class _WasmSourceClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     if (request.method != 'GET' &&
-        !(plugin.hasNativeCatalog &&
+        !((plugin.hasNativeCatalog ||
+                plugin.capabilities.contains(NovelCapability.commentReplies)) &&
             request.method == 'POST' &&
             request.url.path.startsWith('/api/v1/comments/') &&
             request.url.path.endsWith('/replies'))) {
@@ -568,7 +690,11 @@ class _NativeNovelSource extends NovelSource {
 
   final NovelPlugin plugin;
   final _ScopedNovelClient _client;
-  late final _api = ApiClient(baseUrl: '$_packageOrigin', client: _client);
+  late final _api = ApiClient(
+    baseUrl: '$_packageOrigin',
+    client: _client,
+    resourceTransport: BackendService.instance.transport,
+  );
   final _active = <BackendRequest>{};
   bool _closed = false;
   String get id => plugin.id;
@@ -839,6 +965,11 @@ class _JsonNovelSource extends NovelSource {
 
   final NovelPlugin plugin;
   final _ScopedNovelClient _client;
+  late final _mediaApi = ApiClient(
+    baseUrl: '$_packageOrigin',
+    client: _client,
+    resourceTransport: BackendService.instance.transport,
+  );
   static const _timeout = Duration(seconds: 20);
 
   Future<Map<String, dynamic>> _get(
@@ -879,17 +1010,13 @@ class _JsonNovelSource extends NovelSource {
     title: _requiredText(json['title']),
     cover: _mediaUrl(json['coverUrl']),
     author: _text(json['author']),
-    badge: '',
+    badge: _text(json['badge']),
     ep: '',
     kind: 'book',
+    readCount: _countText(json['readCount']),
     intro: _text(json['intro']),
-    score: switch (json['score']) {
-      final num score when score > 0 && score <= 10 => score.toDouble(),
-      _ => null,
-    },
-    categories: json['tags'] is List
-        ? (json['tags'] as List).whereType<String>().toList(growable: false)
-        : const [],
+    score: _itemScore(json['score']),
+    categories: _stringList(json['tags']),
     creationStatus: json['creationStatus'] is int
         ? json['creationStatus'] as int
         : -1,
@@ -1031,6 +1158,25 @@ List<dynamic> _list(Object? value) {
   if (value is List) return value;
   throw const FormatException('书源列表格式无效');
 }
+
+String _countText(Object? value) => switch (value) {
+  final int count when count > 0 => count.toString(),
+  final String count => count,
+  _ => '',
+};
+
+double? _itemScore(Object? value) {
+  final score = switch (value) {
+    final num number => number.toDouble(),
+    final String text => double.tryParse(text.trim()),
+    _ => null,
+  };
+  return score != null && score > 0 && score <= 10 ? score : null;
+}
+
+List<String> _stringList(Object? value) => value is List
+    ? value.whereType<String>().toList(growable: false)
+    : const [];
 
 String _text(Object? value) => value is String ? value : '';
 

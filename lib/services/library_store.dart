@@ -21,18 +21,18 @@ String historySource(Map<String, dynamic> entry) =>
 
 /// Rebuilds the physical Hive key from a portable content ID.
 ///
-/// Catalog books keep their historical bare key. Audio and manga retain their
-/// kind scope, while Scoped source books use a source prefix to avoid colliding with a
-/// Catalog book that has the same numeric ID.
+/// Catalog entries keep their historical keys. Plugin novels and series
+/// include the source so equal IDs from different plugins stay distinct.
 String historyStorageKeyFor(
   String contentId,
   String kind, {
   String source = ShelfIdentity.defaultSource,
 }) {
   if (kind == 'audio' || kind == 'manga') return '$kind:$contentId';
-  if (ShelfIdentity.normalizeSource(source) != ShelfIdentity.defaultSource &&
-      kind == 'book') {
-    return '${ShelfIdentity.normalizeSource(source)}:$contentId';
+  final sourceId = ShelfIdentity.normalizeSource(source);
+  if (sourceId != ShelfIdentity.defaultSource) {
+    if (kind == 'book') return '$sourceId:$contentId';
+    if (kind == 'video' || kind == 'manju') return '$sourceId:video:$contentId';
   }
   return contentId;
 }
@@ -187,12 +187,8 @@ class LibraryStore implements ReaderStore {
     // Copy typed legacy media before a novel can reuse its original key.
     // The originals remain available if a write fails or migration is retried.
     for (final key in _histBox.keys.toList()) {
-      final raw = _histBox.get(key);
-      final record = _historyRecord(raw, id: key.toString());
+      final record = _historyRecord(_histBox.get(key), id: key.toString());
       if (record == null) continue;
-      if (raw is Map && raw.containsKey('fanqieImported')) {
-        await _histBox.put(key, record);
-      }
       try {
         await _preserveLegacyMedia(record);
       } catch (_) {
@@ -1211,10 +1207,6 @@ class LibraryStore implements ReaderStore {
     final recordId = id ?? record['id']?.toString();
     if (recordId == null || recordId.isEmpty) return null;
     record['id'] = recordId;
-    final legacyImported = record.remove('fanqieImported');
-    if (!record.containsKey('accountImported') && legacyImported is bool) {
-      record['accountImported'] = legacyImported;
-    }
     for (final key in [
       'time',
       'episode',

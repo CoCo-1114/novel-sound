@@ -18,30 +18,11 @@ void main() {
     expect(userFacingError(BackendRequestAborted('请求已取消')), '加载失败，请稍后重试');
   });
 
-  test('注册连接失败显示精确域名和可操作指引，不要求关闭代理', () {
+  test('旧设备注册错误使用通用文案', () {
     final message = userFacingError(
-      const ApiException(
-        'get device: device_register: Network(dns error)',
-        statusCode: 500,
-      ),
+      const ApiException('get device: device_register: Network(dns error)'),
     );
-    expect(message, contains('log.snssdk.com:443'));
-    expect(message, contains('拦截规则'));
-    expect(message, contains('无需关闭代理'));
-    expect(message, isNot(contains('dns error')));
-  });
-
-  test('非网络设备池错误不误报为代理或域名拦截', () {
-    for (final error in [
-      'get device: storage unavailable',
-      'get device: device_register: HTTP 503',
-      'get device: device_register: missing device_id',
-    ]) {
-      final message = userFacingError(ApiException(error, statusCode: 500));
-      expect(message, isNot(contains('log.snssdk.com')));
-      expect(message, isNot(contains('VPN')));
-      expect(message, isNot(contains('拦截')));
-    }
+    expect(message, '加载失败，请稍后重试');
   });
 
   test('其它英文核心错误仍用通用文案，中文消息原样透传', () {

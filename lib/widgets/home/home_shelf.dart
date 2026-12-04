@@ -1,10 +1,8 @@
-import '../tablet_layout.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_style_tokens.dart';
 import '../../services/desktop_platform.dart';
 
-import 'home_archive.dart';
 import 'home_design.dart';
 
 // The home shelf: one card language, one gutter, one rhythm.
@@ -33,8 +31,7 @@ const double homeSectionGap = 20;
 /// Bottom clearance above the floating navigation bar: bar 64 + its 8dp
 /// padding + the system inset + 24dp of breathing room (desktop shell omits
 /// the bottom bar).
-double homeBottomClearance(BuildContext context) =>
-    isWindowsDesktop || TabletLayout.activeOf(context)
+double homeBottomClearance(BuildContext context) => isWindowsDesktop
     ? MediaQuery.paddingOf(context).bottom + 24
     : 64 + 8 + MediaQuery.paddingOf(context).bottom + 24;
 
@@ -81,35 +78,6 @@ int homeShelfColumns(BuildContext context, double width) {
 double homeShelfCardWidth(BuildContext context, double width) {
   final columns = homeShelfColumns(context, width);
   return (width - (columns - 1) * homeGridGap) / columns;
-}
-
-SliverGridDelegate homeShelfDelegate(BuildContext context, double width) {
-  final scaler = MediaQuery.textScalerOf(context);
-  final cardWidth = homeShelfCardWidth(context, width);
-  return SliverGridDelegateWithFixedCrossAxisCount(
-    crossAxisCount: homeShelfColumns(context, width),
-    crossAxisSpacing: homeGridGap,
-    mainAxisSpacing: 20,
-    mainAxisExtent: homeCardExtent(context, cardWidth, scaler),
-  );
-}
-
-/// Cover (5:7), two title lines, and metadata. Classic uses the original
-/// 15sp title and no code row; archive keeps its existing typography.
-double homeCardExtent(
-  BuildContext context,
-  double cardWidth,
-  TextScaler scaler,
-) {
-  final classic = AppStyleTokens.of(context).isClassic;
-  return cardWidth * 1.4 +
-      8 +
-      scaler.scale(classic ? 15 : homeCardTitleSize) * 1.35 * 2 +
-      (!classic && AppStyleTokens.of(context).showDecorativeCodes
-          ? 5 + scaler.scale(homeCardCodeSize) * 1.35 + 2
-          : 4) +
-      scaler.scale(homeCardMetaSize) * 1.3 +
-      2;
 }
 
 /// A section title on the shelf: 19sp, tight tracking, no accent bar, no icon.

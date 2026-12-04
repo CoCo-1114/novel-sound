@@ -3,7 +3,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import 'comic_chrome_button.dart';
 
-/// 漫画阅读器顶栏（AppBar actions）：条漫/翻页、刷新、书架、目录。
+/// 漫画阅读器顶栏（AppBar actions）：条漫/翻页、刷新、书架、目录和设置。
 ///
 /// 与全局 chrome 同语言：Lucide 图标 + [ComicChromeButton]（内部走
 /// HomePressable）。书架的图标与状态由调用方通过 [shelfAction] 注入，
@@ -17,6 +17,7 @@ class ComicReaderToolbar extends StatelessWidget {
     required this.onReload,
     required this.shelfAction,
     required this.onDirectory,
+    this.onSettings,
   });
 
   final bool pagedMode;
@@ -25,6 +26,7 @@ class ComicReaderToolbar extends StatelessWidget {
   final VoidCallback onReload;
   final Widget shelfAction;
   final VoidCallback onDirectory;
+  final VoidCallback? onSettings;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -50,6 +52,12 @@ class ComicReaderToolbar extends StatelessWidget {
           icon: LucideIcons.list,
           onPressed: onDirectory,
         ),
+        if (onSettings != null)
+          ComicChromeButton(
+            tooltip: '阅读设置',
+            icon: LucideIcons.settings,
+            onPressed: onSettings,
+          ),
       ],
     ),
   );

@@ -193,35 +193,40 @@ void main() {
     expect(backend.isRunning, isFalse);
   });
 
-  test('deploys current config and preserves retired runtime files', () async {
-    final transport = _FakeRustTransport();
-    final backend = createBackend(transport: transport);
-    final filter = File('${directory.path}/backend/filters/nested/book.js');
-    await filter.parent.create(recursive: true);
-    await filter.writeAsString('retired filter');
+  test(
+    'startup leaves legacy files alone and deploys only local config',
+    () async {
+      final backend = createBackend(transport: _FakeRustTransport());
+      final runtime = Directory('${directory.path}/backend');
+      await backend.start();
+      expect(await File('${runtime.path}/config/config.json').exists(), isTrue);
+      expect(
+        await File('${runtime.path}/config/filter.json').exists(),
+        isFalse,
+      );
+      expect(
+        await File('${runtime.path}/config/device_pool.example.json').exists(),
+        isFalse,
+      );
+      final filter = File('${runtime.path}/filters/nested/book.js');
+      final pool = File('${runtime.path}/config/device_pool.json');
+      final pluginPage = File('${runtime.path}/plugins/player.html');
+      for (final file in [filter, pool, pluginPage]) {
+        expect(await file.exists(), isFalse);
+        await file.parent.create(recursive: true);
+        await file.writeAsString('old file');
+      }
+      await backend.stop();
 
-    final pluginPage = File('${directory.path}/backend/plugins/player.html');
-    await pluginPage.parent.create(recursive: true);
-    await pluginPage.writeAsString('old plugin page');
+      await backend.start();
+      for (final file in [filter, pool, pluginPage]) {
+        expect(await file.readAsString(), 'old file');
+      }
+      await backend.stop();
+    },
+  );
 
-    final pool = File('${directory.path}/backend/config/device_pool.json');
-    await pool.parent.create(recursive: true);
-    await pool.writeAsString('registered-device');
-
-    await backend.start();
-    expect(await filter.readAsString(), 'retired filter');
-    expect(await pool.readAsString(), 'registered-device');
-    expect(await pluginPage.readAsString(), 'old plugin page');
-    await backend.stop();
-
-    await backend.start();
-    expect(await filter.readAsString(), 'retired filter');
-    expect(await pool.readAsString(), 'registered-device');
-    expect(await pluginPage.readAsString(), 'old plugin page');
-    await backend.stop();
-  });
-
-  test('the core receives only current runtime paths', () async {
+  test('the core is initialized with the deployed runtime paths', () async {
     final transport = _FakeRustTransport();
     final backend = createBackend(transport: transport);
     await backend.start();
@@ -337,9 +342,9 @@ class _FakeRustTransport extends RustBackendTransport {
   @override
   Future<String> start({
     required String configPath,
-    required String runtimeDir,
     String poolPath = '',
     String filterPath = '',
+    required String runtimeDir,
     int? listenPort,
     bool lanShare = false,
   }) async {
@@ -405,6 +410,6 @@ class _BackendAssets extends CachingAssetBundle {
       final body = port == null ? '{}' : '{"port":$port}';
       return ByteData.sublistView(Uint8List.fromList(utf8.encode(body)));
     }
-    return ByteData.sublistView(Uint8List.fromList([123, 125]));
+    throw StateError('Unexpected asset: $key');
   }
 }

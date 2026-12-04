@@ -24,6 +24,7 @@ import 'package:fqapp/widgets/home/home_archive.dart';
 import 'package:fqapp/widgets/home/home_cell_blocks.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_hero.dart';
+import 'package:fqapp/widgets/home/home_theme_toggle.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/home/home_rank_shelf.dart';
@@ -155,13 +156,12 @@ void main() {
     'old search capsules are 40 high, radius 20, with injected cues',
     (tester) async {
       var searches = 0;
-      var categories = 0;
       var loads = 0;
       await tester.pumpWidget(
         _classic(
           HomeHero(
             onSearch: () => searches++,
-            onCategory: () => categories++,
+            trailing: const HomeThemeToggle(style: HomeThemeToggleStyle.pill),
             cueLoader: () async {
               loads++;
               return const SearchCue(
@@ -175,7 +175,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(loads, 1);
       expect(find.text('番茄四大封神小说'), findsOneWidget);
-      for (final key in ['home_search_button', 'home_category_button']) {
+      for (final key in ['home_search_button', 'home_theme_button']) {
         final capsule = find.byKey(Key(key));
         expect(tester.getSize(capsule).height, 40);
         final container = tester.widget<Container>(
@@ -187,9 +187,8 @@ void main() {
         );
       }
       await tester.tap(find.byKey(const Key('home_search_button')));
-      await tester.tap(find.byKey(const Key('home_category_button')));
       expect(searches, 1);
-      expect(categories, 1);
+      expect(find.text('主题'), findsOneWidget);
       await tester.pump(const Duration(seconds: 1));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('下一条'), findsOneWidget);

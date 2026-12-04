@@ -1,25 +1,9 @@
 package com.fqapp.fqapp
 
-import android.annotation.SuppressLint
-import android.app.Dialog
-import android.content.res.Configuration
-import android.graphics.Color
-import android.net.Uri
-import android.net.http.SslError
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.WindowManager
-import android.webkit.SslErrorHandler
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import android.widget.TextView
-import androidx.webkit.Profile
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -29,251 +13,240 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
-/** Hosts a package's declarative login flow in an isolated browser profile. */
+/** Hosts the login described by an installed source in its own browser session. */
 class SourceLoginPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandler {
+    private class Operation(
+        val profile: String,
+        val login: Boolean,
+        val result: MethodChannel.Result,
+    ) {
+        var dialog: SourceLoginDialog? = null
+        var worker: SourceLoginWorker? = null
+        var clearingProfile = false
+        var cancelled = false
+        val cancelReplies = mutableListOf<MethodChannel.Result>()
+    }
+
     private lateinit var channel: MethodChannel
+    private lateinit var context: Context
+    private lateinit var sessions: SharedPreferences
     private var binding: ActivityPluginBinding? = null
-    private var dialog: Dialog? = null
-    private var webView: WebView? = null
-    private var pending: MethodChannel.Result? = null
-    private var profile: Profile? = null
-    private var clearing = false
+    private var active: Operation? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        context = binding.applicationContext
+        sessions = context.getSharedPreferences("source_login_sessions", Context.MODE_PRIVATE)
         channel = MethodChannel(binding.binaryMessenger, "fqapp/source_login")
         channel.setMethodCallHandler(this)
     }
+
     override fun onAttachedToActivity(binding: ActivityPluginBinding) { this.binding = binding }
-    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) = onAttachedToActivity(binding)
-    override fun onDetachedFromActivityForConfigChanges() { finish(null); binding = null }
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) =
+        onAttachedToActivity(binding)
+
+    override fun onDetachedFromActivityForConfigChanges() {
+        binding = null
+        active?.takeIf { it.login }?.let(::cancel)
+    }
+
     override fun onDetachedFromActivity() = onDetachedFromActivityForConfigChanges()
+
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        finish(null)
+        active?.let(::cancel)
         channel.setMethodCallHandler(null)
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method !in listOf("login", "clearSession", "cancelLogin")) {
+            result.notImplemented()
+            return
+        }
         val name = call.argument<String>("profile")
-        if (name == null || !PROFILE.matches(name)) {
+        if (name == null || !SOURCE_LOGIN_PROFILE.matches(name)) {
             result.error("INVALID_LOGIN", "登录配置无效", null)
             return
         }
         if (call.method == "cancelLogin") {
-            if (profile?.name == name) finish(null)
-            result.success(null)
+            val operation = active
+            if (operation?.login == true && operation.profile == name) {
+                operation.cancelReplies.add(result)
+                cancel(operation)
+            } else {
+                result.success(null)
+            }
             return
         }
-        if (pending != null || clearing) {
+        if (active != null) {
             result.error("LOGIN_BUSY", "登录窗口正在处理", null)
             return
         }
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            result.error("UNSUPPORTED_WEBVIEW", "当前系统 WebView 不支持独立登录会话", null)
+
+        val login = call.method == "login"
+        val supportsProfiles = try {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        } catch (_: RuntimeException) {
+            false
+        }
+        val supportsWorker = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        val operation = Operation(name, login, result)
+        if (!login) {
+            active = operation
+            clearSession(operation, supportsProfiles)
             return
         }
-        when (call.method) {
-            "login" -> {
-                val spec = LoginSpec.read(call)
-                if (spec == null) {
-                    result.error("INVALID_LOGIN", "登录配置无效", null)
-                    return
-                }
-                try {
-                    showLogin(name, spec, call.argument<Boolean>("dark"), call.argument<Boolean>("eink") == true, result)
-                } catch (error: RuntimeException) {
-                    if (pending != null) {
-                        pending = null
-                        finish(null)
-                    }
-                    result.error("LOGIN_FAILED", "无法打开登录窗口", null)
-                }
-            }
-            "clearSession" -> {
-                val session = ProfileStore.getInstance().getProfile(name)
-                if (session == null) {
-                    result.success(null)
-                    return
-                }
-                clearing = true
-                session.cookieManager.removeAllCookies {
-                    session.cookieManager.flush()
-                    session.webStorage.deleteAllData()
-                    clearing = false
-                    result.success(null)
-                }
-            }
-            else -> result.notImplemented()
+        val spec = SourceLoginSpec.read(
+            call.argument("title"), call.argument("entryUrl"), call.argument("cookieUrl"),
+            call.argument("navigationHosts"), call.argument("sessionCookies"),
+        )
+        if (spec == null) {
+            result.error("INVALID_LOGIN", "登录配置无效", null)
+            return
         }
-    }
-
-    private data class LoginSpec(
-        val title: String,
-        val entryUrl: String,
-        val cookieUrl: String,
-        val hosts: Set<String>,
-        val sessionCookies: Set<String>,
-    ) {
-        fun allows(url: Uri): Boolean {
-            val host = url.host?.lowercase() ?: return false
-            return url.scheme == "https" && url.userInfo == null &&
-                (url.port == -1 || url.port == 443) &&
-                hosts.any { pattern ->
-                    host == pattern || (pattern.startsWith("*.") && host.endsWith(pattern.drop(1)))
-                }
-        }
-
-        companion object {
-            fun read(call: MethodCall): LoginSpec? {
-                val title = call.argument<String>("title")?.takeIf { it.length in 1..80 } ?: return null
-                val entry = call.argument<String>("entryUrl")?.takeIf { it.length <= 2048 } ?: return null
-                val cookies = call.argument<String>("cookieUrl")?.takeIf { it.length <= 2048 } ?: return null
-                val hosts = call.argument<List<String>>("navigationHosts")?.takeIf { it.size in 1..16 }
-                    ?: return null
-                val keys = call.argument<List<String>>("sessionCookies")?.takeIf { it.size in 1..16 }
-                    ?: return null
-                if (hosts.any { !HOST.matches(it) } || keys.any { it.isEmpty() || it.length > 128 }) {
-                    return null
-                }
-                val spec = LoginSpec(title, entry, cookies, hosts.toSet(), keys.toSet())
-                return spec.takeIf { it.allows(Uri.parse(entry)) && it.allows(Uri.parse(cookies)) }
-            }
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun showLogin(name: String, spec: LoginSpec, preferredDark: Boolean?, eink: Boolean,
-                          result: MethodChannel.Result) {
-        val activity = binding?.activity
-        if (activity == null) {
+        if (binding?.activity == null) {
             result.error("NO_ACTIVITY", "应用窗口不可用", null)
             return
         }
-        pending = result
-        val session = ProfileStore.getInstance().getOrCreateProfile(name)
-        profile = session
-        fun dp(value: Int) = (value * activity.resources.displayMetrics.density).toInt()
-        val systemDark = activity.resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val dark = !eink && (preferredDark ?: systemDark)
-        val canvas = Color.parseColor(if (eink) "#FFFFFF" else if (dark) "#151517" else "#F6F6F6")
-        val ink = Color.parseColor(if (eink) "#000000" else if (dark) "#F5F1EB" else "#262522")
-        val layout = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(canvas)
-            fitsSystemWindows = true
-        }
-        val toolbar = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-        toolbar.addView(Button(activity).apply {
-            text = "返回"
-            setOnClickListener { finish(null) }
-        })
-        toolbar.addView(TextView(activity).apply {
-            text = spec.title
-            textSize = 17f
-            setTextColor(ink)
-            gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        layout.addView(toolbar)
-        val hint = TextView(activity).apply {
-            text = "登录站点 ${Uri.parse(spec.entryUrl).host}"
-            setTextColor(ink)
-            setPadding(dp(16), dp(4), dp(16), dp(8))
-        }
-        layout.addView(hint)
-        val progress = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal)
-        layout.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)))
-        val browser = WebView(activity)
-        webView = browser
-        WebViewCompat.setProfile(browser, name)
-        browser.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            setSupportZoom(true)
-            builtInZoomControls = true
-            displayZoomControls = false
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            setSupportMultipleWindows(false)
-        }
-        session.cookieManager.setAcceptThirdPartyCookies(browser, false)
-        browser.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                request.isForMainFrame && !spec.allows(request.url)
-
-            @Deprecated("Used by Android 7 WebView implementations")
-            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
-                !spec.allows(Uri.parse(url))
-
-            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
-                if (url == null || !spec.allows(Uri.parse(url))) {
-                    view.stopLoading()
-                    hint.text = "已阻止未获授权的登录站点"
+        val dark = call.argument<Boolean>("dark")
+        val eink = call.argument<Boolean>("eink") == true
+        active = operation
+        when {
+            supportsProfiles -> {
+                if (sessions.getBoolean(profileClearKey(name), false)) {
+                    clearProfile(operation) { showProfile(operation, spec, dark, eink) }
                 } else {
-                    hint.text = "登录站点 ${Uri.parse(url).host}"
-                    progress.visibility = View.VISIBLE
+                    showProfile(operation, spec, dark, eink)
                 }
             }
+            supportsWorker -> showWorker(operation, spec, dark, eink)
+            else -> finish(operation, "UNSUPPORTED_WEBVIEW", "当前系统 WebView 不支持独立登录会话，请更新 WebView")
+        }
+    }
 
-            override fun onPageFinished(view: WebView, url: String?) {
-                progress.visibility = View.GONE
-            }
+    private fun showProfile(operation: Operation, spec: SourceLoginSpec, dark: Boolean?, eink: Boolean) {
+        val activity = binding?.activity
+        if (activity == null) {
+            finish(operation, "NO_ACTIVITY", "应用窗口不可用")
+            return
+        }
+        try {
+            val profile = ProfileStore.getInstance().getOrCreateProfile(operation.profile)
+            val dialog = SourceLoginDialog(
+                activity, spec, dark, eink, profile.cookieManager,
+                configureBrowser = { WebViewCompat.setProfile(it, operation.profile) },
+            ) { cookie -> finish(operation, cookie = cookie) }
+            operation.dialog = dialog
+            dialog.show()
+        } catch (_: RuntimeException) {
+            finish(operation, "LOGIN_FAILED", "无法打开登录窗口")
+        }
+    }
 
-            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                handler.cancel()
-                progress.visibility = View.GONE
-                hint.text = "登录站点安全连接失败"
+    private fun showWorker(operation: Operation, spec: SourceLoginSpec, dark: Boolean?, eink: Boolean) {
+        val name = operation.profile
+        val show = {
+            sessions.edit().putBoolean(workerUsedKey(name), true).apply()
+            runWorker(operation, spec, dark, eink) { success, cookie ->
+                if (success) finish(operation, cookie = cookie)
+                else finish(operation, "LOGIN_FAILED", "无法打开登录窗口，请重试")
             }
         }
-        layout.addView(browser, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        layout.addView(Button(activity).apply {
-            text = "完成登录"
-            setOnClickListener {
-                val current = browser.url
-                if (current == null || !spec.allows(Uri.parse(current))) return@setOnClickListener
-                val cookie = session.cookieManager.getCookie(spec.cookieUrl).orEmpty()
-                if (cookie.length <= 12 * 1024 && cookie.split(';').any { part ->
-                        val key = part.trim().substringBefore('=')
-                        key in spec.sessionCookies && part.substringAfter('=', "").isNotEmpty()
-                    }) {
-                    finish(cookie)
-                } else {
-                    hint.text = "尚未取得有效登录态，请在网页内完成登录"
-                }
-            }
-        })
-        dialog = Dialog(activity, if (dark) android.R.style.Theme_Material_NoActionBar else
-            android.R.style.Theme_Material_Light_NoActionBar).apply {
-            setContentView(layout)
-            setOnCancelListener { finish(null) }
+        if (sessions.getBoolean(workerClearKey(name), false)) {
+            clearWorker(operation, show)
+        } else {
             show()
-            window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        browser.loadUrl(spec.entryUrl)
     }
 
-    private fun finish(cookie: String?) {
-        val result = pending
-        pending = null
-        dialog?.setOnCancelListener(null)
-        dialog?.dismiss()
-        dialog = null
-        webView?.apply {
-            stopLoading()
-            (parent as? ViewGroup)?.removeView(this)
-            destroy()
+    private fun clearSession(operation: Operation, supportsProfiles: Boolean) {
+        val name = operation.profile
+        val usedWorker = sessions.getBoolean(workerUsedKey(name), false)
+        // Keep a pending clear when a WebView update changes which browser backend is available.
+        sessions.edit().putBoolean(profileClearKey(name), true)
+            .putBoolean(workerClearKey(name), usedWorker).apply()
+
+        val clearCompatibility = {
+            if (usedWorker) clearWorker(operation) { finish(operation) }
+            else finish(operation)
         }
-        webView = null
-        profile?.cookieManager?.flush()
-        profile = null
-        result?.success(cookie)
+        if (supportsProfiles) clearProfile(operation, clearCompatibility)
+        else clearCompatibility()
     }
 
-    companion object {
-        private val PROFILE = Regex("^source_[0-9a-f]{48}$")
-        private val HOST = Regex("^(?:\\*\\.)?[a-z0-9.-]{1,253}$")
+    private fun clearProfile(operation: Operation, complete: () -> Unit) {
+        fun cleared(success: Boolean) {
+            operation.clearingProfile = false
+            if (success) sessions.edit().remove(profileClearKey(operation.profile)).apply()
+            when {
+                operation.cancelled -> finish(operation)
+                success -> complete()
+                else -> finish(operation, "LOGOUT_FAILED", "无法清理书源登录会话，请重试")
+            }
+        }
+
+        operation.clearingProfile = true
+        try {
+            val profile = ProfileStore.getInstance().getProfile(operation.profile)
+            if (profile == null) cleared(true)
+            else clearSourceLoginSession(profile.cookieManager, profile.webStorage, ::cleared)
+        } catch (_: RuntimeException) {
+            cleared(false)
+        }
     }
+
+    private fun clearWorker(operation: Operation, complete: () -> Unit) {
+        runWorker(operation, null, null, false) { success, _ ->
+            if (success) {
+                sessions.edit().remove(workerUsedKey(operation.profile))
+                    .remove(workerClearKey(operation.profile)).apply()
+                complete()
+            } else {
+                finish(operation, "LOGOUT_FAILED", "无法清理书源登录会话，请重试")
+            }
+        }
+    }
+
+    private fun runWorker(
+        operation: Operation, spec: SourceLoginSpec?, dark: Boolean?, eink: Boolean,
+        complete: (Boolean, String?) -> Unit,
+    ) {
+        val worker = SourceLoginWorker(context, { request ->
+            val activity = checkNotNull(binding?.activity)
+            check(!activity.isFinishing && !activity.isDestroyed)
+            activity.startActivity(
+                Intent(activity, SourceLoginWorkerActivity::class.java).putExtra(SOURCE_LOGIN_REQUEST, request),
+            )
+        }) { success, cookie ->
+            operation.worker = null
+            if (operation.cancelled) finish(operation)
+            else complete(success, cookie)
+        }
+        operation.worker = worker
+        worker.start(operation.profile, spec, dark, eink)
+    }
+
+    private fun cancel(operation: Operation) {
+        operation.cancelled = true
+        val worker = operation.worker
+        if (worker != null) worker.cancel()
+        else if (!operation.clearingProfile) finish(operation)
+    }
+
+    private fun finish(
+        operation: Operation, code: String? = null, message: String? = null, cookie: String? = null,
+    ) {
+        if (active !== operation) return
+        val closed = runCatching { operation.dialog?.dismiss() }.isSuccess
+        active = null
+        when {
+            operation.cancelled -> operation.result.success(null)
+            code != null -> operation.result.error(code, message, null)
+            !closed -> operation.result.error("LOGIN_FAILED", "无法保存书源登录会话", null)
+            else -> operation.result.success(cookie)
+        }
+        operation.cancelReplies.forEach { it.success(null) }
+    }
+
+    private fun profileClearKey(name: String) = "clear_profile:$name"
+    private fun workerClearKey(name: String) = "clear_worker:$name"
+    private fun workerUsedKey(name: String) = "used_worker:$name"
 }

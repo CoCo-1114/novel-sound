@@ -6,7 +6,7 @@ import '../../services/app_style_tokens.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
 
-/// 书城顶栏：店名、档案编号、右端两个轻量入口（搜索 / 分类）。
+/// 书城顶栏：店名、档案编号、搜索与主题切换。
 ///
 /// 2026-11 首页重做后不再有搜索胶囊和热搜轮换：顶栏只留身份和两个动作，
 /// 热搜词仍在搜索页里。高度固定，不随内容滚动。
@@ -22,13 +22,12 @@ class HomeMasthead extends StatelessWidget {
   final VoidCallback onSearch;
   final Widget? leading;
 
-  /// 分类入口。null 时不占位。
-  final VoidCallback? onCategory;
+  final Widget? trailing;
 
   const HomeMasthead({
     super.key,
     required this.onSearch,
-    this.onCategory,
+    this.trailing,
     this.leading,
   });
 
@@ -74,15 +73,9 @@ class HomeMasthead extends StatelessWidget {
             palette: palette,
             onTap: onSearch,
           ),
-          if (onCategory != null) ...[
+          if (trailing case final action?) ...[
             const SizedBox(width: 8),
-            _HeaderAction(
-              key: const Key('home_category_button'),
-              icon: LucideIcons.layout_grid,
-              label: '分类',
-              palette: palette,
-              onTap: onCategory!,
-            ),
+            action,
           ],
         ],
       ),

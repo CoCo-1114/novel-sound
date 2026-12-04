@@ -70,7 +70,6 @@ void main() {
     WidgetTester tester, {
     required Size size,
     String synopsis = '',
-    ValueChanged<int>? onWheelNavigate,
     int episodeCount = 10,
     int currentIndex = 0,
     String seriesTitle = '测试作品',
@@ -93,7 +92,6 @@ void main() {
           title: '测试剧集',
           seriesTitle: seriesTitle,
           synopsis: synopsis,
-          onWheelNavigate: onWheelNavigate,
           episodes: [
             for (var i = 0; i < episodeCount; i++)
               Chapter(itemId: '$i', title: '第 $i 集', volumeName: ''),
@@ -189,29 +187,7 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('wheel over the picture forwards ±1 to the host', (tester) async {
-    final deltas = <int>[];
-    await pumpChrome(
-      tester,
-      size: const Size(1366, 768),
-      onWheelNavigate: deltas.add,
-    );
-    final pointer = TestPointer(1, PointerDeviceKind.mouse);
-    final center = tester.getCenter(find.byKey(const Key('portrait-frame')));
-    await tester.sendEventToBinding(pointer.hover(center));
-    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
-    await tester.pump();
-    expect(deltas, [1]);
-    await tester.sendEventToBinding(pointer.scroll(const Offset(0, -240)));
-    await tester.pump();
-    expect(deltas, [1, -1]);
-    await tester.pumpWidget(const SizedBox.shrink());
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('wheel is inert when the host takes no navigation', (
-    tester,
-  ) async {
+  testWidgets('wheel over the picture stays inert', (tester) async {
     await pumpChrome(tester, size: const Size(1366, 768));
     final pointer = TestPointer(1, PointerDeviceKind.mouse);
     await tester.sendEventToBinding(

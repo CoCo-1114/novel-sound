@@ -10,6 +10,7 @@ import '../../services/backend_transport.dart';
 import '../../services/user_facing_error.dart';
 import '../home/home_design.dart';
 import '../home/home_sheet.dart';
+import '../wenku/sliver_masonry_grid.dart';
 import 'player_side_panel.dart';
 
 /// 同系列剧的双列区块（官方 `catalogdialog/view/s`，`enableDoubleRow`）。
@@ -28,7 +29,6 @@ class RelatedSeriesBlock extends StatefulWidget {
     this.onSelected,
     this.title = '同系列剧',
     this.dark = false,
-    this.cardExtent,
   });
 
   final String seriesId;
@@ -39,10 +39,6 @@ class RelatedSeriesBlock extends StatefulWidget {
   /// 深色皮肤（播放页右侧面板）：文字翻白、占位块压暗。面板贴在黑底
   /// 播放页上，用 Material 默认的浅色表面会糊成一张白卡。
   final bool dark;
-
-  /// 卡片固定高度；null 用宽 sheet 的 240。窄面板要按格子宽度算高度，
-  /// 否则封面会被拉成一条竖长条。
-  final double? cardExtent;
 
   @override
   State<RelatedSeriesBlock> createState() => _RelatedSeriesBlockState();
@@ -164,19 +160,22 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
               ),
             ),
           ),
-        GridView.builder(
+        CustomScrollView(
           shrinkWrap: true,
+          primary: false,
           physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 14,
-            crossAxisSpacing: 12,
-            // 固定卡高：封面按剩余空间铺满，标题与集数始终落在可见区内。
-            mainAxisExtent: widget.cardExtent ?? 240,
-          ),
-          itemCount: _items.length,
-          itemBuilder: (context, index) => _card(context, _items[index]),
+          slivers: [
+            SliverMasonryGrid(
+              columns: 2,
+              mainAxisSpacing: 14,
+              crossAxisSpacing: 12,
+              layoutKey: (_items, MediaQuery.textScalerOf(context)),
+              delegate: SliverChildBuilderDelegate(
+                (context, index) => _card(context, _items[index]),
+                childCount: _items.length,
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -213,19 +212,17 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
+            AspectRatio(
+              aspectRatio: 3 / 4,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: item.cover.isEmpty
-                      ? placeholder
-                      : CachedNetworkImage(
-                          imageUrl: ApiClient.instance.absoluteUrl(item.cover),
-                          fit: BoxFit.cover,
-                          errorWidget: (_, _, _) => placeholder,
-                        ),
-                ),
+                child: item.cover.isEmpty
+                    ? placeholder
+                    : CachedNetworkImage(
+                        imageUrl: ApiClient.instance.absoluteUrl(item.cover),
+                        fit: BoxFit.cover,
+                        errorWidget: (_, _, _) => placeholder,
+                      ),
               ),
             ),
             const SizedBox(height: 6),
@@ -269,12 +266,17 @@ class RelatedSeriesSheet extends StatelessWidget {
 
   /// 详情页 / 播放器的底部弹层入口：统一走 [showHomeSheet]（22 圆角 +
   /// 拖拽柄 + Lucide 关闭，配色取 HomePalette）。
-  static Future<RelatedSeries?> show(BuildContext context, String seriesId) =>
-      showHomeSheet<RelatedSeries>(
-        context: context,
-        title: '同系列剧',
-        children: [RelatedSeriesBlock(seriesId: seriesId, title: '')],
-      );
+  static Future<RelatedSeries?> show(
+    BuildContext context,
+    String seriesId, {
+    Future<List<RelatedSeries>> Function(String)? loader,
+  }) => showHomeSheet<RelatedSeries>(
+    context: context,
+    title: '同系列剧',
+    children: [
+      RelatedSeriesBlock(seriesId: seriesId, loader: loader, title: ''),
+    ],
+  );
 
   /// 播放页横屏形态：右侧面板，宽度/位置与选集抽屉、视频设置一致。
   static Future<RelatedSeries?> showSidePanel(
@@ -297,9 +299,6 @@ class RelatedSeriesSheet extends StatelessWidget {
 }
 
 /// 播放页横屏的「同系列」右侧面板：深色底 + 标题行 + 双列网格。
-///
-/// 面板宽度只有 240–420dp，卡片高度必须跟着格子宽度算（[RelatedSeriesBlock
-/// .cardExtent]），否则宽 sheet 用的 240 会把封面拉成一条竖长条。
 class _RelatedSeriesPanel extends StatelessWidget {
   const _RelatedSeriesPanel({required this.seriesId, this.loader});
 
@@ -318,22 +317,14 @@ class _RelatedSeriesPanel extends StatelessWidget {
           onClose: () => Navigator.pop(context),
         ),
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              // 双列：左右各 16 的内边距 + 12 的列距，格子宽由此反推；
-              // 卡高 = 封面（3:4）+ 标题两行与集数行（62）。
-              final tile = (constraints.maxWidth - 32 - 12) / 2;
-              return SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                child: RelatedSeriesBlock(
-                  seriesId: seriesId,
-                  loader: loader,
-                  title: '',
-                  dark: true,
-                  cardExtent: tile * 4 / 3 + 62,
-                ),
-              );
-            },
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: RelatedSeriesBlock(
+              seriesId: seriesId,
+              loader: loader,
+              title: '',
+              dark: true,
+            ),
           ),
         ),
       ],

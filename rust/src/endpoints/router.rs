@@ -4,8 +4,6 @@
 //! legacy `?api=<name>` query form is not honored.
 
 use super::Params;
-#[cfg(any(test, source_handlers))]
-use super::INTERNAL_DEVICE_PIN_KEY;
 
 pub struct RouteMatch {
     pub api: &'static str,
@@ -35,11 +33,6 @@ pub fn match_rest_path(path: &str, query: &Params) -> Option<RouteMatch> {
         "books" => match_books(tail, query),
         "novels" => match_novels(tail, query),
         "search" => match_search(tail, query),
-        #[cfg(all(
-            not(target_os = "wasi"),
-            any(test, feature = "source-tests", feature = "novel-android-shuqi")
-        ))]
-        "shuqi" => super::shuqi::match_legacy_route(tail, query),
         "category" => Some(RouteMatch {
             api: "category_front",
             params: query.clone(),
@@ -179,7 +172,7 @@ fn match_books(parts: &[&str], q: &Params) -> Option<RouteMatch> {
                             params: p,
                         });
                     }
-                    "catalog" | "fanqie" => {
+                    "catalog" => {
                         return Some(RouteMatch {
                             api: "book",
                             params: p,
@@ -258,13 +251,8 @@ fn match_search(parts: &[&str], q: &Params) -> Option<RouteMatch> {
             api: "search",
             params: p,
         }),
-        "catalog" | "fanqie" => {
-            let search_type = if parts[0] == "fanqie" {
-                "fanqie"
-            } else {
-                "catalog"
-            };
-            p.set("search_type", search_type);
+        "catalog" => {
+            p.set("search_type", "catalog");
             set_query_alias(&mut p, "query", "q");
             Some(RouteMatch {
                 api: "search",
@@ -568,13 +556,4 @@ fn match_comments(parts: &[&str], q: &Params) -> Option<RouteMatch> {
         }),
         _ => None,
     }
-}
-
-/// Router-level device pinning helper (see `device_session.go`).
-#[cfg(any(test, source_handlers))]
-pub async fn pin_from_session(q: &mut Params, pool: &crate::device::DevicePool) -> Option<String> {
-    let session_id = q.get_str("session_id");
-    let pin = super::session::device_key_from_session(&session_id, pool).await?;
-    q.set(INTERNAL_DEVICE_PIN_KEY, pin.clone());
-    Some(pin)
 }

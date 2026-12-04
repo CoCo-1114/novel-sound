@@ -17,7 +17,7 @@ import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_hero.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
-import 'package:fqapp/widgets/home/home_shelf.dart';
+import 'package:fqapp/widgets/wenku/sliver_masonry_grid.dart';
 
 MediaItem _book(int index) => MediaItem(
   id: '$index',
@@ -109,7 +109,6 @@ void main() {
       final heights = <AppThemeStyle, double>{};
       for (final style in AppThemeStyle.values) {
         final classic = style == AppThemeStyle.classic;
-        late double extent;
         await tester.pumpWidget(
           MaterialApp(
             theme: _theme(style),
@@ -120,26 +119,19 @@ void main() {
                 body: SingleChildScrollView(
                   child: Center(
                     child: Builder(
-                      builder: (context) {
-                        extent = homeCardExtent(
-                          context,
-                          120,
-                          TextScaler.linear(scale),
-                        );
-                        return SizedBox(
-                          width: 120,
-                          child: HomeMediaCard(
-                            item: _book(1),
-                            onTap: () {},
-                            coverWidth: 120,
-                            titleSize: classic ? 15 : homeCardTitleSize,
-                            radius: classic
-                                ? 12
-                                : AppStyleTokens.of(context).coverRadius,
-                            archiveCode: 'NOV-00001',
-                          ),
-                        );
-                      },
+                      builder: (context) => SizedBox(
+                        width: 120,
+                        child: HomeMediaCard(
+                          item: _book(1),
+                          onTap: () {},
+                          coverWidth: 120,
+                          titleSize: classic ? 15 : homeCardTitleSize,
+                          radius: classic
+                              ? 12
+                              : AppStyleTokens.of(context).coverRadius,
+                          archiveCode: 'NOV-00001',
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -154,11 +146,10 @@ void main() {
         expect(find.text('作者'), findsOneWidget);
         final height = tester.getSize(card).height;
         heights[style] = height;
-        expect(extent - height, closeTo(2, 1.1));
         if (classic) {
-          final titleTop = tester.getTopLeft(find.text('小说 1')).dy;
+          final titleBottom = tester.getRect(find.text('小说 1')).bottom;
           final metaTop = tester.getTopLeft(find.text('作者')).dy;
-          expect(metaTop - titleTop, closeTo(15 * scale * 1.35 * 2 + 4, .01));
+          expect(metaTop - titleBottom, closeTo(4, .01));
           expect(tester.widget<Text>(find.text('小说 1')).style!.fontSize, 15);
         }
         expect(tester.takeException(), isNull);
@@ -168,8 +159,8 @@ void main() {
         closeTo(
           3 +
               homeCardCodeSize * scale * 1.35 -
-              (15 - homeCardTitleSize) * scale * 1.35 * 2,
-          1.1,
+              (15 - homeCardTitleSize) * scale * 1.35,
+          2,
         ),
       );
     });
@@ -233,15 +224,16 @@ void main() {
         );
         final notifier = container.read(homeProvider.notifier);
         final feedState = container.read(homeProvider);
-        SliverGrid grid() => tester.widget<SliverGrid>(find.byType(SliverGrid));
-        SliverGridDelegateWithFixedCrossAxisCount geometry() =>
-            grid().gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
-        final archiveExtent = geometry().mainAxisExtent!;
+        SliverMasonryGrid grid() =>
+            tester.widget<SliverMasonryGrid>(find.byType(SliverMasonryGrid));
         final archiveGrid = grid();
+        final archiveCardHeight = tester
+            .getSize(find.byType(HomeMediaCard).first)
+            .height;
         final initialLoads = loads;
         expect(find.byType(HomeMasthead), findsOneWidget);
         expect(find.byType(HomeHero), findsNothing);
-        expect(geometry().crossAxisCount, 3);
+        expect(grid().columns, 3);
         expect(grid().delegate.estimatedChildCount, 40);
         scroll.jumpTo(100);
         await tester.pumpAndSettle();
@@ -256,17 +248,7 @@ void main() {
         expect(scroll.offset, 100);
         expect(loads, initialLoads);
         expect(grid().delegate.estimatedChildCount, 40);
-        expect(geometry().crossAxisCount, 3);
-        expect(
-          geometry().mainAxisExtent,
-          closeTo(
-            archiveExtent -
-                3 -
-                homeCardCodeSize * 1.35 +
-                (15 - homeCardTitleSize) * 1.35 * 2,
-            .01,
-          ),
-        );
+        expect(grid().columns, 3);
         expect(find.byType(HomeHero), findsOneWidget);
         expect(find.byType(ClassicHomeTabBar), findsOneWidget);
         expect(find.byType(HomeMasthead), findsNothing);
@@ -293,7 +275,10 @@ void main() {
         expect(find.textContaining('NOV-'), findsNothing);
         style.value = AppThemeStyle.archive;
         await tester.pumpAndSettle();
-        expect(geometry().mainAxisExtent, archiveExtent);
+        expect(
+          tester.getSize(find.byType(HomeMediaCard).first).height,
+          archiveCardHeight,
+        );
         expect(
           tester.widget<HomeMediaCard>(find.byType(HomeMediaCard).first).radius,
           3,

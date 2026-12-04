@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:fqapp/widgets/comment_emoji.dart';
 import 'package:fqapp/widgets/copyable_text.dart';
 
 void main() {
@@ -90,30 +89,25 @@ void main() {
     expect(copied, isEmpty);
   });
 
-  testWidgets('自定义渲染体（表情句）也能整段复制', (tester) async {
+  testWidgets('复制时保留插件返回的 Unicode 表情', (tester) async {
     mockClipboard(tester);
     await pump(
       tester,
       CopyableText(
-        '[微笑]这是一条书评',
-        child: const CommentEmojiText(
-          text: '[微笑]这是一条书评',
-          style: TextStyle(fontSize: 13),
-        ),
+        '🙂这是一条书评',
+        child: const Text('🙂这是一条书评', style: TextStyle(fontSize: 13)),
       ),
     );
 
     final l10n = MaterialLocalizations.of(
       tester.element(find.byType(Scaffold)),
     );
-    await tester.longPress(find.byType(CommentEmojiText));
+    await tester.longPress(find.text('🙂这是一条书评'));
     await tester.pumpAndSettle();
     await tester.tap(find.text(l10n.copyButtonLabel).last);
     await tester.pumpAndSettle();
 
-    // 表情是内嵌图片（WidgetSpan），选区只能覆盖文字部分，所以复制结果不含
-    // `[微笑]` 这个占位符——比把占位符原样抄进剪贴板更符合用户预期。
-    expect(copied, ['这是一条书评']);
+    expect(copied, ['🙂这是一条书评']);
     expect(tester.takeException(), isNull);
   });
 

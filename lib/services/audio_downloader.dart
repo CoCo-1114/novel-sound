@@ -840,11 +840,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     if (bookId.startsWith('plugin_') || itemId.startsWith('plugin_')) {
       throw const FormatException('请从原书源重新打开书籍并继续下载');
     }
-    return ApiClient.instance.audioSource(
-      itemId,
-      bookId: bookId,
-      toneId: toneId,
-    );
+    return ApiClient.instance.audioSource(itemId, bookId: bookId, toneId: toneId);
   }
 }
 

@@ -8,6 +8,7 @@
 //! produced.
 
 use super::*;
+use base64::Engine;
 
 const FIXTURE: &str = include_str!("../../../testdata/cenc_sample_fixture.json");
 

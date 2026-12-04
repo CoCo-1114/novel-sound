@@ -30,7 +30,6 @@ void main() {
         builder: (context, value, _) => ShellDock(
           selectedIndex: 0,
           onSelected: (_) {},
-          overVideo: false,
           staticMaterial: false,
           animating: value,
         ),
@@ -40,7 +39,7 @@ void main() {
 
   for (final style in AppThemeStyle.values) {
     testWidgets(
-      'hidden drama keeps the library and profile destinations in $style',
+      'categories, library and profile keep their destination indices in $style',
       (tester) async {
         var selected = -1;
         await tester.pumpWidget(
@@ -50,15 +49,15 @@ void main() {
               bottomNavigationBar: ShellDock(
                 selectedIndex: 2,
                 onSelected: (index) => selected = index,
-                overVideo: false,
                 staticMaterial: false,
-                showDrama: false,
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
         expect(find.text('短剧'), findsNothing);
+        await tester.tap(find.text('分类'));
+        expect(selected, 1);
         await tester.tap(find.text('书架'));
         expect(selected, 2);
         await tester.tap(find.text('我的'));
@@ -80,10 +79,8 @@ void main() {
           bottomNavigationBar: ShellDock(
             selectedIndex: 2,
             onSelected: (_) {},
-            overVideo: false,
             staticMaterial: false,
             animating: true,
-            showDrama: false,
           ),
         ),
       ),
@@ -140,7 +137,6 @@ void main() {
             builder: (context, value, _) => ShellDock(
               selectedIndex: 0,
               onSelected: (index) => selected = index,
-              overVideo: false,
               staticMaterial: false,
               animating: value,
             ),
@@ -174,7 +170,6 @@ void main() {
           bottomNavigationBar: ShellDock(
             selectedIndex: 0,
             onSelected: (_) {},
-            overVideo: false,
             staticMaterial: true,
             animating: false,
           ),

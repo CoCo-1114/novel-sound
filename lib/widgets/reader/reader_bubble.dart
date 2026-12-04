@@ -4,13 +4,14 @@ import '../../models/chapter_ideas.dart';
 import '../../services/reader_preferences.dart';
 import 'reader_theme.dart';
 
-/// Geometry and artwork of an in-text paragraph-comment bubble.
+/// Size and variant of an inline paragraph-comment badge.
 @immutable
 class ReaderBubbleMetrics {
   const ReaderBubbleMetrics({
     required this.textSize,
     required this.width,
     required this.height,
+    required this.variant,
     required this.asset,
   });
 
@@ -18,9 +19,10 @@ class ReaderBubbleMetrics {
 
   final double width;
   final double height;
+  final ParagraphBubbleVariant variant;
   final String asset;
 
-  /// Horizontal gap between the paragraph's last glyph and the bubble.
+  /// Gap between the paragraph and its count badge.
   static const gap = 8.0;
 
   factory ReaderBubbleMetrics.forFontSize(
@@ -49,11 +51,6 @@ class ReaderBubbleMetrics {
         _ => (10.0, 32.0, 30.0),
       },
     };
-    final group = switch (variant) {
-      ParagraphBubbleVariant.plain => 'plain',
-      ParagraphBubbleVariant.users => 'users',
-      ParagraphBubbleVariant.author => 'author',
-    };
     final suffix = switch (sizeClass) {
       0 => 'small',
       1 => 'normal',
@@ -63,10 +60,12 @@ class ReaderBubbleMetrics {
       textSize: textSize,
       width: width,
       height: height,
-      asset: 'assets/images/bubble/para_bubble_${group}_$suffix.webp',
+      variant: variant,
+      asset: 'assets/images/bubble/para_bubble_${variant.name}_$suffix.webp',
     );
   }
 
+  /// Shrinks the label slightly for counts shown as 99+.
   ReaderBubbleMetrics forCount(int count) {
     if (count <= overflowThreshold) return this;
     if (textSize <= 8) return this;
@@ -74,6 +73,7 @@ class ReaderBubbleMetrics {
       textSize: textSize - 1,
       width: width,
       height: height,
+      variant: variant,
       asset: asset,
     );
   }
@@ -82,6 +82,7 @@ class ReaderBubbleMetrics {
   static const overflowThreshold = 99;
 }
 
+/// Displays the comment count at the end of a paragraph.
 class ReaderParagraphBubble extends StatelessWidget {
   final int count;
   final ReaderBubbleMetrics metrics;
@@ -118,7 +119,7 @@ class ReaderParagraphBubble extends StatelessWidget {
             color: color,
             colorBlendMode: BlendMode.srcIn,
             gaplessPlayback: true,
-            semanticLabel: null,
+            excludeFromSemantics: true,
           ),
           Text(
             label,

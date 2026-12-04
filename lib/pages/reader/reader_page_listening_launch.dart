@@ -9,8 +9,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   /// 音频，无论偏好如何都固定系统朗读。
   bool get _defaultListenEngineIsSystem =>
       widget.localOnly ||
-      (widget.novelCapabilities != null &&
-          widget.novelCapabilities?.supports(NovelCapability.audio) == false) ||
+      (widget.novelCapabilities != null && widget.novelCapabilities?.supports(NovelCapability.audio) == false) ||
       AudioPreferences.instance.listenEngine.value == ListenEngine.system;
 
   /// [fromPage] 从当前页第一段起播、不弹引擎面板：圆钮听书与同步胶囊
@@ -268,8 +267,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       }
       if (!keepControls) _setControlsVisible(false);
       final audio = widget.novelCapabilities?.audioSession(
-        widget.sourceBookId ?? widget.bookId,
-        widget.chapters,
+        widget.sourceBookId ?? widget.bookId, widget.chapters,
       );
       final request = AudioPage(
         novelApi: audio?.api ?? widget.novelApi,

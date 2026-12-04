@@ -163,7 +163,7 @@ Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--c
 
 | 工具 | 版本 | 用途 |
 |---|---|---|
-| Flutter | 3.50.1 (stable) | 构建 App |
+| Flutter | 3.50.0 (stable) | 构建 App |
 | Dart SDK | 3.14.0 | 随 Flutter |
 | Android 构建工具链 | Gradle 9.5.0 / AGP 9.3.3 / Kotlin 2.4.20 | 构建 APK |
 | Rust | stable (cargo/rustc) | 编译原生核心 `fqapi_core` |
@@ -227,36 +227,35 @@ Rust 核心库由 `scripts/build_rust_backend.*` 生成；C 库由下一步 APK 
 
 ### 3. 构建 APK
 
+本项目用于开发测试、设备验证和交付的 Android 安装包统一构建为 **Release 共存包**。
+构建前设置 `FQAPP_COEXIST=true`，并使用 `--release`。共存包的应用 ID 为
+`com.fqapp.fqapp.mod`，显示名为「什锦铺·改」，可与正式版同时安装，两者的应用数据各自独立。
+
+在项目根目录构建 ARM64 共存包。
+
 ```powershell
-cd novel-sound
-flutter pub get
-# 本地测试包只出 arm64，正式出包是双 ABI 分包，见下方说明
-flutter build apk --debug --target-platform android-arm64 --split-per-abi
+.\scripts\build_rust_backend.ps1
+$env:FQAPP_COEXIST = 'true'
 flutter build apk --release --target-platform android-arm64 --split-per-abi
+Remove-Item Env:FQAPP_COEXIST
 ```
 
-ARM64 调试包位于 `build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk`。
+Linux/macOS 先运行 `bash scripts/build_rust_backend.sh`。若 FRB 绑定已更新，可用 `-SkipCodegen` 或 `--skip-codegen` 跳过生成绑定，Rust 核心仍会编译。Gradle 在打包时校验两种 ABI 的核心是否带有当前 Rust 源码指纹。
+
+ARM64 APK 位于 `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`。
+交付前核对应用 ID、目标 ABI 和签名。覆盖安装已有的共存包时，沿用该包的签名。
+
 已有 Dart 依赖缓存也应保留 Flutter 的依赖处理步骤，尤其是从新检出的目录构建时。
 Android 插件注册表 `GeneratedPluginRegistrant.java` 由 Flutter 生成。缺少该文件时，
 跳过依赖处理仍可能产出可安装的 APK，但 JNI 插件会在启动时崩溃。
 
-镜像环境（`PUB_HOSTED_URL` 指向 pub.flutter-io.cn 等）下，上面每条命令都会隐式执行 `pub get`
+镜像环境（`PUB_HOSTED_URL` 指向 pub.flutter-io.cn 等）下，APK 构建会隐式执行 `pub get`
 并把 `pubspec.lock` 的全部 `url:` 改写成镜像地址；本地 Flutter 版本与生成该锁的版本不一致时，
 还会顺带移动几十个包的版本。提交前核对 `git diff pubspec.lock`，必要时 `git checkout -- pubspec.lock`。
 
 Rust 核心按 `arm64-v8a` 与 `armeabi-v7a` 两个 ABI 产出（`scripts/build_rust_backend.sh` /
 `.ps1` 的 `aarch64-linux-android` + `armv7-linux-androideabi`），CI 因此用
 `--target-platform android-arm,android-arm64 --split-per-abi` 出两个分包；x86/x86_64 设备不提供。
-
-本地修改版需要与正式版共存时，在构建前设置 `FQAPP_COEXIST=true`。包名变为
-`com.fqapp.fqapp.mod`，显示名为「什锦铺·改」，两份应用的数据各自独立。未设置时使用正式包名和名称；
-该开关不改变签名要求。PowerShell 示例：
-
-```powershell
-$env:FQAPP_COEXIST = 'true'
-flutter build apk --release --target-platform android-arm64 --split-per-abi
-Remove-Item Env:FQAPP_COEXIST
-```
 
 > **release 构建不要加 `--no-pub`**：`integration_test` 在 `dev_dependencies` 里，`flutter test` 会把
 > 它写进 Android 插件注册表；随后用 `--no-pub` 构建 release，Gradle 会报
@@ -270,7 +269,7 @@ Remove-Item Env:FQAPP_COEXIST
 运行成功后，在该次运行的 **Artifacts** 中下载 `fqapp-arm64-运行编号`；其中包含
 `app-release.apk`、SHA-256、签名与 16 KiB 对齐报告、源码版本和工具版本，产物保留 14 天。
 
-[工作流](.github/workflows/android-apk.yml) 固定 Flutter `3.50.1`、Rust 工具链与
+[工作流](.github/workflows/android-apk.yml) 固定 Flutter `3.50.0`、Rust 工具链与
 flutter_rust_bridge `2.13.0`、JDK 17、NDK `28.2.13676358` 和 CMake `3.22.1`。
 Rust 核心、C 解密库与 `third_party/bytevc2/` 的 bytevc2 转码器都会在 runner 上编译
 (转码器是先打补丁再交叉编译 ffmpeg,源码树单独缓存,细节见该目录 `README.md`)。CI 设置 `FQAPP_USE_MAVEN_MIRRORS=false`
@@ -421,7 +420,7 @@ flutter test --no-pub test/webdav_sync_test.dart test/webdav_sync_page_test.dart
 
 ### MuMu 模拟器功能验证
 
-按用户于 2026-11-04 确认的约定，后续 Android 功能验证默认由代理在 **MuMu 模拟器**中执行：安装 release APK、启动应用、点击/滑动、查看界面和日志，以真实用户路径记录结果，不将构建成功或自动化测试通过等同于功能成立。
+按用户于 2026-11-04 确认的约定，后续 Android 功能验证默认由代理在 **MuMu 模拟器**中执行：安装 Release 共存 APK、启动应用、点击/滑动、查看界面和日志，以真实用户路径记录结果，不将构建成功或自动化测试通过等同于功能成立。
 
 本机已验证环境为 MuMu `6.8.8.0`、Android 12、实例 `0`；当时 ADB 地址为 `127.0.0.1:16384`。以下路径是本机配置，端口不是固定约定，每次连接都先查询实际实例信息：
 
@@ -438,10 +437,10 @@ $adb = 'C:\android-sdk\platform-tools\adb.exe'
 $serial = '127.0.0.1:16384' # 仅为已验证示例，必须按本次 info 输出填写
 & $adb connect $serial
 & $adb -s $serial install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-& $adb -s $serial shell am start -W -n com.fqapp.fqapp/.MainActivity
+& $adb -s $serial shell am start -W -n com.fqapp.fqapp.mod/com.fqapp.fqapp.MainActivity
 ```
 
-- 默认使用本地 release 构建；本机 MuMu 主 ABI 为 `x86_64`，已验证可通过 ARM 转译运行上述 arm64 APK。其他实例先确认 ABI 与转译支持，不把这一结果推广到所有模拟器或真机。
+- 本机 MuMu 主 ABI 为 `x86_64`，已验证可通过 ARM 转译运行上述 arm64 APK。其他实例先确认 ABI 与转译支持，不把这一结果推广到所有模拟器或真机。
 - 所有针对设备的 ADB 命令显式指定 `-s $serial`；不要用 `adb kill-server` 干扰其他设备连接。实体手机仅按明确要求安装，不由代理启动或操控；MuMu 不可用时说明阻塞，不自动切换到手机。
 - 保留应用数据，不擅自卸载或清空；验证结束后还原临时设置，对比旧包后恢复当前待交付包。截图、UI 导出和日志存放于仓库外的临时目录，不提交用户数据。
 - 记录模拟器版本、实例/序列号、APK 版本或哈希、实际操作和观察结果，明确未验证项。MuMu 不替代真机性能、硬件解码、16 KiB 页大小设备等专项验证；用户已确认的构建不要求重复验收。
@@ -449,7 +448,7 @@ $serial = '127.0.0.1:16384' # 仅为已验证示例，必须按本次 info 输�
 
 官方参考：[ADB 连接说明](https://mumu.163.com/help/20240807/40912_1073151.html)、[MuMuManager 命令行说明](https://mumu.163.com/help/20240726/35047_1170006.html)。
 
-**本地 Flutter 工具链一致性**：`pubspec.lock` 与 CI 使用 Flutter 3.50.1 / Dart 3.14.0；`pubspec.yaml` 保留 Dart 3.12.2 的兼容下限，使升级工具链不会顺带提高包语言版本。PATH 上的 `C:\Users\ch6vip\flutter\bin` 使用同一 Flutter 版本。切换 SDK 后若出现 kernel 版本冲突，删除 `.dart_tool/hooks_runner` 中旧 SDK 生成的缓存即可，不必修改源码。
+**本地 Flutter 工具链一致性**：`pubspec.lock` 与 CI 使用 Flutter 3.50.0 / Dart 3.14.0；`pubspec.yaml` 保留 Dart 3.12.2 的兼容下限，使升级工具链不会顺带提高包语言版本。PATH 上的 `C:\Users\ch6vip\flutter\bin` 使用同一 Flutter 版本。切换 SDK 后若出现 kernel 版本冲突，删除 `.dart_tool/hooks_runner` 中旧 SDK 生成的缓存即可，不必修改源码。
 
 会话级临时指定（不修改全局 PATH）：
 
@@ -459,7 +458,7 @@ flutter analyze --no-pub
 bash scripts/test_quick.sh home
 ```
 
-构建 MuMu 验证包用 `flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub`；不带 `--split-per-abi` 的 fat APK 的 versionCode 低于已装包，安装会报 `INSTALL_FAILED_VERSION_DOWNGRADE`。
+MuMu 验证包按[构建 APK](#3-构建-apk)一节生成。保留 `--split-per-abi` 所使用的版本代码规则，以便覆盖安装已有的分包。
 
 #### 2026-11-04 听书复核
 
@@ -1608,7 +1607,7 @@ WebDAV 配置与诊断由数据同步功能负责。
 第四批提供实验性 Arch 打包脚本与 Linux CI artifact，不提供正式 Release。
 构建溯源、安装/卸载、升级回退边界与依赖见 [LINUX.md](LINUX.md)。
 
-Arch 构建依赖：Flutter stable（目标工具链 3.50.1 / Dart 3.14.0）、Rust stable
+Arch 构建依赖：Flutter stable（目标工具链 3.50.0 / Dart 3.14.0）、Rust stable
 及 x86_64-unknown-linux-gnu target、clang、cmake、ninja、pkgconf、gtk3、libsecret。
 运行需要 GTK3、libsecret、glibc（含 iconv）、xdg-user-dirs 和图形会话，
 以及已启动且已解锁的 Secret Service（如 GNOME Keyring）。不要用 sudo 运行应用。

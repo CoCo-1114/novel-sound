@@ -1,11 +1,11 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/library_backup.dart';
@@ -14,16 +14,13 @@ import 'package:fqapp/pages/about_page.dart';
 import 'package:fqapp/pages/api_service_page.dart';
 import 'package:fqapp/pages/library_backup_page.dart';
 import 'package:fqapp/pages/log_viewer_page.dart';
-import 'package:fqapp/pages/novel_plugins_page.dart';
 import 'package:fqapp/pages/reading_statistics_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/system_tts_settings_page.dart';
 import 'package:fqapp/pages/text_replacement_page.dart';
-import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/library_store.dart';
-import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
@@ -36,9 +33,15 @@ import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 import 'support/app_ui_host.dart';
 
-/// The secondary settings pages under both presentations: API console, logs,
-/// text replacement, system TTS, about, backup/import, generic source plugins
-/// and statistics.
+/// The secondary settings pages (API console, logs, text replacement, system
+/// TTS, about, backup/import, 番茄 import, statistics) under both presentations.
+///
+/// Classic restores the pre-#291 fqapp-backup@f329399 vocabulary
+/// (SettingsGroupCard / SettingsRow / SettingsSwitch / HomeStateView / fixed
+/// bottom bars). Archive keeps the Wenku8 surfaces #291 introduced
+/// (ArchiveSection / ContentPanel / GlassTextButton / ContentNotice). Each test
+/// drives the real page State, then switches the live style to prove the same
+/// body keeps working, which is the archive regression for that page.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -55,11 +58,9 @@ void main() {
     Hive.init(directory.path);
     await LibraryStore.instance.init();
     await ShelfStore.instance.init();
-    await AppLog.instance.resetForTest();
   });
 
   tearDown(() async {
-    await AppLog.instance.resetForTest();
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
     themeModeNotifier.value = ThemeMode.system;
@@ -129,8 +130,6 @@ void main() {
   testWidgets(
     'classic log page keeps the settings AppBar and its empty state',
     (tester) async {
-      RustLogSource.reader = () async => null;
-      addTearDown(() => RustLogSource.reader = null);
       final store = await pumpStyled(tester, const LogViewerPage());
 
       expect(find.byType(SettingsScaffold), findsOneWidget);
@@ -326,49 +325,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('classic account import and plugin settings keep separate routes', (
-    tester,
-  ) async {
-    final registry = NovelPluginRegistry(
-      supportsZipPackages: true,
-      bridge: (action, arguments, archive) async => Uint8List.fromList(
-        action == 'list'
-            ? utf8.encode(
-                '{"value":[{"sourceId":"shuqi","name":"书旗","version":"1","publisher":"p","protocol":"json-v1"}]}',
-              )
-            : utf8.encode('{"value":[]}'),
-      ),
-    );
-    addTearDown(registry.dispose);
-    final styleStore = await pumpStyled(tester, const LibraryBackupPage());
-
-    expect(find.byType(SettingsScaffold), findsOneWidget);
-    expect(find.byType(WenkuPage), findsNothing);
-    await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('backup-source-account')),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('备份与导入'), findsOneWidget);
-    expect(find.text('从书源账号导入'), findsOneWidget);
-    expect(find.text('从番茄账号读取'), findsNothing);
-    expect(find.text('从历史文件导入'), findsNothing);
-
-    await tester.pumpWidget(
-      AppUiHost(
-        store: styleStore,
-        home: NovelPluginsPage(registry: registry),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('书源插件'), findsOneWidget);
-    expect(find.text('导入或更新插件 ZIP'), findsOneWidget);
-    expect(find.text('书旗'), findsOneWidget);
-    expect(find.text('1 · ZIP 插件'), findsOneWidget);
-    expect(find.text('从番茄账号读取'), findsNothing);
-    expect(find.text('从历史文件导入'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
 
   testWidgets('classic backup keeps the fixed restore bar and group counts', (
     tester,
@@ -392,7 +348,7 @@ void main() {
 
     expect(find.byType(AppBar), findsOneWidget);
     expect(find.byType(WenkuPage), findsNothing);
-    for (final title in ['导出备份', '按书导出 AI 资产', '从备份文件恢复', '从书源账号导入']) {
+    for (final title in ['导出备份', '按书导出 AI 资产', '从备份文件恢复', '导入番茄书架']) {
       expect(find.text(title), findsOneWidget);
     }
     expect(find.byType(SettingsGroupCard), findsWidgets);
@@ -439,8 +395,6 @@ void main() {
         const SettingsPage(),
         size: const Size(1280, 800),
       );
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpAndSettle();
 
       // The nested Navigator holds exactly one route: no back affordance, and
       // the classic API page keeps its own classic AppBar inside the pane.
@@ -450,22 +404,12 @@ void main() {
       expect(find.byType(SettingsScaffold), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
 
-      await Scrollable.ensureVisible(
-        tester.element(find.widgetWithText(SettingsRow, '关于')),
-        alignment: 0.5,
-      );
-      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(SettingsRow, '关于'));
       await tester.pumpAndSettle();
       expect(find.text('什锦铺'), findsOneWidget);
       expect(find.byType(SettingsScaffold), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
 
-      await Scrollable.ensureVisible(
-        tester.element(find.widgetWithText(SettingsRow, '数据')),
-        alignment: 0.5,
-      );
-      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(SettingsRow, '数据'));
       await tester.pumpAndSettle();
       expect(find.text('备份与导入'), findsOneWidget);

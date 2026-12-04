@@ -3,20 +3,26 @@ import 'dart:async';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/pages/reader_preferences_page.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_listen_button.dart';
-import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_controls.dart';
+import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
+import 'support/reader_settings_nav.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -26,6 +32,124 @@ void main() {
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
+  });
+
+  testWidgets('reader shares app brightness and restores daytime paper', (
+    tester,
+  ) async {
+    setSingleChapterPrefs({
+      'reader_page_mode': 'scroll',
+      'reader_theme_preset': 'eyeCare',
+    });
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.light;
+    addTearDown(
+      tester.binding.platformDispatcher.clearPlatformBrightnessTestValue,
+    );
+    themeModeNotifier.value = ThemeMode.light;
+    addTearDown(() => themeModeNotifier.value = ThemeMode.system);
+    await tester.pumpWidget(_readerApp());
+    await tester.pumpAndSettle();
+    await _openMenu(tester);
+
+    ReaderPreferences displayed() =>
+        tester.widget<ReaderControls>(find.byType(ReaderControls)).preferences;
+    final nightEntry = find.byKey(const ValueKey('reader-night-entry'));
+    expect(displayed().themePreset, ReaderThemePreset.eyeCare);
+
+    applyAppAppearance(ThemeMode.dark, eink: false);
+    await tester.pumpAndSettle();
+    expect(displayed().themePreset, ReaderThemePreset.dark);
+    expect(displayed().effectiveBackgroundColor, const Color(0xFF171717));
+    expect(find.text('日间'), findsOneWidget);
+
+    await tester.tap(nightEntry);
+    await tester.pumpAndSettle();
+    expect(themeModeNotifier.value, ThemeMode.light);
+    expect(displayed().themePreset, ReaderThemePreset.eyeCare);
+    final saved = await SharedPreferences.getInstance();
+    expect(saved.getString(themeModeKey), ThemeMode.light.name);
+    expect(
+      saved.getString('reader_theme_preset'),
+      ReaderThemePreset.eyeCare.name,
+    );
+
+    await tester.tap(nightEntry);
+    await tester.pumpAndSettle();
+    expect(themeModeNotifier.value, ThemeMode.dark);
+    expect(saved.getString(themeModeKey), ThemeMode.dark.name);
+
+    applyAppAppearance(ThemeMode.system, eink: false);
+    await tester.pumpAndSettle();
+    expect(displayed().themePreset, ReaderThemePreset.eyeCare);
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.dark;
+    await tester.pumpAndSettle();
+    expect(displayed().themePreset, ReaderThemePreset.dark);
+
+    applyAppAppearance(ThemeMode.light, eink: false);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('reader-settings')));
+    await tester.pumpAndSettle();
+    await openReaderSettingsCategory(tester, 'theme');
+    final darkPaper = find.byKey(const ValueKey('reader-theme-dark'));
+    await tester.ensureVisible(darkPaper);
+    await tester.tap(darkPaper);
+    await tester.pumpAndSettle();
+    expect(themeModeNotifier.value, ThemeMode.dark);
+    await closeReaderSettingsSheet(tester);
+    expect(
+      saved.getString('reader_theme_preset'),
+      ReaderThemePreset.eyeCare.name,
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('reading preferences preview the shared appearance', (
+    tester,
+  ) async {
+    setSingleChapterPrefs({'reader_theme_preset': 'eyeCare'});
+    const readerChannel = MethodChannel('fqapp/reader');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(readerChannel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(readerChannel, null));
+    themeModeNotifier.value = ThemeMode.light;
+    addTearDown(() => themeModeNotifier.value = ThemeMode.system);
+    await tester.pumpWidget(
+      ValueListenableBuilder(
+        valueListenable: themeModeNotifier,
+        builder: (context, mode, _) => MaterialApp(
+          theme: AppTheme.createTheme(Brightness.light),
+          darkTheme: AppTheme.createTheme(Brightness.dark),
+          themeMode: mode,
+          themeAnimationDuration: Duration.zero,
+          home: const ReaderPreferencesPage(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    Color? previewPaper() {
+      final paper = tester.widget<Container>(
+        find.byKey(const ValueKey('reader-preview-paper')),
+      );
+      return (paper.decoration as BoxDecoration).color;
+    }
+
+    expect(previewPaper(), ReaderThemePreset.eyeCare.backgroundColor);
+
+    await tester.tap(find.text('夜间'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(themeModeNotifier.value, ThemeMode.dark);
+    expect(previewPaper(), ReaderThemePreset.dark.backgroundColor);
+
+    applyAppAppearance(ThemeMode.light, eink: false);
+    await tester.pump();
+    expect(previewPaper(), ReaderThemePreset.eyeCare.backgroundColor);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('a long chapter error can be scrolled to retry', (tester) async {
@@ -57,20 +181,9 @@ void main() {
   testWidgets(
     'local-only reader skips ideas and offers system listening without caching',
     (tester) async {
-      setSingleChapterPrefs({'reader_page_mode': 'paged'});
       var ideaRequests = 0;
-      final store = _FakeReaderStore()
-        ..entry = {
-          'id': 'reader-test',
-          'kind': 'book',
-          'chapterId': 'chapter-1',
-          'positionVersion': 2,
-          'textOffset': 120,
-        };
       await tester.pumpWidget(
         _readerApp(
-          readerStore: store,
-          chapterLoader: _longChapterLoader,
           localOnly: true,
           ideasLoader: (_) async {
             ideaRequests++;
@@ -80,20 +193,6 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(ideaRequests, 0);
-      final pager = tester.widget<ReaderPagedView>(
-        find.byType(ReaderPagedView),
-      );
-      final layout = pager.layout;
-      final restored = layout.displayOffsetForSource(120);
-      final line = layout.textOffsetAtScroll(
-        layout.scrollForTextOffset(restored),
-      );
-      expect(layout.pages[pager.pageIndex].start, line);
-      expect(store.entry?['textOffset'], 120);
-      expect(
-        store.entry?['progress'],
-        closeTo(120 / layout.sourceTextLength / 3, .0001),
-      );
       await _openMenu(tester);
       final listenEntry = find.byType(ReaderListenButton);
       expect(listenEntry.hitTestable(), findsOneWidget);

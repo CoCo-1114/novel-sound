@@ -454,7 +454,7 @@ extension _AudioListeningLayout on _AudioPageState {
     AudioIconAction(
       key: 'audio_chapter_comment',
       icon: LucideIcons.message_circle,
-      label: '章评',
+      label: '书评',
       onTap: _showBookReviews,
     ),
     AudioIconAction(

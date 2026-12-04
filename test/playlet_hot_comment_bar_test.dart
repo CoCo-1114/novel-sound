@@ -154,20 +154,11 @@ void main() {
     expect(tapped, ['long']);
   });
 
-  testWidgets('renders bracket emoji tokens in the preview as images', (
-    tester,
-  ) async {
-    await tester.pumpWidget(app([comment('c1', text: '这条热评[赞]')]));
+  testWidgets('shows Unicode emoji supplied in comment text', (tester) async {
+    await tester.pumpWidget(app([comment('c1', text: '这条热评👍')]));
     await tester.pumpAndSettle();
 
-    final emoji = tester
-        .widgetList<Image>(find.byType(Image))
-        .where(
-          (image) =>
-              (image.image as AssetImage).assetName ==
-              'assets/images/emoji/emoji_32.webp',
-        );
-    expect(emoji, isNotEmpty);
+    expect(find.textContaining('👍'), findsWidgets);
     expect(find.textContaining('[赞]'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

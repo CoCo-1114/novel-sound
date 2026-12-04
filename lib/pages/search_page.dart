@@ -1,4 +1,3 @@
-import '../widgets/tablet_layout.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -12,7 +11,6 @@ import '../models/media_item.dart';
 import '../models/media_id.dart';
 import '../models/search_discovery.dart';
 import '../services/api_client.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/app_theme_style.dart';
 import '../services/backend_transport.dart';
 import '../services/novel_plugins.dart';
@@ -23,12 +21,14 @@ import '../services/user_facing_error.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
-import '../widgets/home/home_media_card.dart';
-import '../widgets/home/home_shelf.dart';
+import '../widgets/home/home_hero.dart';
+import '../widgets/home/home_shelf.dart' show homeGutter;
+import '../widgets/home/novel_source_selector.dart';
 import '../widgets/search/classic_search_content_toolbar.dart';
 import '../widgets/search/classic_search_discovery.dart';
 import '../widgets/search/classic_search_result_row.dart';
 import '../widgets/search/classic_search_scope_bar.dart';
+import '../widgets/search/novel_filter_bar.dart';
 import '../widgets/search/search_discovery.dart';
 import '../widgets/search/search_media_tile.dart';
 import '../widgets/wenku/wenku_ui.dart';
@@ -190,8 +190,7 @@ class SearchPage extends StatefulWidget {
   final String? novelSourceId;
   final NovelPluginRegistry? novelRegistry;
 
-  /// 打开时选中的分类页签。分区入口把语境带进来：短剧分区从漫剧频道进
-  /// 搜索落「漫剧」，其余频道落「短剧」；缺省仍是「综合」。
+  /// 打开搜索时选中的分类页签，默认是「综合」。
   final SearchCategory initialCategory;
 
   /// Optional discovery sources. Leaving them null fetches from the backend
@@ -222,46 +221,80 @@ class _SearchPageState extends State<SearchPage> {
   bool get _usesNovelPlugins => widget.searchLoader == null;
 
   late final _plugins = widget.novelRegistry ?? NovelPluginRegistry.instance;
-  bool get _pluginBookMode =>
-      _usesNovelPlugins &&
-      _plugins.supportsZipPackages &&
-      widget.initialCategory == SearchCategory.book;
-  NovelPlugin? _bookPlugin;
-  late String? _selectedBookPluginId = widget.novelSourceId;
-  final _bookSelections = <String, String>{};
-  NovelSourceCapabilities? get _bookCapabilities =>
-      _bookPlugin == null ? null : _plugins.source(_bookPlugin!.id).optional;
+  bool get _pluginSearchMode =>
+      _usesNovelPlugins && _plugins.supportsZipPackages;
+  NovelPlugin? _searchPlugin;
+  late String? _selectedPluginId = widget.novelSourceId;
+  final _pluginSelections = <SearchCategory, Map<String, String>>{};
+  bool _pluginSelectionReady = false;
+  bool _searchAsKeyword = false;
 
-  NovelPlugin? _preferredBookPlugin() {
-    final id = _selectedBookPluginId;
-    return id == null ? _plugins.plugins.firstOrNull : _plugins.plugin(id);
+  NovelSourceCapabilities? get _searchCapabilities => switch (_searchPlugin) {
+    final plugin? => _plugins.source(plugin.id).optional,
+    null => null,
+  };
+
+  NovelPlugin? _preferredSearchPlugin() => switch (_selectedPluginId) {
+    final id? => _plugins.plugin(id),
+    null => _plugins.homeSource,
+  };
+
+  void _changeSearchPlugin(NovelPlugin? plugin) {
+    if (identical(_searchPlugin, plugin)) return;
+    _suggestDebounce?.cancel();
+    ++_suggestGeneration;
+    ++_requestGeneration;
+    setState(() {
+      final previousCategory = _searchPlugin == null
+          ? widget.initialCategory
+          : _categories[_tabIndex];
+      _searchPlugin = plugin;
+      _selectedPluginId ??= plugin?.id;
+      _pluginSelections.clear();
+      _hot = HotSearch.empty;
+      _suggestions = const [];
+      _categories = _searchCategories();
+      _tabIndex = _initialTab(previousCategory);
+      _idQuery = _findIdQuery(_query);
+      _resetFeeds();
+    });
+    if (_refining) _onQueryChanged(_draft);
+    if (_query.isNotEmpty) unawaited(_loadTab(_tabIndex));
+    unawaited(_loadHotSearch());
   }
 
-  void _selectBookPlugin(NovelPlugin? plugin) {
-    if (identical(_bookPlugin, plugin)) return;
-    setState(() {
-      _bookPlugin = plugin;
-      if (plugin != null) _selectedBookPluginId = plugin.id;
-      _bookSelections.clear();
-      _hot = HotSearch.empty;
-    });
-    if (_ctrl.text.trim().isEmpty) {
-      _showHistory();
-    } else {
-      unawaited(_search(_ctrl.text));
+  Future<void> _loadSearchPlugins() async {
+    if (!_pluginSelectionReady) {
+      await _plugins.loadHomeSourcePreference();
+      if (!mounted) return;
+      _pluginSelectionReady = true;
     }
-    unawaited(_loadHotSearch());
+    try {
+      await _plugins.load();
+    } catch (_) {
+      // The search page still offers plugin import and any loaded sources.
+    }
+    _pluginsChanged();
+  }
+
+  void _pickSearchPlugin(String id) {
+    final plugin = _plugins.plugin(id);
+    if (plugin == null) return;
+    _selectedPluginId = id;
+    _changeSearchPlugin(plugin);
+    _plugins.selectHomeSource(id);
   }
 
   ApiClient? _catalogApi;
   void _pluginsChanged() {
     if (!mounted) return;
-    if (_pluginBookMode) {
-      final source = _preferredBookPlugin();
-      if (identical(source, _bookPlugin)) {
+    if (_pluginSearchMode) {
+      if (!_pluginSelectionReady) return;
+      final source = _preferredSearchPlugin();
+      if (identical(source, _searchPlugin)) {
         setState(() {});
       } else {
-        _selectBookPlugin(source);
+        _changeSearchPlugin(source);
       }
       return;
     }
@@ -275,15 +308,31 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   static const _paginationThreshold = 480.0;
-  late List<SearchCategory> _categories = _visibleCategories();
+  late List<SearchCategory> _categories = _searchCategories();
 
-  List<SearchCategory> _visibleCategories() => [
-    for (final category in SearchCategory.values)
-      if (_pluginBookMode
-          ? category == SearchCategory.book
-          : DramaFeaturePreferences.allowsKind(category.kind))
-        category,
-  ];
+  List<SearchCategory> _searchCategories() {
+    if (!_pluginSearchMode) return SearchCategory.values;
+    final plugin = _searchPlugin;
+    final media =
+        plugin?.capabilities.contains(NovelCapability.mediaCatalog) == true;
+    final audio =
+        plugin?.capabilities.contains(NovelCapability.audioProvider) == true;
+    return [
+      if (media || audio) SearchCategory.general,
+      SearchCategory.book,
+      if (media) ...[
+        SearchCategory.video,
+        SearchCategory.manju,
+        SearchCategory.manga,
+      ],
+      if (audio) SearchCategory.audio,
+    ];
+  }
+
+  int _initialTab(SearchCategory preferred) {
+    final index = _categories.indexOf(preferred);
+    return index < 0 ? 0 : index;
+  }
 
   static const _listViewPreference = 'search_list_view';
   final TextEditingController _ctrl = TextEditingController();
@@ -305,6 +354,21 @@ class _SearchPageState extends State<SearchPage> {
   /// 列表/网格时用它测量“当前可见作品 + 行内偏移”，不能只靠像素偏移。
   final Map<String, GlobalKey> _resultKeys = <String, GlobalKey>{};
   late List<_SearchFeed> _feeds = [for (final _ in _categories) _SearchFeed()];
+
+  void _resetFeeds() {
+    for (final feed in _feeds) {
+      feed.pluginRequest?.cancel();
+    }
+    _feeds = [for (final _ in _categories) _SearchFeed()];
+  }
+
+  String? _findIdQuery(String query) =>
+      _searchAsKeyword ||
+          (_pluginSearchMode &&
+              _searchPlugin?.hasNativeCatalog != true &&
+              _categories.length == 1)
+      ? null
+      : mediaIdFromSearch(query);
   String _query = '';
   String? _idQuery;
   int _tabIndex = 0;
@@ -355,12 +419,13 @@ class _SearchPageState extends State<SearchPage> {
   /// query, i.e. the user is refining rather than reading results.
   bool get _showSuggestions => _suggestions.isNotEmpty && _refining;
 
-  SearchSuggestLoader get _suggestLoader => _pluginBookMode
-      ? _bookCapabilities!.searchSuggestions
-      : widget.suggestLoader ??
-            (widget.searchLoader != null || widget.idSearchLoader != null
+  SearchSuggestLoader get _suggestLoader =>
+      widget.suggestLoader ??
+      (_pluginSearchMode
+          ? _searchCapabilities!.searchSuggestions
+          : (widget.searchLoader != null || widget.idSearchLoader != null
                 ? (_) async => const <SearchSuggestion>[]
-                : _catalogSuggestions);
+                : _catalogSuggestions));
 
   Future<List<SearchSuggestion>> _catalogSuggestions(String query) async {
     final api = _catalogApi;
@@ -385,38 +450,35 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  HotSearchLoader get _hotLoader => _pluginBookMode
-      ? _bookCapabilities!.hotSearch
-      : widget.hotSearchLoader ??
-            (widget.searchLoader != null || widget.idSearchLoader != null
+  HotSearchLoader get _hotLoader =>
+      widget.hotSearchLoader ??
+      (_pluginSearchMode
+          ? _searchCapabilities!.hotSearch
+          : (widget.searchLoader != null || widget.idSearchLoader != null
                 ? () async => HotSearch.empty
-                : _catalogApi?.hotSearch ?? (() async => HotSearch.empty));
+                : _catalogApi?.hotSearch ?? (() async => HotSearch.empty)));
 
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.enterSearch();
     if (_usesNovelPlugins) {
-      if (_pluginBookMode) {
-        _bookPlugin = _preferredBookPlugin();
-        _selectedBookPluginId ??= _bookPlugin?.id;
+      _plugins.addListener(_pluginsChanged);
+      if (_pluginSearchMode) {
+        _pluginSelectionReady = widget.novelSourceId != null;
+        if (_pluginSelectionReady) _searchPlugin = _preferredSearchPlugin();
+        unawaited(_loadSearchPlugins());
       } else {
         _catalogApi = _plugins.catalogApi;
       }
-      _plugins.addListener(_pluginsChanged);
-      unawaited(_plugins.load().catchError((Object _) {}));
     }
-    // 首帧就停在该页签：分区入口（短剧/漫剧）进来的搜索不该先闪「综合」。
-    _tabIndex = _categories
-        .indexOf(widget.initialCategory)
-        .clamp(0, _categories.length - 1);
+    _tabIndex = _initialTab(widget.initialCategory);
     _scrollController.addListener(_onScroll);
     _loadHistory();
     unawaited(_loadLayout());
     unawaited(_loadHotSearch());
     final tag = widget.initialTag?.trim() ?? '';
-    if (!_pluginBookMode && tag.isNotEmpty) _entryTag = tag;
+    if (!_pluginSearchMode && tag.isNotEmpty) _entryTag = tag;
     final query = widget.initialQuery?.trim() ?? '';
     final initial = query.isNotEmpty ? query : tag;
     if (initial.isNotEmpty) {
@@ -475,74 +537,80 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
+  List<NovelSearchFilter> get _categoryFilters => [
+    for (final filter
+        in _searchPlugin?.searchFilters ?? const <NovelSearchFilter>[])
+      if (filter.appliesToSearch(_categories[_tabIndex].name)) filter,
+  ];
+
+  Map<String, String> get _selections =>
+      _pluginSelections[_categories[_tabIndex]] ?? const {};
+
   bool get _hasResultFilters =>
-      _bookSelections.isNotEmpty || (_entryTag != null && _idQuery == null);
+      _selections.isNotEmpty || (_entryTag != null && _idQuery == null);
 
   bool get _hasLocalResultFilters =>
       (_entryTag != null && _idQuery == null) ||
-      (_bookPlugin?.searchFilters.any(
-            (filter) =>
-                filter.field != null && _bookSelections.containsKey(filter.id),
-          ) ??
-          false);
+      _categoryFilters.any(
+        (filter) => filter.field != null && _selections.containsKey(filter.id),
+      );
 
-  bool _matchesFilters(MediaItem item) {
-    if (!DramaFeaturePreferences.allowsKind(item.kind)) return false;
-    if (!_pluginBookMode) {
-      return _idQuery != null || SearchFilters(tag: _entryTag).matches(item);
-    }
-    for (final filter
-        in _bookPlugin?.searchFilters ?? const <NovelSearchFilter>[]) {
-      final value = _bookSelections[filter.id];
-      if (value == null || filter.field == null) continue;
-      final option = filter.options.firstWhere((option) => option.id == value);
-      if (!filter.matches(item, option)) return false;
-    }
-    return true;
-  }
+  bool _matchesFilters(MediaItem item) =>
+      (_idQuery != null || SearchFilters(tag: _entryTag).matches(item)) &&
+      matchesLocalNovelFilters(item, _categoryFilters, _selections);
 
-  void _reloadPluginBooks() {
+  void _reloadPluginTab() {
     setState(() {
-      ++_requestGeneration;
+      _feeds[_tabIndex].pluginRequest?.cancel();
       _feeds[_tabIndex] = _SearchFeed();
     });
-    unawaited(_loadPluginBooks(_tabIndex));
+    unawaited(_loadTab(_tabIndex));
   }
 
-  void _setBookFilter(NovelSearchFilter filter, String value) {
-    if ((_bookSelections[filter.id] ?? '') == value) return;
+  void _setPluginFilter(NovelSearchFilter filter, String value) {
+    if ((_selections[filter.id] ?? '') == value) return;
     setState(() {
+      final selections = _pluginSelections.putIfAbsent(
+        _categories[_tabIndex],
+        () => {},
+      );
       if (value.isEmpty) {
-        _bookSelections.remove(filter.id);
+        selections.remove(filter.id);
       } else {
-        _bookSelections[filter.id] = value;
+        selections[filter.id] = value;
       }
     });
     if (filter.field == null) {
-      _reloadPluginBooks();
+      _reloadPluginTab();
     } else {
       _scheduleLoadMoreIfNeeded(_tabIndex, _requestGeneration);
     }
   }
 
   void _clearLoadedFilters() {
-    final reload =
-        _bookPlugin?.searchFilters.any(
-          (filter) =>
-              filter.field == null && _bookSelections.containsKey(filter.id),
-        ) ??
-        false;
+    final reload = _categoryFilters.any(
+      (filter) => filter.field == null && _selections.containsKey(filter.id),
+    );
     setState(() {
       _entryTag = null;
-      _bookSelections.clear();
+      _pluginSelections.remove(_categories[_tabIndex]);
     });
-    if (reload) _reloadPluginBooks();
+    if (reload) _reloadPluginTab();
   }
 
   /// 结果条目的来源限定身份。其他书源和默认书源各自有自己的 id 命名空间，不能只按
   /// id 或 kind 匹配。
   String _resultIdentity(MediaItem item) =>
       '${item.source}:${item.kind}:${item.id}';
+
+  Object get _resultMasonryLayoutKey => (
+    _requestGeneration,
+    _tabIndex,
+    _searchPlugin?.id,
+    Object.hashAllUnordered(
+      _selections.entries.map((entry) => (entry.key, entry.value)),
+    ),
+  );
 
   /// [KeyedSubtree] 的类型在两种主题、列表/网格之间保持一致，GlobalKey 才能
   /// 在同一帧里跟着内容移动；行/卡片自身仍保留原来的 ValueKey。
@@ -771,14 +839,15 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _loadHotSearch() async {
-    if (_pluginBookMode &&
-        _bookCapabilities?.supports(NovelCapability.hotSearch) != true) {
+    if (_pluginSearchMode &&
+        widget.hotSearchLoader == null &&
+        _searchCapabilities?.supports(NovelCapability.hotSearch) != true) {
       return;
     }
-    final source = _bookPlugin;
+    final source = _searchPlugin;
     try {
       final hot = await _hotLoader();
-      if (!mounted || !identical(source, _bookPlugin) || hot.isEmpty) return;
+      if (!mounted || !identical(source, _searchPlugin) || hot.isEmpty) return;
       setState(() => _hot = hot);
     } on Exception {
       // Discovery can fail independently of the search itself.
@@ -800,8 +869,9 @@ class _SearchPageState extends State<SearchPage> {
       _showHistory();
       return;
     }
-    if (_pluginBookMode &&
-        _bookCapabilities?.supports(NovelCapability.searchSuggestions) !=
+    if (_pluginSearchMode &&
+        widget.suggestLoader == null &&
+        _searchCapabilities?.supports(NovelCapability.searchSuggestions) !=
             true) {
       return;
     }
@@ -864,10 +934,9 @@ class _SearchPageState extends State<SearchPage> {
       _query = query;
       _draft = query;
       _suggestions = const [];
-      _idQuery = (_pluginBookMode || asKeyword)
-          ? null
-          : mediaIdFromSearch(query);
-      _feeds = [for (final _ in _categories) _SearchFeed()];
+      _searchAsKeyword = asKeyword;
+      _idQuery = _findIdQuery(query);
+      _resetFeeds();
     });
     await _loadTab(_tabIndex);
   }
@@ -944,7 +1013,7 @@ class _SearchPageState extends State<SearchPage> {
       _idQuery = null;
       _draft = '';
       _suggestions = const [];
-      _feeds = [for (final _ in _categories) _SearchFeed()];
+      _resetFeeds();
     });
   }
 
@@ -1044,10 +1113,18 @@ class _SearchPageState extends State<SearchPage> {
           )
           .toList();
       if (includeManju) {
+        final page = matching.firstOrNull;
         return (
-          page:
-              matching.firstOrNull ??
-              SearchTab(title: category.title, items: []),
+          page: SearchTab(
+            title: category.title,
+            items: [
+              ...?page?.items,
+              for (final tab in tabs)
+                if (tab.title == SearchCategory.manju.title) ...tab.items,
+            ],
+            nextOffset: page?.nextOffset,
+            hasMore: page?.hasMore,
+          ),
           error: null,
         );
       }
@@ -1070,9 +1147,6 @@ class _SearchPageState extends State<SearchPage> {
     _SearchFeed feed,
     BackendRequest request,
   ) async {
-    feed.mediaOffsets.removeWhere(
-      (category, _) => !DramaFeaturePreferences.allowsKind(category.kind),
-    );
     final pages = await Future.wait([
       for (final MapEntry(key: category, value: offset)
           in feed.mediaOffsets.entries)
@@ -1112,7 +1186,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> _loadTab(int index) async {
-    if (_pluginBookMode) return _loadPluginBooks(index);
+    if (_pluginSearchMode) return _loadPluginTab(index);
     if (_idQuery != null) return _loadId(_idQuery!);
     final feed = _feeds[index];
     if (_query.isEmpty || feed.loading || (feed.initialized && !feed.hasMore)) {
@@ -1172,8 +1246,7 @@ class _SearchPageState extends State<SearchPage> {
           ...?novel.page?.items.where((item) => item.kind == 'book'),
         ]) {
           if (item.id.isEmpty ||
-              !DramaFeaturePreferences.allowsKind(item.kind) ||
-              (category.kind != null && item.kind != category.kind)) {
+              (category.kind != null && category.kind != item.kind)) {
             continue;
           }
           if (feed.seen.add('${item.kind}:${item.id}')) feed.items.add(item);
@@ -1220,52 +1293,165 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  Future<void> _loadPluginBooks(int index) async {
-    final plugin = _bookPlugin;
+  Future<void> _loadPluginTab(int index) async {
+    final plugin = _searchPlugin;
     final feed = _feeds[index];
+    final query = _query;
     if (plugin == null ||
-        _query.isEmpty ||
+        query.isEmpty ||
         feed.loading ||
         (feed.initialized && !feed.hasMore)) {
       return;
     }
+    final category = _categories[index];
     final generation = _requestGeneration;
+    final id = _idQuery;
+    final source = _plugins.source(plugin.id);
+    final request = feed.pluginRequest = BackendRequest();
+    final selections = Map<String, String>.of(
+      _pluginSelections[category] ?? const {},
+    );
+    final mediaFilters = remoteNovelFilterSelections([
+      for (final filter in plugin.searchFilters)
+        if (filter.categories?.contains(category.name) == true) filter,
+    ], selections);
+    final combined = category == SearchCategory.general;
+    final mediaApi = combined
+        ? _plugins.mediaApi(plugin.id) ??
+              _plugins.mediaApi(plugin.id, kind: 'audio')
+        : category.kind == null || category == SearchCategory.book
+        ? null
+        : _plugins.mediaApi(plugin.id, kind: category.kind!);
+
+    if (combined) {
+      feed.mediaOffsets.removeWhere((type, _) => !_categories.contains(type));
+    }
     setState(() {
       feed.loading = true;
       feed.error = null;
     });
+
+    Future<List<SearchTab>> loadMedia(
+      String query, {
+      required int tabType,
+      required int offset,
+    }) => mediaApi!.searchTabs(
+      query,
+      tabType: tabType,
+      offset: offset,
+      pluginMedia: true,
+      filters: mediaFilters,
+    );
+
     try {
-      final page = await _plugins
-          .source(plugin.id)
-          .optional
-          .search(
-            _query,
-            cursor: feed.pluginCursor,
-            selections: Map.of(_bookSelections),
-          );
-      if (!mounted || generation != _requestGeneration) return;
-      final before = feed.items.where(_matchesFilters).length;
+      final (books, media) = await ApiClient.instance.withCancellation(
+        request,
+        () => (
+          (combined || category == SearchCategory.book) && !feed.novelExhausted
+              ? _fetchPluginBooks(source, query, category, feed, selections, id)
+              : Future.value((page: null, error: null)),
+          mediaApi == null || feed.mainExhausted
+              ? Future.value((page: null, error: null))
+              : id != null && !combined
+              ? mediaApi
+                    .lookupMediaById(id, mediaTab: category.title)
+                    .then(
+                      (item) => (
+                        page: SearchTab(title: category.title, items: [?item]),
+                        error: null,
+                      ),
+                    )
+              : combined
+              ? _fetchGeneralMedia(loadMedia, query, feed, request)
+              : _fetchSearch(loadMedia, query, category, feed.nextOffset),
+        ).wait,
+      );
+      if (!mounted || request.isCancelled || generation != _requestGeneration) {
+        return;
+      }
+      final before = feed.items.length;
       setState(() {
-        for (final item in page.items) {
-          if (item.id.isNotEmpty && feed.seen.add('${item.kind}:${item.id}')) {
+        for (final item in [...?books.page?.items, ...?media.page?.items]) {
+          if (item.id.isEmpty ||
+              (category.kind != null && item.kind != category.kind) ||
+              (id != null &&
+                  item.id != id &&
+                  item.seriesId != id &&
+                  item.episodeId != id)) {
+            continue;
+          }
+          if (feed.seen.add('${item.kind}:${item.id}')) {
             feed.items.add(item.copyWith(source: plugin.id));
           }
         }
-        final next = page.nextCursor;
-        feed.hasMore = next != null && feed.pluginCursors.add(next);
-        feed.pluginCursor = feed.hasMore ? next : null;
-        feed.initialized = true;
+        if (books.page case final page?) {
+          final next = page.nextCursor;
+          feed.novelExhausted = next == null || !feed.pluginCursors.add(next);
+          feed.pluginCursor = feed.novelExhausted ? null : next;
+        }
+        if (media.page case final page?) {
+          if (combined) {
+            feed.mainExhausted = feed.mediaOffsets.isEmpty;
+          } else {
+            final next = page.nextOffset;
+            feed.mainExhausted =
+                page.hasMore == false ||
+                next == null ||
+                next <= feed.nextOffset;
+            if (!feed.mainExhausted) feed.nextOffset = next!;
+          }
+        }
+        final error = books.error ?? media.error;
+        feed.hasMore =
+            id == null &&
+            ((mediaApi != null && !feed.mainExhausted) ||
+                ((combined || category == SearchCategory.book) &&
+                    !feed.novelExhausted));
+        feed.initialized =
+            feed.initialized || books.page != null || media.page != null;
+        feed.error = error == null ? null : userFacingError(error);
         feed.loading = false;
       });
-      if (feed.items.where(_matchesFilters).length > before) {
+      if (index == _tabIndex && feed.items.skip(before).any(_matchesFilters)) {
         _scheduleLoadMoreIfNeeded(index, generation);
       }
     } catch (error) {
-      if (!mounted || generation != _requestGeneration) return;
+      if (!mounted || request.isCancelled || generation != _requestGeneration) {
+        return;
+      }
       setState(() {
         feed.loading = false;
         feed.error = userFacingError(error);
       });
+    }
+  }
+
+  Future<({NovelSearchPage? page, Object? error})> _fetchPluginBooks(
+    NovelSource source,
+    String query,
+    SearchCategory category,
+    _SearchFeed feed,
+    Map<String, String> selections,
+    String? id,
+  ) async {
+    try {
+      final api = source.fullApi;
+      if (id != null && api != null) {
+        final book = await api.lookupMediaById(id);
+        return (
+          page: (items: [if (book?.kind == 'book') book!], nextCursor: null),
+          error: null,
+        );
+      }
+      final page = await source.optional.search(
+        query,
+        cursor: feed.pluginCursor,
+        selections: selections,
+        category: category.name,
+      );
+      return (page: page, error: null);
+    } catch (error) {
+      return (page: null, error: error);
     }
   }
 
@@ -1290,40 +1476,16 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  void _onDramaChanged() {
-    final selected = _categories[_tabIndex];
-    final oldCategories = _categories;
-    final feeds = Map<SearchCategory, _SearchFeed>.fromIterables(
-      oldCategories,
-      _feeds,
-    );
-    ++_requestGeneration;
-    _activeRequest?.cancel();
-    setState(() {
-      _categories = _visibleCategories();
-      _tabIndex = _categories
-          .indexOf(selected)
-          .clamp(0, _categories.length - 1);
-      _feeds = [
-        for (final category in _categories)
-          if (feeds[category] case final feed? when !feed.loading)
-            feed
-          else
-            _SearchFeed(),
-      ];
-    });
-    if (_query.isEmpty) return;
-    if (!_feeds[_tabIndex].initialized) unawaited(_loadMore());
-  }
-
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
     if (_usesNovelPlugins) _plugins.removeListener(_pluginsChanged);
     if (isWindowsDesktop) DesktopShellState.exitSearch();
     ++_requestGeneration;
     ++_suggestGeneration;
     _activeRequest?.cancel();
+    for (final feed in _feeds) {
+      feed.pluginRequest?.cancel();
+    }
     _suggestDebounce?.cancel();
     _scrollController.dispose();
     _searchFocus.dispose();
@@ -1360,9 +1522,7 @@ class _SearchPageState extends State<SearchPage> {
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
-                    ? 1180
-                    : 840,
+                maxWidth: isWindowsDesktop ? 1180 : 840,
               ),
               // Upstream pads the whole search plane by the tab height, so
               // the scroll viewport starts below the search capsule and rows
@@ -1390,11 +1550,7 @@ class _SearchPageState extends State<SearchPage> {
   Widget _header(BuildContext context) => Align(
     alignment: Alignment.topCenter,
     child: ConstrainedBox(
-      constraints: BoxConstraints(
-        maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
-            ? 1180
-            : 840,
-      ),
+      constraints: BoxConstraints(maxWidth: isWindowsDesktop ? 1180 : 840),
       child: Column(
         children: [
           SizedBox(
@@ -1405,70 +1561,40 @@ class _SearchPageState extends State<SearchPage> {
           ),
           SizedBox(
             height: _tabsHeight(context),
-            child: _pluginBookMode ? _bookSourceBar(context) : _tabs(context),
+            child: _searchScope(context, _tabs(context)),
           ),
         ],
       ),
     ),
   );
 
-  Widget _bookSourceBar(BuildContext context) {
-    final palette = HomePalette.of(context);
-    final plugin = _bookPlugin;
+  String get _searchHint =>
+      _pluginSearchMode &&
+          _searchPlugin?.hasNativeCatalog != true &&
+          _categories.length == 1
+      ? '搜索书名或作者'
+      : '搜索名称或作品 ID';
+
+  Widget _searchScope(BuildContext context, Widget categories) {
+    if (!_pluginSearchMode) return categories;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+      padding: const EdgeInsets.only(right: homeGutter),
       child: Row(
         children: [
-          if (_plugins.plugins.isNotEmpty)
-            PopupMenuButton<NovelPlugin>(
-              key: const Key('search-plugin-source'),
-              tooltip: '切换书源',
-              color: palette.surface,
-              onSelected: _selectBookPlugin,
-              itemBuilder: (_) => [
-                for (final source in _plugins.plugins)
-                  CheckedPopupMenuItem(
-                    value: source,
-                    checked: identical(plugin, source),
-                    child: Text(source.name),
-                  ),
-              ],
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 7),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 180),
-                      child: Text(
-                        plugin?.name ?? '切换书源',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: palette.ink),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      LucideIcons.chevron_down,
-                      size: 15,
-                      color: palette.muted,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          if (plugin == null)
-            TextButton(
-              onPressed: () => openNovelPlugins(context, registry: _plugins),
-              child: const Text('导入书源插件'),
-            ),
-          const Spacer(),
-          if (_bookPlugin != null)
-            IconButton(
-              tooltip: '书源插件',
-              icon: const Icon(Icons.extension_outlined),
-              onPressed: () => openNovelPlugins(context, registry: _plugins),
-            ),
+          Expanded(
+            child: _searchPlugin == null ? const SizedBox.shrink() : categories,
+          ),
+          const SizedBox(width: 8),
+          NovelSourceSelector(
+            triggerKey: const Key('search-plugin-source'),
+            registry: _plugins,
+            plugin: _searchPlugin,
+            palette: HomePalette.of(context),
+            tooltip: '切换书源',
+            emptyLabel: '导入书源插件',
+            onSelected: _pickSearchPlugin,
+            onImport: () => openNovelPlugins(context, registry: _plugins),
+          ),
         ],
       ),
     );
@@ -1496,7 +1622,7 @@ class _SearchPageState extends State<SearchPage> {
               showLeading: false,
               focusNode: _searchFocus,
               controller: _ctrl,
-              hint: _pluginBookMode ? '搜索书名或作者' : '搜索名称或作品 ID',
+              hint: _searchHint,
               clearTooltip: '清空',
               onChanged: _onQueryChanged,
               onSubmitted: _search,
@@ -1517,16 +1643,12 @@ class _SearchPageState extends State<SearchPage> {
     ),
   );
 
-  /// Upstream search tabs: one full-width archive segmented control. fqapp's
-  /// content categories and the 其他书源 source share it; 其他书源 has no categories,
-  /// so it is the last segment rather than a separate switch.
+  /// Keep archive categories on one line beside the plugin selector.
   Widget _tabs(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 4, bottom: 4),
     child: LayoutBuilder(
       builder: (context, constraints) {
-        // Upstream has four search fields; fqapp has seven segments. When
-        // large text no longer fits one line per cell, keep each label on one
-        // line and let the row scroll instead of wrapping characters.
+        // Keep labels whole when large text or a narrow screen needs scrolling.
         final labels = [for (final category in _categories) category.title];
         final scaler = MediaQuery.textScalerOf(context);
         var widest = 0.0;
@@ -1573,10 +1695,22 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _content(BuildContext context, _SearchFeed feed) {
     if (_showSuggestions) {
-      return SearchSuggestionList(
+      final filters = _filterBar(context);
+      final top = _bodyTopInset(context);
+      final suggestions = SearchSuggestionList(
         suggestions: _suggestions,
         onSelect: _search,
-        topInset: _bodyTopInset(context),
+        topInset: filters == null ? top : 4,
+      );
+      if (filters == null) return suggestions;
+      return Column(
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(homeGutter, top, homeGutter, 0),
+            child: Align(alignment: Alignment.centerLeft, child: filters),
+          ),
+          Expanded(child: suggestions),
+        ],
       );
     }
     // 输入框里的文字还没执行：只留过滤后的历史，不闪回热搜。
@@ -1599,7 +1733,7 @@ class _SearchPageState extends State<SearchPage> {
         message: feed.error,
         onRetry: _loadMore,
       );
-      if (_bookPlugin?.searchFilters.isNotEmpty == true) {
+      if (_categoryFilters.isNotEmpty) {
         return _archiveResultsNotice(context, notice);
       }
       return _notice(context, notice);
@@ -1610,7 +1744,9 @@ class _SearchPageState extends State<SearchPage> {
       final notice = ContentNotice(
         icon: CupertinoIcons.search,
         title: _idQuery != null
-            ? (_feeds.first.items.isEmpty ? '未找到该 ID 对应的作品' : '该分类下没有匹配的作品')
+            ? (_feeds.every((feed) => feed.items.isEmpty)
+                  ? '未找到该 ID 对应的作品'
+                  : '该分类下没有匹配的作品')
             : filtered
             ? '暂无符合筛选的作品'
             : '没有找到相关故事',
@@ -1619,8 +1755,6 @@ class _SearchPageState extends State<SearchPage> {
             : _hasLocalResultFilters
             ? '筛选只作用于已加载结果，可继续加载更多。'
             : '试试更短的名称或作者名',
-        onRetry: filtered ? _clearLoadedFilters : null,
-        actionLabel: '清除筛选',
         secondaryAction: _idQuery != null
             // A missing ID can still be searched as a keyword.
             ? GlassTextButton(
@@ -1636,7 +1770,7 @@ class _SearchPageState extends State<SearchPage> {
       );
       // Keep the heading (and its filter controls) when filtering leaves no
       // rows, so the filters can still be changed in place.
-      if (!filtered && _bookPlugin?.searchFilters.isNotEmpty != true) {
+      if (!filtered && _categoryFilters.isEmpty) {
         return _notice(context, notice);
       }
       return _archiveResultsNotice(context, notice);
@@ -1665,6 +1799,7 @@ class _SearchPageState extends State<SearchPage> {
   /// 空查询时的发现区：最近搜索在前、热搜在后（版式在 [SearchDiscoveryView]）。
   Widget _discoveryView(BuildContext context) => SearchDiscoveryView(
     topInset: _bodyTopInset(context),
+    leading: _filterBar(context),
     hot: _hot,
     history: _history,
     historyLoading: _historyLoading,
@@ -1687,12 +1822,14 @@ class _SearchPageState extends State<SearchPage> {
       'search-results',
       _requestGeneration,
       _tabIndex,
-      _bookPlugin?.id,
+      _searchPlugin?.id,
       _listView,
     )),
     leadingCount: 1,
     trailingCount: 1,
     grid: !_listView,
+    masonry: true,
+    masonryLayoutKey: _resultMasonryLayoutKey,
     physics: const AlwaysScrollableScrollPhysics(),
     padding: EdgeInsets.fromLTRB(
       22,
@@ -1742,130 +1879,24 @@ class _SearchPageState extends State<SearchPage> {
   );
 
   Widget? _filterBar(BuildContext context) {
-    final plugin = _bookPlugin;
-    final entryTag = _hasResultFilters ? _entryTag : null;
-    if (plugin?.searchFilters.isNotEmpty != true && entryTag == null) {
-      return null;
-    }
-    return Padding(
-      padding: const EdgeInsets.only(top: 2, bottom: 4),
-      child: Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          if (entryTag != null)
-            _filterPill(
-              context,
-              '分类:$entryTag',
-              active: true,
-              icon: CupertinoIcons.xmark_circle_fill,
-              onTap: _clearLoadedFilters,
-            ),
-          if (plugin != null)
-            for (final filter in plugin.searchFilters)
-              _filterMenu(context, filter, plugin),
-          if (_bookSelections.isNotEmpty)
-            _filterPill(
-              context,
-              '清除筛选',
-              active: false,
-              icon: CupertinoIcons.xmark,
-              onTap: _clearLoadedFilters,
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _filterPill(
-    BuildContext context,
-    String label, {
-    required bool active,
-    IconData? icon,
-    required VoidCallback onTap,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: active
-              ? scheme.primary.withValues(alpha: 0.16)
-              : scheme.onSurface.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  color: active ? scheme.primary : scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            if (icon != null) ...[
-              const SizedBox(width: 4),
-              Icon(
-                icon,
-                size: 12,
-                color: active ? scheme.primary : scheme.onSurfaceVariant,
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _filterMenu(
-    BuildContext context,
-    NovelSearchFilter filter,
-    NovelPlugin plugin,
-  ) {
-    final current = _bookSelections[filter.id] ?? '';
-    final values = {
-      '': filter.title,
-      for (final option in filter.options) option.id: option.title,
-    };
-    return _filterPill(
-      context,
-      values[current]!,
-      active: current.isNotEmpty,
-      icon: CupertinoIcons.chevron_down,
-      onTap: () async {
-        final picked = await showModalBottomSheet<String>(
-          context: context,
-          showDragHandle: true,
-          builder: (sheetContext) => SafeArea(
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                for (final option in values.entries)
-                  ListTile(
-                    title: Text(option.value),
-                    selected: option.key == current,
-                    trailing: option.key == current
-                        ? const Icon(CupertinoIcons.checkmark_alt)
-                        : null,
-                    onTap: () => Navigator.pop(sheetContext, option.key),
-                  ),
-              ],
-            ),
-          ),
-        );
-        if (!mounted || !identical(plugin, _bookPlugin) || picked == null) {
+    final plugin = _searchPlugin;
+    final category = _categories[_tabIndex];
+    final filters = _categoryFilters;
+    final entryTag = _idQuery == null ? _entryTag : null;
+    if (filters.isEmpty && entryTag == null) return null;
+    return NovelFilterBar(
+      filters: filters,
+      selections: _selections,
+      leadingTag: entryTag,
+      onSelect: (filter, value) {
+        if (!mounted ||
+            !identical(plugin, _searchPlugin) ||
+            _categories[_tabIndex] != category) {
           return;
         }
-        _setBookFilter(filter, picked);
+        _setPluginFilter(filter, value);
       },
+      onClear: _clearLoadedFilters,
     );
   }
 
@@ -1973,33 +2004,44 @@ class _SearchPageState extends State<SearchPage> {
       backgroundColor: palette.canvas,
       appBar: AppBar(
         titleSpacing: 0,
+        toolbarHeight:
+            HomeHero.searchBarHeight +
+            HomeHero.searchBarVerticalInsets.vertical,
         backgroundColor: palette.canvas,
         elevation: 0,
         scrolledUnderElevation: 0,
-        title: _classicSearchField(palette),
+        title: Padding(
+          padding: HomeHero.searchBarVerticalInsets,
+          child: _classicSearchField(palette),
+        ),
       ),
       body: Column(
         children: [
-          if (_pluginBookMode)
-            SizedBox(
-              height: ClassicSearchScopeBar.heightFor(context),
-              child: _bookSourceBar(context),
-            )
-          else
-            ClassicSearchScopeBar(
-              categories: [for (final category in _categories) category.title],
-              selectedIndex: _tabIndex,
-              onSelectCategory: _selectTab,
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: isWindowsDesktop ? 1180 : 840,
             ),
+            child: SizedBox(
+              height: ClassicSearchScopeBar.heightFor(context),
+              child: _searchScope(
+                context,
+                ClassicSearchScopeBar(
+                  categories: [
+                    for (final category in _categories) category.title,
+                  ],
+                  selectedIndex: _tabIndex,
+                  onSelectCategory: _selectTab,
+                ),
+              ),
+            ),
+          ),
           Expanded(
             child: Align(
               alignment: Alignment.topCenter,
               // 与首页同一个阅读宽度：非 Windows 压到 840dp 并居中。
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
-                      ? 1180
-                      : 840,
+                  maxWidth: isWindowsDesktop ? 1180 : 840,
                 ),
                 child: _classicContent(context, feed),
               ),
@@ -2010,35 +2052,34 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  /// 旧版搜索框：40 高、圆角 20、浅灰底；右侧清空 + 搜索两个按钮。
-  ///
-  /// 输入仍然走同一个 [_ctrl] 与 [_onQueryChanged]：IME 组合输入、联想
-  /// 防抖、清空回发现区都与档案主题一致。
+  /// Uses the home search field's bounds with an editable input.
   Widget _classicSearchField(HomePalette palette) => Container(
-    constraints: const BoxConstraints(minHeight: 40),
+    key: const ValueKey('expanded-search-bar'),
+    height: HomeHero.searchBarHeight,
     margin: const EdgeInsets.only(right: homeGutter),
     decoration: BoxDecoration(
       color: palette.searchBar,
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
     ),
     child: TextField(
       key: const Key('search-input'),
       controller: _ctrl,
       focusNode: _searchFocus,
       textInputAction: TextInputAction.search,
+      textAlignVertical: TextAlignVertical.center,
       style: TextStyle(fontSize: 14, color: palette.ink),
       decoration: InputDecoration(
         isDense: true,
-        hintText: _pluginBookMode ? '搜索书名或作者' : '搜索名称或作品 ID',
+        hintText: _searchHint,
         hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 10,
-        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
         border: InputBorder.none,
         enabledBorder: InputBorder.none,
         focusedBorder: InputBorder.none,
-        suffixIconConstraints: const BoxConstraints(minWidth: 48),
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: HomeHero.searchBarHeight,
+          maxHeight: HomeHero.searchBarHeight,
+        ),
         suffixIcon: ValueListenableBuilder<TextEditingValue>(
           valueListenable: _ctrl,
           builder: (context, value, _) => Row(
@@ -2070,9 +2111,18 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _classicContent(BuildContext context, _SearchFeed feed) {
     if (_showSuggestions) {
-      return ClassicSearchSuggestionList(
+      final filters = _classicDraftFilters(context);
+      final suggestions = ClassicSearchSuggestionList(
         suggestions: _suggestions,
         onSelect: _search,
+      );
+      if (filters == null) return suggestions;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          filters,
+          Expanded(child: suggestions),
+        ],
       );
     }
     // 输入框里的文字还没执行：只留过滤后的历史，不闪回热搜，也不显示
@@ -2097,13 +2147,25 @@ class _SearchPageState extends State<SearchPage> {
     onKeywordSearch: () => _search(_ctrl.text, asKeyword: true),
   );
 
+  Widget? _classicDraftFilters(BuildContext context) {
+    final filters = _filterBar(context);
+    return filters == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+            child: filters,
+          );
+  }
+
   /// 空查询时的发现区：搜索历史在前、热搜在后（版式在
   /// [ClassicSearchDiscoveryView]）。工具条只在真正的空查询页出现。
   Widget _classicDiscoveryView(
     BuildContext context, {
     required bool showToolbar,
   }) => ClassicSearchDiscoveryView(
-    leading: showToolbar ? _classicToolbar(context) : null,
+    leading: showToolbar
+        ? _classicToolbar(context)
+        : _classicDraftFilters(context),
     hot: _hot,
     history: _history,
     historyLoading: _historyLoading,
@@ -2150,11 +2212,6 @@ class _SearchPageState extends State<SearchPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(_classicEmptyMessage(feed)),
-              if (_hasResultFilters)
-                TextButton(
-                  onPressed: _clearLoadedFilters,
-                  child: const Text('清除筛选'),
-                ),
               if (feed.hasMore || feed.loading || feed.error != null)
                 _classicPaginationFooter(context, feed),
             ],
@@ -2177,7 +2234,9 @@ class _SearchPageState extends State<SearchPage> {
 
   String _classicEmptyMessage(_SearchFeed feed) {
     if (_idQuery != null) {
-      return _feeds.first.items.isEmpty ? '未找到该 ID 对应的作品' : '该分类下没有匹配的作品';
+      return _feeds.every((feed) => feed.items.isEmpty)
+          ? '未找到该 ID 对应的作品'
+          : '该分类下没有匹配的作品';
     }
     if (_hasResultFilters) return '暂无符合筛选的作品';
     return feed.hasMore ? '当前页暂无匹配结果' : '无结果';
@@ -2194,63 +2253,59 @@ class _SearchPageState extends State<SearchPage> {
       'search-results',
       _requestGeneration,
       _tabIndex,
-      _bookPlugin?.id,
+      _searchPlugin?.id,
       _listView,
     ));
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        // 网格与首页同一套：16dp 栏距、12dp 列距、HomeMediaCard。
-        final width = constraints.maxWidth - homeGutter * 2;
-        return CustomScrollView(
-          key: storageKey,
-          controller: _scrollController,
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          slivers: [
-            SliverToBoxAdapter(child: _classicToolbar(context)),
-            if (_idQuery != null)
-              SliverToBoxAdapter(child: _classicIdHint(context)),
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(homeGutter, 12, homeGutter, 0),
-              sliver: _listView
-                  ? SliverList.builder(
-                      itemCount: items.length,
-                      itemBuilder: (context, index) {
-                        final item = items[index];
-                        return KeyedSubtree(
-                          key: _resultKey(item),
-                          child: ClassicSearchResultRow(
-                            key: ValueKey(('search-row', item.kind, item.id)),
-                            item: item,
-                            onTap: () => _openItem(item),
-                          ),
-                        );
-                      },
-                    )
-                  : SliverGrid(
-                      gridDelegate: homeShelfDelegate(context, width),
-                      delegate: SliverChildBuilderDelegate((context, index) {
-                        final item = items[index];
-                        return KeyedSubtree(
-                          key: _resultKey(item),
-                          child: HomeMediaCard(
-                            key: ValueKey(('search-grid', item.kind, item.id)),
-                            item: item,
-                            coverWidth: homeShelfCardWidth(context, width),
-                            showLength: true,
-                            titleSize: 15,
-                            onTap: () => _openItem(item),
-                          ),
-                        );
-                      }, childCount: items.length),
-                    ),
-            ),
-            if (_idQuery == null)
-              SliverToBoxAdapter(
-                child: _classicPaginationFooter(context, feed),
+    final queryPattern = _idQuery == null
+        ? RegExp(RegExp.escape(_query), caseSensitive: false, unicode: true)
+        : null;
+    Widget resultBuilder(BuildContext context, int index) {
+      final item = items[index];
+      return KeyedSubtree(
+        key: _resultKey(item),
+        child: _listView
+            ? ClassicSearchResultRow(
+                key: ValueKey(('search-row', item.kind, item.id)),
+                item: item,
+                queryPattern: queryPattern,
+                onTap: () => _openItem(item),
+              )
+            : ClassicSearchResultCard(
+                key: ValueKey(('search-grid', item.kind, item.id)),
+                item: item,
+                queryPattern: queryPattern,
+                onTap: () => _openItem(item),
               ),
-          ],
-        );
-      },
+      );
+    }
+
+    return CustomScrollView(
+      key: storageKey,
+      controller: _scrollController,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        SliverToBoxAdapter(child: _classicToolbar(context)),
+        if (_idQuery != null)
+          SliverToBoxAdapter(child: _classicIdHint(context)),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(homeGutter, 12, homeGutter, 0),
+          sliver: _listView
+              ? ClassicSearchResultSliver(
+                  itemCount: items.length,
+                  itemBuilder: resultBuilder,
+                )
+              : BookCollectionSliver(
+                  grid: true,
+                  masonry: true,
+                  masonryLayoutKey: _resultMasonryLayoutKey,
+                  gridDensity: ClassicSearchResultCard.gridDensity,
+                  itemCount: items.length,
+                  itemBuilder: resultBuilder,
+                ),
+        ),
+        if (_idQuery == null)
+          SliverToBoxAdapter(child: _classicPaginationFooter(context, feed)),
+      ],
     );
   }
 
@@ -2327,14 +2382,6 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _selectTab(int index) {
-    if (index < 0 || index >= _categories.length) return;
-    if (!_pluginBookMode &&
-        _usesNovelPlugins &&
-        _plugins.supportsZipPackages &&
-        _categories[index] == SearchCategory.book) {
-      unawaited(openNovelPluginSearch(context, query: _ctrl.text));
-      return;
-    }
     if (index == _tabIndex) return;
     setState(() => _tabIndex = index);
     if (_query.isEmpty) return;
@@ -2351,10 +2398,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 }
 
-/// 搜索页的分类页签。
-///
-/// 公开是给分区入口用的：短剧分区的搜索要带上频道语境（漫剧频道落「漫剧」、
-/// 其余频道落「短剧」），[SearchPage.initialCategory] 直接收这个枚举。
+/// 搜索页可选的作品类型。
 enum SearchCategory {
   general('综合', 1),
   book('小说', 3, 'book'),
@@ -2405,6 +2449,7 @@ class _SearchFeed {
   int nextNovelOffset = 0;
   bool mainExhausted = false;
   bool novelExhausted = false;
+  BackendRequest? pluginRequest;
   String? pluginCursor;
   final pluginCursors = <String>{};
   String? error;

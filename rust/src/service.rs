@@ -291,9 +291,7 @@ async fn handle_request(
             )
         }
     });
-    match crate::upstream::budget::within(crate::upstream::budget::HTTP_REQUEST_TIMEOUT, result)
-        .await
-    {
+    match crate::request_budget::within(crate::request_budget::HTTP_REQUEST_TIMEOUT, result).await {
         Ok(Ok(Ok((status, bytes)))) if (200..=599).contains(&status) => {
             json_response(StatusCode::from_u16(status).unwrap(), bytes)
         }

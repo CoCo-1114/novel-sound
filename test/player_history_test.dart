@@ -7,6 +7,31 @@ import 'support/controlled_player.dart';
 
 void main() {
   test(
+    'series history keeps the source when two plugins share an ID',
+    () async {
+      final store = _KeyedHistoryStore();
+      final first = PlayerHistory(store, source: 'first_source');
+      final second = PlayerHistory(store, source: 'second_source');
+      await PlayerHistory(
+        store,
+      ).save({'id': 'series', 'kind': 'video', 'episodeId': 'legacy-episode'});
+      expect((await first.load('series'))?['episodeId'], 'legacy-episode');
+
+      for (final (history, episode) in [(first, 'first'), (second, 'second')]) {
+        await history.save({
+          'id': 'series',
+          'kind': 'manju',
+          'episodeId': episode,
+        });
+      }
+      expect((await first.load('series'))?['source'], 'first_source');
+      expect((await first.load('series'))?['contentId'], 'series');
+      expect((await first.load('series'))?['episodeId'], 'first');
+      expect((await second.load('series'))?['episodeId'], 'second');
+    },
+  );
+
+  test(
     'manju progress and watched time share the existing video history key',
     () async {
       final store = _KindTrackingStore();
@@ -70,6 +95,18 @@ void main() {
       expect(store.seconds, 2);
     },
   );
+}
+
+class _KeyedHistoryStore extends ControlledReaderStore {
+  final _entries = <String, Map<String, dynamic>>{};
+
+  @override
+  Future<Map<String, dynamic>?> historyEntry(String id) async => _entries[id];
+
+  @override
+  Future<void> addHistory(Map<String, dynamic> value) async {
+    _entries[value['id'] as String] = value;
+  }
 }
 
 class _KindTrackingStore extends ControlledReaderStore {

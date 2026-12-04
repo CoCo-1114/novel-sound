@@ -9,9 +9,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/player_style_config.dart';
-import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_download_store.dart';
-import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/swipe_guide_store.dart';
@@ -32,11 +30,7 @@ void main() {
     testWidgets(
       'theme preference ${scenario.value} restores without blocking local data',
       (tester) async {
-        final dramaEnabled = scenario.expected != ThemeMode.dark;
-        SharedPreferences.setMockInitialValues({
-          themeModeKey: scenario.value,
-          if (!dramaEnabled) 'drama_feature_enabled': false,
-        });
+        SharedPreferences.setMockInitialValues({themeModeKey: scenario.value});
         themeModeNotifier.value = ThemeMode.dark;
         final tempRoot = Directory.systemTemp.absolute;
         late Directory directory;
@@ -60,12 +54,10 @@ void main() {
           // 书架分组 box 同样在 bootstrap 里开箱（U1 起随书架数据装配）；
           // 不预开的话，开箱的异步 I/O 会卡在 widget 测试的 fake-async 路径上。
           await ShelfGroupStore.instance.init();
-          // 同理，短剧 feed 的 点赞 box 也在 bootstrap 里开箱。
-          await DiggStore.instance.init();
           // 「上滑查看更多视频」引导同样在 bootstrap 里开箱；这里预置「已显示」，
           // 否则引导的循环 Lottie 动画会让下面的 pumpAndSettle 永远不 settle。
           await SwipeGuideStore.instance.init();
-          await SwipeGuideStore.instance.markShown();
+          await SwipeGuideStore.instance.markSeekHintShown();
           // 首页 feed 的冷启动缓存 box 与榜单缓存 box 也在 bootstrap 里开箱。
           await Hive.openBox<dynamic>('home_feed_cache_v1');
           await Hive.openBox<dynamic>('rank_cache_v1');
@@ -92,7 +84,6 @@ void main() {
           await tester.pumpWidget(const SizedBox.shrink());
           messenger.setMockMethodCallHandler(channel, null);
           themeModeNotifier.value = ThemeMode.system;
-          DramaFeaturePreferences.instance.enabled.value = true;
           await tester.runAsync(() async {
             await Hive.close();
             if (directory.absolute.parent.path != tempRoot.path) {
@@ -113,7 +104,6 @@ void main() {
 
         expect(find.text('local data ready'), findsOneWidget);
         expect(themeModeNotifier.value, scenario.expected);
-        expect(DramaFeaturePreferences.visible, dramaEnabled);
         expect(
           (await SharedPreferences.getInstance()).get(themeModeKey),
           scenario.value,

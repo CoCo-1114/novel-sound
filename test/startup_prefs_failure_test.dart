@@ -8,7 +8,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/main.dart' as app;
-import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
@@ -35,9 +34,8 @@ void main() {
         await Hive.openBox<dynamic>('read_time');
         await ShelfStore.instance.init();
         await ShelfGroupStore.instance.init();
-        await DiggStore.instance.init();
         await SwipeGuideStore.instance.init();
-        await SwipeGuideStore.instance.markShown();
+        await SwipeGuideStore.instance.markSeekHintShown();
         await Hive.openBox<dynamic>('home_feed_cache_v1');
         await Hive.openBox<dynamic>('rank_cache_v1');
         await Hive.openBox<dynamic>('watched_episodes');

@@ -24,6 +24,7 @@ class ComicReaderViewport extends StatelessWidget {
     required this.onImageReady,
     required this.onImageFailed,
     required this.onOpenImage,
+    required this.onMenuTap,
     this.providerFactory,
   });
 
@@ -40,6 +41,7 @@ class ComicReaderViewport extends StatelessWidget {
   final void Function(int index, int width, int height) onImageReady;
   final ValueChanged<int> onImageFailed;
   final ValueChanged<int> onOpenImage;
+  final bool Function(Offset globalPosition) onMenuTap;
   final ImageProvider<Object> Function(ComicImage image)? providerFactory;
 
   @override
@@ -77,14 +79,22 @@ class ComicReaderViewport extends StatelessWidget {
   Widget _tile(double width, int index) => Center(
     child: SizedBox(
       width: width,
-      child: ComicImageTile(
-        key: ValueKey('comic-image-$generation-$index'),
-        image: images[index],
-        pageNumber: index + 1,
-        providerFactory: providerFactory,
-        onReady: (w, h) => onImageReady(index, w, h),
-        onFailure: () => onImageFailed(index),
+      child: Semantics(
+        button: true,
         onTap: () => onOpenImage(index),
+        child: GestureDetector(
+          onTapUp: (details) {
+            if (!onMenuTap(details.globalPosition)) onOpenImage(index);
+          },
+          child: ComicImageTile(
+            key: ValueKey('comic-image-$generation-$index'),
+            image: images[index],
+            pageNumber: index + 1,
+            providerFactory: providerFactory,
+            onReady: (w, h) => onImageReady(index, w, h),
+            onFailure: () => onImageFailed(index),
+          ),
+        ),
       ),
     ),
   );

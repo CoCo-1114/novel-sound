@@ -538,7 +538,7 @@ void main() {
       expect(find.text('前方高能'), findsOneWidget);
     });
 
-    testWidgets('renders bracket emoji tokens as images inside a bubble', (
+    testWidgets('shows plugin-supplied Unicode emoji in a bubble', (
       tester,
     ) async {
       final position = ValueNotifier<Duration>(Duration.zero);
@@ -550,7 +550,7 @@ void main() {
               width: 400,
               height: 300,
               child: PlayletDanmakuLayer(
-                entries: [danmaku('emoji', 0, '冲[赞]')],
+                entries: [danmaku('emoji', 0, '冲👍')],
                 position: position,
               ),
             ),
@@ -559,14 +559,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final emoji = tester
-          .widgetList<Image>(find.byType(Image))
-          .where(
-            (image) =>
-                (image.image as AssetImage).assetName ==
-                'assets/images/emoji/emoji_32.webp',
-          );
-      expect(emoji, isNotEmpty);
+      expect(find.textContaining('👍'), findsWidgets);
       expect(find.textContaining('[赞]'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());

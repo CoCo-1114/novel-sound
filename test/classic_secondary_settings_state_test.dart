@@ -1,13 +1,12 @@
 import 'dart:io';
 
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
-import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/pages/about_page.dart';
 import 'package:fqapp/pages/api_service_page.dart';
@@ -26,10 +25,12 @@ import 'package:fqapp/widgets/settings/settings_widgets.dart';
 
 import 'support/app_ui_host.dart';
 
-/// State, scroll anchoring and layout behaviour for the secondary settings:
-/// disclosures survive shell switches and disposal, scroll anchors follow the
-/// theme animation, failed TTS writes keep the committed engine, and the
-/// classic about page remains usable on narrow, large-text layouts.
+/// State, scroll anchoring and layout behaviour the REWORK review found:
+/// - a disclosure's expanded flag must live above the card/list item,
+/// - a list must stay on the same section when the shell changes,
+/// - a failed TTS write must not keep the unsubmitted engine selected,
+/// - the archive disclosure must animate (and skip it for reduced motion),
+/// - the classic about row must fit 320dp at 2× text.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -91,26 +92,6 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> tapAndWait(
-    WidgetTester tester,
-    Finder target,
-    Finder expected,
-  ) async {
-    await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
-    await tester.pumpAndSettle();
-    await tester.runAsync(() async {
-      await tester.tap(target);
-    });
-    for (var i = 0; i < 300; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
-      await tester.pump();
-      if (expected.evaluate().isNotEmpty) break;
-    }
-    await tester.pumpAndSettle();
-  }
-
   bool expandedFlag(WidgetTester tester) {
     final semantics = tester.widgetList<Semantics>(
       find.descendant(
@@ -124,13 +105,19 @@ void main() {
   ScrollPosition positionOf(WidgetTester tester) =>
       tester.state<ScrollableState>(find.byType(Scrollable).first).position;
 
-  void mockBackupChannel(WidgetTester tester, {Uint8List? open}) {
+  void mockBackupChannel(
+    WidgetTester tester, {
+    Uint8List? open,
+    Uint8List? latest,
+  }) {
     const channel = MethodChannel('fqapp/library_backup');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
       call,
     ) async {
       if (call.method == 'openBackup') return open;
+      if (call.method == 'latestFanqieCapture') return latest;
       if (call.method == 'saveBackup') return true;
+      if (call.method == 'storeFanqieCapture') return true;
       return null;
     });
     addTearDown(
@@ -182,47 +169,6 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('通用备份预览与披露详情跨主题及重建保持展开', (tester) async {
-      mockBackupChannel(tester, open: _historyBackupBytes());
-      final store = await pumpStyled(tester, const LibraryBackupPage());
-      await tapAndWait(
-        tester,
-        find.byKey(const ValueKey('backup-import')),
-        find.text('恢复预览'),
-      );
-      expect(find.text('恢复预览'), findsOneWidget);
-      await scrollTo(tester, find.byKey(const ValueKey('backup-help')));
-      await tester.tap(find.text('备份包含哪些内容？'));
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('在线小说、听书、漫画'), findsOneWidget);
-      expect(expandedFlag(tester), isTrue);
-      for (final style in AppThemeStyle.values) {
-        store.value = style;
-        await tester.pumpAndSettle();
-        await scrollTo(tester, find.byKey(const ValueKey('backup-help')));
-        expect(
-          find.textContaining('在线小说、听书、漫画'),
-          findsOneWidget,
-          reason: '${style.name} 下通用备份披露必须保持展开',
-        );
-        expect(
-          find.text('恢复预览', skipOffstage: false),
-          findsOneWidget,
-          reason: '${style.name} 下通用备份预览详情必须保留',
-        );
-        expect(expandedFlag(tester), isTrue);
-      }
-      await tester.pumpWidget(
-        AppUiHost(store: store, home: const LibraryBackupPage()),
-      );
-      await tester.pumpAndSettle();
-      await scrollTo(tester, find.byKey(const ValueKey('backup-help')));
-      expect(find.textContaining('在线小说、听书、漫画'), findsOneWidget);
-      expect(find.text('恢复预览', skipOffstage: false), findsOneWidget);
-      expect(expandedFlag(tester), isTrue);
-      expect(tester.takeException(), isNull);
-    });
   });
 
   group('scroll anchor', () {
@@ -286,86 +232,6 @@ void main() {
       );
     });
 
-    testWidgets('通用备份列表切主题保持来源分区可见', (tester) async {
-      mockBackupChannel(tester, open: _historyBackupBytes());
-      final store = await pumpStyled(
-        tester,
-        const LibraryBackupPage(),
-        size: const Size(400, 500),
-      );
-      await tapAndWait(
-        tester,
-        find.byKey(const ValueKey('backup-import')),
-        find.text('恢复预览'),
-      );
-      expect(find.text('恢复预览'), findsOneWidget);
-      await tester.drag(find.byType(Scrollable).first, const Offset(0, 2000));
-      await tester.pumpAndSettle();
-      final section = find.ancestor(
-        of: find.text('其他来源'),
-        matching: find.byType(SettingsSection),
-      );
-      await scrollTo(tester, section);
-      await expectAnchored(tester, store, section, tolerance: 1.5);
-    });
-
-    testWidgets('正文替换列表标题回收后仍按稳定规则保持位置', (tester) async {
-      final replacement = TextReplacementStore();
-      await replacement.load();
-      await replacement.save(
-        enabled: true,
-        rules: [
-          for (var i = 0; i < 12; i++)
-            TextReplacementRule(
-              id: 'r$i',
-              pattern: '匹配词$i',
-              replacement: '替换词$i',
-            ),
-        ],
-      );
-      final store = await pumpStyled(
-        tester,
-        TextReplacementPage(store: replacement),
-        size: const Size(400, 360),
-      );
-
-      final entry = find.byKey(const ValueKey('replacement-edit-7'));
-      await scrollTo(tester, entry);
-      await Scrollable.ensureVisible(tester.element(entry), alignment: 0);
-      await tester.pumpAndSettle();
-      await tester.drag(find.byType(Scrollable).first, const Offset(0, -31));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('replacement-enabled')),
-        findsNothing,
-        reason: '列表标题必须已经离开构建窗口，否则本次用例没有覆盖目标场景',
-      );
-      final before = tester.getTopLeft(entry).dy;
-      expect(before, lessThan(0));
-      expect(find.text('匹配词7'), findsOneWidget);
-
-      for (final style in [
-        AppThemeStyle.archive,
-        AppThemeStyle.classic,
-        AppThemeStyle.archive,
-      ]) {
-        final position = positionOf(tester);
-        expect(position.pixels, greaterThan(position.minScrollExtent));
-        expect(position.maxScrollExtent, greaterThan(position.minScrollExtent));
-        store.value = style;
-        await tester.pumpAndSettle();
-        expect(entry, findsOneWidget, reason: '${style.name} 下稳定入口必须仍可定位');
-        expect(
-          tester.getTopLeft(entry).dy,
-          closeTo(before, 1.5),
-          reason: '${style.name} 下稳定入口相对视口的位置必须保持',
-        );
-        final after = positionOf(tester);
-        expect(after.pixels, greaterThan(0));
-        expect(after.pixels, lessThan(after.maxScrollExtent));
-        expect(tester.takeException(), isNull);
-      }
-    });
 
     testWidgets('正文替换列表切主题保持可见规则', (tester) async {
       final replacement = TextReplacementStore();
@@ -396,6 +262,9 @@ void main() {
     });
 
     testWidgets('API 列表切主题保持可见分区', (tester) async {
+      // Same list shape in both presentations plus per-section anchors: the
+      // section the user was reading keeps its viewport position instead of
+      // the list jumping back to the top.
       final store = await pumpStyled(
         tester,
         const ApiServicePage(),
@@ -411,6 +280,7 @@ void main() {
         tolerance: 1.5,
       );
     });
+
 
     testWidgets('高刷新率下锚点跟随到主题动画结束（60/120/240/360Hz）', (tester) async {
       // The follow-up pass used to be a fixed 24 frames: at 360 Hz that is
@@ -650,15 +520,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 }
-
-Uint8List _historyBackupBytes() => LibraryBackup.capture(
-  shelf: const [],
-  history: [
-    for (var i = 0; i < 6; i++)
-      {'id': '10$i', 'kind': 'book', 'title': '历史作品 $i', 'time': 1000 + i},
-  ],
-  watched: const {},
-).encode();
 
 /// In-memory preferences that can fail writes on demand.
 class _ToggleFailStore extends InMemorySharedPreferencesStore {

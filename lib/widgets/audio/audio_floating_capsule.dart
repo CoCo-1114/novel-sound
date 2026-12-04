@@ -128,6 +128,7 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
           .push<void>(
             MaterialPageRoute<void>(
               builder: (_) => AudioPage(
+                novelApi: request.novelApi,
                 bookId: session._bookId,
                 title: session._title,
                 cover: session._cover,

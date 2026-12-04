@@ -14,13 +14,21 @@ const double kReaderActionSize = 42;
 extension ReaderThemeColors on ReaderThemePreset {
   bool get isDark => this == ReaderThemePreset.dark;
 
+  ReaderThemePreset forAppAppearance({
+    required bool night,
+    required bool eink,
+  }) {
+    if (eink) return ReaderThemePreset.eink;
+    if (night) return ReaderThemePreset.dark;
+    return isDark ? ReaderThemePreset.light : this;
+  }
+
   /// #15/#9 墨水屏：纯黑白，不走任何色调推导，墨水屏量化时不产生灰阶。
   bool get isEink => this == ReaderThemePreset.eink;
 
   /// 全局 OLED 纯黑：只给夜间底色降为 #000000 省电，面板 / 字段仍用近黑
   /// + 描边，避免纯黑把正文、弹层边界一起吞掉。只在深色外观下生效；
-  /// 生效时阅读页被强制到夜间预设（见 reader_page 的 _effectivePreset），
-  /// 与墨水屏一致。
+  /// 阅读页跟随深色外观使用夜间预设时，OLED 用纯黑代替默认夜间底色。
   bool get isOled => isDark && oledActive();
 
   String get label => switch (this) {
@@ -294,6 +302,16 @@ extension ReaderThemeColors on ReaderThemePreset {
 }
 
 extension ReaderPreferencesThemeColors on ReaderPreferences {
+  ReaderPreferences forAppAppearance({
+    required bool night,
+    required bool eink,
+  }) {
+    final preset = themePreset.forAppAppearance(night: night, eink: eink);
+    return preset == themePreset
+        ? this
+        : copyWith(themePreset: preset, clearCustomBackground: true);
+  }
+
   Color get effectiveBackgroundColor =>
       customBackgroundColor == null || themePreset.isEink || themePreset.isOled
       ? themePreset.backgroundColor

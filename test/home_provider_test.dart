@@ -1135,44 +1135,47 @@ void main() {
       },
     );
 
-    test('dramaProvider keeps reading the 本地表 even when tabs arrive', () async {
-      // 短剧页的频道条是本地表下标拼的（dramaChannels）。它的 state.tabs 同样
-      // 会被服务端那 11 项填满，若跟着服务端下标解析，它的「短剧」（本地 2）
-      // 就会变成服务端的「经典」。
-      final requested = <int>[];
-      final provider = NotifierProvider<HomeNotifier, HomeState>(
-        () => HomeNotifier(
-          usesLocalTabs: true,
-          initialTabIndex: HomeNotifier.tabs.indexOf('短剧'),
-          homepageLoader:
-              ({int tabType = 2, int offset = 0, String? sessionId}) async {
-                requested.add(tabType);
-                return HomepagePage(
-                  items: [_item('book-$tabType')],
-                  nextOffset: null,
-                  sessionId: null,
-                  tabs: serverTabs,
-                );
-              },
-          searchLoader: (query, {int page = 1}) async => [],
-          mangaSearchLoader: ({int offset = 0}) async => [],
-          manjuSearchLoader: ({int offset = 0}) async => [],
-        ),
-      );
-      final container = ProviderContainer();
-      addTearDown(container.dispose);
-      final notifier = container.read(provider.notifier);
+    test(
+      'local navigation keeps reading the 本地表 even when tabs arrive',
+      () async {
+        // 短剧页的频道条是本地表下标拼的（dramaChannels）。它的 state.tabs 同样
+        // 会被服务端那 11 项填满，若跟着服务端下标解析，它的「短剧」（本地 2）
+        // 就会变成服务端的「经典」。
+        final requested = <int>[];
+        final provider = NotifierProvider<HomeNotifier, HomeState>(
+          () => HomeNotifier(
+            usesLocalTabs: true,
+            initialTabIndex: HomeNotifier.tabs.indexOf('短剧'),
+            homepageLoader:
+                ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                  requested.add(tabType);
+                  return HomepagePage(
+                    items: [_item('book-$tabType')],
+                    nextOffset: null,
+                    sessionId: null,
+                    tabs: serverTabs,
+                  );
+                },
+            searchLoader: (query, {int page = 1}) async => [],
+            mangaSearchLoader: ({int offset = 0}) async => [],
+            manjuSearchLoader: ({int offset = 0}) async => [],
+          ),
+        );
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final notifier = container.read(provider.notifier);
 
-      await notifier.load();
+        await notifier.load();
 
-      // 本地表「短剧」= tab_type 8，不是服务端下标 2 的「经典」= 11。
-      expect(requested, [8]);
-      expect(notifier.identityOf(HomeNotifier.tabs.indexOf('短剧')), (
-        name: '短剧',
-        kind: 'video',
-        tabType: 8,
-      ));
-    });
+        // 本地表「短剧」= tab_type 8，不是服务端下标 2 的「经典」= 11。
+        expect(requested, [8]);
+        expect(notifier.identityOf(HomeNotifier.tabs.indexOf('短剧')), (
+          name: '短剧',
+          kind: 'video',
+          tabType: 8,
+        ));
+      },
+    );
   });
 
   test('被取消的加载下次进入会回源', () async {

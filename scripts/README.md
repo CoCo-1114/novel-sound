@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [format_all.ps1](format_all.ps1) / [.sh](format_all.sh) | 格式化 Dart、手写 Rust 和 `scripts/` 中的 JavaScript；支持只检查与按改动范围执行 | Git、Node.js 22+、Dart、rustfmt、锁定的 Prettier；安装与范围见下文 |
 | [build_rust_backend.ps1](build_rust_backend.ps1) / [.sh](build_rust_backend.sh) | 生成 FRB 绑定并交叉编译 Rust 核心（arm64-v8a + armeabi-v7a） | Rust、NDK、FRB codegen 2.13.0；输出到 `android/app/src/main/jniLibs/<abi>/` |
-| [run_rust_host_tests.ps1](run_rust_host_tests.ps1) / [.sh](run_rust_host_tests.sh) | 构建宿主核心，运行真实 Dart → FRB → Rust 集成测试 | Rust、Flutter；使用本地 Mock 上游和临时运行目录 |
+| [run_rust_host_tests.ps1](run_rust_host_tests.ps1) / [.sh](run_rust_host_tests.sh) | 构建宿主核心，运行真实 Dart → FRB → Rust 集成测试 | Rust、Flutter；使用临时运行目录 |
 | [verify_android_apk.py](verify_android_apk.py) | 检查 APK 签名、库、版本、资源及 16 KiB 对齐 | Python 3、Android Build-Tools；报告目录由参数指定 |
 | [check_native_alignment.cjs](check_native_alignment.cjs) | 检查一个或多个 ELF 库（ARM64/ARM）的 LOAD 段对齐 | Node.js；只读取指定 `.so` |
 | [check_line_budget.sh](check_line_budget.sh) | 仅供参考的源码行数报告，无固定上限，不判断通过/失败 | Bash、Python 3、Git；只读已跟踪源码，列出最大的 20 个文件；无预算更新操作，CI 不因此阻塞 |
@@ -37,7 +37,7 @@ bash scripts/run_rust_host_tests.sh
 
 Windows 构建开关为 `-SkipCodegen`、`-HostLib`、`-Profile debug`；Shell 版对应 `--skip-codegen`、`--host-lib`、`--profile debug`。宿主测试的 `-SkipBuild` / `--skip-build` 只在宿主库已经更新时使用。
 
-宿主集成脚本使用 `--features source-tests` 构建，启用本地 Mock 上游所需的来源处理器。已有 Rust 来源集成目标在 Cargo 清单声明相同的必需 feature，CI 仍对默认构建和来源测试构建分别执行 `--all-targets` 严格 Clippy，并在来源测试构建中运行完整用例。
+先在当前检出中构建 Rust 核心，再打包 APK。Gradle 会比对两种 ABI 的 `libfqapi_core.so` 内嵌源码指纹与当前检出，防止沿用旧包中的核心。
 
 FRB 绑定发生变化时，还需再次生成并比较内容哈希，确认可复现。生成的文件位置见本地 `docs/project-structure.md`（不入库）。
 
@@ -45,7 +45,7 @@ FRB 绑定发生变化时，还需再次生成并比较内容哈希，确认可�
 
 首次安装使用 `npm ci --ignore-scripts`（只安装开发工具 Prettier，不影响 App 依赖），
 并运行 `flutter pub get --enforce-lockfile`，使 Dart 格式器读到与包一致的语言版本。
-CI 固定 Flutter 3.50.1 / Dart 3.14.0、Rust 1.99.1 和 Node.js 22；Prettier 3.10.0
+CI 固定 Flutter 3.50.0 / Dart 3.14.0、Rust 1.99.1 和 Node.js 22；Prettier 3.10.0
 由 `package.json` 与 `package-lock.json` 锁定。Rust 缺格式器时运行
 `rustup component add rustfmt --toolchain 1.99.1`。本地建议使用相同版本，入口会打印
 实际使用的工具版本；可通过进程环境 `RUSTUP_TOOLCHAIN=1.99.1` 选择该 Rust 工具链。
@@ -105,8 +105,7 @@ C/C++、Kotlin/Java、Python、PowerShell/Shell 的自动格式化留待各自�
 ```powershell
 .\scripts\format_all.ps1 -Check -Language rust
 cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings
-cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets --features source-tests -- -D warnings
-cargo test --manifest-path rust/Cargo.toml --locked --features source-tests
+cargo test --manifest-path rust/Cargo.toml --locked
 flutter analyze --no-pub
 flutter test --no-pub --concurrency=2
 node --test test/web_assets_test.cjs test/verify_audio_cenc_test.cjs test/build_rust_backend_scripts_test.cjs
@@ -136,7 +135,9 @@ python scripts/make_test_media.py --seconds 12 --size 640x360 --force
 供需要加密播放列表的用例自行用 `-hls_key_info_file` 重新生成，不要以为它已经被接上了。
 
 ```powershell
-flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi --no-pub
+$env:FQAPP_COEXIST = 'true'
+flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi
+Remove-Item Env:FQAPP_COEXIST
 python scripts/verify_android_apk.py --help
 node scripts/check_native_alignment.cjs android/app/src/main/jniLibs/arm64-v8a/libfqapi_core.so android/app/src/main/jniLibs/armeabi-v7a/libfqapi_core.so
 node scripts/check_so_freshness.cjs android/app/src/main/jniLibs/arm64-v8a/libfqapi_core.so --since v1.0.88

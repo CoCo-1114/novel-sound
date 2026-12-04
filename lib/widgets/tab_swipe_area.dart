@@ -6,31 +6,14 @@ import 'package:flutter/scheduler.dart';
 
 import 'horizontal_drag_gesture_recognizer.dart';
 
-/// 横向手势切顶栏标签的外壳：首页书城分类、短剧频道、书架一级 tab 共用。
+/// 处理书城分类和书架标签的横向切换。
 ///
-/// [TabSwipeArea.pages] 使用真实 PageView，供首页、短剧、经典书架使用。
-/// 以下说明仅针对尚未迁移的单内容构造器：
-/// * 首页六个分类共用一个 feed，切分类要换 `tabIndex`、换 cells、重新请求，
-///   分页游标和滚动位置都在 provider 里；
-/// * 短剧的频道决定整页形态（竖滑播放流 / 瀑布格 / 本地列表），换频道还要
-///   释放内联播放器、换壳层 dock 配色；
-/// * 书架的三个 tab 共享编辑态与选中集合，切 tab 要一并复位。
-/// 按 tab 把三页拆成 `PageView` 的 children 等于把三份数据流重写一遍。所以这里
-/// 只做「手势 + 位移」：拖动时内容跟手横移。松手后，有邻页预览就把视口连续
-/// 推到相邻页边界，预览铺满整屏时换页。首页、短剧与经典书架采用这条路径，
-/// 没有「送出 → 迎入」两段之间的停顿和底色缺口；未提供预览时才退回三段式。
+/// [TabSwipeArea.pages] 使用 PageView 保留每个标签的子树。单内容构造器由
+/// 调用方在选中标签时更新内容，提供预览时可把视口连续推到相邻页。
 ///
 /// **与既有手势的关系。** 本组件是页面内容的祖先，横向拖动与内部 `Scrollable`
-/// 在同一个手势竞技场里按方向裁决：竖直滑动归滚动组件（下拉刷新、短剧竖滑
-/// 翻页、书架网格滚动都不受影响），只有横向分量先越过 `kTouchSlop` 才归这里。
-/// 内容区本来就有横向滚动列表时（首页顶栏条、卡片横排、短剧频道条），那些
-/// 列表会先赢——在它们身上左右滑是滚列表，这样才对。
-///
-/// **谁能抢走横滑：** 只有比本组件更内层、且自己注册了横向拖动的手势能赢
-/// （竞技场里事件从内层往外发，内层先收到、先越过 slop 就先 accept）。短剧
-/// 竖滑播放流就是靠这条规则，把「调进度」收在底部进度条那一条里：进度条
-/// 自己带横向拖动，所以只有它那 24dp 归它，card 上的其余部分一概归这里切
-/// 频道。不需要按坐标做互斥——两边的**作用范围本来就是靠命中测试分开的**。
+/// 在同一个手势竞技场里按方向裁决。纵向滑动仍由内层列表接收，内层横向
+/// 列表也可优先处理命中它的手势。
 ///
 /// **边界。** 首尾不环绕：越界方向只给一段阻尼位移（[edgeDamping] /
 /// [edgeLimit]），松手弹回原位，且切换请求在 [_stepFor] 里就被挡掉，不会
@@ -45,8 +28,7 @@ class TabSwipeArea extends StatefulWidget {
     this.enabled = true,
     this.previewBuilder,
     this.onProgress,
-  }) : pageBuilder = null,
-       onScrollStateChanged = null;
+  }) : pageBuilder = null;
 
   /// 稳定分页：每个标签只有一棵真实子树，首次出现时惰性挂载，离屏后保活。
   const TabSwipeArea.pages({
@@ -57,12 +39,10 @@ class TabSwipeArea extends StatefulWidget {
     required this.pageBuilder,
     this.enabled = true,
     this.onProgress,
-    this.onScrollStateChanged,
   }) : child = const SizedBox.shrink(),
        previewBuilder = null;
 
   final IndexedWidgetBuilder? pageBuilder;
-  final ValueChanged<bool>? onScrollStateChanged;
 
   /// 当前标签下标，由页面自己的状态驱动（页面是唯一事实来源）。
   final int index;
@@ -566,7 +546,6 @@ class _TabSwipeAreaState extends State<TabSwipeArea>
         enabled: widget.enabled,
         onSelect: widget.onSelect,
         onProgress: widget.onProgress,
-        onScrollStateChanged: widget.onScrollStateChanged,
         pageBuilder: pages,
       );
     }
@@ -669,7 +648,6 @@ class _TabPager extends StatefulWidget {
     required this.onSelect,
     required this.pageBuilder,
     this.onProgress,
-    this.onScrollStateChanged,
   });
 
   final int index;
@@ -678,7 +656,6 @@ class _TabPager extends StatefulWidget {
   final ValueChanged<int> onSelect;
   final IndexedWidgetBuilder pageBuilder;
   final ValueChanged<double>? onProgress;
-  final ValueChanged<bool>? onScrollStateChanged;
 
   @override
   State<_TabPager> createState() => _TabPagerState();
@@ -694,7 +671,6 @@ class _TabPagerState extends State<_TabPager> {
   /// 外部排程的代际：只有最后一次排程的动画有权收尾。
   int _animRevision = 0;
   int _revision = 0;
-  bool _scrolling = false;
   double _motionlessDrag = 0;
 
   @override
@@ -755,9 +731,6 @@ class _TabPagerState extends State<_TabPager> {
         } else {
           _externalTarget = null;
           _positionChanged();
-          // 放弃滚动了就不会有 ScrollEnd：补发一次「横滑结束」，否则外面
-          // 预置的「横滑中」闩永远等不到复位，播放器再也不起播。
-          widget.onScrollStateChanged?.call(false);
         }
         return;
       }
@@ -813,39 +786,17 @@ class _TabPagerState extends State<_TabPager> {
         notification.metrics.axis != Axis.horizontal) {
       return false;
     }
-    if (notification is ScrollStartNotification) {
-      if (notification.dragDetails != null && _externalTarget != null) {
-        _externalTarget = null;
-        _positionChanged();
-      }
-      if (!_scrolling) {
-        _scrolling = true;
-        widget.onScrollStateChanged?.call(true);
-      }
-    } else if (notification is ScrollEndNotification) {
-      if (_scrolling) {
-        _scrolling = false;
-        widget.onScrollStateChanged?.call(false);
-      }
+    if (notification is ScrollStartNotification &&
+        notification.dragDetails != null &&
+        _externalTarget != null) {
+      _externalTarget = null;
+      _positionChanged();
     }
     return false;
   }
 
   @override
   void dispose() {
-    // 频道表回包会换 key、整个 pager 重建：滚动中的状态拿不到 ScrollEnd，
-    // 帧后补发一次「横滑结束」，避免外面的闩永久挂住（真机表现为推荐流
-    // 不再起播、旧解码器不释放）。
-    //
-    // 契约：回调可能在 pager 已经销毁之后的帧里到达，接的人必须自己检查
-    // `mounted`（现有唯一消费者 `DramaPage._onChannelScroll` 首行就查）。
-    if (_scrolling) {
-      _scrolling = false;
-      final notify = widget.onScrollStateChanged;
-      if (notify != null) {
-        SchedulerBinding.instance.addPostFrameCallback((_) => notify(false));
-      }
-    }
     _controller.dispose();
     super.dispose();
   }

@@ -34,7 +34,7 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
           style.pageGutter,
           isWindowsDesktop ? 24.0 : DockLayout.scrollPaddingOf(context),
         ),
-        maxContentWidth: isWindowsDesktop || TabletLayout.activeOf(context)
+        maxContentWidth: isWindowsDesktop
             ? (mode == BookCollectionMode.list ? 1080.0 : 1680.0)
             : null,
         storageKey: PageStorageKey('shelf-$_tab'),
@@ -110,7 +110,7 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
 
   /// 空态按 tab 区分：书架为空给「去书城找书 + 查看离线缓存」；筛选后为空
   /// 给「清除筛选」出口；浏览历史沿用官方通用文案；收藏为空按当前类型
-  /// 筛选给文案 + 「找短剧」入口。
+  /// 筛选给出对应文案。
   Widget _emptyState(BuildContext context) {
     if (_tab == 0) {
       if (_shelf.isEmpty) {
@@ -137,7 +137,6 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
             'manju' => '暂无漫剧',
             _ => '暂无收藏内容',
           },
-          onFindDrama: widget.onFindDrama,
         );
       }
       return ShelfFilteredEmptyState(

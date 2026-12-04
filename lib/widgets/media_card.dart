@@ -17,25 +17,18 @@ const kindLabels = {
   'audio': '听书',
 };
 
-/// Compact length caption for a search card: 「共93集」 for dramas/manju,
-/// 「216万字」 for novels. Empty when the card carries neither, so callers can
-/// drop the segment instead of rendering a dangling separator.
-///
-/// Search responses ship the length inside the nested card record: novels put
-/// `word_number` on `book_data`, dramas put `episode_cnt` on `video_data`.
-/// Both are real values in the captured payloads, not guesses — see
-/// docs/validation/issue90-search-length-and-score-20261020.md.
+/// Formats a score using one decimal place when needed.
+String formatScore(double score) => score == score.roundToDouble()
+    ? '${score.toStringAsFixed(0)}分'
+    : '${score.toStringAsFixed(1)}分';
+
+/// Compact length caption for books and media with known episode counts.
 String mediaLengthLabel(MediaItem item) {
-  switch (item.kind) {
-    case 'book':
-      final words = formatWordCount(item.wordNumber);
-      if (words.isNotEmpty) return words;
-    case 'video':
-    case 'manju':
-      final episodes = int.tryParse(item.ep.trim());
-      if (episodes != null && episodes > 0) return '共$episodes集';
-  }
-  return '';
+  if (item.kind == 'book') return formatWordCount(item.wordNumber);
+  final episodes = int.tryParse(item.ep.trim());
+  if (episodes == null || episodes <= 0) return '';
+  final unit = item.kind == 'manga' ? '话' : '集';
+  return '共$episodes$unit';
 }
 
 /// Joins the segments of a card's metadata line with the middle dot.
@@ -47,11 +40,5 @@ String mediaLengthLabel(MediaItem item) {
 String joinMetaSegments(List<String> segments) =>
     segments.where((s) => s.isNotEmpty).join(' · ');
 
-String? sourceMarker(MediaItem item, {required bool isClassic}) => isClassic
-    ? NovelPluginRegistry.instance.plugin(item.source)?.name ??
-          switch (item.source) {
-            'fanqie' => '番茄',
-            'shuqi' => '书旗',
-            _ => null,
-          }
-    : null;
+String? sourceMarker(MediaItem item, {required bool isClassic}) =>
+    isClassic ? NovelPluginRegistry.instance.plugin(item.source)?.name : null;

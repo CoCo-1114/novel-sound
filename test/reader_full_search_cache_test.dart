@@ -30,7 +30,6 @@ Future<ReaderFullSearchPanel> _mountSearch(
   required MemoryChapterCache cache,
   ChapterTextLoader? loader,
   bool localOnly = true,
-  bool readOfflineCache = false,
 }) async {
   setSingleChapterPrefs({'reader_page_mode': 'scroll'});
   final style = AppThemeStyleStore();
@@ -49,7 +48,6 @@ Future<ReaderFullSearchPanel> _mountSearch(
         chapters: _chapters,
         startIndex: 0,
         localOnly: localOnly,
-        readOfflineCache: readOfflineCache,
         chapterLoader: loader,
         chapterCache: cache,
         readerStore: MemoryReaderStore(),
@@ -232,7 +230,6 @@ void main() {
       tester,
       bookId: 'shuqi:offline',
       cache: cache,
-      readOfflineCache: true,
     );
     final errors = <Object>[];
     final controller = ReaderFullSearchController(
@@ -269,29 +266,21 @@ void main() {
       tester,
       bookId: 'shuqi:cancel',
       cache: MemoryChapterCache(),
-      readOfflineCache: true,
       loader: (chapter) async {
         calls.add(chapter.itemId);
         return 'needle chapter ${chapter.itemId}';
       },
     );
     final controller = _controller(panel);
-    var cancelRequested = false;
-    void cancelAfterThirdChapter() {
-      if (!cancelRequested && controller.state.scanned == 3) {
-        cancelRequested = true;
-        controller.cancel();
-      }
-    }
-
-    controller.addListener(cancelAfterThirdChapter);
-    addTearDown(() => controller.removeListener(cancelAfterThirdChapter));
     var finished = false;
     final task = controller.search('needle').then((_) => finished = true);
-    for (var i = 0; i < 20 && !finished; i++) {
-      await tester.pump(const Duration(milliseconds: 300));
+    for (var i = 0; i < 20 && calls.length < 3; i++) {
+      await tester.pump(const Duration(microseconds: 1));
     }
-    expect(finished, isTrue, reason: 'A cancelled search must stop promptly');
+    expect(calls, ['0', '1', '2']);
+    controller.cancel();
+    await tester.pump();
+    expect(finished, isTrue);
     await task;
     await tester.pump(const Duration(seconds: 1));
     expect(calls, ['0', '1', '2']);

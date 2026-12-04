@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
@@ -20,7 +19,7 @@ void main() {
     expect(await storage.read(SecureKeyProvider.hiveBoxKeyName), 'malformed');
   });
 
-  test('timed-out storage operations do not overlap retries', () async {
+  test('a never-resolving read degrades to null after the timeout', () async {
     final provider = SecureKeyProvider(
       storage: _HangingStorage(),
       storageTimeout: const Duration(milliseconds: 100),
@@ -28,31 +27,13 @@ void main() {
     final stopwatch = Stopwatch()..start();
     expect(await provider.getOrCreateKey(), isNull);
     expect(stopwatch.elapsedMilliseconds, lessThan(5000));
-
-    final storage = _HangingStorage(hangRead: false);
-    final writing = SecureKeyProvider(
-      storage: storage,
-      storageTimeout: const Duration(milliseconds: 100),
-    );
-    expect(await writing.getOrCreateKey(), isNull);
-    writing.retryFailedKey();
-    expect(await writing.getOrCreateKey(), isNull);
-    expect(storage.reads, 1);
-    expect(storage.writes, 1);
-    storage.writeCompleted.complete();
-    await Future<void>.delayed(Duration.zero);
-    writing.retryFailedKey();
-    expect(await writing.getOrCreateKey(), base64Decode(storage.value!));
-    expect(storage.reads, 2);
-    expect(storage.writes, 1);
   });
 
   test(
     'a failed load is cached: the next lookup returns null at once',
     () async {
-      final storage = _HangingStorage();
       final provider = SecureKeyProvider(
-        storage: storage,
+        storage: _HangingStorage(),
         storageTimeout: const Duration(milliseconds: 100),
       );
       expect(await provider.getOrCreateKey(), isNull);
@@ -60,31 +41,15 @@ void main() {
       expect(await provider.getOrCreateKey(), isNull);
       // Would take another full timeout if the failure were not cached.
       expect(stopwatch.elapsedMilliseconds, lessThan(50));
-      provider.retryFailedKey();
-      expect(await provider.getOrCreateKey(), isNull);
-      expect(storage.reads, 1);
     },
   );
 
-  test('a failed read retries the persisted key on explicit retry', () async {
-    final storage = _ThrowingStorage();
-    final key = List<int>.filled(32, 17);
-    storage.values[SecureKeyProvider.hiveBoxKeyName] = base64Encode(key);
+  test('a throwing store degrades to null', () async {
     final provider = SecureKeyProvider(
-      storage: storage,
+      storage: _ThrowingStorage(),
       storageTimeout: const Duration(milliseconds: 100),
     );
     expect(await provider.getOrCreateKey(), isNull);
-    storage.throwOnRead = false;
-    expect(await provider.getOrCreateKey(), isNull);
-    expect(storage.reads, 1);
-    provider.retryFailedKey();
-    expect(await provider.getOrCreateKey(), key);
-    expect(storage.reads, 2);
-    provider.retryFailedKey();
-    expect(await provider.getOrCreateKey(), key);
-    expect(storage.reads, 2);
-    expect(storage.values[SecureKeyProvider.hiveBoxKeyName], base64Encode(key));
   });
 
   test('a working store generates once and reuses the persisted key', () async {
@@ -108,40 +73,19 @@ void main() {
 }
 
 class _HangingStorage implements SecureKeyStorage {
-  _HangingStorage({this.hangRead = true});
-
-  final bool hangRead;
-  final writeCompleted = Completer<void>();
-  String? value;
-  int reads = 0;
-  int writes = 0;
+  @override
+  Future<String?> read(String key) => Completer<String?>().future;
 
   @override
-  Future<String?> read(String key) {
-    reads++;
-    return hangRead ? Completer<String?>().future : Future.value(value);
-  }
-
-  @override
-  Future<void> write(String key, String value) {
-    writes++;
-    return writeCompleted.future.then((_) => this.value = value);
-  }
+  Future<void> write(String key, String value) => Completer<void>().future;
 
   @override
   Future<void> delete(String key) => Completer<void>().future;
 }
 
-class _ThrowingStorage extends _MapStorage {
-  bool throwOnRead = true;
-  int reads = 0;
-
+class _ThrowingStorage implements SecureKeyStorage {
   @override
-  Future<String?> read(String key) async {
-    reads++;
-    if (throwOnRead) throw StateError('no keystore');
-    return super.read(key);
-  }
+  Future<String?> read(String key) async => throw StateError('no keystore');
 
   @override
   Future<void> write(String key, String value) async =>

@@ -196,8 +196,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
 
   Future<void> _shareBook() async {
     if (widget.localOnly || _readerBookIsImported) return;
-    final link = (widget.novelRegistry ?? NovelPluginRegistry.instance)
-        .plugin(_shelfEntry.source)
+    final link = NovelPluginRegistry.instance.plugin(_shelfEntry.source)
         ?.shareUrl(widget.sourceBookId ?? widget.bookId);
     final outcome = await SharePlusLite.share(
       title: widget.title,

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -11,13 +10,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/pages/detail_page.dart';
+import 'package:fqapp/pages/novel_plugins_page.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/pages/series_detail_page.dart';
-import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/player_style_config.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 
+import 'novel_plugins_test.dart' show frame, metadata;
 import 'support/controlled_player.dart';
+import 'support/fakes.dart' show MemoryChapterCache;
+import 'support/series_detail_fixtures.dart' show scrollToWidget;
 
 void main() {
   late Directory directory;
@@ -67,16 +70,21 @@ void main() {
     final store = ControlledReaderStore();
     final player = ControlledNativePlayer()
       ..totalDuration = const Duration(minutes: 10);
+    final registry = _registry();
+    addTearDown(registry.dispose);
     await tester.pumpWidget(
-      _app(store: store, player: player, detail: _detail()),
+      _app(store: store, player: player, detail: _detail(), registry: registry),
     );
     await _flush(tester);
     expect(player.isPlaying, isTrue);
 
     // 原著书卡 → 书详情：视频必须暂停（#39：之前一直在阅读页下面播）。
     await tester.tap(find.byKey(const ValueKey('player-original-book')));
-    await _settle(tester);
-    expect(find.byType(DetailPage), findsOneWidget);
+    await _waitForRoute(tester, find.byType(DetailPage));
+    expect(
+      tester.widget<DetailPage>(find.byType(DetailPage)).item.source,
+      'test_media',
+    );
     expect(player.isPlaying, isFalse);
 
     // 返回播放页：按原状态续播。
@@ -97,8 +105,10 @@ void main() {
     final store = ControlledReaderStore();
     final player = ControlledNativePlayer()
       ..totalDuration = const Duration(minutes: 10);
+    final registry = _registry();
+    addTearDown(registry.dispose);
     await tester.pumpWidget(
-      _app(store: store, player: player, detail: _detail()),
+      _app(store: store, player: player, detail: _detail(), registry: registry),
     );
     await _flush(tester);
     expect(player.isPlaying, isTrue);
@@ -109,8 +119,59 @@ void main() {
     expect(find.byType(SeriesDetailPage), findsOneWidget);
     expect(player.isPlaying, isFalse);
 
+    final read = find.text('立即阅读');
+    await scrollToWidget(tester, read);
+    await tester.tap(read);
+    await _waitForRoute(tester, find.byType(DetailPage));
+    expect(
+      tester.widget<DetailPage>(find.byType(DetailPage)).item.source,
+      'test_media',
+    );
+    await _pop(tester, DetailPage);
+    expect(player.isPlaying, isFalse);
+
     await _pop(tester, SeriesDetailPage);
     expect(player.isPlaying, isTrue);
+  });
+
+  testWidgets('a missing original-book source asks before opening plugins', (
+    tester,
+  ) async {
+    final registry = NovelPluginRegistry();
+    addTearDown(registry.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => openBookDetail(
+                context,
+                MediaItem(
+                  id: 'book-1',
+                  title: '原著书名',
+                  cover: '',
+                  author: '',
+                  badge: '',
+                  ep: '',
+                  kind: 'book',
+                  source: 'missing_source',
+                ),
+                cache: MemoryChapterCache(),
+                novelRegistry: registry,
+                confirmMissingBookSource: true,
+              ),
+              child: const Text('打开原著'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开原著'));
+    await _waitForRoute(tester, find.text('原著书源暂不可用'));
+    expect(find.byType(NovelPluginsPage), findsNothing);
+    await tester.tap(find.text('书源插件'));
+    await _settle(tester);
+    expect(find.byType(NovelPluginsPage), findsOneWidget);
   });
 
   testWidgets(
@@ -169,6 +230,29 @@ void main() {
   );
 }
 
+NovelPluginRegistry _registry() => NovelPluginRegistry(
+  supportsZipPackages: true,
+  bridge: (action, args, _) async {
+    if (action == 'list') {
+      return metadata([
+        {
+          'sourceId': 'test_media',
+          'name': '测试书源',
+          'version': '1.0.0',
+          'publisher': 'test-key',
+          'protocol': 'json-v1',
+        },
+      ]);
+    }
+    expect(args['sourceId'], 'test_media');
+    return switch (args['path']) {
+      '/v1/books/book-1' => frame({'bookId': 'book-1', 'title': '原著书名'}),
+      '/v1/books/book-1/chapters' => frame({'items': []}),
+      _ => frame({'error': '未实现'}, status: 404),
+    };
+  },
+);
+
 SeriesDetail _detail() => SeriesDetail(
   seriesId: 'series-1',
   title: '抽象三国第一季',
@@ -189,73 +273,27 @@ Widget _app({
   required ControlledReaderStore store,
   required ControlledNativePlayer player,
   required SeriesDetail detail,
+  NovelPluginRegistry? registry,
   ControlledNativePlayer Function()? playerFactory,
-}) {
-  final registry = _catalogRegistry();
-  addTearDown(registry.dispose);
-  return MaterialApp(
-    home: PlayerPage(
-      bookId: 'series-1',
-      title: '抽象三国第一季',
-      kind: 'duanju',
-      eps: [
-        Chapter(itemId: '1', title: '第 1 集', volumeName: ''),
-        Chapter(itemId: '2', title: '第 2 集', volumeName: ''),
-      ],
-      startIndex: 0,
-      shortSeries: true,
-      historyStore: store,
-      contentLoader: (chapter) async => _source(chapter.itemId),
-      playerFactory: playerFactory ?? () => player,
-      initialSeriesDetail: detail,
-      seriesLoader: (_) async => detail,
-      novelRegistry: registry,
-    ),
-  );
-}
-
-NovelPluginRegistry _catalogRegistry() => NovelPluginRegistry(
-  supportsZipPackages: true,
-  bridge: (action, arguments, archive) async {
-    if (action == 'list') {
-      return Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'value': [
-              {
-                'sourceId': 'catalog',
-                'name': '目录测试书源',
-                'version': '1.0.0',
-                'publisher': 'fixture-publisher',
-                'protocol': 'json-v1',
-              },
-            ],
-          }),
-        ),
-      );
-    }
-    if (action != 'request') {
-      throw StateError('unexpected plugin action: $action');
-    }
-    final payload = switch (arguments['path']) {
-      '/v1/books/book-1' => {
-        'bookId': 'book-1',
-        'title': '原著书名',
-        'coverUrl': '',
-        'author': '',
-        'intro': '',
-      },
-      '/v1/books/book-1/chapters' => {
-        'items': [
-          {'chapterId': 'book-1-1', 'title': '原著第一章'},
-        ],
-        'nextCursor': null,
-      },
-      _ => <String, Object?>{},
-    };
-    final body = utf8.encode(jsonEncode(payload));
-    return Uint8List.fromList(<int>[0, 0, 0, 200, ...body]);
-  },
+}) => MaterialApp(
+  home: PlayerPage(
+    bookId: 'series-1',
+    title: '抽象三国第一季',
+    kind: 'duanju',
+    source: 'test_media',
+    novelRegistry: registry,
+    eps: [
+      Chapter(itemId: '1', title: '第 1 集', volumeName: ''),
+      Chapter(itemId: '2', title: '第 2 集', volumeName: ''),
+    ],
+    startIndex: 0,
+    shortSeries: true,
+    historyStore: store,
+    contentLoader: (chapter) async => _source(chapter.itemId),
+    playerFactory: playerFactory ?? () => player,
+    initialSeriesDetail: detail,
+    seriesLoader: (_) async => detail,
+  ),
 );
 
 Map<String, dynamic> _source(String id) => {
@@ -276,6 +314,17 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 350));
   await _flush(tester);
   await tester.pump(const Duration(milliseconds: 350));
+}
+
+Future<void> _waitForRoute(WidgetTester tester, Finder finder) async {
+  for (var attempt = 0; attempt < 25 && !tester.any(finder); attempt++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  expect(finder, findsOneWidget);
+  await _settle(tester);
 }
 
 /// 详情页用自定义返回按钮，tester.pageBack() 找不到 Cupertino 返回键，

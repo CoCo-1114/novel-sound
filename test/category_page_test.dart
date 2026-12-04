@@ -1,18 +1,218 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/category_front.dart';
+import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/category_page.dart';
+import 'package:fqapp/pages/category_results_page.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/app_theme.dart' show einkModeNotifier;
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
+import 'package:fqapp/widgets/search/classic_search_result_row.dart';
+import 'package:fqapp/widgets/search/novel_filter_bar.dart';
+import 'package:fqapp/widgets/wenku/book_collection_layout.dart';
+
+import 'novel_plugins_test.dart' show frame, metadata;
+import 'support/app_ui_host.dart';
 
 /// 官方 7.0.9.32 分类页形态：顶部频道 tab + 左侧维度栏 + 右侧分组堆叠的
 /// 等宽 chip 网格（手机三列，桌面按宽度加列）。左栏点击滚动定位分组，滚动
 /// 反向同步高亮；>30 的组组头右端出「展开/收起」；频道切换重新请求。
 void main() {
+  testWidgets('category cards grow independently in each column', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(350, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final registry = NovelPluginRegistry(supportsZipPackages: false);
+    addTearDown(registry.dispose);
+
+    await tester.pumpWidget(
+      AppUiHost(
+        store: AppThemeStyleStore()..value = AppThemeStyle.classic,
+        home: CategoryResultsPage(
+          title: '玄幻',
+          registry: registry,
+          loader: ({cursor, filters = const {}}) async => (
+            items: [
+              for (var index = 1; index <= 3; index++)
+                MediaItem(
+                  id: '$index',
+                  title: '分类作品 $index',
+                  cover: '',
+                  author: index == 1 ? '作者名' : '',
+                  intro: index == 1 ? '带有更长简介的分类作品' : '',
+                  badge: '',
+                  ep: '',
+                  kind: 'book',
+                ),
+            ],
+            nextCursor: null,
+            filters: null,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('search-layout-toggle')));
+    await tester.pumpAndSettle();
+
+    final cards = find.byType(ClassicSearchResultCard);
+    final first = tester.getRect(cards.at(0));
+    final second = tester.getRect(cards.at(1));
+    final third = tester.getRect(cards.at(2));
+    expect(first.top, second.top);
+    expect(first.bottom, greaterThan(second.bottom));
+    expect(third.left, second.left);
+    expect(
+      third.top,
+      closeTo(second.bottom + BookCollectionLayout.gridGap, .01),
+    );
+  });
+
+  testWidgets('renders supplied groups and opens the selected filter', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var resultRequests = 0;
+    final registry = NovelPluginRegistry(
+      supportsZipPackages: true,
+      bridge: (action, args, _) async {
+        if (action == 'list') {
+          return metadata([
+            {
+              'sourceId': 'tags',
+              'name': '标签书源',
+              'version': '1.0.0',
+              'publisher': 'sample',
+              'protocol': 'json-v1',
+              'capabilities': {'categories': 1},
+            },
+          ]);
+        }
+        expect(args['sourceId'], 'tags');
+        if (args['path'] == '/v1/categories') {
+          return frame({
+            'tiles': [
+              {'name': '穿越'},
+              {'name': '完结'},
+            ],
+            'groups': [
+              {
+                'name': '热门',
+                'tiles': [
+                  {'name': '穿越'},
+                ],
+              },
+              {
+                'name': '状态',
+                'tiles': [
+                  {
+                    'name': '完结',
+                    'selection': 'selected_items=creation_status_end',
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        expect(args['path'], '/v1/category-results');
+        final query = Uri.splitQueryString(args['query'] as String);
+        expect(query['selection'], 'selected_items=creation_status_end');
+        resultRequests++;
+        if (resultRequests == 2) expect(query['cursor'], '20');
+        return frame({
+          'items': [
+            {'bookId': '$resultRequests', 'title': '完结作品 $resultRequests'},
+          ],
+          'nextCursor': resultRequests == 1 ? '20' : null,
+        });
+      },
+    );
+    addTearDown(registry.dispose);
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.pumpWidget(
+      MaterialApp(home: CategoryDestination(registry: registry)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('热门标签'), findsNothing);
+    expect(find.text('穿越'), findsOneWidget);
+    expect(find.text('完结'), findsOneWidget);
+
+    await tester.tap(find.text('完结'));
+    await tester.pumpAndSettle();
+    expect(find.text('完结作品 1'), findsOneWidget);
+    await tester.tap(find.text('加载更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('完结作品 2'), findsOneWidget);
+    expect(resultRequests, 2);
+  });
+
+  testWidgets(
+    'category destination uses the selected plugin and supports genre search',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final registry = NovelPluginRegistry(
+        supportsZipPackages: true,
+        bridge: (action, args, _) async {
+          if (action == 'list') {
+            return metadata([
+              {
+                'sourceId': 'tags',
+                'name': '标签书源',
+                'version': '1.0.0',
+                'publisher': 'sample',
+                'protocol': 'json-v1',
+                'capabilities': {'categories': 1},
+              },
+              {
+                'sourceId': 'novels',
+                'name': '小说书源',
+                'version': '1.0.0',
+                'publisher': 'sample',
+                'protocol': 'json-v1',
+              },
+            ]);
+          }
+          expect(args['sourceId'], 'tags');
+          expect(args['path'], '/v1/categories');
+          return frame({
+            'tiles': [
+              {'name': '书源专属题材', 'id': 'sample'},
+            ],
+          });
+        },
+      );
+      addTearDown(registry.dispose);
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await tester.pumpWidget(
+        MaterialApp(home: CategoryDestination(registry: registry)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('书源专属题材'), findsOneWidget);
+      expect(find.byKey(const Key('category_back')), findsNothing);
+
+      await tester.tap(find.byTooltip('切换书源'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('小说书源'));
+      await tester.pumpAndSettle();
+      expect(find.text('书源专属题材'), findsNothing);
+      expect(find.text('都市'), findsOneWidget);
+      expect(
+        tester.widget<CategoryPage>(find.byType(CategoryPage)).sourceId,
+        'novels',
+      );
+    },
+  );
+
   CategoryFront front() => CategoryFront.fromPayload({
     'code': 0,
     'data': {
@@ -430,4 +630,201 @@ void main() {
     expect(f.tiles, hasLength(3));
     expect(f.tiles.last.dim, '3145728');
   });
+
+  testWidgets(
+    'category results page shows dynamic and local filters and reloads',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const highScore = '仅显示评分九分及以上的高分小说作品';
+      final requestedFilters = <String?>[];
+      final registry = NovelPluginRegistry(
+        supportsZipPackages: true,
+        bridge: (action, args, _) async {
+          if (action == 'list') {
+            return metadata([
+              {
+                'sourceId': 'tags',
+                'name': '标签书源',
+                'version': '1.0.0',
+                'publisher': 'sample',
+                'protocol': 'json-v1',
+                'capabilities': {'categories': 1},
+              },
+            ]);
+          }
+          if (args['path'] == '/v1/categories') {
+            return frame({
+              'groups': [
+                {
+                  'name': '主题',
+                  'tiles': [
+                    {
+                      'name': '玄幻',
+                      'selection': 'category_type=7&selected_items=101',
+                    },
+                  ],
+                },
+              ],
+              'filters': [
+                {
+                  'id': 'score',
+                  'title': '评分不限',
+                  'field': 'score',
+                  'options': [
+                    {'id': 'nine', 'title': highScore, 'min': 9},
+                  ],
+                },
+              ],
+            });
+          }
+          expect(args['path'], '/v1/category-results');
+          final query = Uri.splitQueryString(args['query'] as String);
+          requestedFilters.add(query['filters']);
+          final filterMap = query['filters'] == null
+              ? const <String, dynamic>{}
+              : jsonDecode(query['filters']!) as Map<String, dynamic>;
+          final isCompleted = filterMap['status'] == 'complete';
+          return frame({
+            'filters': [
+              {
+                'id': 'status',
+                'title': '状态不限',
+                'options': [
+                  {'id': 'complete', 'title': '已完结'},
+                ],
+              },
+              {
+                'id': 'score',
+                'title': '评分不限',
+                'field': 'score',
+                'options': [
+                  {'id': 'nine', 'title': highScore, 'min': 9},
+                  {
+                    'id': 'sort',
+                    'title': '排序方式',
+                    'options': [
+                      {'id': 'popular', 'title': '热门'},
+                    ],
+                  },
+                ],
+              },
+              {
+                'id': 'sort',
+                'title': '排序方式',
+                'options': [
+                  {'id': 'popular', 'title': '热门'},
+                ],
+              },
+            ],
+            'items': [
+              if (!isCompleted) {'bookId': '1', 'title': '连载低分书', 'score': 7.5},
+              {
+                'bookId': '2',
+                'title': '完结高分书',
+                'author': '作者名',
+                'intro': '分类结果简介',
+                'score': 9.4,
+                'wordNumber': 500000,
+                'readCount': '20000',
+              },
+            ],
+          });
+        },
+      );
+      addTearDown(registry.dispose);
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await tester.pumpWidget(
+        AppUiHost(
+          store: AppThemeStyleStore()..value = AppThemeStyle.classic,
+          home: CategoryDestination(registry: registry),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('玄幻'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('状态不限'), findsOneWidget);
+      expect(find.text('评分不限'), findsOneWidget);
+      expect(find.text('连载低分书'), findsOneWidget);
+      expect(find.text('完结高分书'), findsOneWidget);
+      expect(find.byType(ClassicSearchResultSliver), findsOneWidget);
+      expect(find.byType(ClassicSearchResultRow), findsNWidgets(2));
+      expect(find.text('作者 作者名 · 分类结果简介'), findsOneWidget);
+      expect(find.text('50万字'), findsOneWidget);
+      expect(find.text('2万人在读'), findsOneWidget);
+      expect(find.text('9.4分'), findsOneWidget);
+
+      final layoutToggle = find.byKey(const Key('search-layout-toggle'));
+      await tester.tap(layoutToggle);
+      await tester.pumpAndSettle();
+      expect(find.byType(ClassicSearchResultCard), findsNWidgets(2));
+      for (final label in ['作者 作者名 · 分类结果简介', '50万字', '2万人在读', '9.4分']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(requestedFilters, [null]);
+      await tester.tap(layoutToggle);
+      await tester.pumpAndSettle();
+      expect(find.byType(ClassicSearchResultRow), findsNWidgets(2));
+
+      final bar = find.byType(NovelFilterBar);
+      final barHeight = tester.getSize(bar).height;
+      // Local field filter narrows visible rows without a new network request.
+      await tester.tap(find.text('评分不限'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(highScore));
+      await tester.pumpAndSettle();
+      expect(find.text('连载低分书'), findsNothing);
+      expect(find.text('完结高分书'), findsOneWidget);
+      expect(requestedFilters, [null]);
+
+      // Remote filter sends `filters` query param and reloads from start.
+      await tester.tap(find.text('状态不限'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('已完结'));
+      await tester.pumpAndSettle();
+      expect(requestedFilters, [null, '{"status":"complete"}']);
+      expect(find.text('完结高分书'), findsOneWidget);
+
+      final strip = find.byKey(const Key('novel-filter-scroll'));
+      final sort = find.text('排序方式');
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(of: strip, matching: find.byType(Scrollable)),
+      );
+      expect(tester.getSize(bar).height, barHeight);
+      final startFade = find.byKey(const ValueKey('novel-filter-start-fade'));
+      final endFade = find.byKey(const ValueKey('novel-filter-end-fade'));
+      expect(startFade, findsNothing);
+      expect(endFade, findsOneWidget);
+      expect(scrollable.position.maxScrollExtent, greaterThan(0));
+      expect(
+        tester.getCenter(sort).dy,
+        tester.getCenter(find.text(highScore)).dy,
+      );
+      await tester.drag(strip, const Offset(-240, 0));
+      await tester.pumpAndSettle();
+      expect(sort.hitTestable(), findsOneWidget);
+      expect(scrollable.position.pixels, greaterThan(0));
+      expect(startFade, findsOneWidget);
+      scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(endFade, findsNothing);
+
+      // The reset stays reachable while the filters move horizontally.
+      final reset = find.byTooltip('清除筛选');
+      expect(
+        find.descendant(
+          of: reset,
+          matching: find.byIcon(CupertinoIcons.arrow_counterclockwise),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(reset.hitTestable());
+      await tester.pumpAndSettle();
+      expect(requestedFilters, [null, '{"status":"complete"}', null]);
+      expect(find.text('连载低分书'), findsOneWidget);
+      expect(find.text('完结高分书'), findsOneWidget);
+    },
+  );
 }

@@ -73,8 +73,8 @@ jobs:
           persist-credentials: false
       - name: Fetch exact official Flutter SDK
         run: |
-          curl --fail --location --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz -o /tmp/flutter.tar.xz
-          echo '4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678  /tmp/flutter.tar.xz' | sha256sum -c -
+          curl --fail --location --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.0-stable.tar.xz -o /tmp/flutter.tar.xz
+          echo '6ea2d806fd57269ae783e6788e2a81fc26eaad782f1e0d0ff38623bb765ff9f5  /tmp/flutter.tar.xz' | sha256sum -c -
           tar -xJf /tmp/flutter.tar.xz -C /opt
           chown -R builder:builder /opt/flutter "$GITHUB_WORKSPACE"
       - name: Resolve locked inputs and run automatic gates
@@ -85,8 +85,8 @@ jobs:
           export PATH="$FLUTTER_ROOT/bin:$PATH"
           mkdir -p build/validation/linux
           flutter --version --machine > build/validation/linux/flutter.json
-          python -c 'import json; assert json.load(open("build/validation/linux/flutter.json"))["frameworkRevision"] == "ae9b586f34a8443573f82ef57c3bf914a908cbf7"'
-          grep -Eq 'flutter_rust_bridge = \{ version = "=2\.13\.0"' rust/Cargo.toml
+          python -c 'import json; assert json.load(open("build/validation/linux/flutter.json"))["frameworkRevision"] == "ab2912035e160d9cad6306df307576da6128ebdb"'
+          grep -Eq 'flutter_rust_bridge[[:space:]]*=[[:space:]]*("=2\.13\.0"|\{[^}]*version[[:space:]]*=[[:space:]]*"=2\.13\.0")' rust/Cargo.toml
           flutter precache --linux
           flutter pub get --enforce-lockfile
           # SDK migration adds an analysis exclusion; preserve committed source.

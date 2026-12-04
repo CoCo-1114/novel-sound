@@ -25,18 +25,8 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
-#[cfg(any(test, source_handlers))]
-use crate::device::DevicePool;
 use crate::dispatch::Response;
 use crate::endpoints::{Ctx, Server};
-#[cfg(any(test, source_handlers))]
-use crate::filter::FilterManager;
-#[cfg(any(test, source_handlers))]
-use crate::novel_source_config::SourceConfig;
-#[cfg(any(test, source_handlers))]
-use crate::sign::Manager;
-#[cfg(any(test, source_handlers))]
-use crate::upstream::UpstreamClient;
 
 #[derive(Debug, Clone)]
 pub struct BridgeResponse {
@@ -78,7 +68,7 @@ pub fn version() -> String {
     format!("fqapi_core {}", env!("CARGO_PKG_VERSION"))
 }
 
-/// Resolves the runtime root (contains src/, web/, filters/).
+/// Resolves the runtime root for configuration and cached resources.
 fn resolve_runtime_dir(config_path: &str, explicit: &str) -> PathBuf {
     if !explicit.is_empty() {
         return std::fs::canonicalize(explicit).unwrap_or_else(|_| PathBuf::from(explicit));
@@ -97,7 +87,7 @@ fn resolve_runtime_dir(config_path: &str, explicit: &str) -> PathBuf {
 
 /// Idempotent initialization. A second call while running returns `"running"`.
 ///
-/// The optional mock URL and fixture paths are used by host integration tests.
+/// The fixture arguments remain in the bridge signature for existing callers.
 pub async fn init(
     config_path: String,
     pool_path: String,
@@ -116,43 +106,25 @@ pub async fn init(
         crate::core_log::install(&resolve_runtime_dir(&config_path, &runtime_dir));
         log::info!("core init: port={port} lan_share={lan_share} config={config_path}");
     }
-    let mock = if mock_upstream_origin.trim().is_empty() {
-        None
-    } else {
-        Some(mock_upstream_origin)
-    };
+    let _ = (pool_path, filter_path);
+    if !mock_upstream_origin.trim().is_empty() {
+        return Err("当前应用构建不支持模拟上游".into());
+    }
     let mode = if lan_share {
         crate::server::ListenMode::Lan
     } else {
         crate::server::ListenMode::Loopback
     };
-    init_core(
-        config_path,
-        pool_path,
-        filter_path,
-        runtime_dir,
-        port,
-        mode,
-        mock,
-    )
-    .await
+    init_core(config_path, runtime_dir, port, mode).await
 }
 
-/// Initialization with an optional upstream origin override. The public
-/// `init` passes `None` for the shipping app; host integration tests redirect
-/// every upstream call to a local mock server through this seam.
-pub(crate) async fn init_core(
+async fn init_core(
     config_path: String,
-    pool_path: String,
-    filter_path: String,
     runtime_dir: String,
     port: u16,
     mode: crate::server::ListenMode,
-    mock_origin: Option<String>,
 ) -> Result<String, String> {
     let _guard = INIT_LOCK.lock().await;
-    #[cfg(not(any(test, source_handlers)))]
-    let _ = (&pool_path, &filter_path);
     {
         let guard = CORE.read().await;
         if guard.is_some() {
@@ -162,14 +134,6 @@ pub(crate) async fn init_core(
 
     let cfg = Config::load(&config_path)?;
     crate::network::apply(&cfg.network_proxy)?;
-    #[cfg(any(test, source_handlers))]
-    let source_config = if mock_origin.is_some() {
-        let config = SourceConfig::load(&config_path)?;
-        crate::device::register::set_upstream_identity(config.upstream.clone());
-        config
-    } else {
-        SourceConfig::default()
-    };
     let root = resolve_runtime_dir(&config_path, &runtime_dir);
     let src_dir = root.join("src");
     let _ = std::fs::create_dir_all(&src_dir);
@@ -178,69 +142,11 @@ pub(crate) async fn init_core(
     // it must never block or fail startup.
     crate::endpoints::video::migrate_plaintext_video_cache(&src_dir);
 
-    #[cfg(not(any(test, feature = "source-tests")))]
-    if mock_origin.is_some() {
-        return Err("当前应用构建不支持模拟上游".into());
-    }
-    #[cfg(any(test, feature = "source-tests"))]
-    let is_mock = mock_origin.is_some();
-    #[cfg(any(test, source_handlers))]
-    let (pool_path, filter_path) = {
-        let fixture_path = |path: String, file: &str| {
-            if path.is_empty() {
-                root.join("config")
-                    .join(file)
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                path
-            }
-        };
-        (
-            fixture_path(pool_path, "device_pool.json"),
-            fixture_path(filter_path, "filter.json"),
-        )
-    };
-    #[cfg(any(test, source_handlers))]
-    let pool = match mock_origin.as_ref() {
-        Some(origin) => DevicePool::with_mock_origin(&pool_path, origin.clone()).await?,
-        None => DevicePool::for_runtime(&pool_path).await?,
-    };
-    #[cfg(any(test, source_handlers))]
-    let signer = Manager::new();
-    #[cfg(any(test, source_handlers))]
-    let up = Arc::new(match mock_origin {
-        Some(origin) => UpstreamClient::with_mock_origin(pool.clone(), signer, origin)?,
-        None => UpstreamClient::new(pool.clone(), signer)?,
-    });
-    #[cfg(any(test, source_handlers))]
-    let filters = Arc::new(FilterManager::load_with_base(
-        &filter_path,
-        &root.to_string_lossy(),
-    )?);
-
-    let ctx = Arc::new(Ctx {
-        #[cfg(any(test, source_handlers))]
-        up,
-        #[cfg(any(test, source_handlers))]
-        pool,
-        #[cfg(any(test, source_handlers))]
-        cfg: Arc::new(source_config),
+    let novel_root = root.parent().unwrap_or(&root).join("novel-wasm");
+    let ctx = Ctx {
         src_dir: src_dir.to_string_lossy().into_owned(),
-        #[cfg(any(test, source_handlers))]
-        filters,
-    });
-    let server = Arc::new({
-        let novel_root = root.parent().unwrap_or(&root).join("novel-wasm");
-        #[cfg(any(test, feature = "source-tests"))]
-        if is_mock {
-            Server::new(ctx)
-        } else {
-            Server::for_plugin_app(ctx, novel_root)
-        }
-        #[cfg(not(any(test, feature = "source-tests")))]
-        Server::for_plugin_app(ctx, novel_root)
-    });
+    };
+    let server = Arc::new(Server::new(ctx, novel_root));
 
     // `port == 0` binds an ephemeral loopback port (host tests and any caller
     // that does not care which port is used); the Flutter transport passes the
@@ -281,12 +187,6 @@ pub async fn shutdown() -> Result<(), String> {
         if let Some(task) = &core.task {
             task.abort();
         }
-        // Ownership hand-off. Awaiting this is what makes the guarantee hold: a
-        // commit that already started finishes its rename first, and every later
-        // one is refused, so shutdown cannot return while an old write is still
-        // able to land.
-        #[cfg(any(test, source_handlers))]
-        core.server.ctx.pool.retire().await;
     }
     // Cancel every in-flight call so a late result cannot be published.
     let tokens: Vec<CancellationToken> = match INFLIGHT.lock() {
@@ -307,8 +207,17 @@ pub async fn novel_zip_operate(
     archive: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
     let root = std::path::PathBuf::from(support_dir).join("novel-wasm");
+    let asset_cache = if action == "request" {
+        CORE.read().await.as_ref()
+            .filter(|core| !core.server.ctx.src_dir.is_empty())
+            .map(|core| std::path::PathBuf::from(&core.server.ctx.src_dir))
+    } else {
+        None
+    };
     tokio::task::spawn_blocking(move || {
-        crate::novel_wasm::operate(&root, &action, &arguments, &archive)
+        crate::novel_wasm::operate_with_asset_cache(
+            &root, &action, &arguments, &archive, asset_cache.as_deref(),
+        )
     })
     .await
     .map_err(|_| "书源运行环境不可用".to_string())?
@@ -569,7 +478,7 @@ where
         Some(limit) => tokio::select! {
             biased;
             _ = token.cancelled() => RaceOutcome::Cancelled,
-            r = crate::upstream::budget::within(limit, &mut work) => match r {
+            r = crate::request_budget::within(limit, &mut work) => match r {
                 Ok(resp) => RaceOutcome::Done(resp),
                 Err(_) => RaceOutcome::TimedOut,
             },
@@ -699,103 +608,42 @@ mod tests {
         assert!(!INFLIGHT.lock().unwrap().contains_key(&id));
     }
 
-    /// A slow local upstream so a request can genuinely be in flight while the
-    /// core is shut down and re-initialized.
-    async fn slow_mock_upstream(delay: Duration) -> (String, tokio::task::JoinHandle<()>) {
-        let app = axum::Router::new().fallback(move |_req: axum::extract::Request| async move {
-            tokio::time::sleep(delay).await;
-            (
-                [(axum::http::header::CONTENT_TYPE, "application/json")],
-                r#"{"code":0,"data":{}}"#,
-            )
-        });
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .expect("bind mock");
-        let port = listener.local_addr().expect("addr").port();
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        (format!("http://127.0.0.1:{port}"), task)
-    }
-
-    /// V2: an old request that spans a shutdown/re-init must be cancelled and
-    /// must not disturb the new core.
     #[tokio::test]
-    async fn a_request_spanning_a_restart_is_cancelled_without_polluting_the_new_core() {
+    async fn shutdown_cancels_inflight_work_from_the_retired_core() {
         let _guard = CORE_TEST_LOCK.lock().await;
-        let _ = shutdown().await;
-        let dir = runtime_dir("span-restart");
-        let (origin, mock_task) = slow_mock_upstream(Duration::from_millis(500)).await;
+        shutdown().await.unwrap();
+        let dir = runtime_dir("inflight-restart");
+        let (cfg, runtime, port) = init_args(&dir);
+        init_core(cfg.clone(), runtime.clone(), port, ListenMode::Loopback)
+            .await
+            .unwrap();
 
-        let (cfg, pool, filter, runtime, port, _) = init_args(&dir);
-        init_core(
-            cfg,
-            pool,
-            filter,
-            runtime,
-            port,
-            ListenMode::Loopback,
-            Some(origin.clone()),
-        )
-        .await
-        .expect("first init");
-        let first_generation = core_generation().await;
+        let token = CancellationToken::new();
+        let generation = core_generation().await;
+        let request_id = "old-core-request";
+        INFLIGHT
+            .lock()
+            .unwrap()
+            .insert(request_id.into(), (generation, token.clone()));
+        let pending = tokio::spawn(async move {
+            let _registration = InflightRegistration::new(request_id, generation);
+            race_dispatch(&token, None, std::future::pending::<Response>()).await
+        });
 
-        let pending = tokio::spawn(request(
-            "old-request".to_string(),
-            "GET".to_string(),
-            "/api/v1/items/7507512821328904729".to_string(),
-            String::new(),
-            Vec::new(),
-            0,
-        ));
-
-        // Let the call reach the (slow) upstream, then restart the core.
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        shutdown().await.expect("shutdown");
-
-        let (cfg, pool, filter, runtime, port, _) = init_args(&dir);
-        init_core(
-            cfg,
-            pool,
-            filter,
-            runtime,
-            port,
-            ListenMode::Loopback,
-            Some(origin),
-        )
-        .await
-        .expect("second init");
-        let second_generation = core_generation().await;
-        assert!(
-            second_generation > first_generation,
-            "restart must publish a newer generation ({second_generation} vs {first_generation})"
-        );
-
-        let old = pending.await.expect("join").expect("bridge response");
-        assert_eq!(
-            old.status, 499,
-            "the request that spanned the restart must be cancelled, not published"
-        );
-
-        assert_eq!(status().await, "running");
-        let fresh = request(
-            "new-request".to_string(),
-            "GET".to_string(),
-            "/health".to_string(),
-            String::new(),
-            Vec::new(),
-            0,
-        )
-        .await
-        .expect("the new core serves requests");
-        assert_eq!(fresh.status, 200);
+        shutdown().await.unwrap();
+        init_core(cfg, runtime, port, ListenMode::Loopback)
+            .await
+            .unwrap();
+        assert!(core_generation().await > generation);
+        let outcome = tokio::time::timeout(Duration::from_secs(2), pending)
+            .await
+            .expect("retired core cancelled its work")
+            .unwrap();
+        assert!(matches!(outcome, RaceOutcome::Cancelled));
         assert!(health_ok(&base_url().await, &session_capability().await).await);
 
-        mock_task.abort();
-        shutdown().await.expect("shutdown");
-        let _ = std::fs::remove_dir_all(&dir);
+        shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -833,73 +681,36 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(path.join("config")).expect("config dir");
-        std::fs::write(
-            path.join("config/config.json"),
-            r#"{"algorithm_type":"8404","port":0}"#,
-        )
-        .expect("config json");
+        std::fs::write(path.join("config/config.json"), r#"{"port":0}"#).expect("config json");
         path
     }
 
-    fn init_args(dir: &std::path::Path) -> (String, String, String, String, u16, Option<String>) {
+    fn init_args(dir: &std::path::Path) -> (String, String, u16) {
         (
             dir.join("config/config.json")
                 .to_string_lossy()
                 .into_owned(),
-            dir.join("config/device_pool.json")
-                .to_string_lossy()
-                .into_owned(),
-            dir.join("config/filter.json")
-                .to_string_lossy()
-                .into_owned(),
-            String::new(),
+            dir.to_string_lossy().into_owned(),
             0,
-            // Lifecycle tests have no platform key store or upstream traffic.
-            Some("http://127.0.0.1:9".to_string()),
         )
     }
 
     #[tokio::test]
-    async fn app_novel_routes_do_not_request_the_builtin_upstream_without_plugins() {
+    async fn app_novel_routes_require_an_installed_plugin() {
         use crate::dispatch::{dispatch, dispatch_in_process, Request};
         use sha2::{Digest, Sha256};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let upstream = axum::Router::new().fallback({
-            let calls = Arc::clone(&calls);
-            move || async move {
-                calls.fetch_add(1, Ordering::Relaxed);
-                (
-                    [(axum::http::header::CONTENT_TYPE, "application/json")],
-                    r#"{"code":0,"data":{}}"#,
-                )
-            }
-        });
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await });
         let dir = runtime_dir("source-plugin-only");
-        let pool = DevicePool::with_mock_origin(dir.join("pool.json"), origin.clone())
-            .await
-            .unwrap();
-        let ctx = Arc::new(Ctx {
-            up: Arc::new(
-                UpstreamClient::with_mock_origin(pool.clone(), Manager::new(), origin).unwrap(),
-            ),
-            pool,
-            cfg: Arc::new(serde_json::from_str("{}").unwrap()),
-            src_dir: String::new(),
-            filters: Arc::new(FilterManager::default()),
-        });
         let plugin_root = dir.join("novel-wasm");
-        let native_server = Server::new(ctx.clone());
-        let server = Arc::new(Server::for_plugin_app(ctx, plugin_root.clone()));
+        let server = Arc::new(Server::new(
+            Ctx {
+                src_dir: String::new(),
+            },
+            plugin_root.clone(),
+        ));
         let loopback = crate::server::serve(server.clone(), 0, ListenMode::Loopback)
             .await
             .unwrap();
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let base = format!(
             "http://127.0.0.1:{}/_session/{}",
@@ -912,13 +723,6 @@ mod tests {
             query: query.into(),
             ..Request::default()
         };
-        let _ = dispatch(
-            &native_server,
-            &route("/api/v1/search", "tab_type=11&query=sample"),
-        )
-        .await;
-        assert!(calls.swap(0, Ordering::Relaxed) > 0);
-
         let routes = [
             ("/api/v1/search/catalog", "q=sample"),
             ("/api/v1/search", "tab_type=2&query=sample"),
@@ -995,13 +799,12 @@ mod tests {
                 "{path}"
             );
         }
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
         loopback.task.abort();
-        upstream.abort();
         let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn health_ok(base: &str, capability: &str) -> bool {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(3))
             .build()
@@ -1026,9 +829,9 @@ mod tests {
 
         let mut handles = Vec::new();
         for _ in 0..8 {
-            let (cfg, pool, filter, runtime, port, mock) = init_args(&dir);
+            let (cfg, runtime, port) = init_args(&dir);
             handles.push(tokio::spawn(async move {
-                init_core(cfg, pool, filter, runtime, port, ListenMode::Loopback, mock).await
+                init_core(cfg, runtime, port, ListenMode::Loopback).await
             }));
         }
         for handle in handles {
@@ -1064,8 +867,8 @@ mod tests {
         let _ = shutdown().await;
         let dir = runtime_dir("restart");
 
-        let (cfg, pool, filter, runtime, port, mock) = init_args(&dir);
-        init_core(cfg, pool, filter, runtime, port, ListenMode::Loopback, mock)
+        let (cfg, runtime, port) = init_args(&dir);
+        init_core(cfg, runtime, port, ListenMode::Loopback)
             .await
             .expect("first init");
         let first_generation = core_generation().await;
@@ -1075,8 +878,8 @@ mod tests {
         shutdown().await.expect("shutdown");
         assert_eq!(core_generation().await, 0);
 
-        let (cfg, pool, filter, runtime, port, mock) = init_args(&dir);
-        init_core(cfg, pool, filter, runtime, port, ListenMode::Loopback, mock)
+        let (cfg, runtime, port) = init_args(&dir);
+        init_core(cfg, runtime, port, ListenMode::Loopback)
             .await
             .expect("second init");
         let second_generation = core_generation().await;
@@ -1104,14 +907,14 @@ mod tests {
         let _ = shutdown().await;
         let dir = runtime_dir("serialise");
 
-        let (cfg, pool, filter, runtime, port, mock) = init_args(&dir);
-        init_core(cfg, pool, filter, runtime, port, ListenMode::Loopback, mock)
+        let (cfg, runtime, port) = init_args(&dir);
+        init_core(cfg, runtime, port, ListenMode::Loopback)
             .await
             .expect("init");
 
         let shutdown_future = shutdown();
-        let (cfg, pool, filter, runtime, port, mock) = init_args(&dir);
-        let init_future = init_core(cfg, pool, filter, runtime, port, ListenMode::Loopback, mock);
+        let (cfg, runtime, port) = init_args(&dir);
+        let init_future = init_core(cfg, runtime, port, ListenMode::Loopback);
         let (stopped, started) = tokio::join!(shutdown_future, init_future);
         stopped.expect("shutdown");
         started.expect("init");

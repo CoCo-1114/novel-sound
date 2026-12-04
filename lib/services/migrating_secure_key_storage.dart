@@ -16,34 +16,18 @@ class MigratingSecureKeyStorage implements SecureKeyStorage {
   final SecureKeyStorage primary;
   final SecureKeyStorage legacy;
 
-  Future<T> _measure<T>(String stage, Future<T> Function() operation) async {
-    final stopwatch = Stopwatch()..start();
-    var outcome = 'error';
-    try {
-      final value = await operation();
-      outcome = 'ok';
-      return value;
-    } finally {
-      AppLog.d(
-        'keys',
-        'storage stage=$stage elapsed_ms=${stopwatch.elapsedMilliseconds} '
-            'outcome=$outcome',
-      );
-    }
-  }
-
   @override
   Future<String?> read(String key) async {
     Object? primaryError;
     try {
-      final value = await _measure('primary_read', () => primary.read(key));
+      final value = await primary.read(key);
       if (value != null) return value;
     } catch (error) {
       primaryError = error;
     }
     String? legacyValue;
     try {
-      legacyValue = await _measure('legacy_read', () => legacy.read(key));
+      legacyValue = await legacy.read(key);
     } catch (_) {
       // Distinguish "legacy says nothing" from "legacy is broken": both land
       // here as no value, and the primary error below decides the outcome.
@@ -53,7 +37,7 @@ class MigratingSecureKeyStorage implements SecureKeyStorage {
       return null;
     }
     try {
-      await _measure('primary_import', () => primary.write(key, legacyValue!));
+      await primary.write(key, legacyValue);
       AppLog.i('keys', '已将 $key 迁移到本机密钥库');
     } catch (error) {
       // Keep serving the legacy value; the next read retries the import.
@@ -64,9 +48,9 @@ class MigratingSecureKeyStorage implements SecureKeyStorage {
 
   @override
   Future<void> write(String key, String value) async {
-    await _measure('primary_write', () => primary.write(key, value));
+    await primary.write(key, value);
     try {
-      await _measure('legacy_write', () => legacy.write(key, value));
+      await legacy.write(key, value);
     } catch (error) {
       // Dual-write is only a rollback aid; the native store already holds the
       // authoritative value.

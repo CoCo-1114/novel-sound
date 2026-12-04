@@ -6,7 +6,7 @@ import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 
 /// 经典搜索页的横向分类栏，右边缘渐隐。
-class ClassicSearchScopeBar extends StatelessWidget {
+class ClassicSearchScopeBar extends StatefulWidget {
   static const double fadeWidth = 24;
 
   final List<String> categories;
@@ -28,28 +28,62 @@ class ClassicSearchScopeBar extends StatelessWidget {
   }
 
   @override
+  State<ClassicSearchScopeBar> createState() => _ClassicSearchScopeBarState();
+}
+
+class _ClassicSearchScopeBarState extends State<ClassicSearchScopeBar> {
+  final _selectedChip = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _revealSelection();
+  }
+
+  @override
+  void didUpdateWidget(ClassicSearchScopeBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedIndex != widget.selectedIndex) _revealSelection();
+  }
+
+  void _revealSelection() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final chip = _selectedChip.currentContext;
+      if (chip == null) return;
+      final scrollable = Scrollable.of(chip);
+      scrollable.position.ensureVisible(
+        chip.findRenderObject()!,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final height = heightFor(context);
+    final height = ClassicSearchScopeBar.heightFor(context);
     return SizedBox(height: height, child: _categories(palette));
   }
 
   Widget _categories(HomePalette palette) {
-    final list = ListView(
+    final list = SingleChildScrollView(
       key: const Key('search-category-tabs'),
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.only(
         left: homeGutter - 4,
-        right: homeGutter - 8,
+        right: ClassicSearchScopeBar.fadeWidth,
       ),
-      children: [
-        for (var index = 0; index < categories.length; index++)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Center(child: _chip(palette, index)),
-          ),
-      ],
+      child: Row(
+        children: [
+          for (var index = 0; index < widget.categories.length; index++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Center(child: _chip(palette, index)),
+            ),
+        ],
+      ),
     );
+    const fadeWidth = ClassicSearchScopeBar.fadeWidth;
     return ShaderMask(
       blendMode: BlendMode.dstIn,
       shaderCallback: (bounds) {
@@ -68,12 +102,13 @@ class ClassicSearchScopeBar extends StatelessWidget {
   }
 
   Widget _chip(HomePalette palette, int index) {
-    final category = categories[index];
-    final isSelected = index == selectedIndex;
+    final category = widget.categories[index];
+    final isSelected = index == widget.selectedIndex;
     return ChoiceChip(
+      key: isSelected ? _selectedChip : null,
       label: Text(category),
       selected: isSelected,
-      onSelected: (_) => onSelectCategory(index),
+      onSelected: (_) => widget.onSelectCategory(index),
       showCheckmark: false,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       visualDensity: VisualDensity.compact,

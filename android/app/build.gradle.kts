@@ -1,5 +1,7 @@
 import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -197,13 +199,35 @@ flutter {
     source = "../.."
 }
 
+// Match Rust's build.rs so a copied .so cannot satisfy the packaging gate for newer sources.
+fun androidRustSourceDigest(workspace: File, inputs: Set<File>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val ordered = inputs
+        .map { it.relativeTo(workspace).invariantSeparatorsPath to it }
+        .sortedBy { it.first }
+    for ((relative, file) in ordered) {
+        digest.update(relative.toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update(file.readBytes())
+        digest.update(0.toByte())
+    }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
 // The Rust core library is the only external native build input. The crypto
 // library is compiled from native/ by externalNativeBuild. Keep this check at
 // packaging time so pure JVM tests can still run without the Rust artifact
 // (scripts/build_rust_backend.ps1 / .sh produce it).
 val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibraries") {
     group = "verification"
-    description = "Checks the external Android Rust core libraries (ARM64 + ARMv7) before packaging."
+    description = "Checks the Android Rust core ABIs and source digest before packaging."
+    val workspace = rootProject.layout.projectDirectory.dir("..").asFile.canonicalFile
+    val rustSourceFiles = files(
+        listOf(".cargo/config.toml", "rust/Cargo.lock", "rust/Cargo.toml", "rust/build.rs")
+            .map(workspace::resolve),
+        fileTree(workspace.resolve("rust/src")) { include("**/*.rs") },
+    )
+    inputs.files(rustSourceFiles).withPropertyName("androidRustSources")
     // ABI directory -> (ELF class byte, e_machine). arm64-v8a is ELF64/AArch64
     // (class 2, machine 183); armeabi-v7a is ELF32/ARM (class 1, machine 40).
     val nativeLibraries = listOf(
@@ -231,6 +255,7 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
                 )
             }
         }
+        val sourceMarker = "FQAPP_ANDROID_RUST_SOURCE_SHA256=${androidRustSourceDigest(workspace, rustSourceFiles.files)}\u0000"
         val failures = nativeLibraries.mapIndexedNotNull { index, (abi, elfClass, machine) ->
             val library = nativeFiles[index]
             when {
@@ -247,10 +272,15 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
                             byteAt(1) == 'E'.code && byteAt(2) == 'L'.code && byteAt(3) == 'F'.code &&
                             byteAt(4) == elfClass && byteAt(5) == 1 && byteAt(6) == 1 &&
                             shortAt(16) == 3 && shortAt(18) == machine
-                        if (compatible) null else
+                        if (!compatible) {
                             "${library.name} ($abi): expected an " +
                                 (if (elfClass == 2) "ELF64 little-endian AArch64" else "ELF32 little-endian ARM") +
                                 " shared object"
+                        } else if (!library.readText(Charsets.ISO_8859_1).contains(sourceMarker)) {
+                            "${library.name} ($abi): not built from the current Rust sources"
+                        } else {
+                            null
+                        }
                     } catch (error: IOException) {
                         "${library.name} ($abi): cannot read ELF header (${error.message})"
                     }
@@ -259,7 +289,7 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
         }
         if (failures.isNotEmpty()) {
             throw GradleException(
-                "Required Android native libraries are missing or incompatible:\n" +
+                "Required Android native libraries are missing, incompatible or stale:\n" +
                     failures.joinToString("\n") +
                     "\nSee the native library setup in the repository README.md. " +
                     "scripts/build_rust_backend.ps1 / .sh build libfqapi_core.so. " +

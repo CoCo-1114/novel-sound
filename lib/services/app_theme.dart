@@ -1,6 +1,7 @@
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_style_tokens.dart';
 import 'app_theme_style.dart';
@@ -38,6 +39,33 @@ const oledModeKey = 'oled_mode';
 /// Global OLED mode notifier; the settings page writes it, MaterialApp
 /// rebuilds with the pure-black palette.
 final ValueNotifier<bool> oledModeNotifier = ValueNotifier(false);
+
+void applyAppAppearance(ThemeMode mode, {required bool eink}) {
+  einkModeNotifier.value = eink;
+  themeModeNotifier.value = mode;
+  if (eink) oledModeNotifier.value = false;
+}
+
+Future<void> _appearanceWrites = Future<void>.value();
+
+Future<bool> saveAppAppearance(ThemeMode mode, {required bool eink}) {
+  final saved = _appearanceWrites.then((_) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final modeSaved = await prefs.setString(themeModeKey, mode.name);
+      final einkSaved = await prefs.setBool(einkModeKey, eink);
+      final oledSaved = !eink || await prefs.setBool(oledModeKey, false);
+      return modeSaved && einkSaved && oledSaved;
+    } catch (_) {
+      return false;
+    }
+  });
+  _appearanceWrites = saved.then<void>((_) {});
+  return saved;
+}
+
+ThemeMode modeForBrightness(Brightness value) =>
+    value == Brightness.dark ? ThemeMode.dark : ThemeMode.light;
 
 /// 当前外观实际是不是深色：墨水屏恒为浅色（纯黑白），跟随系统时取系统亮度。
 /// [systemBrightness] 供设置页传入 `MediaQuery.platformBrightnessOf(context)`，

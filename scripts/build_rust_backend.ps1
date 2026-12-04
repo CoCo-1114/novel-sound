@@ -44,6 +44,12 @@ $PinnedNdkVersion = '28.2.13676358'
 
 $AppDir = Split-Path -Parent $PSScriptRoot
 $Manifest = Join-Path $AppDir 'rust\Cargo.toml'
+$CargoOutput = $env:CARGO_TARGET_DIR
+if (-not $CargoOutput) {
+    $CargoOutput = Join-Path $AppDir 'rust\target'
+} elseif (-not [IO.Path]::IsPathRooted($CargoOutput)) {
+    $CargoOutput = Join-Path $AppDir $CargoOutput
+}
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     Write-Error 'cargo not found in PATH. Install the Rust toolchain first.'
@@ -180,7 +186,7 @@ function Build-AndroidTarget {
     }
     finally { Pop-Location }
 
-    $BuiltSo = Join-Path $AppDir "rust\target\$RustTarget\$ProfileDir\libfqapi_core.so"
+    $BuiltSo = Join-Path $CargoOutput "$RustTarget\$ProfileDir\libfqapi_core.so"
     if (-not (Test-Path -LiteralPath $BuiltSo)) {
         Write-Error "rust build produced no $BuiltSo"
         exit 1
@@ -204,5 +210,5 @@ if ($HostLib) {
             -FailureMessage 'host rust build failed'
     }
     finally { Pop-Location }
-    Write-Host "==> host library: rust\target\$ProfileDir\"
+    Write-Host "==> host library: $(Join-Path $CargoOutput $ProfileDir)"
 }

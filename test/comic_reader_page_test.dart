@@ -4,8 +4,10 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/comic_reader_page.dart';
@@ -148,6 +150,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     expect(find.text('第一章'), findsOneWidget);
     expect(requested.length, lessThan(10));
     final record = store.records['manga:comic-test']!;
@@ -176,6 +179,7 @@ void main() {
         store.records['manga:comic-test']!['position'],
         closeTo(2.3, .001),
       );
+      await _toggleMenus(tester);
       expect(find.text('第 3 / 6 页'), findsOneWidget);
       final before = _scroll(tester).offset;
       await tester.binding.setSurfaceSize(const Size(400, 700));
@@ -209,6 +213,7 @@ void main() {
     await tester.pumpWidget(_app(store: store, provider: provider));
     await tester.pumpAndSettle();
     expect(_scroll(tester).offset, closeTo(2400, 1));
+    await _toggleMenus(tester);
     expect(find.text('第 2 / 6 页'), findsOneWidget);
     await _leave(tester);
   });
@@ -245,6 +250,7 @@ void main() {
       _app(store: store, provider: _providerFor(portrait)),
     );
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     await tester.tap(find.byTooltip('切换为翻页模式'));
     await tester.pumpAndSettle();
     expect(
@@ -277,6 +283,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(_scroll(tester).offset, closeTo(4800, 1));
+    await _toggleMenus(tester);
     expect(find.text('第 4 / 6 页'), findsOneWidget);
     await _leave(tester);
   });
@@ -290,6 +297,7 @@ void main() {
     await tester.pumpAndSettle();
     _scroll(tester).jumpTo(2400); // 800-wide, 1600-high pages: page 2.
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     expect(find.text('第 2 / 6 页'), findsOneWidget);
 
     await tester.tap(find.byTooltip('切换为翻页模式'));
@@ -322,6 +330,7 @@ void main() {
       _app(store: store, provider: _providerFor(portrait)),
     );
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     await tester.tap(find.byTooltip('切换为翻页模式'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('下一章'));
@@ -404,6 +413,7 @@ void main() {
     await tester.pumpAndSettle();
     _scroll(tester).jumpTo(1800);
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     await tester.tap(find.byTooltip('下一章'));
     await tester.pumpAndSettle();
     // The raw loader error (StateError('chapter unavailable')) must not reach
@@ -433,6 +443,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     await tester.tap(find.byTooltip('下一章'));
     await tester.pump();
     await tester.tap(find.byTooltip('下一章'));
@@ -451,6 +462,7 @@ void main() {
       _app(store: store, provider: _providerFor(portrait)),
     );
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     await tester.tap(find.byTooltip('目录'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('第三章'));
@@ -585,6 +597,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     expect(find.text('第三章'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _leave(tester);
@@ -600,11 +613,138 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await _toggleMenus(tester);
     await tester.tap(find.byTooltip('下一章'));
     await tester.pumpAndSettle();
     expect(find.text('第二章'), findsOneWidget);
     expect(find.byKey(const ValueKey('comic-reader-pages')), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await _leave(tester);
+  });
+
+  testWidgets('comic status bar switch applies and persists independently', (
+    tester,
+  ) async {
+    const channel = MethodChannel('fqapp/reader');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    SharedPreferences.setMockInitialValues({
+      'reader_show_system_status_bar': false,
+    });
+    addTearDown(() => SharedPreferences.setMockInitialValues({}));
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    void expectBars({required bool status, bool enabled = true}) {
+      final call = calls.lastWhere((call) => call.method == 'setImmersive');
+      expect(call.arguments['enabled'], enabled);
+      expect(call.arguments['showStatusBar'], status);
+      expect(call.arguments['showNavigationBar'], isTrue);
+    }
+
+    Future<void> openComic() async {
+      await tester.pumpWidget(
+        _app(store: _ComicStore(), provider: _providerFor(portrait)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final switchTile = find.widgetWithText(SwitchListTile, '系统状态栏');
+
+    Future<void> openSettings() async {
+      await _toggleMenus(tester);
+      await tester.tap(find.byTooltip('阅读设置'));
+      await tester.pumpAndSettle();
+    }
+
+    await openComic();
+    expectBars(status: true);
+    await openSettings();
+    expect(tester.widget<SwitchListTile>(switchTile).value, isTrue);
+    await tester.tap(switchTile);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(switchTile).value, isFalse);
+    expectBars(status: false);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await _toggleMenus(tester);
+    expectBars(status: false);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expectBars(status: false, enabled: false);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expectBars(status: false);
+
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push(MaterialPageRoute<void>(builder: (_) => const Scaffold())),
+    );
+    await tester.pumpAndSettle();
+    expectBars(status: false, enabled: false);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expectBars(status: false);
+    await _leave(tester);
+    expect(calls.last.method, 'stop');
+
+    await openComic();
+    expectBars(status: false);
+    await openSettings();
+    expect(tester.widget<SwitchListTile>(switchTile).value, isFalse);
+    await tester.tap(switchTile);
+    await tester.pumpAndSettle();
+    expectBars(status: true);
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getBool('comic_reader_show_system_status_bar'), isTrue);
+    expect(preferences.getBool('reader_show_system_status_bar'), isFalse);
+    await _leave(tester);
+  });
+
+  testWidgets('center taps show and hide both bars over the same viewport', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _app(store: _ComicStore(), provider: _providerFor(portrait)),
+    );
+    await tester.pumpAndSettle();
+    final strip = find.byKey(const ValueKey('comic-reader-pages'));
+    final chapterBar = find.byKey(const Key('comic_chapter_bar'));
+    final viewport = tester.getRect(strip);
+    expect(find.byTooltip('目录'), findsNothing);
+    expect(chapterBar, findsNothing);
+
+    await tester.drag(strip, const Offset(0, -300));
+    await tester.pumpAndSettle();
+    final offset = _scroll(tester).offset;
+    expect(offset, greaterThan(0));
+    expect(chapterBar, findsNothing);
+
+    await _toggleMenus(tester);
+    expect(find.byTooltip('目录'), findsOneWidget);
+    expect(chapterBar, findsOneWidget);
+    expect(tester.getRect(strip), viewport);
+    expect(_scroll(tester).offset, offset);
+    expect(find.byKey(const ValueKey('comic-image-zoom')), findsNothing);
+
+    await tester.tap(find.byTooltip('切换为翻页模式'));
+    await tester.pumpAndSettle();
+    final paged = find.byKey(const ValueKey('comic-reader-paged-view'));
+    final controller = tester.widget<PageView>(paged).controller!;
+    final page = controller.page;
+    await _toggleMenus(tester);
+    expect(find.byTooltip('目录'), findsNothing);
+    expect(chapterBar, findsNothing);
+    expect(tester.getRect(paged), viewport);
+    expect(controller.page, page);
+    await _toggleMenus(tester);
+    expect(chapterBar, findsOneWidget);
+    expect(controller.page, page);
+
     await _leave(tester);
   });
 }
@@ -680,6 +820,11 @@ Widget _app({
 ScrollController _scroll(WidgetTester tester) => tester
     .widget<ListView>(find.byKey(const ValueKey('comic-reader-pages')))
     .controller!;
+
+Future<void> _toggleMenus(WidgetTester tester) async {
+  await tester.tapAt(tester.getCenter(find.byType(ComicReaderPage)));
+  await tester.pump();
+}
 
 Future<void> _leave(WidgetTester tester) async {
   await tester.pumpWidget(const SizedBox.shrink());

@@ -1,5 +1,3 @@
-import '../widgets/tablet_layout.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
@@ -12,9 +10,10 @@ import '../models/audio_extra.dart' show RelatedWork;
 import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
+import '../models/shelf_identity.dart';
 import '../models/related_series.dart';
 import '../widgets/player/related_series_sheet.dart';
-import 'detail_page.dart' show openBookDetail;
+import 'detail_page.dart' show openSeriesOriginalBook;
 import 'about_page.dart' show AboutPage;
 import 'series_detail_page.dart' show SeriesDetailPage;
 import '../services/api_client.dart';
@@ -58,6 +57,7 @@ part 'player_page_progress.dart';
 class PlayerPage extends StatefulWidget {
   final String bookId;
   final String kind;
+  final String source;
   final String title;
   final String cover;
   final List<Chapter> eps;
@@ -70,7 +70,6 @@ class PlayerPage extends StatefulWidget {
   final ReaderStore? historyStore;
   final SeriesDetail? initialSeriesDetail;
   final PlayerLoadDiagnostics? loadDiagnostics;
-  final NovelPluginRegistry? novelRegistry;
 
   /// 底部 band 装饰数据的可注入 loader（默认走 ApiClient，best-effort：
   /// 失败就缺省，不打扰播放）。测试注入用。
@@ -105,22 +104,27 @@ class PlayerPage extends StatefulWidget {
   final DramaDownloader? downloader;
   final DramaDownloadStore? store;
 
+  final ApiClient? mediaApi;
+  final NovelPluginRegistry? novelRegistry;
+
   const PlayerPage({
     super.key,
     required this.bookId,
     this.kind = 'video',
+    this.source = ShelfIdentity.defaultSource,
     required this.title,
     this.cover = '',
     required this.eps,
     required this.startIndex,
     this.startPosition,
     this.contentLoader,
+    this.mediaApi,
+    this.novelRegistry,
     this.playerFactory,
     this.historyStore,
     this.loadDiagnostics,
     this.seriesLoader,
     this.initialSeriesDetail,
-    this.novelRegistry,
     this.danmakuFetcher,
     this.hotCommentsLoader,
     this.shortSeries = false,
@@ -131,20 +135,7 @@ class PlayerPage extends StatefulWidget {
   });
 
   @override
-  // Disabled routes never construct a playback state or start loading media.
-  State<PlayerPage> createState() =>
-      // ignore: no_logic_in_create_state
-      DramaFeaturePreferences.instance.enabled.value
-      ? _PlayerPageState()
-      : _DramaDisabledPlayerState();
-}
-
-class _DramaDisabledPlayerState extends State<PlayerPage> {
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('短剧')),
-    body: const Center(child: Text('短剧功能已关闭，可在外观设置中开启。')),
-  );
+  State<PlayerPage> createState() => _PlayerPageState();
 }
 
 class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
@@ -152,6 +143,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late String _historyKind = widget.kind;
   int? _activeIndex;
   bool _hasDisplayed = false;
+  ApiClient get _mediaApi => widget.mediaApi ?? ApiClient.instance;
+
   NativePlayer? _player;
   Timer? _progressTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
@@ -253,8 +246,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 官方「默认静音」：**不落盘**，只在进程内（`tm3/b.java:17-20`）。
   bool _defaultMute = PlayerPanelPreferences.defaultMute;
 
-  PlayerHistory get _history =>
-      PlayerHistory(widget.historyStore ?? LibraryStore.instance);
+  PlayerHistory get _history => PlayerHistory(
+    widget.historyStore ?? LibraryStore.instance,
+    source: widget.source,
+  );
   Duration _duration = Duration.zero;
   bool _playing = false;
 
@@ -289,9 +284,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       loader: (episode, {required bool prefetch}) async =>
           EpisodeSource.fromResponse(
             await (widget.contentLoader?.call(episode) ??
-                ApiClient.instance.content(
+                _mediaApi.content(
                   episode.itemId,
-                  tab: '短剧',
+                  tab: widget.kind == 'manju' ? '漫剧' : '短剧',
                   mode: 'stream',
                   // 装了内置转码器就声明自己吃 bytevc2:核心才会把这一档的
                   // 地址给出来(#466),否则仍是原来的拒绝结论。
@@ -381,7 +376,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final series = initial != null && !initial.isEmpty
         ? initial
         : await (widget.seriesLoader?.call(widget.bookId) ??
-                  ApiClient.instance.seriesDetail(widget.bookId))
+                  _mediaApi.seriesDetail(widget.bookId))
               .catchError((Object _) => SeriesDetail.empty);
     if (!mounted) return;
     // 评论计数与评论入口同源：有计数才显示入口（官方该项默认 gone，
@@ -481,6 +476,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             context,
             MaterialPageRoute<void>(
               builder: (_) => SeriesDetailPage(
+                mediaApi: widget.mediaApi,
+                source: widget.source,
+                novelRegistry: widget.novelRegistry,
                 seriesId: widget.bookId,
                 kind: widget.kind,
                 title: _seriesTitle,
@@ -515,9 +513,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // 成一条通栏）。竖屏仍是官方底部 sheet。
     final size = MediaQuery.sizeOf(context);
     final landscape = size.width > size.height;
+    final loader = _mediaApi.relatedSeries;
     final entry = landscape
-        ? await RelatedSeriesSheet.showSidePanel(context, widget.bookId)
-        : await RelatedSeriesSheet.show(context, widget.bookId);
+        ? await RelatedSeriesSheet.showSidePanel(
+            context,
+            widget.bookId,
+            loader: loader,
+          )
+        : await RelatedSeriesSheet.show(context, widget.bookId, loader: loader);
     if (entry != null && mounted) await _switchRelatedSeries(entry);
   });
 
@@ -531,8 +534,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     setState(() => _switchingSeries = true);
     final wasPlaying = _playing || _initVideo;
     // Persist before detaching; no old decoder or late autoplay may survive
-    // into the next series. Keep the route alive: replacing it would complete
-    // the feed's awaited push early and restart its inline player underneath.
+    // Keep this route alive so playback can resume on return.
     ++_loadGeneration;
     _pendingAutoplay = null;
     _prefetchTimer?.cancel();
@@ -549,6 +551,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       await Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => SeriesDetailPage(
+            mediaApi: widget.mediaApi,
+            source: widget.source,
+            novelRegistry: widget.novelRegistry,
             seriesId: entry.id,
             kind: entry.kind,
             title: entry.title,
@@ -573,6 +578,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         () => PlayletCommentPanel.show(
           context,
           seriesId: widget.bookId,
+          mediaApi: widget.mediaApi,
           total: _commentCount,
         ),
       ),
@@ -592,10 +598,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final loader = widget.hotCommentsLoader;
       final page = loader != null
           ? await loader(widget.bookId, vid)
-          : await ApiClient.instance.playletHotComments(
-              widget.bookId,
-              vid: vid,
-            );
+          : await _mediaApi.playletHotComments(widget.bookId, vid: vid);
       final current = widget.eps.isEmpty ? '' : widget.eps[_index].itemId;
       if (!mounted || current != vid) return;
       setState(() {
@@ -619,6 +622,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         () => PlayletCommentPanel.show(
           context,
           seriesId: widget.bookId,
+          mediaApi: widget.mediaApi,
           total: _commentCount,
           focusCommentId: target,
           focusReplyId: isReply ? comment.id : '',
@@ -744,8 +748,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<PlayletCommentPage> _fetchDanmaku(DanmakuFetchRequest request) {
     final flight = BackendRequest();
     _danmakuFlight = flight;
-    return ApiClient.instance.withCancellation(flight, () {
-      return ApiClient.instance.playletDanmaku(
+    return _mediaApi.withCancellation(flight, () {
+      return _mediaApi.playletDanmaku(
         request.vid,
         seriesId: widget.bookId,
         startOffsetMs: request.startOffsetMs,
@@ -834,17 +838,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (book == null) return;
     unawaited(
       _pauseWhileRouteOnTop(
-        () => openBookDetail(
+        () => openSeriesOriginalBook(
           context,
-          MediaItem(
-            id: book.id,
-            title: book.title,
-            cover: book.cover,
-            author: '',
-            badge: book.label,
-            ep: '',
-            kind: 'book',
-          ),
+          id: book.id,
+          title: book.title,
+          cover: book.cover,
+          source: widget.source,
           novelRegistry: widget.novelRegistry,
         ),
       ),
@@ -1820,12 +1819,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     // 设置页切「播放页布局」后要立刻换形态：偏好走全局 notifier，回到播放页
     // 时 chrome 与分屏面板一起重建，不依赖路由回弹时的偶然 build。
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        PlayerLayoutPreferences.mode,
-        PlayerLayoutPreferences.hasSavedMode,
-      ]),
-      builder: (context, _) => _chrome(PlayerLayoutPreferences.mode.value),
+    return ValueListenableBuilder<PlayerLayoutMode>(
+      valueListenable: PlayerLayoutPreferences.mode,
+      builder: (context, layoutMode, _) => _chrome(layoutMode),
     );
   }
 
@@ -1834,14 +1830,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // 每次 build 重读，配置变化无需重启页面。
     final style = PlayerStyleConfig.instance;
     return VideoPlayerChrome(
-      layoutMode:
-          layoutMode == PlayerLayoutMode.immersive &&
-              !PlayerLayoutPreferences.hasSavedMode.value &&
-              TabletLayout.activeOf(context, minWidth: 840) &&
-              widget.shortSeries &&
-              !widget.openFullScreen
-          ? PlayerLayoutMode.auto
-          : layoutMode,
+      layoutMode: layoutMode,
       splitPanel: _buildSplitPanel(),
       player: _player,
       title: widget.title,
@@ -1955,6 +1944,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final hasEpisodes = widget.eps.isNotEmpty;
     return PlayerSplitPanel(
       seriesId: widget.bookId,
+      mediaApi: widget.mediaApi,
       title: _seriesTitle.isNotEmpty ? _seriesTitle : widget.title,
       cover: ApiClient.instance.absoluteUrl(_seriesCover),
       episodeLabel: _episodeLabel,
@@ -2093,7 +2083,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           RotatedBox(
             quarterTurns: _player!.videoRotationCorrection ~/ 90,
             // iOS 与桌面一样由进程内的 media_kit 出画,没有 Texture 可画。
-            child: isWindowsDesktop || isMacOSDesktop || isIOSPlatform
+            child: isWindowsDesktop || isIOSPlatform
                 ? DesktopPlatform.instance.videoSurface(
                     texture,
                     key: const ValueKey('player-texture'),

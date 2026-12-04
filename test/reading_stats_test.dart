@@ -66,8 +66,8 @@ void main() {
         'new': {'2026-3-4': 3600},
       },
     );
-    expect(stats.minutesOn(DateTime(2026, 3, 4)), 60 + 2 * flatBookMinutes);
-    expect(stats.rank.map((item) => item.title), ['新书', '旧书', '书旗书']);
+    expect(stats.minutesOn(DateTime(2026, 3, 4)), 60 + flatBookMinutes);
+    expect(stats.rank.map((item) => item.title), ['新书', '旧书']);
     expect(stats.rank.last.minutes, flatBookMinutes);
   });
 

@@ -983,13 +983,11 @@ void main() {
     expect(session.requests, isEmpty);
   });
 
-  testWidgets('the 章评 action opens the review sheet', (tester) async {
-    // The official page labels this 章评; the sheet behind it shows the work's
-    // reviews because the backend exposes no chapter-comment list here.
+  testWidgets('the 书评 action opens the review sheet', (tester) async {
     final session = _Session();
     await _mount(tester, session);
     expect(find.byKey(const ValueKey('audio_chapter_comment')), findsOneWidget);
-    expect(find.text('章评'), findsOneWidget);
+    expect(find.text('书评'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('audio_chapter_comment')));
     await tester.pumpAndSettle();
     // Without an injected comment loader the sheet states the outage rather

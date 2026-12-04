@@ -34,7 +34,7 @@ class ClassicSearchContentToolbar extends StatelessWidget {
               Expanded(child: filters ?? const SizedBox.shrink()),
               IconButton(
                 key: const Key('search-layout-toggle'),
-                tooltip: listView ? '切换为封面视图' : '切换为无封面列表',
+                tooltip: listView ? '切换为封面网格' : '切换为列表视图',
                 onPressed: onToggleLayout,
                 padding: EdgeInsets.zero,
                 iconSize: 19,

@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,6 +7,7 @@ import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/novel_plugins.dart';
 
+import 'novel_plugins_test.dart' show frame, metadata;
 import 'support/fakes.dart';
 
 /// `openBookDetail` 的入口分流（issue #103）：书架入口读书架那条偏好，发现入口
@@ -43,27 +41,21 @@ void main() {
 Future<bool> _autoOpenReaderOf(WidgetTester tester, BookOpenEntry entry) async {
   final registry = NovelPluginRegistry(
     supportsZipPackages: true,
-    bridge: (action, arguments, archive) async {
-      final value = action == 'list'
-          ? {
-              'value': [
-                {
-                  'sourceId': 'catalog',
-                  'name': '测试书源',
-                  'version': '1.0.0',
-                  'publisher': 'fixture-publisher',
-                  'protocol': 'json-v1',
-                },
-              ],
-            }
-          : {'value': <String, Object?>{}};
-      final body = utf8.encode(jsonEncode(value));
-      if (action != 'request') return Uint8List.fromList(body);
-      final response = Uint8List(4 + body.length);
-      ByteData.sublistView(response).setInt32(0, 200);
-      response.setRange(4, response.length, body);
-      return response;
-    },
+    bridge: (action, args, _) async => action == 'list'
+        ? metadata([
+            {
+              'sourceId': 'example',
+              'name': '示例书源',
+              'publisher': 'example',
+              'version': '1.0.0',
+              'protocol': 'json-v1',
+            },
+          ])
+        : frame(
+            args['path']!.endsWith('/chapters')
+                ? {'items': []}
+                : {'bookId': _book.id, 'title': _book.title},
+          ),
   );
   addTearDown(registry.dispose);
   await tester.pumpWidget(
@@ -77,9 +69,9 @@ Future<bool> _autoOpenReaderOf(WidgetTester tester, BookOpenEntry entry) async {
                 _book,
                 entry: entry,
                 novelRegistry: registry,
-                connectivity: () async => (online: true, metered: false),
                 cache: MemoryChapterCache(),
                 readerStore: MemoryReaderStore(),
+                connectivity: () async => (online: true, metered: false),
               ),
               child: const Text('open'),
             ),
@@ -107,4 +99,5 @@ final _book = MediaItem(
   badge: '',
   ep: '',
   kind: 'book',
+  source: 'example',
 );

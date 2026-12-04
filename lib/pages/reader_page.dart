@@ -1,4 +1,3 @@
-import '../widgets/tablet_layout.dart';
 import 'package:flutter/gestures.dart';
 
 import '../services/desktop_platform.dart';
@@ -34,6 +33,7 @@ import '../widgets/reader/reader_listen_button.dart';
 import 'player_page.dart';
 import '../services/api_client.dart';
 import '../services/novel_plugins.dart';
+import '../models/shelf_identity.dart';
 import '../services/app_theme.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_request_tracker.dart';
@@ -62,7 +62,6 @@ import '../services/playlet_share.dart';
 import '../services/reader_full_search.dart';
 import '../services/reader_history.dart';
 import '../services/audio_preferences.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/reader_preferences.dart';
 import '../services/reader_tap_zones.dart';
 import '../services/reader_underline_store.dart';
@@ -377,12 +376,12 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     _chrome = AnimationController(
       vsync: this,
       duration: WenkuMotion.enter,
       reverseDuration: WenkuMotion.exit,
     );
+    _appAppearance.addListener(_onAppAppearanceChanged);
     VolumeKeyService.instance.setOnVolumeKey(_onVolumeKey);
     _syncVolumeKeyEnabled();
     // 官方默认跟随：起播时（d.java:143-151）页面会自动同步到朗读处。阅读页
@@ -457,12 +456,8 @@ class _ReaderPageState extends State<ReaderPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
-    _reduceReaderMotion =
-        _effectivePreset.isEink ||
-        MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.accessibleNavigationOf(context) ||
-        !PerformanceScope.of(context).motion;
-    if (_reduceReaderMotion) _chrome.value = _controlsVisible ? 1 : 0;
+    _systemAppearanceBrightness = MediaQuery.platformBrightnessOf(context);
+    _syncReaderMotion();
     final classic = AppUiScope.isClassic(context);
     if (_readerNoticeClassic != null && _readerNoticeClassic != classic) {
       _dismissReaderNotice();
@@ -489,6 +484,21 @@ class _ReaderPageState extends State<ReaderPage>
     _syncDesktopShell();
   }
 
+  void _onAppAppearanceChanged() {
+    _syncReaderMotion();
+    _syncDesktopShell();
+    setState(() {});
+  }
+
+  void _syncReaderMotion() {
+    _reduceReaderMotion =
+        _effectivePreset.isEink ||
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context) ||
+        !PerformanceScope.of(context).motion;
+    if (_reduceReaderMotion) _chrome.value = _controlsVisible ? 1 : 0;
+  }
+
   /// 迷你听书栏的「跳到播放位置」：按键不受任何闸门限制。
   void _jumpToPlaybackPosition() {
     // 按键本身就是「回到朗读处」，回来之后要继续跟。不清闩锁的话轮询还要
@@ -497,21 +507,9 @@ class _ReaderPageState extends State<ReaderPage>
     _addressToPlayback();
   }
 
-  void _onDramaChanged() {
-    if (!DramaFeaturePreferences.visible) {
-      _videoMatchRequest?.cancel();
-      _videoMatchRequest = null;
-      _videoMatchAttempt = null;
-      _cancelVideoOpen();
-    } else if (_controlsVisible) {
-      unawaited(_loadVideoMatch());
-    }
-    _setState(() {});
-  }
-
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
+    _appAppearance.removeListener(_onAppAppearanceChanged);
     if (isWindowsDesktop) {
       DesktopShellState.clearReaderChrome(_desktopShellOwner);
     }

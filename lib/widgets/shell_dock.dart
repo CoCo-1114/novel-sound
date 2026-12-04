@@ -1,7 +1,6 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../services/app_theme.dart';
 import '../services/app_style_tokens.dart';
 import '../services/frame_stats.dart';
 import 'classic_shell_dock.dart';
@@ -9,40 +8,29 @@ import 'wenku/src/easy_glass.dart';
 import 'wenku/wenku_ui.dart';
 
 /// 主壳层底部导航：上游 Wenku8 `HomeShell` 的 `GlassDock` + `DockUnderlay`，
-/// 入口换成 fqapp 的首页 / 短剧 / 书架 / 我的。
+/// 入口换成 fqapp 的首页 / 分类 / 书架 / 我的。
 class ShellDock extends StatelessWidget {
   const ShellDock({
     super.key,
     required this.selectedIndex,
     required this.onSelected,
-    required this.overVideo,
     required this.staticMaterial,
     this.animating = false,
-    this.showDrama = true,
   });
 
   final int selectedIndex;
   final ValueChanged<int> onSelected;
 
-  /// 短剧推荐频道背后是全屏视频流：dock 按深色外观绘制。
-  final bool overVideo;
-
-  /// 背后每帧都在变（视频流）或是 OLED 纯黑画布时，不跑实时折射/模糊，
-  /// 改用上游轻量模式的同色底板。
   final bool staticMaterial;
-
   final bool animating;
-  final bool showDrama;
-
-  int get _displayIndex =>
-      !showDrama && selectedIndex > 0 ? selectedIndex - 1 : selectedIndex;
-
-  void _selectDisplayIndex(int index) =>
-      onSelected(!showDrama && index > 0 ? index + 1 : index);
 
   static const _items = [
     GlassDockItem(CupertinoIcons.house, '首页'),
-    GlassDockItem(CupertinoIcons.play, '短剧', symbol: ArchiveSymbol.play),
+    GlassDockItem(
+      CupertinoIcons.square_grid_2x2,
+      '分类',
+      symbol: ArchiveSymbol.grid,
+    ),
     GlassDockItem(CupertinoIcons.book, '书架', symbol: ArchiveSymbol.shelf),
     GlassDockItem(CupertinoIcons.person_crop_circle, '我的'),
   ];
@@ -65,7 +53,7 @@ class ShellDock extends StatelessWidget {
     final result = _buildShell(context);
     FrameStats.mark(
       'dock build ${watch.elapsedMicroseconds ~/ 1000}ms '
-      'anim=$animating static=$staticMaterial overVideo=$overVideo',
+      'anim=$animating static=$staticMaterial',
     );
     return result;
   }
@@ -73,26 +61,17 @@ class ShellDock extends StatelessWidget {
   Widget _buildShell(BuildContext context) {
     if (AppStyleTokens.of(context).isClassic) {
       return ClassicShellDock(
-        selectedIndex: _displayIndex,
-        onSelected: _selectDisplayIndex,
-        overVideo: overVideo,
-        showDrama: showDrama,
+        selectedIndex: selectedIndex,
+        onSelected: onSelected,
       );
     }
-    Widget dock = WenkuScope(
+    return WenkuScope(
       entrance: false,
       performance: staticMaterial
           ? _lightweight
           : const PerformancePreferences(),
       child: Builder(builder: _buildDock),
     );
-    if (overVideo && Theme.of(context).brightness != Brightness.dark) {
-      dock = Theme(
-        data: Theme.of(context).copyWith(brightness: Brightness.dark),
-        child: dock,
-      );
-    }
-    return dock;
   }
 
   Widget _buildDock(BuildContext context) {
@@ -170,14 +149,11 @@ class ShellDock extends StatelessWidget {
               ),
               child: GlassDock(
                 key: const ValueKey('liquid-dock'),
-                selectedIndex: _displayIndex,
+                selectedIndex: selectedIndex,
                 reduceMotion: eink,
-                onSelected: _selectDisplayIndex,
-                onReselected: _selectDisplayIndex,
-                items: [
-                  for (final (index, item) in _items.indexed)
-                    if (showDrama || index != 1) item,
-                ],
+                onSelected: onSelected,
+                onReselected: onSelected,
+                items: _items,
               ),
             ),
           ),
@@ -186,7 +162,3 @@ class ShellDock extends StatelessWidget {
     );
   }
 }
-
-/// OLED 纯黑只在深色外观下生效；壳层据此决定是否改用静态底板。
-bool shellDockStaticMaterial({required bool overVideo}) =>
-    overVideo || oledActive();

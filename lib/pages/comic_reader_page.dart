@@ -1,11 +1,14 @@
-import '../widgets/tablet_layout.dart';
 import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chapter_media.dart';
 import '../models/media_item.dart';
@@ -16,6 +19,7 @@ import '../services/fair_memory.dart';
 import '../services/library_store.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/media_history_store.dart';
+import '../services/reader_device.dart';
 import '../services/reader_history.dart';
 import '../services/shelf_store.dart';
 import '../services/shelf_toggle.dart';
@@ -29,6 +33,8 @@ import '../widgets/comic/comic_reader_viewport.dart';
 import '../widgets/home/home_back_button.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
+import '../widgets/home/home_sheet.dart';
+import '../widgets/reader/reader_cutout_insets.dart';
 
 // 漫画图的默认提供方放在 ComicImageTile 里（墨水屏包装也在那），这里转出
 // 给既有调用方 / 测试继续从本页面导入。
@@ -48,6 +54,7 @@ class ComicReaderPage extends StatefulWidget {
   final List<Chapter> chapters;
   final int startIndex;
   final ReaderStore? readerStore;
+  final ApiClient? comicApi;
   final ComicChapterLoader? chapterLoader;
   final ComicImageProviderFactory? imageProviderFactory;
 
@@ -69,6 +76,7 @@ class ComicReaderPage extends StatefulWidget {
     required this.chapters,
     required this.startIndex,
     this.readerStore,
+    this.comicApi,
     this.chapterLoader,
     this.imageProviderFactory,
     this.cache,
@@ -81,6 +89,9 @@ class ComicReaderPage extends StatefulWidget {
 
 class _ComicReaderPageState extends State<ComicReaderPage>
     with WidgetsBindingObserver {
+  static const _showStatusBarKey = 'comic_reader_show_system_status_bar';
+
+  final _device = ReaderDevice();
   final _scroll = ScrollController(keepScrollOffset: false);
   // 翻页模式专用；条漫模式不用控制器，位置由 _scroll 负责。
   PageController? _pageController;
@@ -122,9 +133,13 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   double _lastPosition = 0;
   bool _restoring = true;
   bool _loading = true;
+  bool _menusVisible = false;
   bool _pagedMode = false;
   bool _progressReady = false;
   bool _appActive = true;
+  bool? _routeCurrent;
+  bool _readerPanelOpen = false;
+  bool? _showSystemStatusBar;
   bool _sessionActive = false;
   bool _desktopSidebarOpen = true;
   DateTime _readStart = DateTime.now();
@@ -135,6 +150,9 @@ class _ComicReaderPageState extends State<ComicReaderPage>
 
   Chapter get _chapter => widget.chapters[_chapterIndex];
 
+  bool get _hasSystemStatusBarSetting =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   /// part 里的扩展不是 [State] 子类，不能直接调受保护的 `setState`，
   /// 统一转一层（与 reader_page 的 `_setState` 相同）。
   void _setState(VoidCallback fn) => setState(fn);
@@ -143,6 +161,52 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
+    if (!_hasSystemStatusBarSetting) return;
+    final current = ModalRoute.isCurrentOf(context) ?? true;
+    if (_routeCurrent != current) {
+      _routeCurrent = current;
+      if (current) _readerPanelOpen = false;
+      _syncSystemBars();
+    }
+  }
+
+  void _syncSystemBars() {
+    final showStatusBar = _showSystemStatusBar;
+    if (showStatusBar == null || widget.chapters.isEmpty) return;
+    unawaited(
+      _device.setImmersive(
+        _appActive && (_routeCurrent == true || _readerPanelOpen),
+        showStatusBar: showStatusBar,
+        showNavigationBar: true,
+      ),
+    );
+  }
+
+  Future<void> _loadStatusBarPreference() async {
+    var show = true;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      show = preferences.get(_showStatusBarKey) != false;
+    } catch (_) {
+      // Keep the status bar visible if preferences are unavailable.
+    }
+    if (!mounted) return;
+    setState(() => _showSystemStatusBar = show);
+    _syncSystemBars();
+  }
+
+  Future<void> _saveStatusBarPreference(bool show) async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (await preferences.setBool(_showStatusBarKey, show)) return;
+    } catch (_) {
+      // The system bar still follows the switch for this reading session.
+    }
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(const SnackBar(content: Text('设置保存失败，请重试')));
+    }
   }
 
   @override
@@ -155,6 +219,9 @@ class _ComicReaderPageState extends State<ComicReaderPage>
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    if (_hasSystemStatusBarSetting && widget.chapters.isNotEmpty) {
+      unawaited(_loadStatusBarPreference());
+    }
     _chapterIndex = widget.chapters.isEmpty
         ? 0
         : widget.startIndex.clamp(0, widget.chapters.length - 1);
@@ -172,6 +239,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   void dispose() {
     _imageRequest?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    if (_hasSystemStatusBarSetting) unawaited(_device.close());
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
     _saveTimer?.cancel();
@@ -190,22 +258,24 @@ class _ComicReaderPageState extends State<ComicReaderPage>
       _settleReadTime();
       _sessionActive = false;
       _appActive = false;
+      _syncSystemBars();
       unawaited(_saveProgress());
     } else if (active && !_appActive) {
       _appActive = true;
+      _syncSystemBars();
       _startReadTime();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!isWindowsDesktop) {
-      return TabletLayout.centered(
-        context,
-        maxWidth: 920,
-        child: _buildSurface(context),
+    if (_hasSystemStatusBarSetting) {
+      return MediaQuery(
+        data: readerMediaQueryWithCutoutInsets(MediaQuery.of(context)),
+        child: Builder(builder: _buildSurface),
       );
     }
+    if (!isWindowsDesktop) return _buildSurface(context);
     final palette = HomePalette.of(context);
     return ValueListenableBuilder<bool>(
       valueListenable: DesktopPlatform.fullscreen,

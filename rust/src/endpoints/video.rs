@@ -3,26 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-#[cfg(any(test, legacy_catalog_handlers))]
-use std::time::Duration;
 
-#[cfg(test)]
-use base64::Engine;
 use once_cell::sync::Lazy;
-#[cfg(any(test, legacy_catalog_handlers))]
-use tokio::io::AsyncWriteExt;
-
-#[cfg(any(test, legacy_catalog_handlers))]
-use crate::endpoints::base::UA_WINDOWS_BROWSER;
-#[cfg(any(test, legacy_catalog_handlers))]
-use crate::endpoints::video_resolver::unsigned_get;
-#[cfg(any(test, legacy_catalog_handlers))]
-use crate::endpoints::Ctx;
 
 type CacheLocks = HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>;
 static VIDEO_CACHE_LOCKS: Lazy<Mutex<CacheLocks>> = Lazy::new(|| Mutex::new(HashMap::new()));
-#[cfg(any(test, legacy_catalog_handlers))]
-static VIDEO_DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 fn cache_entry_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
     let key = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -36,243 +21,7 @@ fn cache_entry_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
     lock
 }
 
-// ---------------------------------------------------------------------------
-// HTTP + on-disk cache
-// ---------------------------------------------------------------------------
-
-/// Hard per-file bound for a single downloaded / cached video. A short-drama
-/// episode is far below this; the cap only stops a lying `Content-Length`
-/// or an endless body from filling the disk or memory.
-#[cfg(any(test, legacy_catalog_handlers))]
-const MAX_VIDEO_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-
-/// Total timeout for one video download, matching the 15 s the shared
-/// upstream transport applies to the old whole-body download.
-#[cfg(any(test, legacy_catalog_handlers))]
-const VIDEO_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// A plain reqwest client for streaming video downloads. The shared upstream
-/// transport (`upstream/http.rs`) only exposes a whole-body API, so the
-/// download path keeps its own client; it sends the same unsigned GET with
-/// the same User-Agent as `unsigned_get` (no signing, no device headers).
-/// Rotates with the core's outbound policy so downloads never reuse an old proxy pool.
-#[cfg(any(test, legacy_catalog_handlers))]
-fn streaming_client() -> Option<reqwest::Client> {
-    static CLIENT: crate::network::ClientCache<reqwest::Client> =
-        crate::network::ClientCache::new();
-    CLIENT
-        .get(|policy| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            policy
-                .configure(reqwest::Client::builder())
-                .timeout(VIDEO_DOWNLOAD_TIMEOUT)
-                .build()
-                .map_err(|e| format!("build streaming client: {e}"))
-        })
-        .ok()
-}
-
-/// Streams a video body to `part_path` chunk by chunk, never holding the
-/// whole file in memory. Enforces the per-file cap from `Content-Length`
-/// when present and from the running byte count while streaming. Leaves a
-/// partial file behind on error; the caller deletes it.
-#[cfg(any(test, legacy_catalog_handlers))]
-async fn stream_download_to_file(
-    url: &str,
-    user_agent: &str,
-    part_path: &Path,
-) -> Result<u64, String> {
-    stream_download_to_file_with_cap(url, user_agent, part_path, MAX_VIDEO_DOWNLOAD_BYTES).await
-}
-
-#[cfg(any(test, legacy_catalog_handlers))]
-pub(crate) async fn stream_download_to_file_with_cap(
-    url: &str,
-    user_agent: &str,
-    part_path: &Path,
-    cap_bytes: u64,
-) -> Result<u64, String> {
-    let client = streaming_client().ok_or_else(|| "streaming client unavailable".to_string())?;
-    let mut resp = client
-        .get(url)
-        .timeout(crate::upstream::budget::cap_timeout(VIDEO_DOWNLOAD_TIMEOUT))
-        .header(reqwest::header::USER_AGENT, user_agent)
-        .send()
-        .await
-        .map_err(|e| format!("download video: {e}"))?;
-    // The whole-body path rejects anything but 200; keep that contract.
-    if resp.status() != reqwest::StatusCode::OK {
-        return Err(format!("download video: HTTP {}", resp.status()));
-    }
-    if let Some(len) = resp.content_length() {
-        if len > cap_bytes {
-            return Err(format!(
-                "download video: content-length {len} exceeds cap {cap_bytes}"
-            ));
-        }
-    }
-    let mut file = tokio::fs::File::create(part_path)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut total: u64 = 0;
-    loop {
-        match resp.chunk().await {
-            Ok(Some(bytes)) => {
-                total = total
-                    .checked_add(bytes.len() as u64)
-                    .ok_or_else(|| "download video: size overflow".to_string())?;
-                if total > cap_bytes {
-                    return Err(format!(
-                        "download video: streamed {total} bytes exceeds cap {cap_bytes}"
-                    ));
-                }
-                file.write_all(&bytes).await.map_err(|e| e.to_string())?;
-            }
-            Ok(None) => break,
-            Err(e) => return Err(format!("download video: {e}")),
-        }
-    }
-    file.flush().await.map_err(|e| e.to_string())?;
-    Ok(total)
-}
-
-/// Downloads the MP4, saves it to src/, and returns the served path.
-#[cfg(any(test, legacy_catalog_handlers))]
-pub(super) async fn download_and_save(
-    ctx: &Ctx,
-    video_id: &str,
-    video_url: &str,
-    content_key: &[u8],
-) -> Result<String, String> {
-    let src_dir = if ctx.src_dir.is_empty() {
-        "src".to_string()
-    } else {
-        ctx.src_dir.clone()
-    };
-    tokio::fs::create_dir_all(&src_dir)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let mut ext = ".mp4".to_string();
-    if let Some(idx) = video_url.rfind('.') {
-        if idx > 0 {
-            let candidate = video_url[idx..].to_lowercase();
-            if candidate.len() <= 5
-                && (candidate == ".mp4" || candidate == ".m4s" || candidate == ".ts")
-            {
-                ext = candidate;
-            }
-        }
-    }
-
-    let filename = format!("{video_id}{ext}");
-    let fp = Path::new(&src_dir).join(&filename);
-    let guard = cache_entry_lock(&fp).lock_owned().await;
-
-    if let Ok(info) = tokio::fs::metadata(&fp).await {
-        if info.len() > 0 {
-            // The cache keeps the downloaded bytes exactly as they arrived
-            // (CENC-encrypted when the source is encrypted); the serve path
-            // decrypts ranges on demand. All this path has to do is keep the
-            // key sidecar in place — which also repairs a sidecar lost to a
-            // crash between the download's rename and its sidecar write.
-            // The moov/sidecar reads are blocking file I/O, so they run on
-            // the blocking pool instead of an async worker.
-            let cache_path = fp.clone();
-            let cache_key = content_key.to_vec();
-            tokio::task::spawn_blocking(move || {
-                let _guard = guard;
-                if !cache_key.is_empty()
-                    && cache_cenc_state(&cache_path) == CacheCencState::Encrypted
-                    && read_key_sidecar(&cache_path).as_deref() != Some(cache_key.as_slice())
-                {
-                    write_key_sidecar(&cache_path, &cache_key)?;
-                }
-                Ok::<(), String>(())
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            return Ok(format!("/src/{filename}"));
-        }
-    }
-
-    // Cache hits do not queue behind unrelated downloads. Same-file callers
-    // share the entry lock; different misses use a small global IO budget.
-    let download_slot = VIDEO_DOWNLOADS.acquire().await.map_err(|e| e.to_string())?;
-    let part_path = PathBuf::from(format!("{}.part", fp.display()));
-    let _ = tokio::fs::remove_file(&part_path).await;
-
-    if streaming_client().is_some() {
-        // Streaming download: the body is written chunk by chunk and never
-        // held whole in memory (P1-9). The entry lock keeps the cache file
-        // and its key sidecar serialized for the same video.
-        // The streaming client bypasses `UpstreamClient::do_request`, so
-        // apply the mock-origin rewrite here; without it the download
-        // would go to the real upstream instead of the mock server and
-        // the codec-gate download tests would never see the request.
-        let download_url = ctx.up.effective_url(video_url);
-        if let Err(err) =
-            stream_download_to_file(&download_url, UA_WINDOWS_BROWSER, &part_path).await
-        {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            return Err(err);
-        }
-    } else {
-        // No TLS provider installed in this process (unit-test embedding
-        // without the upstream transport): fall back to the shared
-        // whole-body download instead of failing outright. The per-file
-        // video cap still bounds the read.
-        let data = unsigned_get(
-            ctx,
-            video_url,
-            UA_WINDOWS_BROWSER,
-            MAX_VIDEO_DOWNLOAD_BYTES as usize,
-        )
-        .await
-        .ok_or_else(|| "download video: request failed".to_string())?;
-        if data.len() as u64 > MAX_VIDEO_DOWNLOAD_BYTES {
-            return Err(format!(
-                "download video: {} bytes exceeds cap {MAX_VIDEO_DOWNLOAD_BYTES}",
-                data.len()
-            ));
-        }
-        tokio::fs::write(&part_path, &data)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    // The bytes on disk stay exactly as downloaded — encrypted when the
-    // source is CENC (P1-7). The key sidecar is what lets the serve path
-    // decrypt ranges on demand, now and in later processes; if it cannot be
-    // written the entry would be undecodable, so fail the download instead
-    // of leaving a dead cache file behind.
-    let key_path = fp.clone();
-    let key = content_key.to_vec();
-    tokio::task::spawn_blocking(move || {
-        // Finalization owns both guards even if the request is cancelled.
-        let _guard = guard;
-        let _download_slot = download_slot;
-        if let Err(err) = std::fs::rename(&part_path, &key_path) {
-            let _ = std::fs::remove_file(&part_path);
-            return Err(err.to_string());
-        }
-        if !key.is_empty() && cache_cenc_state(&key_path) == CacheCencState::Encrypted {
-            if let Err(err) = write_key_sidecar(&key_path, &key) {
-                let _ = std::fs::remove_file(&key_path);
-                return Err(err);
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    // Eviction walks the whole cache directory, so it must not run on the
-    // request path; schedule it instead of awaiting it.
-    schedule_prune_src_cache(&src_dir, fp);
-
-    Ok(format!("/src/{filename}"))
-}
-
+/// Total size limit for the shared media cache.
 const MAX_VIDEO_CACHE_BYTES: i64 = 512 * 1024 * 1024;
 
 struct CacheEntry {
@@ -425,7 +174,7 @@ fn key_sidecar_path(fp: &Path) -> PathBuf {
     PathBuf::from(format!("{}.key", fp.display()))
 }
 
-#[cfg(any(test, legacy_catalog_handlers))]
+#[cfg(test)]
 fn write_key_sidecar(fp: &Path, content_key: &[u8]) -> Result<(), String> {
     let sidecar = key_sidecar_path(fp);
     let tmp = PathBuf::from(format!("{}.tmp", sidecar.display()));
@@ -1387,5 +1136,3 @@ fn aes_encrypt_block(key: &[u8], block: &[u8; 16]) -> Result<[u8; 16], String> {
 
 #[cfg(test)]
 mod cenc_sample_fixture;
-#[cfg(test)]
-mod unsigned_get_cap;

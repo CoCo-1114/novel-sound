@@ -10,71 +10,41 @@
 //   api       - flutter_rust_bridge surface (transport for the Flutter app)
 //   dispatch  - the single request dispatcher shared by FFI and loopback HTTP
 //   endpoints - route table and business handlers
-//   upstream  - signed HTTP access, device rotation, DH/CM key exchange
-//   device    - persistent device pool + registration
-//   sign      - request signing primitives
-//
-// See docs/migration/rust-migration-contracts.md for the behaviour contract and
-// docs/rust-migration-progress.md for the current verification state.
-
 #[cfg(feature = "app")]
 pub mod api;
 pub mod config;
 pub mod core_log;
-pub mod crypto;
-#[cfg(any(test, source_handlers))]
-pub mod device;
-#[cfg(any(test, source_handlers))]
-pub(crate) use device::pool_crypto;
+mod crypto;
 #[cfg(not(target_os = "wasi"))]
 pub mod dispatch;
 pub mod endpoints;
-pub mod error;
-#[cfg(any(test, source_handlers))]
-pub mod filter;
-pub mod json;
+#[cfg(feature = "app")]
+mod frb_generated;
 #[cfg(not(target_os = "wasi"))]
 mod network;
-#[cfg(all(
-    target_os = "android",
-    any(feature = "novel-android-fanqie", feature = "novel-android-shuqi")
-))]
-mod novel_android;
-#[cfg(target_os = "wasi")]
-mod novel_guest;
-#[cfg(any(
-    target_os = "wasi",
-    feature = "novel-android-fanqie",
-    feature = "novel-android-shuqi"
-))]
-mod novel_profile;
-#[cfg(any(test, source_handlers))]
-#[path = "novel_guest/source_config.rs"]
-pub mod novel_source_config;
 #[cfg(all(not(target_os = "wasi"), any(feature = "app", feature = "service")))]
 mod novel_wasm;
-#[cfg(not(any(test, source_handlers)))]
-#[path = "device/pool_crypto.rs"]
 mod pool_crypto;
+mod request_budget;
 #[cfg(feature = "app")]
 pub mod server;
 #[cfg(feature = "service")]
 pub mod service;
-#[cfg(any(test, source_handlers))]
-pub mod sign;
 #[cfg(not(target_os = "wasi"))]
 pub mod static_files;
 pub mod timeutil;
-#[cfg(any(test, source_handlers))]
-pub mod upstream;
-#[cfg(not(any(test, source_handlers)))]
-mod upstream {
-    #[path = "budget.rs"]
-    pub(crate) mod budget;
-}
 
-#[cfg(feature = "app")]
-mod frb_generated;
+/// Keeps the source digest in the shared object even after Android strips symbols.
+#[cfg(all(target_os = "android", feature = "app"))]
+#[no_mangle]
+pub extern "C" fn fqapp_android_rust_source_digest() -> *const u8 {
+    concat!(
+        "FQAPP_ANDROID_RUST_SOURCE_SHA256=",
+        env!("FQAPP_ANDROID_RUST_SOURCE_SHA256"),
+        "\0"
+    )
+    .as_ptr()
+}
 
 #[cfg(all(test, feature = "app"))]
 mod network_proxy_tests;

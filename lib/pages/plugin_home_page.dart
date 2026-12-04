@@ -8,10 +8,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/home_cell.dart';
 import '../models/media_item.dart';
+import '../services/app_log.dart';
 import '../services/app_style_tokens.dart';
 import '../services/book_open_preferences.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/home_continue_preferences.dart';
+import '../services/home_daily_quote.dart';
 import '../services/home_feed_cache.dart';
 import '../services/library_store.dart';
 import '../services/novel_plugins.dart';
@@ -21,6 +22,7 @@ import '../widgets/home/home_archive.dart' show homeCardTitleSize;
 import '../widgets/home/home_cell_blocks.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_hero.dart';
+import '../widgets/home/novel_source_selector.dart';
 import '../widgets/home/home_masthead.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_reading_row.dart';
@@ -30,7 +32,10 @@ import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
 import '../widgets/home/ugc_story_feed.dart';
 import '../widgets/settings/settings_widgets.dart';
-import 'category_page.dart';
+import '../widgets/tab_swipe_area.dart';
+import '../widgets/home/home_theme_toggle.dart';
+import '../widgets/home/novel_home_filter_bar.dart';
+import '../widgets/wenku/book_collection_layout.dart';
 import 'detail_page.dart';
 import 'novel_plugins_page.dart';
 import 'rank_page.dart';
@@ -48,13 +53,15 @@ class PluginHomePage extends StatefulWidget {
 }
 
 class _PluginHomePageState extends State<PluginHomePage> {
-  static const _sourcePreference = 'home.novelSource';
   static const _channelPreference = 'home.novelChannels.';
   late final _registry = widget.registry ?? NovelPluginRegistry.instance;
   final _feeds = <(NovelPlugin, String), _ChannelFeed>{};
   final _lastChannels = <String, String>{};
   final _scrolls = PageStorageBucket();
-  final _storyScroll = ScrollController();
+  final _channelScrolls = <(String, String), ScrollController>{};
+  final _tabProgress = ValueNotifier<double>(0);
+  ScrollController? _externalScroll;
+  ScrollPosition? _externalPosition;
   SharedPreferences? _preferences;
   NovelPlugin? _plugin;
   String? _channel;
@@ -71,7 +78,6 @@ class _PluginHomePageState extends State<PluginHomePage> {
   void initState() {
     super.initState();
     _registry.addListener(_packagesChanged);
-    DramaFeaturePreferences.instance.enabled.addListener(_channelsChanged);
     final library = LibraryStore.instance;
     if (library.isInitialized) {
       _history = library.historyListenable..addListener(_historyChanged);
@@ -83,7 +89,10 @@ class _PluginHomePageState extends State<PluginHomePage> {
 
   Future<void> _initialize() async {
     try {
-      _preferences = await SharedPreferences.getInstance();
+      final preferences = await SharedPreferences.getInstance();
+      _preferences = preferences;
+      HomeDailyQuote.instance.preload(preferences);
+      await _registry.loadHomeSourcePreference();
       await _registry.load();
     } catch (error) {
       _error = userFacingError(error);
@@ -100,9 +109,14 @@ class _PluginHomePageState extends State<PluginHomePage> {
   @override
   void dispose() {
     _registry.removeListener(_packagesChanged);
-    DramaFeaturePreferences.instance.enabled.removeListener(_channelsChanged);
     _history?.removeListener(_historyChanged);
-    _storyScroll.dispose();
+    if (_externalPosition case final position?) {
+      _externalScroll?.detach(position);
+    }
+    for (final controller in _channelScrolls.values) {
+      controller.dispose();
+    }
+    _tabProgress.dispose();
     HomeContinuePreferences.instance.dismissedId.removeListener(
       _historyChanged,
     );
@@ -111,19 +125,14 @@ class _PluginHomePageState extends State<PluginHomePage> {
 
   void _packagesChanged() {
     if (!_ready || !mounted) return;
-    final previous = _plugin;
     _feeds.removeWhere(
       (key, _) => !identical(_registry.plugin(key.$1.id), key.$1),
     );
-    final preferred =
-        previous?.id ?? _preferences?.getString(_sourcePreference);
-    final selected =
-        (preferred == null ? null : _registry.plugin(preferred)) ??
-        _registry.plugins.firstOrNull;
-    _selectSource(selected);
+    _selectSource(_registry.homeSource);
   }
 
   void _selectSource(NovelPlugin? plugin) {
+    _tabProgress.value = 0;
     if (_plugin != plugin) {
       if (_plugin case final previous?) {
         if (_channel case final previousChannel?) {
@@ -147,9 +156,6 @@ class _PluginHomePageState extends State<PluginHomePage> {
         _lastChannels[plugin.id] = _channel!;
       }
     });
-    if (plugin != null) {
-      unawaited(_preferences?.setString(_sourcePreference, plugin.id));
-    }
     _ensureFeed();
   }
 
@@ -185,15 +191,8 @@ class _PluginHomePageState extends State<PluginHomePage> {
 
   List<NovelHomeChannel> _visibleChannels() => [
     for (final item in _configuredChannels())
-      if (item.visible &&
-          DramaFeaturePreferences.allowsKind(item.channel.kind) &&
-          DramaFeaturePreferences.allowsLabel(item.channel.title))
-        item.channel,
+      if (item.visible) item.channel,
   ];
-
-  void _channelsChanged() {
-    if (mounted) _selectSource(_plugin);
-  }
 
   void _selectChannel(String id) {
     if (_channel == id) return;
@@ -220,9 +219,11 @@ class _PluginHomePageState extends State<PluginHomePage> {
           plugin.id,
           plugin.publisher,
           channel,
+          pluginVersion: plugin.version,
         );
         if (cached != null) {
           feed.cells = cached.cells;
+          feed.filters = cached.filters;
           for (final item in cached.items) {
             feed.items[(item.kind, item.id)] = item;
           }
@@ -238,6 +239,19 @@ class _PluginHomePageState extends State<PluginHomePage> {
     final feed = _feedFor(plugin, channel);
     if ((!refresh && feed.loading) || (more && feed.cursor == null)) return;
     final generation = ++feed.generation;
+    final remoteFilters = remoteNovelFilterSelections(
+      feed.filters,
+      feed.selections,
+    );
+    final unfilteredFirstPage = !more && remoteFilters.isEmpty;
+    final shouldResolveRank =
+        !more &&
+        channel == 'recommended' &&
+        capabilities.supports(NovelCapability.rankings);
+    final Future<HomeCell?>? rankPreviewFuture =
+        shouldResolveRank && unfilteredFirstPage && !plugin.hasNativeCatalog
+        ? _loadRankPreviewCell(capabilities, plugin.id)
+        : null;
     setState(() {
       feed.loading = true;
       feed.error = null;
@@ -246,13 +260,39 @@ class _PluginHomePageState extends State<PluginHomePage> {
       final page = await capabilities.home(
         channel,
         cursor: more ? feed.cursor : null,
+        filters: remoteFilters,
       );
+      if (!mounted || !_current(plugin, channel, feed, generation)) return;
+      var nextCells = page.cells;
+      if (shouldResolveRank &&
+          !nextCells.any((cell) => cell.showType == kHomeCellRankShowType)) {
+        var fallbackRank = rankPreviewFuture != null
+            ? await rankPreviewFuture
+            : null;
+        if (fallbackRank == null &&
+            unfilteredFirstPage &&
+            plugin.hasNativeCatalog) {
+          fallbackRank = await _loadRankPreviewCell(capabilities, plugin.id);
+        }
+        fallbackRank ??= feed.cells
+            .where((cell) => cell.showType == kHomeCellRankShowType)
+            .firstOrNull;
+        if (fallbackRank != null) {
+          nextCells = [fallbackRank, ...nextCells];
+        }
+      }
       if (!mounted || !_current(plugin, channel, feed, generation)) return;
       setState(() {
         if (!more) {
           feed.items.clear();
           feed.cursors.clear();
-          feed.cells = page.cells;
+          feed.cells = nextCells;
+        }
+        // Later pages or filtered results can omit the selector.
+        final nextFilters = page.filters ?? const <NovelSearchFilter>[];
+        if (unfilteredFirstPage || nextFilters.isNotEmpty) {
+          feed.filters = nextFilters;
+          reconcileNovelFilterSelections(nextFilters, feed.selections);
         }
         for (final item in page.items) {
           feed.items.putIfAbsent((item.kind, item.id), () => item);
@@ -263,7 +303,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
             : null;
         feed.loaded = true;
       });
-      if (!more) {
+      if (unfilteredFirstPage) {
         unawaited(
           HomeFeedCache.instance.savePlugin(
             plugin.id,
@@ -271,6 +311,8 @@ class _PluginHomePageState extends State<PluginHomePage> {
             channel,
             feed.items.values.toList(),
             cells: feed.cells,
+            pluginVersion: plugin.version,
+            filters: feed.filters,
           ),
         );
       }
@@ -298,113 +340,74 @@ class _PluginHomePageState extends State<PluginHomePage> {
       identical(_feeds[(plugin, channel)], feed) &&
       feed.generation == generation;
 
-  Widget _sourceButton(HomePalette palette) {
-    final plugin = _plugin;
-    final name = plugin?.name ?? '导入插件';
-    final style = TextStyle(
-      inherit: false,
-      color: palette.ink,
-      fontSize: 13,
-      fontWeight: MediaQuery.boldTextOf(context)
-          ? FontWeight.bold
-          : FontWeight.w600,
-    );
-    final painter = TextPainter(
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-      locale: Localizations.maybeLocaleOf(context),
-      maxLines: 1,
-    );
-    double measure(String text) {
-      painter
-        ..text = TextSpan(text: text, style: style)
-        ..layout();
-      return painter.width;
-    }
-
-    final labelWidth = measure(plugin == null ? name : '书源');
-    final nameWidth = measure(name);
-    painter.dispose();
-    final animate =
-        nameWidth > labelWidth &&
-        !palette.eink &&
-        !MediaQuery.disableAnimationsOf(context) &&
-        TickerMode.valuesOf(context).enabled;
-    final label = Text(
-      name,
-      style: style,
-      maxLines: 1,
-      softWrap: false,
-      overflow: animate ? TextOverflow.clip : TextOverflow.ellipsis,
-    );
-    final pill = Container(
-      height: HomeHero.searchBarHeight,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: palette.searchBar,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: labelWidth,
-            child: animate
-                ? Semantics(
-                    label: name,
-                    excludeSemantics: true,
-                    child: _ScrollingSourceName(
-                      key: ValueKey((name, labelWidth, nameWidth)),
-                      nameWidth: nameWidth,
-                      distance: nameWidth - labelWidth,
-                      child: label,
-                    ),
-                  )
-                : label,
-          ),
-          const SizedBox(width: 3),
-          Icon(
-            plugin == null ? LucideIcons.plus : LucideIcons.chevron_down,
-            size: 15,
-            color: palette.ink,
-          ),
-        ],
-      ),
-    );
-    if (plugin == null) {
-      return HomePressable(
-        key: const Key('home_plugin_source'),
-        onTap: () => openNovelPlugins(context),
-        borderRadius: BorderRadius.circular(20),
-        child: pill,
+  Future<HomeCell?> _loadRankPreviewCell(
+    NovelSourceCapabilities capabilities,
+    String sourceId,
+  ) async {
+    const logTag = 'home-rank';
+    var stage = '读取榜单目录';
+    try {
+      final catalog = await capabilities.rankCatalog();
+      if (catalog.rankId.isEmpty || catalog.tabs.isEmpty) {
+        AppLog.w(logTag, '书源 $sourceId 的榜单目录缺少榜单 ID 或标签');
+        return null;
+      }
+      final firstTab = catalog.tabs.first;
+      final defaultCategoryId = catalog.categories.firstOrNull?.id ?? 0;
+      final categoryId = firstTab.isDrama ? 0 : defaultCategoryId;
+      stage = '读取首榜书籍（榜单 ${firstTab.algo}，分类 $categoryId）';
+      final board = await capabilities.rankBoard(
+        rankId: catalog.rankId,
+        algo: firstTab.algo,
+        categoryId: categoryId,
       );
+      final items = [
+        for (final entry in board.entries)
+          if (entry.id.isNotEmpty)
+            entry.toMediaItem().copyWith(source: sourceId),
+      ];
+      if (items.isEmpty) {
+        AppLog.w(logTag, '书源 $sourceId 的首榜没有有效书籍（分类 $categoryId）');
+        return null;
+      }
+      final dramaAlgos = [
+        for (final tab in catalog.tabs)
+          if (tab.isDrama) tab.algo,
+      ];
+      return HomeCell(
+        showType: kHomeCellRankShowType,
+        name: '排行榜',
+        id: catalog.rankId,
+        style: const {},
+        items: items,
+        children: const [],
+        extra: {
+          'rank_with_category_data': {
+            'rank_algo_list': [
+              for (final tab in catalog.tabs)
+                {'rank_name': tab.name, 'rank_algo': tab.algo},
+            ],
+            if (defaultCategoryId != 0)
+              'default_category_id': defaultCategoryId,
+            if (dramaAlgos.isNotEmpty) 'drama_algos': dramaAlgos,
+          },
+        },
+      );
+    } catch (error) {
+      AppLog.w(logTag, '书源 $sourceId $stage 失败', error: error);
+      return null;
     }
-    return PopupMenuButton<String>(
-      key: const Key('home_plugin_source'),
-      tooltip: nameWidth > labelWidth ? '切换首页书源 · $name' : '切换首页书源',
-      position: PopupMenuPosition.under,
-      color: palette.surface,
-      onSelected: (id) {
-        if (_registry.plugin(id) case final selection?) {
-          _selectSource(selection);
-        }
-      },
-      itemBuilder: (_) => [
-        for (final candidate in _registry.plugins)
-          CheckedPopupMenuItem(
-            value: candidate.id,
-            checked: plugin.id == candidate.id,
-            child: Text(candidate.name),
-          ),
-        for (final candidate in _registry.legacyPlugins)
-          PopupMenuItem<String>(
-            enabled: false,
-            child: Text('${candidate.name} · 待更新'),
-          ),
-      ],
-      child: pill,
-    );
   }
+
+  Widget _sourceButton(HomePalette palette) => NovelSourceSelector(
+    triggerKey: const Key('home_plugin_source'),
+    registry: _registry,
+    plugin: _plugin,
+    palette: palette,
+    tooltip: '切换首页书源',
+    onSelected: _registry.selectHomeSource,
+    onImport: () => openNovelPlugins(context, registry: _registry),
+  );
 
   Future<void> _configureChannels() async {
     final plugin = _plugin;
@@ -484,10 +487,8 @@ class _PluginHomePageState extends State<PluginHomePage> {
     if (mounted && identical(plugin, _plugin)) _selectSource(plugin);
   }
 
-  void _open(MediaItem item) {
-    if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
-    unawaited(openBookDetail(context, item, novelRegistry: _registry));
-  }
+  void _open(MediaItem item) =>
+      unawaited(openBookDetail(context, item, novelRegistry: _registry));
 
   @override
   Widget build(BuildContext context) {
@@ -497,41 +498,44 @@ class _PluginHomePageState extends State<PluginHomePage> {
     final capabilities = _capabilities;
     final visible = _visibleChannels();
     final plugin = _plugin;
-    final category = capabilities?.supports(NovelCapability.categories) == true
-        ? () => Navigator.push<void>(
-            context,
-            MaterialPageRoute(
-              builder: (_) => CategoryPage(
-                loader: capabilities!.categories,
-                sourceId: plugin!.id,
-              ),
-            ),
-          )
-        : null;
-    void search() => plugin == null
-        ? openNovelPlugins(context)
-        : openNovelPluginSearch(context, sourceId: plugin.id);
-    final rank = capabilities?.supports(NovelCapability.rankings) == true;
-    void openRanks() => Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => RankPage(
-          catalogLoader: capabilities!.rankCatalog,
-          pageLoader: capabilities.rankBoard,
-          sourceId: plugin!.id,
+    void search() {
+      if (plugin == null) {
+        openNovelPlugins(context, registry: _registry);
+        return;
+      }
+      final selected = visible
+          .where((entry) => entry.id == _channel)
+          .firstOrNull;
+      final category = switch (selected?.kind) {
+        'video' => SearchCategory.video,
+        'manju' => SearchCategory.manju,
+        'manga' => SearchCategory.manga,
+        'audio' => SearchCategory.audio,
+        _ => SearchCategory.general,
+      };
+      Navigator.of(context).push(
+        SearchRoute.open<void>(
+          context,
+          builder: (_) => SearchPage(
+            initialCategory: category,
+            novelSourceId: plugin.id,
+            novelRegistry: _registry,
+          ),
         ),
-      ),
-    );
-    final channel = _channel;
-    final feed = _feeds[(plugin, channel)];
-    final items = [
-      for (final item in feed?.items.values ?? const <MediaItem>[])
-        if (DramaFeaturePreferences.allowsKind(item.kind)) item,
-    ];
-    final storyApi = channel == 'stories' ? capabilities?.storyFeedApi : null;
-    final now = plugin != null && channel == 'recommended'
-        ? latestReadingNow(sourceId: plugin.id)
-        : null;
+      );
+    }
+
+    final categories = [for (final item in visible) HomeCategory(item.title)];
+    final selectedIndex = visible.indexWhere((item) => item.id == _channel);
+    void select(int index) {
+      if (identical(plugin, _plugin)) _selectChannel(visible[index].id);
+    }
+
+    if (widget.scrollController != null || _externalPosition != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _syncExternalScroll(),
+      );
+    }
     return Scaffold(
       backgroundColor: palette.canvas,
       body: SafeArea(
@@ -543,7 +547,9 @@ class _PluginHomePageState extends State<PluginHomePage> {
                 key: ObjectKey(plugin),
                 leading: _sourceButton(palette),
                 onSearch: search,
-                onCategory: category,
+                trailing: const HomeThemeToggle(
+                  style: HomeThemeToggleStyle.pill,
+                ),
                 cueLoader:
                     capabilities?.supports(NovelCapability.searchCue) == true
                     ? capabilities!.searchCue
@@ -553,7 +559,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
               HomeMasthead(
                 leading: _sourceButton(palette),
                 onSearch: search,
-                onCategory: category,
+                trailing: const HomeThemeToggle(),
               ),
             if (capabilities?.channels.isNotEmpty == true)
               Row(
@@ -562,14 +568,14 @@ class _PluginHomePageState extends State<PluginHomePage> {
                     const Spacer()
                   else
                     Expanded(
-                      child: HomeTabBar(
-                        categories: [
-                          for (final item in visible) HomeCategory(item.title),
-                        ],
-                        selectedIndex: visible.indexWhere(
-                          (item) => item.id == channel,
+                      child: ValueListenableBuilder<double>(
+                        valueListenable: _tabProgress,
+                        builder: (_, progress, _) => HomeTabBar(
+                          categories: categories,
+                          selectedIndex: selectedIndex,
+                          onSelect: select,
+                          progress: progress,
                         ),
-                        onSelect: (index) => _selectChannel(visible[index].id),
                       ),
                     ),
                   IconButton(
@@ -581,220 +587,368 @@ class _PluginHomePageState extends State<PluginHomePage> {
                 ],
               ),
             Expanded(
-              child: storyApi != null
-                  ? ProviderScope(
-                      key: ObjectKey(plugin),
-                      overrides: [
-                        ugcStoriesProvider.overrideWith(
-                          () => UgcStoriesNotifier(api: storyApi),
-                        ),
-                      ],
-                      child: UgcStoryFeed(
-                        active: true,
-                        scrollController:
-                            widget.scrollController ?? _storyScroll,
-                        api: storyApi,
-                      ),
-                    )
-                  : !_ready ||
-                        (feed?.loading == true &&
-                            feed?.loaded != true &&
-                            feed!.items.isEmpty)
-                  ? SingleChildScrollView(
-                      child: classic
-                          ? const ClassicHomeSkeleton()
-                          : const HomeSkeleton(),
-                    )
-                  : feed == null
+              child: !_ready
+                  ? _feedSkeleton(classic)
+                  : plugin == null || capabilities == null || selectedIndex < 0
                   ? Center(
                       child: Text(
                         _error ??
                             (plugin == null
                                 ? '导入插件后浏览首页'
-                                : capabilities!.channels.isEmpty
+                                : capabilities?.channels.isEmpty != false
                                 ? '此书源支持搜索'
                                 : '已隐藏全部栏目'),
                       ),
                     )
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        final width = constraints.maxWidth - homeGutter * 2;
-                        return RefreshIndicator(
-                          onRefresh: () => _load(refresh: true),
-                          child: PageStorage(
-                            bucket: _scrolls,
-                            child: NotificationListener<ScrollNotification>(
-                              onNotification: (notification) {
-                                if (notification.metrics.extentAfter < 480 &&
-                                    feed.error == null &&
-                                    feed.cursor != null) {
-                                  unawaited(_load(more: true));
-                                }
-                                return false;
-                              },
-                              child: CustomScrollView(
-                                key: PageStorageKey((plugin!.id, channel)),
-                                controller: widget.scrollController,
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                slivers: [
-                                  if (now != null &&
-                                      DramaFeaturePreferences.allowsKind(
-                                        now.item.kind,
-                                      ) &&
-                                      !HomeContinuePreferences.instance
-                                          .isDismissed(now.item))
-                                    SliverToBoxAdapter(
-                                      child: HomeContinueRow(
-                                        now: now,
-                                        onOpen: () => unawaited(
-                                          openBookDetail(
-                                            context,
-                                            now.item,
-                                            entry: BookOpenEntry.shelf,
-                                            novelRegistry: _registry,
-                                          ),
-                                        ),
-                                        onDismiss: () => HomeContinuePreferences
-                                            .instance
-                                            .dismiss(now.item),
-                                      ),
-                                    ),
-                                  if (rank && channel == 'recommended')
-                                    for (final cell in feed.cells.where(
-                                      (cell) =>
-                                          cell.showType ==
-                                          kHomeCellRankShowType,
-                                    ))
-                                      SliverToBoxAdapter(
-                                        child: HomeRankCell(
-                                          cell: cell,
-                                          onOpen: (item) => _open(
-                                            item.copyWith(source: plugin.id),
-                                          ),
-                                          onMore: openRanks,
-                                          loadBoard: (id, algo) async => [
-                                            for (final entry
-                                                in (await capabilities!
-                                                        .rankBoard(
-                                                          rankId: id,
-                                                          algo: algo,
-                                                        ))
-                                                    .entries)
-                                              entry.toMediaItem().copyWith(
-                                                source: plugin.id,
-                                              ),
-                                          ],
-                                        ),
-                                      ),
-                                  if (rank &&
-                                      channel == 'recommended' &&
-                                      !feed.cells.any(
-                                        (cell) =>
-                                            cell.showType ==
-                                            kHomeCellRankShowType,
-                                      ))
-                                    SliverToBoxAdapter(
-                                      child: ListTile(
-                                        title: const Text('排行榜'),
-                                        trailing: const Icon(
-                                          LucideIcons.chevron_right,
-                                        ),
-                                        onTap: openRanks,
-                                      ),
-                                    ),
-                                  if (items.isNotEmpty &&
-                                      channel == 'recommended')
-                                    const SliverToBoxAdapter(
-                                      child: HomeSectionHeader(title: '为你推荐'),
-                                    ),
-                                  if (items.isNotEmpty)
-                                    SliverPadding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        homeGutter,
-                                        12,
-                                        homeGutter,
-                                        0,
-                                      ),
-                                      sliver: SliverGrid.builder(
-                                        gridDelegate: homeShelfDelegate(
-                                          context,
-                                          width,
-                                        ),
-                                        itemCount: items.length,
-                                        itemBuilder: (_, index) {
-                                          final item = items[index];
-                                          return HomeMediaCard(
-                                            item: item,
-                                            coverWidth: homeShelfCardWidth(
-                                              context,
-                                              width,
-                                            ),
-                                            radius: classic
-                                                ? 12
-                                                : tokens.coverRadius,
-                                            titleSize: classic
-                                                ? 15
-                                                : homeCardTitleSize,
-                                            onTap: () => _open(item),
-                                          );
-                                        },
-                                      ),
-                                    )
-                                  else if (feed.error == null)
-                                    const SliverFillRemaining(
-                                      hasScrollBody: false,
-                                      child: Center(child: Text('暂无内容')),
-                                    ),
-                                  if (feed.error case final error?)
-                                    SliverToBoxAdapter(
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: homeGutter,
-                                        ),
-                                        child: Wrap(
-                                          alignment: WrapAlignment.center,
-                                          crossAxisAlignment:
-                                              WrapCrossAlignment.center,
-                                          children: [
-                                            Text(error),
-                                            TextButton(
-                                              onPressed: () =>
-                                                  _load(more: feed.retryMore),
-                                              child: const Text('重试'),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  if (feed.cursor != null &&
-                                      !feed.loading &&
-                                      feed.error == null)
-                                    SliverToBoxAdapter(
-                                      child: Center(
-                                        child: TextButton(
-                                          onPressed: () => _load(more: true),
-                                          child: const Text('加载更多'),
-                                        ),
-                                      ),
-                                    ),
-                                  if (feed.loading && feed.loaded)
-                                    const SliverToBoxAdapter(
-                                      child: Center(
-                                        child: CircularProgressIndicator(),
-                                      ),
-                                    ),
-                                  SliverToBoxAdapter(
-                                    child: SizedBox(
-                                      height: homeBottomClearance(context),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      },
+                  : PageStorage(
+                      bucket: _scrolls,
+                      child: TabSwipeArea.pages(
+                        key: ValueKey((
+                          plugin,
+                          jsonEncode([for (final item in visible) item.id]),
+                        )),
+                        index: selectedIndex,
+                        count: visible.length,
+                        onSelect: select,
+                        onProgress: (value) => _tabProgress.value = value,
+                        pageBuilder: (context, index) => _buildChannel(
+                          context,
+                          plugin,
+                          capabilities,
+                          visible[index].id,
+                        ),
+                      ),
                     ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // The shell uses this controller to scroll the selected home column to top.
+  void _syncExternalScroll() {
+    if (!mounted) return;
+    final external = widget.scrollController;
+    final scroll = _channelScrolls[(_plugin?.id, _channel)];
+    final position = external != null && scroll?.hasClients == true
+        ? scroll!.position
+        : null;
+    if (identical(_externalScroll, external) &&
+        identical(_externalPosition, position)) {
+      return;
+    }
+    if (_externalPosition case final previous?) {
+      _externalScroll?.detach(previous);
+    }
+    _externalScroll = external;
+    _externalPosition = position;
+    if (position != null) external!.attach(position);
+  }
+
+  Widget _feedSkeleton(bool classic) => SingleChildScrollView(
+    child: classic ? const ClassicHomeSkeleton() : const HomeSkeleton(),
+  );
+
+  Widget _buildChannel(
+    BuildContext context,
+    NovelPlugin plugin,
+    NovelSourceCapabilities capabilities,
+    String channel,
+  ) {
+    final tokens = AppStyleTokens.of(context);
+    final classic = tokens.isClassic;
+    final active = identical(plugin, _plugin) && channel == _channel;
+    final storyApi = channel == 'stories' ? capabilities.storyFeedApi : null;
+    final feed = _feeds[(plugin, channel)];
+    final scroll = _channelScrolls.putIfAbsent((
+      plugin.id,
+      channel,
+    ), ScrollController.new);
+    if (storyApi != null) {
+      return ProviderScope(
+        key: ObjectKey(plugin),
+        overrides: [
+          ugcStoriesProvider.overrideWith(
+            () => UgcStoriesNotifier(api: storyApi),
+          ),
+        ],
+        child: UgcStoryFeed(
+          active: active,
+          scrollController: scroll,
+          api: storyApi,
+        ),
+      );
+    }
+
+    if (feed == null ||
+        (feed.filters.isEmpty &&
+            feed.loading &&
+            !feed.loaded &&
+            feed.items.isEmpty)) {
+      return _feedSkeleton(classic);
+    }
+
+    final recommended = channel == 'recommended';
+    final visibleItems = [
+      for (final item in feed.items.values)
+        if (matchesLocalNovelFilters(item, feed.filters, feed.selections)) item,
+    ];
+    final now = recommended ? latestReadingNow(sourceId: plugin.id) : null;
+    final rank = recommended && capabilities.supports(NovelCapability.rankings);
+    void openRanks() => Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RankPage(
+          catalogLoader: capabilities.rankCatalog,
+          pageLoader: capabilities.rankBoard,
+          sourceId: plugin.id,
+        ),
+      ),
+    );
+
+    Future<void> load({bool more = false, bool refresh = false}) async {
+      if (identical(plugin, _plugin) && channel == _channel) {
+        await _load(more: more, refresh: refresh);
+      }
+    }
+
+    void reloadCurrent() {
+      if (!identical(plugin, _plugin) || channel != _channel) return;
+      feed.items.clear();
+      feed.cursors.clear();
+      feed.cursor = null;
+      feed.loaded = false;
+      feed.loading = false;
+      unawaited(load(refresh: true));
+    }
+
+    void selectFilter(NovelSearchFilter filter, String value) {
+      if (!identical(plugin, _plugin) || channel != _channel) return;
+      // The panel may have opened from cache before the feed refreshed.
+      final current = feed.filters
+          .where((candidate) => candidate.id == filter.id)
+          .firstOrNull;
+      if (current == null ||
+          (value.isNotEmpty &&
+              !current.options.any((option) => option.id == value))) {
+        return;
+      }
+      if ((feed.selections[filter.id] ?? '') == value) return;
+      setState(() {
+        if (value.isEmpty) {
+          feed.selections.remove(filter.id);
+        } else {
+          feed.selections[filter.id] = value;
+        }
+      });
+      if (current.field == null) reloadCurrent();
+    }
+
+    void clearFilters() {
+      if (!identical(plugin, _plugin) || channel != _channel) return;
+      if (feed.selections.isEmpty) return;
+      final reload = remoteNovelFilterSelections(
+        feed.filters,
+        feed.selections,
+      ).isNotEmpty;
+      setState(() => feed.selections.clear());
+      if (reload) reloadCurrent();
+    }
+
+    return RefreshIndicator(
+      onRefresh: () => load(refresh: true),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification.depth == 0 &&
+              notification.metrics.axis == Axis.vertical &&
+              notification.metrics.extentAfter < 480 &&
+              feed.error == null &&
+              feed.cursor != null) {
+            unawaited(load(more: true));
+          }
+          return false;
+        },
+        child: CustomScrollView(
+          key: PageStorageKey((plugin.id, channel)),
+          controller: scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            if (now != null &&
+                !HomeContinuePreferences.instance.isDismissed(now.item))
+              SliverToBoxAdapter(
+                child: HomeContinueRow(
+                  now: now,
+                  onOpen: () => unawaited(
+                    openBookDetail(
+                      context,
+                      now.item,
+                      entry: BookOpenEntry.shelf,
+                    ),
+                  ),
+                  onDismiss: () =>
+                      HomeContinuePreferences.instance.dismiss(now.item),
+                ),
+              ),
+            if (rank)
+              for (final cell in feed.cells.where(
+                (cell) => cell.showType == kHomeCellRankShowType,
+              ))
+                SliverToBoxAdapter(
+                  child: HomeRankCell(
+                    cell: cell,
+                    onOpen: (item) => _open(item.copyWith(source: plugin.id)),
+                    onMore: openRanks,
+                    loadBoard: (id, algo) async {
+                      final rankData = cell.extra['rank_with_category_data'];
+                      final defaultCategoryId =
+                          rankData is Map &&
+                              rankData['default_category_id'] is int
+                          ? rankData['default_category_id'] as int
+                          : 0;
+                      final dramaAlgos =
+                          rankData is Map && rankData['drama_algos'] is List
+                          ? (rankData['drama_algos'] as List)
+                                .whereType<int>()
+                                .toSet()
+                          : const <int>{};
+                      final board = await capabilities.rankBoard(
+                        rankId: id,
+                        algo: algo,
+                        categoryId: dramaAlgos.contains(algo)
+                            ? 0
+                            : defaultCategoryId,
+                      );
+                      return [
+                        for (final entry in board.entries)
+                          if (entry.id.isNotEmpty)
+                            entry.toMediaItem().copyWith(source: plugin.id),
+                      ];
+                    },
+                  ),
+                ),
+            if (rank &&
+                !feed.cells.any(
+                  (cell) => cell.showType == kHomeCellRankShowType,
+                ))
+              SliverToBoxAdapter(
+                child: ListTile(
+                  title: const Text('排行榜'),
+                  trailing: const Icon(LucideIcons.chevron_right),
+                  onTap: openRanks,
+                ),
+              ),
+            if (feed.filters.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    homeGutter,
+                    8,
+                    homeGutter,
+                    4,
+                  ),
+                  child: NovelHomeFilterBar(
+                    filters: feed.filters,
+                    selections: feed.selections,
+                    onSelect: selectFilter,
+                    onClear: clearFilters,
+                  ),
+                ),
+              ),
+            if (visibleItems.isNotEmpty && recommended)
+              const SliverToBoxAdapter(child: HomeSectionHeader(title: '为你推荐')),
+            if (visibleItems.isNotEmpty)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  homeGutter,
+                  12,
+                  homeGutter,
+                  0,
+                ),
+                sliver: BookCollectionSliver(
+                  grid: true,
+                  masonry: true,
+                  masonryLayoutKey: (
+                    classic,
+                    plugin.id,
+                    channel,
+                    feed.generation,
+                    Object.hashAll(
+                      feed.selections.entries.map(
+                        (entry) => Object.hash(entry.key, entry.value),
+                      ),
+                    ),
+                    visibleItems.firstOrNull?.id,
+                  ),
+                  gridDensity: const BookGridDensity.sized(BookGridSize.medium),
+                  itemCount: visibleItems.length,
+                  itemBuilder: (_, index) {
+                    final item = visibleItems[index];
+                    return HomeMediaCard(
+                      item: item,
+                      richDetails: true,
+                      radius: classic ? 12 : tokens.coverRadius,
+                      titleSize: classic ? 15 : homeCardTitleSize,
+                      onTap: () => _open(item),
+                    );
+                  },
+                ),
+              )
+            else if (feed.loading && feed.items.isEmpty)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (feed.error == null)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: feed.selections.isNotEmpty
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('暂无符合筛选条件的作品'),
+                            TextButton(
+                              onPressed: clearFilters,
+                              child: const Text('清除筛选'),
+                            ),
+                          ],
+                        )
+                      : const Text('暂无内容'),
+                ),
+              ),
+            if (feed.error case final error?)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(error),
+                      TextButton(
+                        onPressed: () => load(more: feed.retryMore),
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (feed.cursor != null && !feed.loading && feed.error == null)
+              SliverToBoxAdapter(
+                child: Center(
+                  child: TextButton(
+                    onPressed: () => load(more: true),
+                    child: const Text('加载更多'),
+                  ),
+                ),
+              ),
+            if (feed.loading && feed.loaded)
+              const SliverToBoxAdapter(
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            SliverToBoxAdapter(
+              child: SizedBox(height: homeBottomClearance(context)),
             ),
           ],
         ),
@@ -803,69 +957,12 @@ class _PluginHomePageState extends State<PluginHomePage> {
   }
 }
 
-class _ScrollingSourceName extends StatefulWidget {
-  const _ScrollingSourceName({
-    super.key,
-    required this.nameWidth,
-    required this.distance,
-    required this.child,
-  });
-
-  final double nameWidth;
-  final double distance;
-  final Widget child;
-
-  @override
-  State<_ScrollingSourceName> createState() => _ScrollingSourceNameState();
-}
-
-class _ScrollingSourceNameState extends State<_ScrollingSourceName> {
-  Timer? _pause;
-  bool _showEnd = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _waitAtEdge();
-  }
-
-  void _waitAtEdge() {
-    _pause = Timer(const Duration(seconds: 1), () {
-      setState(() => _showEnd = !_showEnd);
-    });
-  }
-
-  @override
-  void dispose() {
-    _pause?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        AnimatedPositionedDirectional(
-          duration: Duration(milliseconds: (widget.distance * 30).ceil()),
-          onEnd: _waitAtEdge,
-          start: _showEnd ? -widget.distance : 0,
-          width: widget.nameWidth,
-          top: 0,
-          bottom: 0,
-          child: Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: widget.child,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 class _ChannelFeed {
   final items = <(String, String), MediaItem>{};
   final cursors = <String>{};
   List<HomeCell> cells = const [];
+  List<NovelSearchFilter> filters = const [];
+  final selections = <String, String>{};
   String? cursor;
   String? error;
   int generation = 0;

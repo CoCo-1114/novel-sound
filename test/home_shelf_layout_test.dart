@@ -9,6 +9,7 @@ import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
 import 'package:fqapp/widgets/home/home_shelf.dart';
+import 'package:fqapp/widgets/wenku/sliver_masonry_grid.dart';
 
 /// 书架版式在页面层的回归：推荐页只画书、主视觉不重复、追加失败可重试。
 ///
@@ -230,11 +231,10 @@ void main() {
       expect(tester.getSize(find.byType(HomePage)).width, 2560);
       // 网格按短剧那套口径铺列（一格 190dp），封在 9 列。固定断点时代这里只有
       // 5 列；按卡宽反推而不封顶的话会给 13 列，一屏四十本小书扫起来只剩色块。
-      final grid = tester.widget<SliverGrid>(find.byType(SliverGrid).first);
-      final columns =
-          (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
-              .crossAxisCount;
-      expect(columns, 9);
+      final grid = tester.widget<SliverMasonryGrid>(
+        find.byType(SliverMasonryGrid).first,
+      );
+      expect(grid.columns, 9);
       // 列数封顶后多出来的宽度归卡片：一张卡 270dp 上下，是默认窗口的 1.4 倍。
       expect(
         homeShelfCardWidth(

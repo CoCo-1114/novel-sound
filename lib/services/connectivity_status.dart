@@ -10,16 +10,22 @@ typedef ConnectivityView = ({bool online, bool metered});
 
 ConnectivityView foldConnectivity(List<ConnectivityResult> results) {
   var online = false;
-  var metered = false;
+  var unmetered = false;
+  var meteredTransport = false;
   for (final result in results) {
     if (result == ConnectivityResult.none) continue;
     online = true;
-    if (result != ConnectivityResult.wifi &&
-        result != ConnectivityResult.ethernet) {
-      metered = true;
+    if (result == ConnectivityResult.wifi ||
+        result == ConnectivityResult.ethernet) {
+      unmetered = true;
+    } else if (result != ConnectivityResult.vpn) {
+      // VPN carries the underlying transport rather than adding metering of its
+      // own; only classify as metered when a metered link is present or no
+      // unmetered link is reported alongside VPN.
+      meteredTransport = true;
     }
   }
-  return (online: online, metered: online && metered);
+  return (online: online, metered: online && (meteredTransport || !unmetered));
 }
 
 Future<ConnectivityView?> _readConnectivity() async {

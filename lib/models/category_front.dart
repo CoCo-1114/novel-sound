@@ -1,11 +1,7 @@
-/// The category page model.
-///
-/// The 7.x upstream answers with the legacy schema, which carries everything
-/// the official page renders: `rule.tab` (top channels), `rule.dim` (the left
-/// rail dimensions, 全部/主题/角色/情节) and `down_category[]` (flat tiles,
-/// each tagged with its `dim`). Tiles differ per `category_tab` request, so
-/// one fetch renders one channel; switching channels refetches.
+/// One channel of category tags and its navigation metadata.
 library;
+
+import 'novel_filter.dart';
 
 /// One left-rail dimension, e.g. 全部 / 主题 / 角色 / 情节.
 class CategoryDim {
@@ -50,6 +46,7 @@ class CategoryTile {
     this.dim = '',
     this.id = '',
     this.hot = false,
+    this.selection,
   });
 
   final String name;
@@ -62,6 +59,7 @@ class CategoryTile {
   /// `tag == 1` — the hot tiles carry a leading flame icon
   /// （`CategoryLayoutKt` z2.f() → 16dp「热门标签的图片」）.
   final bool hot;
+  final String? selection;
 
   static CategoryTile? fromRaw(dynamic value) {
     if (value is! Map) return null;
@@ -71,7 +69,32 @@ class CategoryTile {
       name: name,
       dim: (value['dim'] ?? '').toString(),
       id: (value['id'] ?? '').toString(),
-      hot: value['tag'] == 1 || value['tag'] == '1',
+      hot: value['hot'] == true || value['tag'] == 1 || value['tag'] == '1',
+      selection: switch (value['selection']) {
+        final String selection when selection.isNotEmpty => selection,
+        _ => null,
+      },
+    );
+  }
+}
+
+class CategoryGroup {
+  const CategoryGroup({required this.name, required this.tiles});
+
+  final String name;
+  final List<CategoryTile> tiles;
+
+  static CategoryGroup? fromRaw(dynamic value) {
+    if (value is! Map || value['name'] is! String || value['tiles'] is! List) {
+      return null;
+    }
+    final name = (value['name'] as String).trim();
+    if (name.isEmpty) return null;
+    return CategoryGroup(
+      name: name,
+      tiles: [
+        for (final tile in value['tiles'] as List) ?CategoryTile.fromRaw(tile),
+      ],
     );
   }
 }
@@ -82,6 +105,8 @@ class CategoryFront {
     required this.tabs,
     required this.dims,
     required this.tiles,
+    this.groups,
+    this.filters = const [],
   });
 
   static const empty = CategoryFront(tabs: [], dims: [], tiles: []);
@@ -89,8 +114,11 @@ class CategoryFront {
   final List<CategoryTab> tabs;
   final List<CategoryDim> dims;
   final List<CategoryTile> tiles;
+  final List<CategoryGroup>? groups;
+  final List<NovelSearchFilter> filters;
 
-  bool get isEmpty => tiles.isEmpty;
+  bool get isEmpty =>
+      groups?.every((group) => group.tiles.isEmpty) ?? tiles.isEmpty;
 
   static CategoryFront fromPayload(Map<String, dynamic> payload) {
     final code = payload['code'];

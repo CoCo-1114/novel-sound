@@ -8,21 +8,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/main.dart';
 import 'package:fqapp/pages/api_service_page.dart';
-import 'package:fqapp/pages/plugin_home_page.dart';
+import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/services/network_proxy_preferences.dart';
-import 'package:fqapp/widgets/desktop_app_frame.dart';
-import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/widgets/settings/core_proxy_settings_panel.dart';
 
 void main() {
-  setUp(() {
-    SharedPreferences.setMockInitialValues({});
-    desktopTab.value = 0;
-  });
-  tearDown(() {
-    debugDefaultTargetPlatformOverride = null;
-    desktopTab.value = 0;
-  });
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+  tearDown(() => debugDefaultTargetPlatformOverride = null);
 
   for (final platform in [TargetPlatform.windows, TargetPlatform.linux]) {
     testWidgets(
@@ -38,6 +30,7 @@ void main() {
         final pending = Completer<void>();
         var starts = 0;
         await tester.pumpWidget(
+          // RootShell 立刻渲染真实首页（#318），HomePage 需要 ProviderScope。
           ProviderScope(
             child: MaterialApp(
               home: RootShell(
@@ -51,27 +44,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.byType(PluginHomePage), findsOneWidget);
-        expect(find.text('启动失败'), findsNothing);
-        expect(starts, 1);
-        if (platform == TargetPlatform.windows) {
-          desktopTab.value = 1;
-        } else {
-          await tester.tap(
-            find.descendant(
-              of: find.byType(ShellDock),
-              matching: find.text('短剧'),
-            ),
-          );
-        }
-        await tester.pump();
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('启动失败'), findsOneWidget);
-        await expectLater(
-          NetworkProxyPreferences.instance.load(),
-          throwsFormatException,
-        );
         await tester.tap(
           find.text(
             platform == TargetPlatform.linux ? '重置代理为默认连接并重试' : '重置代理为直连并重试',
@@ -88,20 +61,7 @@ void main() {
         // （#318），所以既没有「正在启动本地服务...」，也没有失败页。
         expect(find.text('正在启动本地服务...'), findsNothing);
         expect(find.text('启动失败'), findsNothing);
-        if (platform == TargetPlatform.windows) {
-          desktopTab.value = 0;
-        } else {
-          await tester.tap(
-            find.descendant(
-              of: find.byType(ShellDock),
-              matching: find.text('首页'),
-            ),
-          );
-        }
-        await tester.pump();
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(find.byType(PluginHomePage), findsOneWidget);
+        expect(find.byType(HomePage), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
         pending.complete();
         await tester.pump();

@@ -130,7 +130,7 @@ class LibraryBackupService {
   }
 
   Future<({int shelf, int history, int episodes, int groups, int assignments})>
-  restore(LibraryBackup backup) async {
+  restore(LibraryBackup backup, {bool fillMissingShelfMetadata = false}) async {
     if (!LibraryStore.instance.isInitialized || !ShelfStore.instance.isReady) {
       throw StateError('本机数据尚未初始化');
     }
@@ -154,7 +154,10 @@ class LibraryBackupService {
     final merge = backup.groups.isEmpty
         ? (groups: 0, assignments: 0)
         : await groupStore.mergeBackup(backup.groups);
-    final shelf = await ShelfStore.instance.mergeBackup(backup.shelf);
+    final shelf = await ShelfStore.instance.mergeBackup(
+      backup.shelf,
+      fillMissingMetadata: fillMissingShelfMetadata,
+    );
     final library = await LibraryStore.instance.mergeBackup(
       history: backup.history,
       watched: backup.watched,

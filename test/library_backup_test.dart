@@ -11,6 +11,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/library_backup_service.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/media_history_store.dart';
+import 'package:fqapp/services/player_history.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 
@@ -35,6 +36,30 @@ void main() {
     await Hive.close();
     await directory.delete(recursive: true);
   });
+
+  test(
+    'plugin series history keeps its source across backup and restore',
+    () async {
+      final history = PlayerHistory(library, source: 'test_media');
+      await history.save({
+        'id': 'series-1',
+        'bookId': 'series-1',
+        'kind': 'manju',
+        'chapterId': 'episode-1',
+        'position': 30.0,
+      });
+
+      final service = LibraryBackupService();
+      final bytes = (await service.capture(includeAi: false)).encode();
+      final backup = LibraryBackup.decode(bytes);
+      expect(backup.history.single['source'], 'test_media');
+      expect(backup.history.single['id'], 'series-1');
+
+      await library.clearHistory();
+      await service.restore(backup);
+      expect((await history.load('series-1'))?['position'], 30.0);
+    },
+  );
 
   test(
     'portable backup retains progress units and excludes local data',
@@ -77,27 +102,6 @@ void main() {
       expect(novel['positionVersion'], 2);
       final manga = restored.history.singleWhere((e) => e['kind'] == 'manga');
       expect(manga['positionUnit'], 'comic-page');
-      final legacy = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-      final legacyNovel =
-          (legacy['history'] as List).singleWhere(
-                (entry) => entry['kind'] == 'book',
-              )
-              as Map<String, dynamic>;
-      legacyNovel['fanqieImported'] = true;
-      final migrated = LibraryBackup.decode(
-        Uint8List.fromList(utf8.encode(jsonEncode(legacy))),
-      );
-      final imported = migrated.history.singleWhere((e) => e['kind'] == 'book');
-      expect(imported['accountImported'], isTrue);
-      expect(imported, isNot(contains('fanqieImported')));
-      expect(migrated.encodeAsText(), isNot(contains('fanqieImported')));
-      legacyNovel['fanqieImported'] = 'invalid';
-      expect(
-        () => LibraryBackup.decode(
-          Uint8List.fromList(utf8.encode(jsonEncode(legacy))),
-        ),
-        throwsFormatException,
-      );
 
       await library.clearHistory();
       await service.restore(restored);
@@ -166,6 +170,57 @@ void main() {
       expect(library.historySnapshot(), hasLength(111));
     },
   );
+
+  test('account reimport fills missing shelf metadata in place', () async {
+    final unknown = _item('123', title: '未知作品', source: 'fanqie_category');
+    final named = _item('456', title: '本机书名', source: 'fanqie_category');
+    final otherSource = _item('123', title: '其他书源作品', source: 'shuqi');
+    final addedAt = DateTime(2021);
+    await shelf.restoreAll([
+      for (final item in [unknown, named, otherSource])
+        ShelfRecord(item: item, addedAt: addedAt),
+    ]);
+    final backup = LibraryBackup.capture(
+      shelf: [
+        ShelfRecord(
+          item: unknown.copyWith(
+            title: '正确书名',
+            author: '作者',
+            cover: 'https://example.org/book.jpg',
+          ),
+          addedAt: DateTime(2022),
+        ),
+        ShelfRecord(
+          item: named.copyWith(title: '远端书名'),
+          addedAt: DateTime(2022),
+        ),
+      ],
+      history: [],
+      watched: {},
+    );
+    final service = LibraryBackupService();
+    await service.restore(backup);
+    expect(
+      shelf.records().map((record) => record.item.title),
+      contains('未知作品'),
+    );
+    expect(
+      (await service.restore(backup, fillMissingShelfMetadata: true)).shelf,
+      0,
+    );
+    final books = {
+      for (final record in shelf.records())
+        ShelfStore.keyOf(record.item): record,
+    };
+    expect(books, hasLength(3));
+    final repaired = books[ShelfStore.keyOf(unknown)]!;
+    expect(repaired.item.title, '正确书名');
+    expect(repaired.item.author, '作者');
+    expect(repaired.item.cover, 'https://example.org/book.jpg');
+    expect(repaired.addedAt, addedAt);
+    expect(books[ShelfStore.keyOf(named)]!.item.title, '本机书名');
+    expect(books[ShelfStore.keyOf(otherSource)]!.item.title, '其他书源作品');
+  });
 
   test(
     'source metadata and qualified history use a schema-v3 round-trip',
@@ -243,7 +298,7 @@ void main() {
       expect(shuqi.item.creationStatus, 0);
       expect(shuqi.item.wordNumber, 123456);
       // Same numeric id, distinct source-qualified identities.
-      expect(ShelfStore.keyOf(fanqie.item), 'shelf_v1:fanqie/book:123');
+      expect(ShelfStore.keyOf(fanqie.item), 'shelf_v1:book:123');
       expect(ShelfStore.keyOf(shuqi.item), 'shelf_v1:shuqi/book:123');
       expect(restored.history, hasLength(2));
       final fanqieHistory = restored.history.singleWhere(
@@ -261,7 +316,7 @@ void main() {
 
       await LibraryBackupService().restore(restored);
       expect(shelf.records(), hasLength(2));
-      expect(shelf.contains('book', '123', source: 'fanqie'), isTrue);
+      expect(shelf.contains('book', '123'), isTrue);
       expect(shelf.contains('book', '123', source: 'shuqi'), isTrue);
       expect(
         (await library.historyEntry('123'))?['chapterId'],
@@ -322,7 +377,7 @@ void main() {
       );
       json['version'] = 3;
       json['history'] = [
-        {'id': 'invalid/book/id', 'kind': 'book', 'source': 'shuqi'},
+        {'id': 'not-a-book-id', 'kind': 'book', 'source': 'shuqi'},
       ];
       expect(
         () => LibraryBackup.decode(

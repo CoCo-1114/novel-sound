@@ -5,8 +5,6 @@
 
 #include <format>
 
-#include "util/string_converter.h"
-
 #ifdef HAVE_FLUTTER_D3D_TEXTURE
 #include "texture_bridge_gpu.h"
 #else

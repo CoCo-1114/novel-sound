@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
-import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,6 +13,7 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/widgets/wenku/wenku_segments.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/reader_bubble.dart';
 
 import 'support/fakes.dart';
@@ -128,12 +127,12 @@ void main() {
       expect(ReaderBubbleMetrics.forFontSize(30).width, 30);
       expect(ReaderBubbleMetrics.forFontSize(30).height, 30);
       expect(
-        ReaderBubbleMetrics.forFontSize(29).asset,
-        'assets/images/bubble/para_bubble_plain_normal.webp',
+        ReaderBubbleMetrics.forFontSize(29).variant,
+        ParagraphBubbleVariant.plain,
       );
     });
 
-    test('the checkmark and pen-nib masks are wider than tall', () {
+    test('user and author badges are wider than tall', () {
       // cnq 78x72 (26x24dp), cnr 84x78 (28x26dp), cns 97x90 (32.3x30dp);
       // the author group shares the geometry (cne/cnf/cng).
       for (final variant in [
@@ -161,15 +160,15 @@ void main() {
         ReaderBubbleMetrics.forFontSize(
           19,
           variant: ParagraphBubbleVariant.users,
-        ).asset,
-        'assets/images/bubble/para_bubble_users_small.webp',
+        ).variant,
+        ParagraphBubbleVariant.users,
       );
       expect(
         ReaderBubbleMetrics.forFontSize(
           19,
           variant: ParagraphBubbleVariant.author,
-        ).asset,
-        'assets/images/bubble/para_bubble_author_small.webp',
+        ).variant,
+        ParagraphBubbleVariant.author,
       );
     });
 
@@ -183,44 +182,41 @@ void main() {
       // The overflow threshold and below keep the class untouched.
       final untouched = ReaderBubbleMetrics.forFontSize(30).forCount(99);
       expect(untouched.textSize, ReaderBubbleMetrics.forFontSize(30).textSize);
-      expect(untouched.asset, ReaderBubbleMetrics.forFontSize(30).asset);
+      expect(untouched.variant, ReaderBubbleMetrics.forFontSize(30).variant);
     });
   });
 
   group('bubble variant gating', () {
-    test(
-      'plain for ordinary comments, checkmark for many users, nib for the author',
-      () {
-        // Build the three buckets directly through the parsed payload.
-        final parsed = ChapterIdeas.fromPayload(const {
-          'code': 0,
+    test('distinguishes ordinary comments, multiple users and the author', () {
+      // Build the three buckets directly through the parsed payload.
+      final parsed = ChapterIdeas.fromPayload(const {
+        'code': 0,
+        'data': {
           'data': {
-            'data': {
-              '0': {'count': 5, 'user_count': 0, 'is_author_comment': false},
-              '1': {'count': 5, 'user_count': 3, 'is_author_comment': false},
-              '2': {'count': 5, 'user_count': 0, 'is_author_comment': true},
-            },
+            '0': {'count': 5, 'user_count': 0, 'is_author_comment': false},
+            '1': {'count': 5, 'user_count': 3, 'is_author_comment': false},
+            '2': {'count': 5, 'user_count': 0, 'is_author_comment': true},
           },
-        });
-        expect(
-          parsed.forParagraph(0)!.bubbleVariant,
-          ParagraphBubbleVariant.plain,
-        );
-        expect(
-          parsed.forParagraph(1)!.bubbleVariant,
-          ParagraphBubbleVariant.users,
-        );
-        expect(
-          parsed.forParagraph(2)!.bubbleVariant,
-          ParagraphBubbleVariant.author,
-        );
-        expect(parsed.bubbleVariants, {
-          0: ParagraphBubbleVariant.plain,
-          1: ParagraphBubbleVariant.users,
-          2: ParagraphBubbleVariant.author,
-        });
-      },
-    );
+        },
+      });
+      expect(
+        parsed.forParagraph(0)!.bubbleVariant,
+        ParagraphBubbleVariant.plain,
+      );
+      expect(
+        parsed.forParagraph(1)!.bubbleVariant,
+        ParagraphBubbleVariant.users,
+      );
+      expect(
+        parsed.forParagraph(2)!.bubbleVariant,
+        ParagraphBubbleVariant.author,
+      );
+      expect(parsed.bubbleVariants, {
+        0: ParagraphBubbleVariant.plain,
+        1: ParagraphBubbleVariant.users,
+        2: ParagraphBubbleVariant.author,
+      });
+    });
   });
 
   group('bubble label', () {
@@ -253,98 +249,42 @@ void main() {
     });
   });
 
-  group('bubble appearance', () {
-    testWidgets('paints the official mask: outlined body, hollow interior', (
-      tester,
-    ) async {
-      // The official artwork is a black alpha mask of a speech-bubble outline
-      // tinted at draw time. Painting pixels is the only way to assert the
-      // tinted bitmap really is an outline with a transparent interior.
-      final boundary = GlobalKey();
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            backgroundColor: Colors.white,
-            body: Center(
-              child: RepaintBoundary(
-                key: boundary,
-                child: ReaderParagraphBubble(
-                  count: 42,
-                  metrics: ReaderBubbleMetrics.forFontSize(18),
-                  preset: ReaderThemePreset.light,
+  testWidgets(
+    'uses all nine bundled masks and tints them for the reader theme',
+    (tester) async {
+      for (final variant in ParagraphBubbleVariant.values) {
+        for (final (fontSize, suffix, preset) in [
+          (19.0, 'small', ReaderThemePreset.light),
+          (29.0, 'normal', ReaderThemePreset.dark),
+          (30.0, 'large', ReaderThemePreset.eink),
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ReaderParagraphBubble(
+                  count: 100,
+                  metrics: ReaderBubbleMetrics.forFontSize(
+                    fontSize,
+                    variant: variant,
+                  ),
+                  preset: preset,
                 ),
               ),
             ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      // The asset decodes on a real async loader the fake clock does not drive;
-      // give it a beat of real time, then pump the delivered image in.
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      });
-      await tester.pumpAndSettle();
-
-      final painted = await tester.runAsync(() async {
-        final object =
-            boundary.currentContext!.findRenderObject()!
-                as RenderRepaintBoundary;
-        final image = await object.toImage();
-        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-        final result = (
-          size: image.width,
-          pixels: Uint8List.fromList(data!.buffer.asUint8List()),
-        );
-        image.dispose();
-        return result;
-      });
-      final (size: width, pixels: bytes) = painted!;
-      final height = bytes.length ~/ 4 ~/ width;
-      int alphaAt(int x, int y) => bytes[(y * width + x) * 4 + 3];
-
-      // Measured from cni.webp: the body's top stroke sits ~4.5-5.5dp below
-      // the top of the 24x24dp square box, above the label column (12dp from
-      // the box's left edge).
-      const centreX = ReaderBubbleMetrics.gap + 12;
-      final centreY = height ~/ 2;
-      // Small box: 24x24dp.
-      final boxTop = centreY - 12;
-
-      // The outline is painted where the body's top stroke must be.
-      expect(
-        alphaAt(centreX.round(), (boxTop + 5).round()),
-        greaterThan(0),
-        reason: 'the bubble outline must be painted',
-      );
-      // A point inside the body between the top stroke (~5.5dp) and the label
-      // glyphs (~8dp) must stay page colour: that is what "outlined, not
-      // filled" means for this bubble.
-      // 6dp sits at the stroke's antialiased tail edge, so accept near-zero:
-      // a filled bubble would paint 255 here.
-      expect(
-        alphaAt(centreX.round(), boxTop + 6),
-        lessThan(32),
-        reason:
-            'inside the bubble body, above the glyph, must stay near-transparent',
-      );
-
-      // The mask is mostly transparent (15.8% opaque); a filled bubble would
-      // paint essentially the whole box.
-      var paintedInBox = 0;
-      for (var y = 0; y < height; y++) {
-        for (var x = 0; x < width; x++) {
-          if (alphaAt(x, y) > 0) paintedInBox++;
+          );
+          final asset =
+              'assets/images/bubble/para_bubble_${variant.name}_$suffix.webp';
+          final bytes = await tester.runAsync(() => rootBundle.load(asset));
+          expect(bytes?.lengthInBytes, greaterThan(0));
+          final image = tester.widget<Image>(find.byType(Image));
+          expect((image.image as AssetImage).assetName, asset);
+          expect(image.color, preset.mutedTextColor);
+          expect(image.colorBlendMode, BlendMode.srcIn);
+          expect(find.text('99+'), findsOneWidget);
         }
       }
-      expect(paintedInBox, greaterThan(0));
-      expect(
-        paintedInBox / (width * height),
-        lessThan(0.6),
-        reason: 'the official outline covers a small fraction of its box',
-      );
-    });
-  });
+    },
+  );
 
   group('ReaderPage bubbles', () {
     Future<void> pumpReader(
@@ -456,6 +396,43 @@ void main() {
       await closeReaderSettingsSheet(tester);
       expect((await ReaderPreferences.load()).showParagraphBubbles, isTrue);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('indexed fallback repairs a cached plain-text chapter', (
+      tester,
+    ) async {
+      final cache = MemoryChapterCache();
+      cache.content['book'] = {
+        'c1': ChapterContent.fromPlainText(
+          '第一章\n第一段话。\n第二段话。\n第三段话。',
+        ).toCacheText(),
+      };
+      final refreshed = Completer<String>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ReaderPage(
+            bookId: 'book',
+            title: '测试书',
+            chapters: _chapters,
+            startIndex: 0,
+            readerStore: MemoryReaderStore(),
+            chapterCache: cache,
+            chapterLoader: (_) => refreshed.future,
+            ideasLoader: (_) async => _ideas(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderParagraphBubble), findsNothing);
+      refreshed.complete(
+        parseChapterContent(_html, illustrationsChecked: false).toCacheText(),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('42'), findsOneWidget);
+      expect(find.text('7'), findsOneWidget);
+      final saved = ChapterContent.fromCacheText(cache.content['book']!['c1']!);
+      expect(saved.paragraphIdsChecked, isTrue);
+      expect(saved.illustrationsChecked, isFalse);
     });
 
     for (final previouslyChecked in [false, true]) {

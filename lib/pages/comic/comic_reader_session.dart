@@ -52,14 +52,12 @@ extension _ComicReaderSession on _ComicReaderPageState {
     try {
       _imageRequest?.cancel();
       final request = _imageRequest = BackendRequest();
-      final images = await ApiClient.instance.withCancellation(
+      final api = widget.comicApi ?? ApiClient.instance;
+      final images = await api.withCancellation(
         request,
         () async =>
             await (widget.chapterLoader?.call(chapter) ??
-                ApiClient.instance.comicImages(
-                  chapter.itemId,
-                  bookId: widget.bookId,
-                )),
+                api.comicImages(chapter.itemId, bookId: widget.bookId)),
       );
       if (!mounted || generation != _loadGeneration) return;
       if (images.isEmpty) throw const ApiException('本章暂无可阅读图片');
@@ -344,6 +342,7 @@ extension _ComicReaderSession on _ComicReaderPageState {
   }
 
   Future<void> _showDirectory() async {
+    _readerPanelOpen = true;
     final selected = await showComicDirectorySheet(
       context: context,
       chapters: widget.chapters,

@@ -96,18 +96,13 @@ class CommentReplyPage {
   static CommentReplyPage fromPayload(Map<String, dynamic> payload) {
     final code = payload['code'];
     if (code != null && code != 0 && code != 200) return empty;
-    final envelope = payload['data'];
-    final data = envelope is Map && envelope['data'] is Map
-        ? envelope['data']
-        : envelope;
+    final data = payload['data'];
     if (data is! Map) return empty;
     final replies = <CommentReply>[];
-    final raw = data['reply_list'] ?? data['data_list'];
+    final raw = data['reply_list'];
     if (raw is List) {
       for (final entry in raw) {
-        final reply = CommentReply.fromRaw(
-          entry is Map ? entry['reply'] ?? entry : entry,
-        );
+        final reply = CommentReply.fromRaw(entry);
         if (reply != null) replies.add(reply);
       }
     }

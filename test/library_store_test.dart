@@ -43,12 +43,7 @@ void main() {
         'hist': jsonEncode([
           {'id': 'new', 'title': 'New book', 'time': 200},
           'damaged entry',
-          {
-            'id': 'old',
-            'title': 'Old book',
-            'time': 100,
-            'fanqieImported': true,
-          },
+          {'id': 'old', 'title': 'Old book', 'time': 100},
         ]),
         'read_time_map': jsonEncode({
           'new': {'2026-9-8': 60, 'damaged': 'not a number'},
@@ -63,9 +58,6 @@ void main() {
       expect(store.readTimeSnapshot(), {
         'new': {'2026-9-8': 60.0},
       });
-      final migrated = Hive.box('history').get('old') as Map;
-      expect(migrated['accountImported'], isTrue);
-      expect(migrated, isNot(contains('fanqieImported')));
       final preferences = await SharedPreferences.getInstance();
       expect(preferences.containsKey('hist'), isFalse);
       expect(preferences.containsKey('read_time_map'), isFalse);
@@ -80,7 +72,6 @@ void main() {
         'id': 'existing',
         'title': 'Current title',
         'episode': 5,
-        'fanqieImported': true,
       });
       final readTime = await Hive.openBox('read_time');
       await readTime.put('existing', {'2026-9-8': 90.0});
@@ -96,9 +87,6 @@ void main() {
       });
       await store.init();
       expect((await store.historyEntry('existing'))?['title'], 'Current title');
-      final migrated = history.get('existing') as Map;
-      expect(migrated['accountImported'], isTrue);
-      expect(migrated, isNot(contains('fanqieImported')));
       expect(
         (await store.historyEntry('missing'))?['title'],
         'Still to migrate',
@@ -221,21 +209,16 @@ void main() {
   );
 
   test('imported history is capped instead of growing unbounded', () async {
-    final history = await Hive.openBox('history');
+    await store.init();
+    final history = Hive.box('history');
     await history.putAll({
       for (var index = 0; index < 10001; index++)
         'imported-$index': {
           'id': 'imported-$index',
           'time': index,
-          'fanqieImported': true,
+          'accountImported': true,
         },
     });
-    await store.init();
-    expect((history.get('imported-10000') as Map)['accountImported'], isTrue);
-    expect(
-      history.get('imported-10000') as Map,
-      isNot(contains('fanqieImported')),
-    );
     await store.addHistory({'id': 'new', 'title': 'Newest', 'time': 20000});
     // 10000 imported (oldest trimmed) + the record just written.
     expect(history.length, 10001);
@@ -439,7 +422,7 @@ void main() {
         'audio',
       });
       expect(store.historySnapshot().map(historySource).toSet(), {
-        'catalog',
+        'fanqie',
         'shuqi',
       });
       expect(store.readTimeSnapshot(), {

@@ -7,7 +7,6 @@ import '../../models/book_comment.dart';
 import '../../models/chapter_ideas.dart';
 import '../../models/comment_reply.dart';
 import '../../services/reader_preferences.dart';
-import '../comment_emoji.dart';
 import '../comment_images.dart';
 import '../home/home_design.dart';
 import 'reader_theme.dart';
@@ -32,13 +31,7 @@ class ReaderIdeasSheet extends StatefulWidget {
   ///
   /// Replies are read-only here for the same reason as the detail page: the
   /// backend exposes counts but no reaction writes (issue #95).
-  final Future<CommentReplyPage> Function(BookComment comment)? replyLoader;
-  final String authorId;
-  final Future<String> Function()? loadAuthorId;
-
-  /// 官方段评面板不点开也能在父楼层下看到回复（截图对照 2026-11-26）。
-  /// 默认关闭：离线/测试调用方注入数据时不需要为此多发请求。
-  final bool autoPreviewReplies;
+  final Future<CommentReplyPage> Function(String commentId)? replyLoader;
   final Future<CommentReplyPage> Function(String commentId, String cursor)?
   loadMoreReplies;
 
@@ -49,9 +42,6 @@ class ReaderIdeasSheet extends StatefulWidget {
     required this.preset,
     this.initialParaIndex,
     this.replyLoader,
-    this.authorId = '',
-    this.loadAuthorId,
-    this.autoPreviewReplies = false,
     this.loadMoreReplies,
   });
 
@@ -72,7 +62,6 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
 
   bool _loading = false;
   bool _failed = false;
-  late String _authorId = _accountId(widget.authorId);
   final ScrollController _scroll = ScrollController();
 
   Color get _textColor =>
@@ -92,21 +81,6 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
       orElse: () => paragraphs.first,
     );
     unawaited(_load());
-    final loader = widget.loadAuthorId;
-    if (_authorId.isEmpty && loader != null) unawaited(_loadAuthor(loader));
-  }
-
-  // Book details can prefix the author account ID with its novel namespace.
-  static String _accountId(String id) =>
-      id.startsWith('2_') ? id.substring(2) : id;
-
-  Future<void> _loadAuthor(Future<String> Function() loader) async {
-    try {
-      final id = _accountId(await loader());
-      if (mounted && id.isNotEmpty) setState(() => _authorId = id);
-    } catch (_) {
-      // Comments can still be read without a verified author badge.
-    }
   }
 
   @override
@@ -333,16 +307,10 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
             return _moreFooter();
           }
           return _CommentRow(
-            key: ValueKey((index, comments[index].id)),
             comment: comments[index],
-            byBookAuthor:
-                _authorId.isNotEmpty &&
-                _authorId != '0' &&
-                _accountId(comments[index].userId) == _authorId,
             textColor: _textColor,
             mutedColor: _mutedColor,
             replyLoader: widget.replyLoader,
-            autoPreviewReplies: widget.autoPreviewReplies,
             loadMoreReplies: widget.loadMoreReplies,
           );
         },
@@ -392,20 +360,15 @@ class _CommentRow extends StatefulWidget {
   final BookComment comment;
   final Color textColor;
   final Color mutedColor;
-  final Future<CommentReplyPage> Function(BookComment comment)? replyLoader;
-  final bool byBookAuthor;
-  final bool autoPreviewReplies;
+  final Future<CommentReplyPage> Function(String commentId)? replyLoader;
   final Future<CommentReplyPage> Function(String commentId, String cursor)?
   loadMoreReplies;
 
   const _CommentRow({
-    super.key,
     required this.comment,
-    required this.byBookAuthor,
     required this.textColor,
     required this.mutedColor,
     this.replyLoader,
-    this.autoPreviewReplies = false,
     this.loadMoreReplies,
   });
 
@@ -415,22 +378,8 @@ class _CommentRow extends StatefulWidget {
 
 class _CommentRowState extends State<_CommentRow> {
   CommentReplyPage? _replies;
-  bool _collapsed = false;
   bool _loading = false;
   bool _failed = false;
-
-  /// 上游明确回了「没有回复」（code=0 但 reply_list 为空）。这跟请求失败不是
-  /// 一回事：段评的 reply_count 常常大于 0，实际上游早把这批回复清掉了。
-  bool _empty = false;
-
-  /// 用户点过「展开」：回复全部展开，不再是预览态。
-  bool _expanded = false;
-
-  /// 自动预览只发一次，失败也不反复重试（手动点开仍可重试）。
-  bool _previewStarted = false;
-
-  /// 预览上限：官方在楼层下先露两条，余下走「查看全部」。
-  static const int _previewLimit = 2;
 
   BookComment get comment => widget.comment;
   Color get textColor => widget.textColor;
@@ -438,121 +387,42 @@ class _CommentRowState extends State<_CommentRow> {
 
   /// Zero-reply comments get no collapsible footer (issue #173); the official
   /// list only appends one when replies remain.
-  ///
-  /// 预览到回复而上游计数为 0 时也算有回复，否则预览出来的回复会在重排后连同
-  /// 入口一起消失。
-  bool get _hasReplies => _replies != null || comment.replyCount > 0;
-
-  /// 预览里还有没露出来的回复。
-  bool get _hasHiddenReplies =>
-      widget.autoPreviewReplies &&
-      !_expanded &&
-      (_replies?.replies.length ?? 0) > _previewLimit;
-
-  @override
-  void initState() {
-    super.initState();
-    _schedulePreview();
-  }
-
-  @override
-  void didUpdateWidget(_CommentRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.comment.id != widget.comment.id) {
-      _replies = null;
-      _failed = false;
-      _empty = false;
-      _loading = false;
-      _expanded = false;
-      _collapsed = false;
-      _previewStarted = false;
-      _schedulePreview();
-    }
-  }
-
-  /// 首帧之后再拉预览，避免 build 期间发请求。
-  void _schedulePreview() {
-    if (!widget.autoPreviewReplies || widget.replyLoader == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _previewStarted) return;
-      _previewStarted = true;
-      unawaited(_loadReplies(manual: false));
-    });
-  }
-
-  /// 预览态只渲染前 [_previewLimit] 条。
-  CommentReplyPage _previewPage(CommentReplyPage page) {
-    if (!widget.autoPreviewReplies ||
-        _expanded ||
-        page.replies.length <= _previewLimit) {
-      return page;
-    }
-    return CommentReplyPage(
-      replies: List.unmodifiable(page.replies.take(_previewLimit)),
-      totalCount: page.totalCount,
-      hasMore: page.hasMore,
-      cursor: page.cursor,
-    );
-  }
+  bool get _hasReplies => (_replies?.totalCount ?? comment.replyCount) > 0;
 
   Future<void> _toggleReplies() async {
     if (_loading) return;
-    // 有回复时：先把折叠的预览全展开，已全展开则收起；还没有回复才去拉。
     if (_replies != null) {
       setState(() {
-        if (_collapsed || _hasHiddenReplies) {
-          _collapsed = false;
-          _expanded = true;
-        } else {
-          _collapsed = true;
-        }
+        _replies = null;
+        _failed = false;
       });
       return;
     }
-    await _loadReplies(manual: true);
+    await _loadReplies();
   }
 
-  Future<void> _loadReplies({required bool manual, String? cursor}) async {
+  Future<void> _loadReplies({String? cursor}) async {
     if (_loading) return;
-    final loader = widget.replyLoader;
-    final loadMore = widget.loadMoreReplies;
     final previous = _replies;
-    if (comment.id.isEmpty ||
-        (cursor == null
-            ? loader == null
-            : loadMore == null || previous == null)) {
-      return;
-    }
-    var leased = false;
-    if (!manual) {
-      await _ReplyPreviewGate.acquire();
-      leased = true;
-    }
-    if (!mounted ||
-        _loading ||
-        (cursor == null && (_replies != null || _empty))) {
-      if (leased) _ReplyPreviewGate.release();
+    if (cursor == null
+        ? widget.replyLoader == null
+        : widget.loadMoreReplies == null) {
       return;
     }
     setState(() {
       _loading = true;
       _failed = false;
-      _empty = false;
     });
     try {
       final page = await (cursor == null
-          ? loader!(comment)
-          : loadMore!(comment.id, cursor));
+          ? widget.replyLoader!(comment.id)
+          : widget.loadMoreReplies!(comment.id, cursor));
       if (!mounted) return;
       setState(() {
-        if (cursor == null) {
-          _empty = page.isEmpty;
-          if (page.isNotEmpty) {
-            _replies = page;
-            _expanded = manual;
-          }
+        if (previous == null) {
+          _replies = page;
         } else {
-          final seen = previous!.replies.map((reply) => reply.id).toSet();
+          final seen = previous.replies.map((reply) => reply.id).toSet();
           _replies = CommentReplyPage(
             replies: [
               ...previous.replies,
@@ -570,11 +440,9 @@ class _CommentRowState extends State<_CommentRow> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _failed = manual;
+        _failed = true;
         _loading = false;
       });
-    } finally {
-      if (leased) _ReplyPreviewGate.release();
     }
   }
 
@@ -592,56 +460,36 @@ class _CommentRowState extends State<_CommentRow> {
   /// Without a loader it stays a plain count, exactly as before: an offline
   /// caller must not get a control that can only fail.
   Widget _replyCounter(TextStyle metaStyle) {
-    final canOpen = widget.replyLoader != null && comment.id.isNotEmpty;
-    final loaded = _replies;
-    final open = loaded != null && !_collapsed;
-    // 预览到的条数优先：上游的 reply_count 经常是 0，而回复其实拿得到。
-    final loadedTotal = loaded == null
-        ? 0
-        : (loaded.totalCount > 0 ? loaded.totalCount : loaded.replies.length);
-    final label = comment.replyCount > 0 ? comment.replyCount : loadedTotal;
-    final labelText = formatCount(label);
-    final totalText = formatCount(loadedTotal);
+    final canOpen = widget.replyLoader != null;
+    final open = _replies != null;
+    final label = _replies?.totalCount ?? comment.replyCount;
     // 不可展开时保留原来的只读计数，不冒充「展开 N 条回复」。
     if (!canOpen) {
-      return Text(label > 0 ? '回复 $labelText' : '回复', style: metaStyle);
+      return Text(
+        label > 0 ? '回复 ${formatCount(label)}' : '回复',
+        style: metaStyle,
+      );
     }
-    final String text;
-    if (_loading && !open) {
-      text = '加载中';
-    } else if (!open && _empty) {
-      // 上游确实没有回复：直说，而不是让用户反复点「展开 N 条回复」。
-      text = '暂无回复';
-    } else if (!open) {
-      text = '展开 $labelText 条回复';
-    } else if (_hasHiddenReplies) {
-      text = '查看全部 $totalText 条回复';
-    } else {
-      text = '收起';
-    }
-    // 「暂无回复」是终态：不挂点击、不画箭头，避免用户反复点一个只会再空一次的入口。
-    final inert = !open && _empty;
+    final text = _loading
+        ? '加载中'
+        : open
+        ? '收起'
+        : '展开 ${formatCount(label)} 条回复';
     return GestureDetector(
       key: ValueKey('reader_reply_toggle_${comment.id}'),
       behavior: HitTestBehavior.opaque,
-      onTap: inert ? null : () => unawaited(_toggleReplies()),
+      onTap: () => unawaited(_toggleReplies()),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(text, style: metaStyle),
-          if (!inert) ...[
-            const SizedBox(width: 2),
-            // 官方是把同一个箭头旋转 0°/180°，这里用上下箭头等价表达。
-            AnimatedRotation(
-              turns: open ? 0.5 : 0,
-              duration: const Duration(milliseconds: 160),
-              child: Icon(
-                LucideIcons.chevron_down,
-                size: 13,
-                color: mutedColor,
-              ),
-            ),
-          ],
+          const SizedBox(width: 2),
+          // 官方是把同一个箭头旋转 0°/180°，这里用上下箭头等价表达。
+          AnimatedRotation(
+            turns: open ? 0.5 : 0,
+            duration: const Duration(milliseconds: 160),
+            child: Icon(LucideIcons.chevron_down, size: 13, color: mutedColor),
+          ),
         ],
       ),
     );
@@ -650,7 +498,6 @@ class _CommentRowState extends State<_CommentRow> {
   @override
   Widget build(BuildContext context) {
     final time = comment.paragraphTime();
-    final loadedRepliesCursor = _replies?.cursor;
     final metaStyle = TextStyle(color: mutedColor, fontSize: 12.5, height: 1.3);
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
@@ -681,7 +528,7 @@ class _CommentRowState extends State<_CommentRow> {
                         ),
                       ),
                     ),
-                    if (widget.byBookAuthor) ...[
+                    if (comment.isAuthor) ...[
                       const SizedBox(width: 5),
                       const Text(
                         '作者',
@@ -695,8 +542,8 @@ class _CommentRowState extends State<_CommentRow> {
                 ),
                 const SizedBox(height: 6),
                 if (comment.text.isNotEmpty)
-                  CommentEmojiText(
-                    text: comment.text,
+                  Text(
+                    comment.text,
                     style: TextStyle(
                       color: textColor,
                       fontSize: 16,
@@ -707,11 +554,10 @@ class _CommentRowState extends State<_CommentRow> {
                   if (comment.text.isNotEmpty) const SizedBox(height: 8),
                   CommentImages(imageUrls: comment.imageUrls),
                 ],
-                if (_replies case final CommentReplyPage loaded
-                    when !_collapsed) ...[
+                if (_replies case final CommentReplyPage loaded) ...[
                   const SizedBox(height: 8),
                   _ReplyList(
-                    page: _previewPage(loaded),
+                    page: loaded,
                     textColor: textColor,
                     mutedColor: mutedColor,
                   ),
@@ -721,33 +567,17 @@ class _CommentRowState extends State<_CommentRow> {
                     TextButton(
                       onPressed: _loading
                           ? null
-                          : () => unawaited(
-                              _loadReplies(manual: true, cursor: loaded.cursor),
-                            ),
+                          : () =>
+                                unawaited(_loadReplies(cursor: loaded.cursor)),
                       child: Text(_loading ? '加载中' : '查看更多回复'),
                     ),
                 ],
                 if (_failed) ...[
-                  const SizedBox(height: 2),
-                  // 失败文案本身就是重试入口：官方在这里是静默的，但用户
-                  // 点开过就应该能再试一次，而不是被一句「失败」卡住。
-                  TextButton(
+                  const SizedBox(height: 6),
+                  Text(
+                    '回复加载失败',
                     key: ValueKey('reader_reply_error_${comment.id}'),
-                    onPressed: _loading
-                        ? null
-                        : () => _loadReplies(
-                            manual: true,
-                            cursor: loadedRepliesCursor,
-                          ),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      minimumSize: const Size(0, 28),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: Text(
-                      '回复加载失败，点击重试',
-                      style: TextStyle(color: mutedColor, fontSize: 12.5),
-                    ),
+                    style: TextStyle(color: mutedColor, fontSize: 12.5),
                   ),
                 ],
                 const SizedBox(height: 10),
@@ -896,9 +726,8 @@ class _ReplyTile extends StatelessWidget {
                           style: TextStyle(color: mutedColor, fontSize: 11.5),
                         ),
                       // Image-only replies would otherwise leave a blank line.
-                      if (reply.text.isNotEmpty) const TextSpan(text: '\n'),
                       if (reply.text.isNotEmpty)
-                        ...commentEmojiSpans(reply.text, fontSize: 13.5),
+                        TextSpan(text: '\n${reply.text}'),
                     ],
                   ),
                 ),
@@ -955,30 +784,4 @@ class _IdeaAvatar extends StatelessWidget {
             ),
     ),
   );
-}
-
-/// 段评预览的并发闸门：一屏能挂二十条评论，全部同时摘要会打爆上游。
-/// 只在自动预览（用户没点开）时占用，手动点开不加限。
-class _ReplyPreviewGate {
-  static const int _maxConcurrent = 3;
-  static int _active = 0;
-  static final List<Completer<void>> _waiting = <Completer<void>>[];
-
-  static Future<void> acquire() {
-    if (_active < _maxConcurrent) {
-      _active += 1;
-      return Future<void>.value();
-    }
-    final completer = Completer<void>();
-    _waiting.add(completer);
-    return completer.future;
-  }
-
-  static void release() {
-    if (_waiting.isEmpty) {
-      _active -= 1;
-      return;
-    }
-    _waiting.removeAt(0).complete();
-  }
 }

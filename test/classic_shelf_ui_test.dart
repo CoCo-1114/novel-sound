@@ -638,18 +638,12 @@ void main() {
     );
 
     testWidgets(
-      'collection empty: manju filter flips the action copy and the notice sits above the screen center',
+      'collection empty: manju filter updates the notice above the screen center',
       (tester) async {
         await _size(tester);
         final style = _style();
         await tester.pumpWidget(
-          _app(
-            style,
-            page: LibraryPage(
-              cacheStore: MemoryChapterCache(),
-              onFindDrama: () {},
-            ),
-          ),
+          _app(style, page: LibraryPage(cacheStore: MemoryChapterCache())),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.text('收藏'));
@@ -659,17 +653,14 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('暂无漫剧'), findsOneWidget);
-        expect(find.text('找漫剧'), findsOneWidget);
+        expect(find.text('找漫剧'), findsNothing);
         expect(find.text('找短剧'), findsNothing);
         // The header (tabs + toolbar) already takes ~110dp, so the notice
         // block must not sink below the screen's visual center (450 at this
         // surface size).
         final block = tester.getRect(
           find
-              .ancestor(
-                of: find.byKey(const Key('collection-find-drama-button')),
-                matching: find.byType(Column),
-              )
+              .ancestor(of: find.text('暂无漫剧'), matching: find.byType(Column))
               .first,
         );
         expect(block.center.dy, lessThan(490));
@@ -684,26 +675,17 @@ void main() {
         await _size(tester);
         final style = _style();
         await tester.pumpWidget(
-          _app(
-            style,
-            page: LibraryPage(
-              cacheStore: MemoryChapterCache(),
-              onFindDrama: () {},
-            ),
-          ),
+          _app(style, page: LibraryPage(cacheStore: MemoryChapterCache())),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.text('收藏'));
         await tester.pumpAndSettle();
-        Rect block() => tester.getRect(
+        Rect block(String title) => tester.getRect(
           find
-              .ancestor(
-                of: find.byKey(const Key('collection-find-drama-button')),
-                matching: find.byType(Column),
-              )
+              .ancestor(of: find.text(title), matching: find.byType(Column))
               .first,
         );
-        final plainCenter = block().center.dy;
+        final plainCenter = block('暂无收藏内容').center.dy;
 
         // The “已筛选 · 清除筛选” row pushes the remaining area down by
         // 40dp; the compensated anchor must keep the notice on the same
@@ -713,7 +695,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('暂无漫剧'), findsOneWidget);
-        final filteredCenter = block().center.dy;
+        final filteredCenter = block('暂无漫剧').center.dy;
         expect((filteredCenter - plainCenter).abs(), lessThan(2));
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());

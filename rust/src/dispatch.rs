@@ -12,11 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-#[cfg(any(test, source_handlers))]
-use crate::endpoints::RawOut;
 use crate::endpoints::{router, Params, Server};
-#[cfg(any(test, source_handlers))]
-use crate::error::ApiError;
 
 #[derive(Debug, Clone, Default)]
 pub struct Request {
@@ -205,7 +201,7 @@ pub fn requires_capability(path: &str) -> bool {
 
 #[cfg(feature = "app")]
 async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) -> Option<Response> {
-    let root = server.novel_root.clone()?;
+    let root = server.novel_root.clone();
     let query = Params::parse(&req.query);
     let path = req.path.trim_end_matches('/');
     let read_route = router::match_rest_path(path, &query);
@@ -216,7 +212,7 @@ async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) ->
             | "audio_timepoint" | "wkcontent" | "tones" => Some(("audioProvider", path)),
             "search"
                 if route.params.get("tab_type") == Some("2")
-                    && !matches!(route.params.get("search_type"), Some("catalog" | "fanqie")) =>
+                    && route.params.get("search_type") != Some("catalog") =>
             {
                 Some(("audioProvider", "/api/v1/search/media"))
             }
@@ -232,7 +228,7 @@ async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) ->
             }
             "search"
                 if matches!(route.params.get("tab_type"), Some("8" | "11"))
-                    && !matches!(route.params.get("search_type"), Some("catalog" | "fanqie")) =>
+                    && route.params.get("search_type") != Some("catalog") =>
             {
                 Some(("mediaCatalog", "/api/v1/search/media"))
             }
@@ -308,8 +304,7 @@ async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) ->
         ACCOUNT_HISTORY_PATH => ("accountImport", "/v1/account/history"),
         ACCOUNT_LIBRARY_PATH => ("accountImport", "/v1/account/library"),
         _ if read_route.as_ref().is_some_and(|route| {
-            route.api == "search"
-                && matches!(route.params.get("search_type"), Some("catalog" | "fanqie"))
+            route.api == "search" && route.params.get("search_type") == Some("catalog")
         }) =>
         {
             ("bookstoreFeed", "/api/v1/search")
@@ -444,21 +439,8 @@ async fn dispatch_request(server: &Server, req: &Request, _in_process: bool) -> 
         return response;
     }
 
-    // Account credentials belong in a bounded POST body, never in route/query
-    // parameters, endpoint error logs, or the anonymous rotating device pool.
-    #[cfg(any(test, legacy_catalog_handlers))]
-    match path.trim_end_matches('/') {
-        ACCOUNT_HISTORY_PATH => return crate::endpoints::account_history::handle(ctx, req).await,
-        ACCOUNT_LIBRARY_PATH => return crate::endpoints::account_library::handle(ctx, req).await,
-        _ => {}
-    }
-
     if path == "/health" {
-        #[cfg(any(test, source_handlers))]
-        let devices = ctx.pool.count().await;
-        #[cfg(not(any(test, source_handlers)))]
-        let devices = 0;
-        return Response::json(200, &json!({ "status": "ok", "devices": devices }));
+        return Response::json(200, &json!({ "status": "ok", "devices": 0 }));
     }
 
     // static file server for the runtime cache directory (manga images,
@@ -472,86 +454,10 @@ async fn dispatch_request(server: &Server, req: &Request, _in_process: bool) -> 
         return crate::static_files::serve(Path::new(&ctx.src_dir), rest, req).await;
     }
 
-    #[cfg(any(test, source_handlers))]
-    return dispatch_legacy(server, req).await;
-    #[cfg(not(any(test, source_handlers)))]
     Response::json(404, &json!({"success":false,"error":"书源接口不存在"}))
 }
 
-#[cfg(any(test, source_handlers))]
-async fn dispatch_legacy(server: &Server, req: &Request) -> Response {
-    let path = req.path.as_str();
-    let ctx = &server.ctx;
-    let mut params = Params::parse(&req.query);
-    let m = match router::match_rest_path(path, &params) {
-        Some(m) => m,
-        None => {
-            if ctx.cfg.anti_crawler.enabled && !ctx.cfg.anti_crawler.redirect_url.is_empty() {
-                // A 302 without Location is not a redirect; clients just show
-                // the body. The URL stays in the body for the FFI transport,
-                // which surfaces status and body only.
-                let url = ctx.cfg.anti_crawler.redirect_url.clone();
-                let mut response =
-                    Response::text(302, "text/plain; charset=utf-8", url.clone().into_bytes());
-                response.headers.push(("location".to_string(), url));
-                return response;
-            }
-            return Response::json(
-                404,
-                &json!({ "success": false, "error": format!("not found: {path}") }),
-            );
-        }
-    };
-    params = m.params;
-
-    // Method enforcement for device-bound writes: see DEVICE_BOUND_WRITE_APIS
-    // and the note it references.
-    if DEVICE_BOUND_WRITE_APIS.contains(&m.api) && !req.method.eq_ignore_ascii_case("POST") {
-        return method_not_allowed();
-    }
-
-    // HTML page endpoints write their own response and bypass the envelope.
-    if let Some(raw) = server.raw_handler(m.api) {
-        return match raw(ctx, &params).await {
-            Ok(RawOut {
-                status,
-                content_type,
-                body,
-            }) => Response::text(status, content_type, body),
-            Err(e) => {
-                log::warn!("api {} failed: {}", m.api, e.message());
-                error_response(&e)
-            }
-        };
-    }
-
-    let Some(ep) = server.handler(m.api) else {
-        return Response::json(
-            404,
-            &json!({ "success": false, "error": format!("unsupported api type: {}", m.api) }),
-        );
-    };
-
-    // Sessions opened by recommend pagination are bound to the device that
-    // opened them; pin it so page N+1 does not rotate to a different device.
-    if let Some(pin) = router::pin_from_session(&mut params, &ctx.pool).await {
-        params.set(crate::endpoints::INTERNAL_DEVICE_PIN_KEY, pin);
-    }
-
-    match ep(ctx, &params).await {
-        Ok(mut data) => {
-            data = ctx.filters.apply(path, data);
-            Response::json(200, &data)
-        }
-        Err(e) => {
-            // Release builds have no console; this is the only trace a
-            // business failure leaves in logcat (tag fqapi_core).
-            log::warn!("api {} failed: {}", m.api, e.message());
-            error_response(&e)
-        }
-    }
-}
-
+#[cfg(feature = "app")]
 fn method_not_allowed() -> Response {
     let mut response = Response::json(
         405,
@@ -559,14 +465,6 @@ fn method_not_allowed() -> Response {
     );
     response.headers.push(("allow".into(), "POST".into()));
     response
-}
-
-#[cfg(any(test, source_handlers))]
-fn error_response(e: &ApiError) -> Response {
-    Response::json(
-        e.status(),
-        &json!({ "success": false, "error": e.message() }),
-    )
 }
 
 /// Minimal extension table for the bundled Web UI assets.

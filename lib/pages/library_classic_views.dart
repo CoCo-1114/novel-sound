@@ -247,13 +247,6 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
           'manju' => '暂无漫剧',
           _ => '暂无收藏内容',
         },
-        actionLabel: widget.onFindDrama == null
-            ? null
-            : _collectionFilter == 'manju'
-            ? '找漫剧'
-            : '找短剧',
-        actionKey: const Key('collection-find-drama-button'),
-        onAction: widget.onFindDrama,
         headerHeight: headerHeight,
       );
     }
@@ -283,7 +276,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
   /// Only Windows uses the standalone desktop tabs without [ShellDock]; other
   /// platforms retain the root dock. Edit mode also has its own bottom bar.
   double get _classicEmptyBottomClearance {
-    if (_editing || TabletLayout.activeOf(context)) return 0;
+    if (_editing) return 0;
     final hasRootDock =
         kIsWeb || defaultTargetPlatform != TargetPlatform.windows;
     if (!hasRootDock) return 0;
@@ -295,7 +288,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
 
   Widget _classicGrid(List<_ShelfEntry> entries, int tab) => LayoutBuilder(
     builder: (context, constraints) {
-      final columns = isWindowsDesktop || TabletLayout.activeOf(context)
+      final columns = isWindowsDesktop
           ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
                 .floor()
                 .clamp(ShelfTokens.gridColumns, 8)
@@ -307,9 +300,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
           ShelfTokens.screenPadding,
           ShelfTokens.spaceXS,
           ShelfTokens.screenPadding,
-          isWindowsDesktop || TabletLayout.activeOf(context)
-              ? MediaQuery.paddingOf(context).bottom + 24
-              : ShelfTokens.contentBottomInset,
+          isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
         ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: columns,
@@ -342,7 +333,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
   Widget _classicDoubleGrid(List<_ShelfEntry> entries, int tab) =>
       LayoutBuilder(
         builder: (context, constraints) {
-          final columns = isWindowsDesktop || TabletLayout.activeOf(context)
+          final columns = isWindowsDesktop
               ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 340)
                     .floor()
                     .clamp(2, 4)
@@ -354,9 +345,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
               ShelfTokens.screenPadding,
               ShelfTokens.spaceXS,
               ShelfTokens.screenPadding,
-              isWindowsDesktop || TabletLayout.activeOf(context)
-                  ? MediaQuery.paddingOf(context).bottom + 24
-                  : ShelfTokens.contentBottomInset,
+              isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
             ),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: columns,
@@ -394,9 +383,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
         left: isWindowsDesktop ? 16 : 0,
         right: isWindowsDesktop ? 16 : 0,
         top: ShelfTokens.spaceXS,
-        bottom: isWindowsDesktop || TabletLayout.activeOf(context)
-            ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset,
+        bottom: isWindowsDesktop ? 24.0 : ShelfTokens.contentBottomInset,
       ),
       itemCount: entries.length,
       separatorBuilder: (context, index) => Divider(
@@ -419,7 +406,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
         );
       },
     );
-    if (!isWindowsDesktop && !TabletLayout.activeOf(context)) return list;
+    if (!isWindowsDesktop) return list;
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(

@@ -11,6 +11,7 @@ use std::{
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::{stream, StreamExt};
 use once_cell::sync::Lazy;
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -22,6 +23,12 @@ use wasmi::{
 use super::{encode, package::Package, write_atomic};
 
 pub(super) const REQUEST_BUDGET: Duration = Duration::from_secs(18);
+// A comic chapter can download and decode several pages before it returns.
+// Only requests with a host-supplied image cache receive the longer budget.
+const COMIC_REQUEST_BUDGET: Duration = Duration::from_secs(65);
+const MAX_REQUEST_CALLS: usize = 64;
+const MAX_COMIC_REQUEST_CALLS: usize = 160;
+const COMIC_DOWNLOAD_CONCURRENCY: usize = 4;
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const MAX_STORAGE: usize = 512 * 1024;
 const REQUEST_FUEL: u64 = 450_000_000;
@@ -50,7 +57,7 @@ struct Context {
     source_id: String,
     probing: bool,
     account_request: bool,
-    trace_scope: Option<&'static str>,
+    trace_bookstore: bool,
 }
 
 pub(super) struct Runtime {
@@ -87,7 +94,7 @@ impl Runtime {
             source_id: plugin.manifest.source_id.clone(),
             probing: true,
             account_request: false,
-            trace_scope: None,
+            trace_bookstore: false,
         };
         let mut store = Store::new(&ENGINE, context);
         store.limiter(|context| &mut context.limits);
@@ -137,11 +144,7 @@ impl Runtime {
     }
 
     pub fn request_with_asset_cache(
-        &mut self,
-        method: &str,
-        path: &str,
-        query: &str,
-        cache: &Path,
+        &mut self, method: &str, path: &str, query: &str, cache: &Path,
     ) -> Result<(u16, Vec<u8>), String> {
         self.store.data_mut().asset_cache = Some(cache.to_path_buf());
         let response = self.request(method, path, query);
@@ -158,17 +161,14 @@ impl Runtime {
         self.store.data_mut().probing = false;
         let (status, body) = result?;
         let meta: Value = serde_json::from_slice(&body).map_err(|_| "书源元数据无效")?;
-        if status != 200
-            || meta["sourceId"] != id
-            || meta["apiVersion"] != 1
+        if status != 200 || meta["sourceId"] != id || meta["apiVersion"] != 1
             || (full && meta["bookstoreFeed"] != true)
         {
             return Err("模块与书源清单不匹配".into());
         }
         let mut summary = serde_json::Map::new();
         if let Some(capabilities) = meta["capabilities"].as_object() {
-            let supported = capabilities
-                .iter()
+            let supported = capabilities.iter()
                 .filter(|(name, value)| name.len() <= 48 && value.as_u64() == Some(1))
                 .take(32)
                 .map(|(name, version)| (name.clone(), version.clone()))
@@ -176,19 +176,15 @@ impl Runtime {
             summary.insert("capabilities".into(), Value::Object(supported));
         }
         if let Some(channels) = meta["channels"].as_array() {
-            let channels = channels
-                .iter()
-                .take(32)
-                .filter_map(|channel| {
-                    let id = channel["id"].as_str()?;
-                    let title = channel["title"].as_str()?;
-                    let kind = channel["kind"].as_str().unwrap_or("book");
-                    if id.is_empty() || id.len() > 128 || title.len() > 128 || kind.len() > 24 {
-                        return None;
-                    }
-                    Some(json!({"id": id, "title": title, "kind": kind}))
-                })
-                .collect();
+            let channels = channels.iter().take(32).filter_map(|channel| {
+                let id = channel["id"].as_str()?;
+                let title = channel["title"].as_str()?;
+                let kind = channel["kind"].as_str().unwrap_or("book");
+                if id.is_empty() || id.len() > 128 || title.len() > 128 || kind.len() > 24 {
+                    return None;
+                }
+                Some(json!({"id": id, "title": title, "kind": kind}))
+            }).collect();
             summary.insert("channels".into(), Value::Array(channels));
         }
         if let Some(filters) = meta["searchFilters"].as_array() {
@@ -203,10 +199,7 @@ impl Runtime {
                 summary.insert("login".into(), meta["login"].clone());
             }
         }
-        if let Some(template) = meta["bookShareUrl"]
-            .as_str()
-            .filter(|value| value.len() <= 2048)
-        {
+        if let Some(template) = meta["bookShareUrl"].as_str().filter(|value| value.len() <= 2048) {
             summary.insert("bookShareUrl".into(), Value::String(template.to_owned()));
         }
         let summary = Value::Object(summary);
@@ -214,51 +207,33 @@ impl Runtime {
         Ok(summary)
     }
 
-    pub fn request(
-        &mut self,
-        method: &str,
-        path: &str,
-        query: &str,
-    ) -> Result<(u16, Vec<u8>), String> {
+    pub fn request(&mut self, method: &str, path: &str, query: &str) -> Result<(u16, Vec<u8>), String> {
         self.request_with_body(method, path, query, &[])
     }
 
     pub fn request_with_body(
-        &mut self,
-        method: &str,
-        path: &str,
-        query: &str,
-        body: &[u8],
+        &mut self, method: &str, path: &str, query: &str, body: &[u8],
     ) -> Result<(u16, Vec<u8>), String> {
         self.store.data_mut().account_request = !body.is_empty();
-        let trace = match path {
-            "/api/v1/recommend/homepage" => Some("bookstore"),
-            path if path.starts_with("/api/v1/videos/") => Some("video"),
-            path if path.starts_with("/api/v1/manga/") => Some("manga"),
-            _ => None,
-        };
-        self.store.data_mut().trace_scope = trace;
+        let trace = path == "/api/v1/recommend/homepage";
+        self.store.data_mut().trace_bookstore = trace;
         let started = Instant::now();
         let response = self.request_frame(method, path, query, body);
-        if let Some(scope) = trace {
+        if trace {
             let status = response.as_ref().map(|(status, _)| *status).unwrap_or(0);
             log::info!(
-                "novel {scope} stage=guest status={status} calls={} elapsed_ms={}",
+                "novel bookstore stage=guest status={status} calls={} elapsed_ms={}",
                 self.store.data().calls,
                 started.elapsed().as_millis()
             );
         }
         self.store.data_mut().account_request = false;
-        self.store.data_mut().trace_scope = None;
+        self.store.data_mut().trace_bookstore = false;
         response
     }
 
     fn request_frame(
-        &mut self,
-        method: &str,
-        path: &str,
-        query: &str,
-        body: &[u8],
+        &mut self, method: &str, path: &str, query: &str, body: &[u8],
     ) -> Result<(u16, Vec<u8>), String> {
         let failed = |error: wasmi::Error| match error.as_trap_code() {
             Some(TrapCode::OutOfFuel) => "插件执行超出 WebAssembly 指令预算".to_owned(),
@@ -268,7 +243,12 @@ impl Runtime {
         let data = self.store.data_mut();
         data.reply.clear();
         data.calls = 0;
-        data.deadline = Instant::now() + REQUEST_BUDGET;
+        let budget = if data.asset_cache.is_some() {
+            COMIC_REQUEST_BUDGET
+        } else {
+            REQUEST_BUDGET
+        };
+        data.deadline = Instant::now() + budget;
         self.store.set_fuel(REQUEST_FUEL).map_err(failed)?;
         let input = if !body.is_empty() {
             let body: Value = serde_json::from_slice(body).map_err(|_| "书源请求正文无效")?;
@@ -314,7 +294,8 @@ fn memory(caller: &Caller<'_, Context>) -> Option<Memory> {
 }
 
 fn invoke(mut caller: Caller<'_, Context>, operation: i32, pointer: i32, size: i32) -> i32 {
-    let limit = if operation == 4 && caller.data().asset_cache.is_some() {
+    let has_asset_cache = caller.data().asset_cache.is_some();
+    let limit = if operation == 4 && has_asset_cache {
         MAX_BODY
     } else {
         MAX_STORAGE
@@ -338,7 +319,12 @@ fn invoke(mut caller: Caller<'_, Context>, operation: i32, pointer: i32, size: i
     let state = caller.data_mut();
     state.reply.clear();
     state.calls += 1;
-    if state.calls > 64 {
+    let max_calls = if has_asset_cache {
+        MAX_COMIC_REQUEST_CALLS
+    } else {
+        MAX_REQUEST_CALLS
+    };
+    if state.calls > max_calls {
         return -1;
     }
     let result = match operation {
@@ -350,7 +336,7 @@ fn invoke(mut caller: Caller<'_, Context>, operation: i32, pointer: i32, size: i
         4 => cache_image(state, &input),
         5 => {
             let Ok(runtime) = IO.as_ref() else { return -1 };
-            runtime.block_on(cache_encrypted_images(state, &input))
+            runtime.block_on(cache_comic_chapter(state, &input))
         }
         _ => Err(-1),
     };
@@ -360,16 +346,72 @@ fn invoke(mut caller: Caller<'_, Context>, operation: i32, pointer: i32, size: i
             state.reply = bytes;
             len
         }
-        Err(code) => {
-            if let Some(scope) = state.trace_scope {
-                log::warn!(
-                    "novel {scope} stage=capability operation={operation} result={code} call={}",
-                    state.calls,
-                );
-            }
-            code
-        }
+        Err(code) => code,
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ComicChapterRequest {
+    key: String,
+    urls: Vec<String>,
+    user_agent: String,
+}
+
+async fn cache_comic_chapter(state: &mut Context, input: &[u8]) -> Result<Vec<u8>, i32> {
+    if state.asset_cache.is_none() {
+        return Err(-1);
+    }
+    let request: ComicChapterRequest = serde_json::from_slice(input).map_err(|_| -1)?;
+    let key = hex::decode(&request.key).map_err(|_| -1)?;
+    let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).map_err(|_| -1)?);
+    let remaining = MAX_COMIC_REQUEST_CALLS.saturating_sub(state.calls);
+    let urls = request.urls.into_iter().take(remaining).enumerate();
+    let count = urls.len();
+    state.calls += count;
+    // Leave time for the guest to serialize the successfully cached pages.
+    let deadline = state.deadline - Duration::from_secs(3);
+    let user_agent = &request.user_agent;
+    let state = &*state;
+    let key = &key;
+    let mut pending = stream::iter(urls.map(|(index, url)| async move {
+        let result = cache_encrypted_image(state, key, url, user_agent, deadline).await;
+        (index, result.ok())
+    }))
+    .buffer_unordered(COMIC_DOWNLOAD_CONCURRENCY);
+    let mut pages = vec![None; count];
+    while let Some((index, name)) = pending.next().await {
+        pages[index] = name.map(|name| (index, name));
+    }
+    encode(&json!(pages)).map_err(|_| -1)
+}
+
+async fn cache_encrypted_image(
+    state: &Context,
+    key: &LessSafeKey,
+    url: String,
+    user_agent: &str,
+    deadline: Instant,
+) -> Result<String, i32> {
+    let request = HttpRequest {
+        method: "GET".into(),
+        url,
+        headers: vec![("user-agent".into(), user_agent.into())],
+        body: None,
+        timeout_ms: 12_000,
+        limit: MAX_BODY,
+    };
+    let (status, _, mut content) = fetch_https(state, request, deadline).await?;
+    // The provider prefixes the 12-byte nonce and appends the 16-byte tag.
+    if status != 200 || content.len() <= 28 {
+        return Err(-1);
+    }
+    let (nonce, ciphertext) = content.split_at_mut(12);
+    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| -1)?;
+    let image = key
+        .open_in_place(nonce, Aad::empty(), ciphertext)
+        .map_err(|_| -1)?;
+    String::from_utf8(cache_image(state, image)?).map_err(|_| -1)
 }
 
 fn cache_image(state: &Context, input: &[u8]) -> Result<Vec<u8>, i32> {
@@ -399,66 +441,6 @@ fn cache_image(state: &Context, input: &[u8]) -> Result<Vec<u8>, i32> {
         }
     }
     Ok(name.into_bytes())
-}
-
-#[derive(Deserialize)]
-struct EncryptedImagesRequest {
-    key: String,
-    urls: Vec<String>,
-    headers: Vec<(String, String)>,
-}
-
-async fn cache_encrypted_images(state: &mut Context, input: &[u8]) -> Result<Vec<u8>, i32> {
-    if state.asset_cache.is_none() {
-        return Err(-1);
-    }
-    let request: EncryptedImagesRequest = serde_json::from_slice(input).map_err(|_| -1)?;
-    let calls = state.calls.checked_add(request.urls.len()).ok_or(-1)?;
-    if request.urls.is_empty() || calls > 64 {
-        return Err(-1);
-    }
-    let key = hex::decode(&request.key).map_err(|_| -1)?;
-    let key = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key).map_err(|_| -1)?;
-    let key = ring::aead::LessSafeKey::new(key);
-    state.calls = calls;
-    let requested = request.urls.len();
-    let headers = request.headers;
-    let state = &*state;
-    let names: Vec<Option<String>> = stream::iter(request.urls)
-        .map(|url| {
-            let key = &key;
-            let headers = headers.clone();
-            async move {
-                let request = HttpRequest {
-                    method: "GET".into(),
-                    url,
-                    headers,
-                    body: None,
-                    timeout_ms: 12_000,
-                    limit: MAX_BODY,
-                };
-                let mut response = https_request(state, request).await.ok()?;
-                if response.status != 200 || response.body.len() < 28 {
-                    return None;
-                }
-                let nonce =
-                    ring::aead::Nonce::try_assume_unique_for_key(&response.body[..12]).ok()?;
-                let plain = key
-                    .open_in_place(nonce, ring::aead::Aad::empty(), &mut response.body[12..])
-                    .ok()?;
-                String::from_utf8(cache_image(state, plain).ok()?).ok()
-            }
-        })
-        .buffered(4)
-        .collect()
-        .await;
-    if let Some(scope) = state.trace_scope {
-        log::info!(
-            "novel {scope} stage=image_cache requested={requested} cached={}",
-            names.iter().flatten().count()
-        );
-    }
-    serde_json::to_vec(&names).map_err(|_| -1)
 }
 
 fn receive(mut caller: Caller<'_, Context>, pointer: i32, size: i32) -> i32 {
@@ -548,8 +530,8 @@ fn storage(state: &Context, operation: i32, input: &[u8]) -> Result<Vec<u8>, i32
         .into();
     let mut entries: BTreeMap<String, Vec<u8>> = match fs::read(&state.storage) {
         Ok(bytes) if bytes.len() <= MAX_STORAGE + 128 => {
-            let plain =
-                crate::pool_crypto::decrypt_pool_file_with_key(&bytes, &key).map_err(|_| -1)?;
+            let plain = crate::pool_crypto::decrypt_pool_file_with_key(&bytes, &key)
+                .map_err(|_| -1)?;
             serde_json::from_slice(&plain).map_err(|_| -1)?
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
@@ -584,32 +566,27 @@ struct HttpRequest {
     limit: usize,
 }
 
-struct HttpResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
 async fn https(state: &Context, bytes: &[u8]) -> Result<Vec<u8>, i32> {
     let request: HttpRequest = serde_json::from_slice(bytes).map_err(|_| -1)?;
-    let response = https_request(state, request).await?;
-    encode(&json!({
-        "status": response.status,
-        "headers": response.headers,
-        "body": STANDARD.encode(response.body),
-    }))
-    .map_err(|_| -1)
+    let (status, headers, body) = fetch_https(state, request, state.deadline).await?;
+    let headers: Vec<_> = headers
+        .iter()
+        .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
+        .collect();
+    encode(&json!({"status": status, "headers": headers, "body": STANDARD.encode(body)}))
+        .map_err(|_| -1)
 }
 
-async fn https_request(state: &Context, request: HttpRequest) -> Result<HttpResponse, i32> {
+async fn fetch_https(
+    state: &Context,
+    request: HttpRequest,
+    deadline: Instant,
+) -> Result<(u16, reqwest::header::HeaderMap, Vec<u8>), i32> {
     let url = reqwest::Url::parse(&request.url).map_err(|_| -1)?;
-    let host = url.domain().ok_or(-1)?;
-    if !state.hosts.contains(host) {
-        if let Some(scope) = state.trace_scope {
-            log::warn!("novel {scope} stage=host_policy outcome=denied host={host}");
-        }
-        return Err(-1);
-    }
+    let host = url
+        .domain()
+        .filter(|host| state.hosts.contains(*host))
+        .ok_or(-1)?;
     if url.scheme() != "https"
         || url.port_or_known_default() != Some(443)
         || !url.username().is_empty()
@@ -620,20 +597,21 @@ async fn https_request(state: &Context, request: HttpRequest) -> Result<HttpResp
     {
         return Err(-1);
     }
-    let budget = state
-        .deadline
+    let budget = deadline
         .saturating_duration_since(Instant::now())
         .min(Duration::from_millis(request.timeout_ms.min(12_000)));
+    if budget.is_zero() {
+        return Err(-1);
+    }
     let started = Instant::now();
     let mut stage = "dns";
-    let mut response_status = 0;
-    let mut response_bytes = 0;
     let result = tokio::time::timeout(budget, async {
         let addresses: Vec<_> = tokio::net::lookup_host((host, 443))
             .await
             .map_err(|_| -1)?
+            .filter(|address| is_public(*address))
             .collect();
-        if addresses.is_empty() || addresses.iter().any(|address| !is_public(*address)) {
+        if addresses.is_empty() {
             return Err(-1);
         }
         stage = "http_setup";
@@ -650,11 +628,8 @@ async fn https_request(state: &Context, request: HttpRequest) -> Result<HttpResp
         let mut outgoing = transport.request(method, url.clone());
         for (name, value) in request.headers {
             let name = name.to_ascii_lowercase();
-            let limit = if state.account_request && name == "cookie" {
-                12 * 1024
-            } else {
-                8192
-            };
+            let limit = if state.account_request
+                && name == "cookie" { 12 * 1024 } else { 8192 };
             if matches!(
                 name.as_str(),
                 "host" | "content-length" | "connection" | "transfer-encoding"
@@ -675,15 +650,8 @@ async fn https_request(state: &Context, request: HttpRequest) -> Result<HttpResp
         stage = "connect_or_headers";
         let mut response = outgoing.send().await.map_err(|_| -1)?;
         let status = response.status().as_u16();
-        response_status = status;
         stage = "response_body";
-        let headers: Vec<_> = response
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
-            })
-            .collect();
+        let headers = response.headers().clone();
         let limit = request.limit.min(MAX_BODY);
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| -1)? {
@@ -691,23 +659,18 @@ async fn https_request(state: &Context, request: HttpRequest) -> Result<HttpResp
                 return Err(-2);
             }
             body.extend_from_slice(&chunk);
-            response_bytes = body.len();
         }
-        Ok(HttpResponse {
-            status,
-            headers,
-            body,
-        })
+        Ok((status, headers, body))
     })
     .await;
-    if let Some(scope) = state.trace_scope {
+    if state.trace_bookstore {
         let outcome = match &result {
             Ok(Ok(_)) => "ok",
             Ok(Err(_)) => "error",
             Err(_) => "deadline",
         };
         log::info!(
-            "novel {scope} method={} host={host} stage={stage} outcome={outcome} status={response_status} bytes={response_bytes} elapsed_ms={}",
+            "novel bookstore method={} stage={stage} outcome={outcome} elapsed_ms={}",
             request.method,
             started.elapsed().as_millis()
         );
@@ -721,11 +684,15 @@ fn is_public(address: SocketAddr) -> bool {
         IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(
             || {
                 let [a, b, ..] = ip.segments();
-                (a & 0xe000) == 0x2000
+                let global_unicast = (a & 0xe000) == 0x2000
                     && (a, b) != (0x2001, 0x0db8)
                     && !(a == 0x2001 && b <= 0x01ff)
                     && a != 0x2002
-                    && (a & 0xfff0) != 0x3ff0
+                    && (a & 0xfff0) != 0x3ff0;
+                // Mobile VPN/TUN proxies (Clash, Mihomo, sing-box) use fc00::/18
+                // as their IPv6 Fake-IP pool; httpsHosts are signed and TLS-verified.
+                let fake_ipv6 = a == 0xfc00 && (b & 0xc000) == 0;
+                global_unicast || fake_ipv6
             },
             public_v4,
         ),
@@ -734,6 +701,8 @@ fn is_public(address: SocketAddr) -> bool {
 
 fn public_v4(ip: std::net::Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
+    // 198.18.0.0/15 (RFC 2544) is intentionally excluded from the blocklist
+    // because mobile VPN/TUN proxies use it as their Fake-IP DNS pool.
     !matches!(
         (a, b, c),
         (0 | 10 | 127 | 224..=255, _, _)
@@ -743,8 +712,41 @@ fn public_v4(ip: std::net::Ipv4Addr) -> bool {
             | (192, 0, 0 | 2)
             | (192, 88, 99)
             | (192, 168, _)
-            | (198, 18 | 19, _)
             | (198, 51, 100)
             | (203, 0, 113)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public;
+    use std::net::SocketAddr;
+
+    fn allowed(ip: &str) -> bool {
+        is_public(format!("{ip}:443").parse::<SocketAddr>().unwrap())
+    }
+
+    #[test]
+    fn public_and_fake_ips_are_allowed_while_private_ips_stay_blocked() {
+        assert!(allowed("1.1.1.1"));
+        assert!(allowed("198.18.0.1"));
+        assert!(allowed("198.19.255.254"));
+        assert!(allowed("[2606:4700:4700::1111]"));
+        assert!(allowed("[fc00::1]"));
+        assert!(allowed("[fc00:3fff::1]"));
+        assert!(allowed("[::ffff:198.18.0.1]"));
+
+        assert!(!allowed("127.0.0.1"));
+        assert!(!allowed("10.0.0.1"));
+        assert!(!allowed("172.16.0.1"));
+        assert!(!allowed("192.168.1.1"));
+        assert!(!allowed("100.64.0.1"));
+        assert!(!allowed("169.254.1.1"));
+        assert!(!allowed("[::1]"));
+        assert!(!allowed("[fe80::1]"));
+        assert!(!allowed("[fd00::1]"));
+        assert!(!allowed("[fc00:4000::1]"));
+        assert!(!allowed("[2001:db8::1]"));
+        assert!(!allowed("[::ffff:127.0.0.1]"));
+    }
 }

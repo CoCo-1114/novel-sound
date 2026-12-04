@@ -89,6 +89,31 @@ void main() {
     ]);
   });
 
+  test('shared metadata routes label only explicit media requests', () async {
+    final urls = <Uri>[];
+    final api = ApiClient(
+      client: MockClient((request) async {
+        urls.add(request.url);
+        return http.Response('{"code":0,"data":{}}', 200);
+      }),
+      baseUrl: base,
+    );
+    for (final tab in ['小说', '短剧', '漫画', '听书']) {
+      await api.detail('42', tab: tab);
+      await api.directory('42', tab: tab);
+    }
+    expect(urls.map((url) => url.queryParameters['tab']), [
+      null,
+      null,
+      '短剧',
+      '短剧',
+      '漫画',
+      '漫画',
+      '听书',
+      '听书',
+    ]);
+  });
+
   test('directory answers the upstream shape without the bridge transform', () {
     // Shape returned by /api/v1/books/<id>/directory: the chapter list sits
     // beside `data.data`, not pre-flattened inside it.

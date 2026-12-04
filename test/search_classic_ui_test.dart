@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,9 +10,9 @@ import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
-import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/search_history_store.dart';
-import 'package:fqapp/widgets/home/home_media_card.dart';
+import 'package:fqapp/widgets/home/home_design.dart';
+import 'package:fqapp/widgets/home/home_media_card.dart' show StoryCover;
 import 'package:fqapp/widgets/search/classic_search_content_toolbar.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
 import 'package:fqapp/widgets/search/classic_search_scope_bar.dart';
@@ -26,14 +24,60 @@ import 'support/search_finders.dart';
 
 /// 经典主题的搜索页。
 ///
-/// 这里只验证展示分支与当前业务 State 的连接：关键词/ID、分类、分页/取消、
-/// 插件评分筛选、列表/网格、样式来回切换和详情入口。档案主题的原有断言
+/// 这里只验证展示分支与当前业务 State 的连接：关键词/ID、番茄/书旗、分类、
+/// 分页/取消、评分、列表/网格、样式来回切换和详情入口。档案主题的原有断言
 /// 仍在 search_*_test.dart 里跑，本文件末尾另加一条 archive 回归。
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     BookOpenPreferences.instance.resetForTest();
   });
+
+  for (final style in AppThemeStyle.values) {
+    testWidgets('$style search cards fill the shorter column', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(350, 850));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({'search_list_view': false});
+      await tester.pumpWidget(
+        _host(
+          style,
+          SearchPage(
+            initialQuery: '小说',
+            searchLoader: _loader((query, {required tabType, required offset}) {
+              return [
+                SearchTab(
+                  title: '综合',
+                  items: [
+                    _item(
+                      'one',
+                      '小说第一部很长很长的书名会占到第二行',
+                    ).copyWith(author: '作者', intro: '带简介的小说'),
+                    _item('two', '小说二'),
+                    _item('three', '小说三'),
+                  ],
+                  hasMore: false,
+                ),
+              ];
+            }),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Rect card(String id) =>
+          tester.getRect(find.byKey(ValueKey(('search-grid', 'book', id))));
+      final first = card('one');
+      final second = card('two');
+      final third = card('three');
+      expect(first.top, second.top);
+      expect(first.bottom, greaterThan(second.bottom));
+      expect(third.left, second.left);
+      expect(
+        third.top,
+        closeTo(second.bottom + BookCollectionLayout.gridGap, .01),
+      );
+    });
+  }
 
   testWidgets('classic search renders the old chrome and list/grid', (
     tester,
@@ -61,17 +105,101 @@ void main() {
     expect(find.byKey(const Key('search-input')), findsOneWidget);
     expect(find.byType(ClassicSearchContentToolbar), findsOneWidget);
     expect(find.byType(ClassicSearchResultRow), findsNWidgets(2));
-    expect(find.byType(HomeMediaCard), findsNothing);
+    expect(find.byType(ClassicSearchResultCard), findsNothing);
 
     await tester.tap(find.byKey(const Key('search-layout-toggle')));
     await tester.pumpAndSettle();
 
     expect(find.byType(ClassicSearchResultRow), findsNothing);
-    expect(find.byType(HomeMediaCard), findsNWidgets(2));
+    expect(find.byType(ClassicSearchResultCard), findsNWidgets(2));
     expect(
       (await SharedPreferences.getInstance()).getBool('search_list_view'),
       isFalse,
     );
+  });
+
+  testWidgets('classic list rows present cover and available metadata', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(350, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final book = _item('book', '龙族：重逢', score: 8.9).copyWith(
+      author: '测试作者',
+      intro: '再读龙族的故事',
+      creationStatus: 1,
+      wordNumber: 1831000,
+      readCount: '100000',
+      categories: ['男频衍生'],
+    );
+    final other = _item('other', '另一部作品');
+    await tester.pumpWidget(
+      _host(
+        AppThemeStyle.classic,
+        SearchPage(
+          initialQuery: '龙族',
+          searchLoader: _loader((query, {required tabType, required offset}) {
+            return [
+              SearchTab(title: '综合', items: [book, other], hasMore: false),
+            ];
+          }),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final result = find.byKey(const ValueKey(('search-row', 'book', 'book')));
+    final cover = find.descendant(
+      of: result,
+      matching: find.byType(StoryCover),
+    );
+    final title = find.text(book.title);
+    expect(cover, findsOneWidget);
+    expect(tester.getRect(cover).right, lessThan(tester.getRect(title).left));
+    final highlightedTitle = tester.widget<Text>(title).textSpan! as TextSpan;
+    expect(highlightedTitle.children!.first.toPlainText(), '龙族');
+    expect(
+      highlightedTitle.children!.first.style!.color,
+      HomePalette.accentStrong,
+    );
+    expect(find.text('作者 测试作者 · 再读龙族的故事'), findsOneWidget);
+    for (final label in ['8.9分', '连载中', '183.1万字', '10万人在读', '男频衍生']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    final otherRow = find.byKey(
+      const ValueKey(('search-row', 'book', 'other')),
+    );
+    expect(
+      find.descendant(of: otherRow, matching: find.byType(Text)),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('search-layout-toggle')));
+    await tester.pumpAndSettle();
+    final card = find.byKey(const ValueKey(('search-grid', 'book', 'book')));
+    expect(find.byType(ClassicSearchResultCard), findsNWidgets(2));
+    for (final label in [
+      book.title,
+      '作者 测试作者 · 再读龙族的故事',
+      '8.9分',
+      '连载中',
+      '183.1万字',
+      '10万人在读',
+      '男频衍生',
+    ]) {
+      expect(
+        find.descendant(of: card, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    final cardCover = find.descendant(
+      of: card,
+      matching: find.byType(StoryCover),
+    );
+    expect(
+      tester.getRect(cardCover).bottom,
+      lessThan(tester.getRect(title).top),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('switching style keeps the query, results and request count', (
@@ -125,20 +253,14 @@ void main() {
     expect(requests, ['旧词', '新词'], reason: '换样式不重发请求');
   });
 
-  testWidgets('classic categories and completed branches reuse one state', (
-    tester,
-  ) async {
+  testWidgets('classic categories keep the active query', (tester) async {
     final requests = <(String, int, int)>[];
     await tester.pumpWidget(
       _host(
         AppThemeStyle.classic,
         SearchPage(
           initialQuery: '测试',
-          searchLoader: _loader((
-            query, {
-            required int tabType,
-            required int offset,
-          }) {
+          searchLoader: _loader((query, {required tabType, required offset}) {
             requests.add((query, tabType, offset));
             return [
               SearchTab(
@@ -158,52 +280,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(requests.last, ('测试', 3, 0));
     expect(find.text('3 分类作品'), findsOneWidget);
-
-    await tester.tap(searchSegment('综合'));
-    await tester.pumpAndSettle();
-    expect(requests, hasLength(2), reason: '完成过的分类保留缓存');
-    expect(find.text('1 分类作品'), findsOneWidget);
-  });
-
-  testWidgets('classic rating filter only filters loaded plugin results', (
-    tester,
-  ) async {
-    var requests = 0;
-    final registry = _pluginRegistry(const [_scoredPlugin], (arguments) async {
-      requests++;
-      return _httpResponse({
-        'items': [
-          _pluginItem('low', '低分作品', score: 8.2),
-          _pluginItem('high', '高分作品', score: 9.3),
-        ],
-        'nextCursor': null,
-      });
-    });
-    await tester.pumpWidget(
-      _host(
-        AppThemeStyle.classic,
-        SearchPage(
-          initialQuery: '评分',
-          initialCategory: SearchCategory.book,
-          novelRegistry: registry,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('低分作品'), findsOneWidget);
-    expect(find.text('高分作品'), findsOneWidget);
-
-    await _selectPluginFilter(tester, '评分筛选', '9 分及以上');
-    expect(find.text('低分作品'), findsNothing);
-    expect(find.text('高分作品'), findsOneWidget);
-    expect(requests, 1, reason: '评分筛选只作用于已加载结果');
-
-    await tester.tap(find.text('9 分及以上'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('评分筛选').last);
-    await tester.pumpAndSettle();
-    expect(find.text('低分作品'), findsOneWidget);
-    expect(find.text('高分作品'), findsOneWidget);
   });
 
   testWidgets('classic ID lookup keeps the hint and keyword fallback', (
@@ -220,11 +296,7 @@ void main() {
             ids.add(id);
             return _item(id, 'ID 作品');
           },
-          searchLoader: _loader((
-            query, {
-            required int tabType,
-            required int offset,
-          }) {
+          searchLoader: _loader((query, {required tabType, required offset}) {
             keywords.add(query);
             return [
               SearchTab(
@@ -261,11 +333,7 @@ void main() {
         AppThemeStyle.classic,
         SearchPage(
           initialQuery: '分页',
-          searchLoader: _loader((
-            query, {
-            required int tabType,
-            required int offset,
-          }) {
+          searchLoader: _loader((query, {required tabType, required offset}) {
             offsets.add(offset);
             return [
               SearchTab(
@@ -368,11 +436,7 @@ void main() {
               HotSearchEntry(title: '第二条热搜'),
             ],
           ),
-          searchLoader: _loader((
-            query, {
-            required int tabType,
-            required int offset,
-          }) {
+          searchLoader: _loader((query, {required tabType, required offset}) {
             queries.add(query);
             return [
               SearchTab(
@@ -417,27 +481,19 @@ void main() {
     expect(find.text('热搜词 作品'), findsOneWidget);
   });
 
-  testWidgets('classic category results open the shared detail route', (
+  testWidgets('classic drama results open the shared detail route', (
     tester,
   ) async {
-    final registry = _pluginRegistry(const [
-      _scoredPlugin,
-    ], (_) async => _httpResponse({'items': <Object?>[], 'nextCursor': null}));
     await tester.pumpWidget(
       _host(
         AppThemeStyle.classic,
         SearchPage(
           initialQuery: '测试',
-          novelRegistry: registry,
-          searchLoader: _loader((
-            query, {
-            required int tabType,
-            required int offset,
-          }) {
+          searchLoader: _loader((query, {required tabType, required offset}) {
             return [
               SearchTab(
-                title: tabType == 3 ? '书籍' : '综合',
-                items: [_item('book', '进入详情').copyWith(source: 'alpha')],
+                title: tabType == 11 ? '短剧' : '综合',
+                items: [_item('drama', '进入详情', kind: 'video')],
                 hasMore: false,
               ),
             ];
@@ -447,12 +503,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(searchSegment('小说'));
+    await tester.tap(searchSegment('短剧'));
     await tester.pumpAndSettle();
     expect(find.text('进入详情'), findsOneWidget);
 
     await tester.tap(find.byType(ClassicSearchResultRow).first);
-    // openBookDetail 先等偏好加载完再 push，两个 pump 才保证路由已建好。
     await tester.pump();
     await tester.pump();
     expect(find.byType(DetailPage), findsOneWidget);
@@ -461,28 +516,20 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('classic hot board results open the shared detail route', (
+  testWidgets('classic hot search results open the shared detail route', (
     tester,
   ) async {
-    final registry = _pluginRegistry(const [
-      _scoredPlugin,
-    ], (_) async => _httpResponse({'items': <Object?>[], 'nextCursor': null}));
     await tester.pumpWidget(
       _host(
         AppThemeStyle.classic,
         SearchPage(
-          novelRegistry: registry,
           hotSearchLoader: () async =>
               const HotSearch(entries: [HotSearchEntry(title: '热搜词')]),
-          searchLoader: _loader((
-            query, {
-            required int tabType,
-            required int offset,
-          }) {
+          searchLoader: _loader((query, {required tabType, required offset}) {
             return [
               SearchTab(
                 title: '综合',
-                items: [_item('hot-book', '热搜作品').copyWith(source: 'alpha')],
+                items: [_item('hot-drama', '热搜作品', kind: 'video')],
                 hasMore: false,
               ),
             ];
@@ -505,22 +552,23 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('archive search keeps the collection shell and plugin filters', (
+  testWidgets('archive search keeps the existing collection shell', (
     tester,
   ) async {
-    final registry = _pluginRegistry(const [_scoredPlugin], (arguments) async {
-      return _httpResponse({
-        'items': [_pluginItem('book', '档案作品', score: 9.1)],
-        'nextCursor': null,
-      });
-    });
     await tester.pumpWidget(
       _host(
         AppThemeStyle.archive,
         SearchPage(
           initialQuery: '测试',
-          initialCategory: SearchCategory.book,
-          novelRegistry: registry,
+          searchLoader: _loader((query, {required tabType, required offset}) {
+            return [
+              SearchTab(
+                title: '综合',
+                items: [_item('book', '档案作品', score: 9.1)],
+                hasMore: false,
+              ),
+            ];
+          }),
         ),
       ),
     );
@@ -528,7 +576,7 @@ void main() {
 
     expect(find.byType(BookCollectionView), findsOneWidget);
     expect(find.byType(SearchNovelRow), findsOneWidget);
-    expect(find.text('评分筛选'), findsOneWidget);
+    expect(find.text('评分不限'), findsNothing);
     expect(find.byType(ClassicSearchScopeBar), findsNothing);
     expect(find.byType(ClassicSearchContentToolbar), findsNothing);
     expect(find.text('档案作品'), findsOneWidget);
@@ -544,17 +592,6 @@ Widget _host(AppThemeStyle style, Widget home) =>
 Widget _hostStore(AppThemeStyleStore store, Widget home) =>
     AppUiHost(store: store, home: home);
 
-Future<void> _selectPluginFilter(
-  WidgetTester tester,
-  String filterTitle,
-  String option,
-) async {
-  await tester.tap(find.text(filterTitle));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text(option).last);
-  await tester.pumpAndSettle();
-}
-
 SearchPageLoader _loader(
   List<SearchTab> Function(
     String query, {
@@ -566,66 +603,21 @@ SearchPageLoader _loader(
     (query, {required int tabType, required int offset}) async =>
         body(query, tabType: tabType, offset: offset);
 
-MediaItem _item(String id, String title, {double? score}) => MediaItem(
+MediaItem _item(
+  String id,
+  String title, {
+  double? score,
+  String kind = 'book',
+}) => MediaItem(
   id: id,
   title: title,
   cover: '',
   author: '',
   badge: '',
   ep: '',
-  kind: 'book',
+  kind: kind,
   score: score,
 );
-
-NovelPluginRegistry _pluginRegistry(
-  List<Map<String, Object?>> plugins,
-  Future<Uint8List> Function(Map<String, String> arguments) onRequest,
-) {
-  final registry = NovelPluginRegistry(
-    supportsZipPackages: true,
-    bridge: (action, arguments, archive) async {
-      if (action == 'list') return _jsonResponse({'value': plugins});
-      return onRequest(arguments);
-    },
-  );
-  addTearDown(registry.dispose);
-  return registry;
-}
-
-Map<String, Object?> _pluginItem(
-  String id,
-  String title, {
-  required double score,
-}) => {'bookId': id, 'title': title, 'author': '作者', 'score': score};
-
-const Map<String, Object?> _scoredPlugin = {
-  'sourceId': 'alpha',
-  'name': '第一书源',
-  'version': '1.0.0',
-  'publisher': 'fixture-publisher',
-  'protocol': 'json-v1',
-  'searchFilters': [
-    {
-      'id': 'rating',
-      'title': '评分筛选',
-      'field': 'score',
-      'options': [
-        {'id': 'nine', 'title': '9 分及以上', 'min': 9},
-      ],
-    },
-  ],
-};
-
-Uint8List _jsonResponse(Object value) =>
-    Uint8List.fromList(utf8.encode(jsonEncode(value)));
-
-Uint8List _httpResponse(Map<String, Object?> value) {
-  final body = utf8.encode(jsonEncode(value));
-  final response = Uint8List(4 + body.length);
-  ByteData.sublistView(response).setInt32(0, 200);
-  response.setRange(4, response.length, body);
-  return response;
-}
 
 class _MemoryHistory implements SearchHistoryRepository {
   _MemoryHistory(List<String> initial) : items = [...initial];

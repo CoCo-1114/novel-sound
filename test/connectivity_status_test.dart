@@ -75,5 +75,17 @@ void main() {
       online: true,
       metered: true,
     ));
+    expect(
+      foldConnectivity([ConnectivityResult.wifi, ConnectivityResult.vpn]),
+      (online: true, metered: false),
+    );
+    expect(
+      foldConnectivity([ConnectivityResult.ethernet, ConnectivityResult.vpn]),
+      (online: true, metered: false),
+    );
+    expect(
+      foldConnectivity([ConnectivityResult.mobile, ConnectivityResult.vpn]),
+      (online: true, metered: true),
+    );
   });
 }

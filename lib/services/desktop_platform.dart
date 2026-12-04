@@ -144,25 +144,9 @@ class DesktopPlatform with WindowListener {
   Future<void> initialize() async {
     if (!isWindowsDesktop && !isMacOSDesktop) return;
     MediaKit.ensureInitialized();
+    await windowManager.ensureInitialized();
     PlatformChannels.invoke = invoke;
     PlatformChannels.events = events;
-    initializeSpeech();
-    if (isMacOSDesktop) {
-      // The native runner shows its window even if a window-management plugin
-      // call stalls. Keep that optional setup off the first-frame path.
-      unawaited(
-        _initializeWindow().catchError((Object error, StackTrace stack) {
-          AppLog.w('startup', 'macOS 窗口设置失败', error: error, stack: stack);
-        }),
-      );
-      return;
-    }
-    await _initializeWindow();
-    await _initializeWindowsMediaControls();
-  }
-
-  Future<void> _initializeWindow() async {
-    await windowManager.ensureInitialized();
     windowManager.addListener(this);
     await windowManager.setPreventClose(true);
     final display = await screenRetriever.getPrimaryDisplay();
@@ -188,9 +172,8 @@ class DesktopPlatform with WindowListener {
         } catch (_) {}
       },
     );
-  }
-
-  Future<void> _initializeWindowsMediaControls() async {
+    initializeSpeech();
+    if (isMacOSDesktop) return;
     // Optional system media integration must not prevent reading or startup.
     try {
       await SMTCWindows.initialize();
@@ -488,9 +471,7 @@ class DesktopPlatform with WindowListener {
         return _speech(method, args);
       case 'fqapp/source_login':
         if (!isWindowsDesktop) {
-          return MethodChannel(
-            channel,
-          ).invokeMethod<dynamic>(method, arguments);
+          return MethodChannel(channel).invokeMethod<dynamic>(method, arguments);
         }
         final profile = args['profile'];
         if (profile is! String ||
@@ -499,9 +480,8 @@ class DesktopPlatform with WindowListener {
         }
         if (method == 'login') {
           final cookieUrl = args['cookieUrl'];
-          final cookieHost = cookieUrl is String
-              ? Uri.tryParse(cookieUrl)?.host
-              : null;
+          final cookieHost =
+              cookieUrl is String ? Uri.tryParse(cookieUrl)?.host : null;
           final login = SourceLogin.parse(args, {?cookieHost});
           final title = args['title'];
           if (login == null || title is! String || title.isEmpty) {

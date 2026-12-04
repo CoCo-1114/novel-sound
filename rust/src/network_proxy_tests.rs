@@ -146,51 +146,25 @@ fn restart_config(root: &std::path::Path, value: serde_json::Value) -> Result<St
         crate::api::shutdown().await.unwrap();
         crate::api::init(
             config.to_string_lossy().into_owned(),
-            root.join("pool.json").to_string_lossy().into_owned(),
-            root.join("filter.json").to_string_lossy().into_owned(),
+            String::new(),
+            String::new(),
             root.to_string_lossy().into_owned(),
             0,
             false,
-            "http://127.0.0.1:9".into(),
+            String::new(),
         )
         .await
     })
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-fn fetch(url: &str) -> Vec<u8> {
-    let http = crate::upstream::HttpTransport::new(5).unwrap();
-    run(http.request("GET", url, &[], None, None)).unwrap().body
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-fn assert_media(root: &std::path::Path, url: &str, expected: &[u8]) {
-    let path = root.join("video.part");
-    run(crate::endpoints::video::stream_download_to_file_with_cap(
-        url, "test", &path, 1024,
-    ))
-    .unwrap();
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        expected,
-        "streaming singleton must use current policy"
-    );
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    {
-        let client = crate::desktop_fetch::shared_client().unwrap();
-        assert_eq!(
-            client
-                .get(url)
-                .timeout(Duration::from_secs(5))
-                .send()
-                .unwrap()
-                .bytes()
-                .unwrap()
-                .as_ref(),
-            expected,
-            "desktop singleton must use current policy"
-        );
-    }
+fn fetch(url: &str) -> Result<Vec<u8>, reqwest::Error> {
+    let response = crate::desktop_fetch::shared_client()
+        .expect("desktop media client")
+        .get(url)
+        .timeout(Duration::from_secs(5))
+        .send()?;
+    Ok(response.bytes()?.to_vec())
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -334,44 +308,14 @@ fn unified_network_policy() {
     std::env::set_var("NO_PROXY", "*");
     restart(&root, true, &first_proxy.url).unwrap();
     assert_eq!(
-        fetch(&origin.url),
+        fetch(&origin.url).unwrap(),
         b"proxy-one",
-        "configured proxy must carry upstream requests"
-    );
-    assert_media(&root, &origin.url, b"proxy-one");
-    let before_registration = first_proxy.hits.load(Ordering::SeqCst);
-    let registrar = crate::device::register::Registrar::with_mock_origin(&origin.url).unwrap();
-    let error = run(registrar.register()).unwrap_err();
-    assert!(
-        error.starts_with("device_register: json:"),
-        "fixture must preserve registration failure: {error}"
-    );
-    assert_eq!(
-        first_proxy.hits.load(Ordering::SeqCst),
-        before_registration + 1,
-        "real registration POST must use the configured transport"
-    );
-    assert_eq!(origin.hits.load(Ordering::SeqCst), 0);
-    let first_account = crate::upstream::http::account_transport().unwrap();
-    assert_eq!(
-        run(first_account.request("GET", &origin.url, &[], None, None))
-            .unwrap()
-            .body,
-        b"proxy-one"
+        "configured proxy must carry desktop media requests"
     );
     std::env::set_var("HTTP_PROXY", &first_proxy.url);
     std::env::set_var("ALL_PROXY", &first_proxy.url);
     restart(&root, true, &second_proxy.url).unwrap();
-    let account = crate::upstream::http::account_transport().unwrap();
-    assert_eq!(
-        run(account.request("GET", &origin.url, &[], None, None))
-            .unwrap()
-            .body,
-        b"proxy-two",
-        "account singleton must refresh after restart"
-    );
-    assert_eq!(fetch(&origin.url), b"proxy-two");
-    assert_media(&root, &origin.url, b"proxy-two");
+    assert_eq!(fetch(&origin.url).unwrap(), b"proxy-two");
     restart(&root, false, "").unwrap();
     std::env::set_var("HTTP_PROXY", &first_proxy.url);
     std::env::set_var("HTTPS_PROXY", &first_proxy.url);
@@ -380,73 +324,23 @@ fn unified_network_policy() {
     #[cfg(target_os = "linux")]
     {
         assert_eq!(
-            fetch(&origin.url),
+            fetch(&origin.url).unwrap(),
             b"proxy-one",
             "disabled Linux policy retains environment routing"
         );
-        assert_media(&root, &origin.url, b"proxy-one");
         for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
             std::env::remove_var(name);
         }
         // Rotate cached clients after changing the process environment.
         restart(&root, false, "").unwrap();
     }
-    assert_eq!(fetch(&origin.url), b"origin");
-    assert_media(&root, &origin.url, b"origin");
-    assert_eq!(
-        run(crate::upstream::http::account_transport().unwrap().request(
-            "GET",
-            &origin.url,
-            &[],
-            None,
-            None
-        ))
-        .unwrap()
-        .body,
-        b"origin"
-    );
+    assert_eq!(fetch(&origin.url).unwrap(), b"origin");
     let unused = TcpListener::bind("127.0.0.1:0").unwrap();
     let dead_proxy = format!("http://{}", unused.local_addr().unwrap());
     drop(unused);
     restart(&root, true, &dead_proxy).unwrap();
     let before = origin.hits.load(Ordering::SeqCst);
-    let http = crate::upstream::HttpTransport::new(1).unwrap();
-    assert!(
-        run(http.request("GET", &origin.url, &[], None, None)).is_err(),
-        "proxy errors must propagate"
-    );
-    let registrar = crate::device::register::Registrar::with_mock_origin(&origin.url).unwrap();
-    let error = run(registrar.register()).unwrap_err();
-    assert!(
-        error.starts_with("device_register: Network("),
-        "registration network failure must remain diagnosable: {error}"
-    );
-    assert!(
-        run(crate::upstream::http::account_transport().unwrap().request(
-            "GET",
-            &origin.url,
-            &[],
-            None,
-            Some(Duration::from_secs(1))
-        ))
-        .is_err()
-    );
-    assert!(
-        run(crate::endpoints::video::stream_download_to_file_with_cap(
-            &origin.url,
-            "test",
-            &root.join("failed.part"),
-            1024
-        ))
-        .is_err()
-    );
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    assert!(crate::desktop_fetch::shared_client()
-        .unwrap()
-        .get(&origin.url)
-        .timeout(Duration::from_secs(1))
-        .send()
-        .is_err());
+    assert!(fetch(&origin.url).is_err(), "proxy errors must propagate");
     assert_eq!(
         origin.hits.load(Ordering::SeqCst),
         before,
@@ -454,8 +348,7 @@ fn unified_network_policy() {
     );
     let socks = Server::socks("socks-local", false);
     restart(&root, true, &socks.url.replacen("http:", "socks5:", 1)).unwrap();
-    assert_eq!(fetch(&origin.url), b"socks-local");
-    assert_media(&root, &origin.url, b"socks-local");
+    assert_eq!(fetch(&origin.url).unwrap(), b"socks-local");
     let socks_remote = Server::socks("socks-remote", true);
     restart(
         &root,
@@ -464,14 +357,9 @@ fn unified_network_policy() {
     )
     .unwrap();
     assert_eq!(
-        fetch("http://unresolvable.invalid:8080/path"),
+        fetch("http://unresolvable.invalid:8080/path").unwrap(),
         b"socks-remote",
         "socks5h must delegate DNS to proxy"
-    );
-    assert_media(
-        &root,
-        "http://unresolvable.invalid:8080/path",
-        b"socks-remote",
     );
     for bad in [
         "http://user:placeholder@localhost:8080",
@@ -488,11 +376,10 @@ fn unified_network_policy() {
     }
     restart_config(&root, serde_json::json!({})).unwrap();
     assert_eq!(
-        fetch(&origin.url),
+        fetch(&origin.url).unwrap(),
         b"origin",
         "old configs without network_proxy default to direct"
     );
-    assert_media(&root, &origin.url, b"origin");
     run(crate::api::shutdown()).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }

@@ -107,10 +107,6 @@ class VideoPlayerChrome extends StatefulWidget {
   final String coverUrl;
   final ValueChanged<bool>? onPagingChanged;
 
-  /// 桌面 feed 的滚轮翻剧：宿主（如短剧推荐流）传入时，桌面 chrome 在视频
-  /// 区把滚轮上下滚转成 ±1 的切剧请求；节流与边界由宿主负责。null 时
-  /// 滚轮在视频区无动作（播放页不切剧）。
-  final ValueChanged<int>? onWheelNavigate;
   final Future<void> Function(int) onSelectEpisode;
   final void Function(Object) onError;
 
@@ -254,7 +250,6 @@ class VideoPlayerChrome extends StatefulWidget {
     this.coverUrl = '',
     this.watchedEpisodes = const <int>{},
     this.onPagingChanged,
-    this.onWheelNavigate,
     required this.onSelectEpisode,
     required this.onError,
     this.shortSeries = false,

@@ -100,7 +100,7 @@ fn rest_paths_match_the_go_route_table() {
             vec![("book_id", "7237397843521047567"), ("api_type", "novel")],
         ),
         (
-            "/api/v1/books/7237397843521047567/directory/fanqie",
+            "/api/v1/books/7237397843521047567/directory/catalog",
             vec![],
             "book",
             vec![("book_id", "7237397843521047567")],
@@ -160,10 +160,10 @@ fn rest_paths_match_the_go_route_table() {
             vec![("query", "fantasy")],
         ),
         (
-            "/api/v1/search/fanqie",
+            "/api/v1/search/catalog",
             vec![("q", "修仙")],
             "search",
-            vec![("query", "修仙"), ("search_type", "fanqie")],
+            vec![("query", "修仙"), ("search_type", "catalog")],
         ),
         (
             "/api/v1/search/suggest",

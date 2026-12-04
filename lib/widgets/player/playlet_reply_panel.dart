@@ -23,6 +23,7 @@ class PlayletReplyPanel extends StatefulWidget {
     required this.seriesId,
     required this.comment,
     required this.onBack,
+    this.mediaApi,
     this.loader,
     this.focusReplyId = '',
     this.embedded = false,
@@ -31,6 +32,7 @@ class PlayletReplyPanel extends StatefulWidget {
   final String seriesId;
   final PlayletComment comment;
   final VoidCallback onBack;
+  final ApiClient? mediaApi;
   final PlayletReplyPageLoader? loader;
 
   /// 嵌进播放页分屏时隐藏右上角关闭钮（没有可关闭的弹层路由），
@@ -103,7 +105,7 @@ class _PlayletReplyPanelState extends State<PlayletReplyPanel> {
                 cursor: requestedCursor,
                 refReplyId: refReplyId,
               ) ??
-              ApiClient.instance.playletCommentReplies(
+              (widget.mediaApi ?? ApiClient.instance).playletCommentReplies(
                 widget.seriesId,
                 widget.comment.id,
                 count: 5,

@@ -43,8 +43,10 @@ class GlassSettingMenu<T> extends StatefulWidget {
     required this.options,
     required this.onChanged,
     required this.reduceMotion,
+    this.waitForDismissal = false,
     this.semanticLabel,
     this.valueLabel,
+    this.valueKey,
   });
   final IconData icon;
   final String label;
@@ -54,10 +56,14 @@ class GlassSettingMenu<T> extends StatefulWidget {
   /// selected option's label; fqapp keeps short labels for values whose full
   /// label would wrap the settings row.
   final String? valueLabel;
+  final Key? valueKey;
   final T value;
   final Map<T, String> options;
   final FutureOr<void> Function(T) onChanged;
   final bool reduceMotion;
+
+  /// Lets a change that captures the page wait for the dialog to leave it.
+  final bool waitForDismissal;
   @override
   State<GlassSettingMenu<T>> createState() => _GlassSettingMenuState<T>();
 }
@@ -103,24 +109,31 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
   Future<void> _openClassic() async {
     if (_saving) return;
     final scheme = Theme.of(context).colorScheme;
+    ModalRoute<T>? dialogRoute;
     final selected = await showDialog<T>(
       context: context,
-      builder: (dialogContext) => SimpleDialog(
-        // The fill comes from `dialogTheme`; the row style matches
-        // `showAiChoiceDialog` so both classic pickers read as one control.
-        title: Text(widget.label),
-        children: [
-          for (final option in widget.options.entries)
-            ListTile(
-              title: Text(option.value),
-              trailing: option.key == widget.value
-                  ? Icon(Icons.check, size: 18, color: scheme.onSurface)
-                  : null,
-              onTap: () => Navigator.pop(dialogContext, option.key),
-            ),
-        ],
-      ),
+      builder: (dialogContext) {
+        if (widget.waitForDismissal) {
+          dialogRoute = ModalRoute.of<T>(dialogContext);
+        }
+        return SimpleDialog(
+          // The fill comes from `dialogTheme`; the row style matches
+          // `showAiChoiceDialog` so both classic pickers read as one control.
+          title: Text(widget.label),
+          children: [
+            for (final option in widget.options.entries)
+              ListTile(
+                title: Text(option.value),
+                trailing: option.key == widget.value
+                    ? Icon(Icons.check, size: 18, color: scheme.onSurface)
+                    : null,
+                onTap: () => Navigator.pop(dialogContext, option.key),
+              ),
+          ],
+        );
+      },
     );
+    if (dialogRoute case final route?) await route.completed;
     if (!mounted || selected == null || selected == widget.value) return;
     setState(() => _saving = true);
     try {
@@ -138,6 +151,7 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
         iconTile: true,
         title: widget.label,
         value: widget.valueLabel ?? widget.options[widget.value] ?? '',
+        valueKey: widget.valueKey,
         onTap: _saving ? null : _openClassic,
       );
     }
@@ -178,6 +192,7 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
                 Flexible(
                   child: AppText(
                     widget.valueLabel ?? widget.options[widget.value] ?? '',
+                    key: widget.valueKey,
                     maxLines: 1,
                     softWrap: false,
                     overflow: TextOverflow.ellipsis,

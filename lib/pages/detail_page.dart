@@ -1,5 +1,3 @@
-import '../services/drama_feature_preferences.dart';
-import '../widgets/tablet_layout.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 import '../services/desktop_platform.dart';
 
@@ -19,7 +17,6 @@ import '../services/api_client.dart';
 import '../services/app_theme_style.dart';
 import '../services/audio_history.dart';
 import '../services/book_open_preferences.dart';
-import '../services/book_updates.dart';
 import '../services/catalogue_order_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
@@ -84,9 +81,6 @@ class DetailExtras {
 
 typedef DetailExtrasLoader = Future<DetailExtras> Function(String bookId);
 
-Future<DetailExtras> _defaultExtras(String bookId) async =>
-    DetailExtras(comments: await ApiClient.instance.bookComments(bookId));
-
 class _Captured<T> {
   final T? value;
   final Object? error;
@@ -106,8 +100,8 @@ Future<_Captured<T>> _capture<T>(Future<T> future) async {
 class DetailPage extends StatefulWidget {
   final MediaItem item;
   final ApiClient? novelApi;
-  final NovelPluginRegistry? novelRegistry;
   final NovelSource? bookSource;
+  final NovelPluginRegistry? novelRegistry;
   final Future<Map<String, dynamic>> Function(String bookId, {String tab})?
   detailLoader;
   final Future<List<List<Chapter>>> Function(String bookId, {String tab})?
@@ -134,8 +128,8 @@ class DetailPage extends StatefulWidget {
     super.key,
     required this.item,
     this.novelApi,
-    this.novelRegistry,
     this.bookSource,
+    this.novelRegistry,
     this.detailLoader,
     this.directoryLoader,
     this.extrasLoader,
@@ -256,7 +250,9 @@ class _DetailPageState extends State<DetailPage> {
       widget.bookSource == null ||
       _novelCapabilities?.supports(capability) == true;
 
-  bool get _offersNovelExtras => _supports(NovelCapability.bookReviews);
+  bool get _offersNovelExtras =>
+      (_isBook || _isVideo || _isAudio) &&
+      _supports(NovelCapability.bookReviews);
   bool get _canListen =>
       _isBook &&
       (widget.bookSource == null || _supports(NovelCapability.audio));
@@ -307,9 +303,7 @@ class _DetailPageState extends State<DetailPage> {
   String get _pageTitle => '${kindLabels[widget.item.kind] ?? '小说'}详情';
 
   String get _sourceLabel =>
-      (widget.novelRegistry ?? NovelPluginRegistry.instance)
-          .plugin(widget.item.source)
-          ?.name ??
+      NovelPluginRegistry.instance.plugin(widget.item.source)?.name ??
       kindLabels[widget.item.kind] ??
       '小说';
 
@@ -390,8 +384,7 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
-    _tab = _isVideo ? '短剧' : kindLabels[widget.item.kind] ?? '小说';
+    _tab = kindLabels[widget.item.kind] ?? '小说';
     // A whole-book download outlives this page: coming back re-attaches to the
     // same batch instead of starting a second one.
     final active = WholeBookDownload.active;
@@ -403,7 +396,7 @@ class _DetailPageState extends State<DetailPage> {
         active.addListener(_onDownloadChanged);
       }
     }
-    if (DramaFeaturePreferences.allowsKind(widget.item.kind)) _load();
+    _load();
     unawaited(_loadCatalogueOrder());
   }
 
@@ -435,7 +428,6 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
     _anchors.detach();
     _scroll.dispose();
     final download = _download;
@@ -445,19 +437,6 @@ class _DetailPageState extends State<DetailPage> {
       WholeBookDownload.release(download);
     }
     super.dispose();
-  }
-
-  void _onDramaChanged() {
-    if (!_isVideo) return;
-    if (DramaFeaturePreferences.visible) {
-      unawaited(_load());
-    } else {
-      ++_loadGeneration;
-      ++_directoryRetryGeneration;
-      ++_openGeneration;
-      ++_historyGeneration;
-      setState(() {});
-    }
   }
 
   Future<void> _load() async {
@@ -527,6 +506,7 @@ class _DetailPageState extends State<DetailPage> {
       _isVideo
           ? loadVideoCatalogue(
               seriesId: _contentId,
+              api: widget.novelApi,
               tab: _tab,
               episodeId: widget.item.episodeId,
               title: _displayItem.title,
@@ -677,22 +657,10 @@ class _DetailPageState extends State<DetailPage> {
     if (!_offersNovelExtras) return Future.value(const DetailExtras());
     final loader = widget.extrasLoader;
     if (loader != null) return loader(bookId);
-    if (widget.detailLoader != null || widget.directoryLoader != null) {
-      return Future.value(const DetailExtras());
-    }
-    final capability = _novelCapabilities;
-    if (_isBook && capability == null) {
-      final api = widget.novelApi;
-      return api == null
-          ? Future.value(const DetailExtras())
-          : api
-                .bookComments(bookId)
-                .then((comments) => DetailExtras(comments: comments));
-    }
-    if (capability == null) return _defaultExtras(bookId);
-    return capability
-        .bookReviews(bookId)
-        .then((comments) => DetailExtras(comments: comments));
+    final loadComments = _commentsLoader();
+    return loadComments == null
+        ? Future.value(const DetailExtras())
+        : loadComments(0).then((comments) => DetailExtras(comments: comments));
   }
 
   /// Reply fetching is opt-in for the same reason as [_loadExtras]: a caller
@@ -770,24 +738,16 @@ class _DetailPageState extends State<DetailPage> {
     if (widget.detailLoader != null || widget.directoryLoader != null) {
       return Future.value(SeriesDetail.empty);
     }
-    return ApiClient.instance.seriesDetail(seriesId);
+    return _api.seriesDetail(seriesId);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!DramaFeaturePreferences.allowsKind(widget.item.kind)) {
-      return Scaffold(
-        appBar: AppBar(),
-        body: const Center(child: Text('短剧功能已关闭')),
-      );
-    }
     final palette = HomePalette.of(context);
     final style = AppUiScope.of(context);
     _anchors.noteLayoutStyle(style);
     final classic = style == AppThemeStyle.classic;
-    final desktop =
-        (isWindowsDesktop && MediaQuery.sizeOf(context).width >= 700) ||
-        TabletLayout.activeOf(context, minWidth: 840);
+    final desktop = isWindowsDesktop && MediaQuery.sizeOf(context).width >= 700;
     final overlay =
         (palette.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
             .copyWith(
@@ -802,9 +762,6 @@ class _DetailPageState extends State<DetailPage> {
         value: overlay,
         child: Scaffold(
           backgroundColor: palette.canvas,
-          appBar: isWindowsDesktop
-              ? null
-              : AppBar(title: Text(widget.item.title)),
           body: _desktopBody(palette),
         ),
       );
@@ -2166,7 +2123,6 @@ class _DetailPageState extends State<DetailPage> {
       await _push(
         AudioPage(
           novelApi: audio?.api ?? widget.novelApi,
-          novelRegistry: widget.novelRegistry,
           bookId: audioBook,
           title: _displayItem.title,
           cover: _displayItem.cover,
@@ -2332,7 +2288,10 @@ class _DetailPageState extends State<DetailPage> {
     final store = widget.readerStore ?? LibraryStore.instance;
     try {
       final saved = switch (widget.item.kind) {
-        'video' || 'manju' => await PlayerHistory(store).load(_contentId),
+        'video' || 'manju' => await PlayerHistory(
+          store,
+          source: widget.item.source,
+        ).load(_contentId),
         'audio' => await AudioHistory(store).load(_contentId),
         'manga' => await ReaderHistory(
           scopedHistoryStore(store, 'manga'),
@@ -2497,7 +2456,6 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Future<void> _openChapter(Chapter chapter, {bool replace = false}) async {
-    if (!DramaFeaturePreferences.allowsKind(widget.item.kind)) return;
     // An explicit chapter selection supersedes any pending resume lookup.
     ++_openGeneration;
     ++_historyGeneration;
@@ -2512,6 +2470,8 @@ class _DetailPageState extends State<DetailPage> {
     final startIndex = index < 0 ? 0 : index;
     final page = switch (widget.item.kind) {
       'video' || 'manju' => PlayerPage(
+        mediaApi: widget.novelApi,
+        source: widget.item.source,
         novelRegistry: widget.novelRegistry,
         bookId: _contentId,
         kind: widget.item.kind,
@@ -2520,13 +2480,11 @@ class _DetailPageState extends State<DetailPage> {
         historyStore: widget.readerStore,
         eps: _allChapters,
         startIndex: startIndex,
-        // 搜索→详情页→播放与短剧页同源（kind 已是 video/manju），不传
-        // shortSeries 会让长按面板/弹幕/剧评/已看标记/清晰度整组失效
-        // （它们都挂在 PlayerPage.shortSeries 门上）。
+        // 剧集模式提供长按面板、弹幕、剧评、已看标记和清晰度选项。
         shortSeries: true,
       ),
       'audio' => AudioPage(
-        novelRegistry: widget.novelRegistry,
+        novelApi: widget.novelApi,
         bookId: _contentId,
         title: _displayItem.title,
         cover: _displayItem.cover,
@@ -2536,6 +2494,7 @@ class _DetailPageState extends State<DetailPage> {
         resumeSession: false,
       ),
       'manga' => ComicReaderPage(
+        comicApi: widget.novelApi,
         bookId: _contentId,
         title: _displayItem.title,
         cover: _displayItem.cover,
@@ -2627,6 +2586,29 @@ class _DetailPageState extends State<DetailPage> {
   }
 }
 
+Future<void> openSeriesOriginalBook(
+  BuildContext context, {
+  required String id,
+  required String title,
+  required String cover,
+  required String source,
+  NovelPluginRegistry? novelRegistry,
+}) => openBookDetail(
+  context,
+  MediaItem(
+    id: id,
+    title: title,
+    cover: cover,
+    author: '',
+    badge: '原著小说',
+    ep: '',
+    kind: 'book',
+    source: source,
+  ),
+  novelRegistry: novelRegistry,
+  confirmMissingBookSource: true,
+);
+
 /// 点书卡片的统一入口：默认进详情页；用户开了设置 → 阅读 →「点书直达阅读器」
 /// 时，详情页加载完目录后自动按上次进度进阅读器（小说/漫画），返回时回到点书
 /// 的页面。听书/短剧与加载失败时仍停留在详情页。
@@ -2644,16 +2626,8 @@ Future<void> openBookDetail(
   ReaderStore? readerStore,
   Future<ConnectivityView> Function()? connectivity,
   NovelPluginRegistry? novelRegistry,
-  BookDirectoryLoader? directoryLoader,
+  bool confirmMissingBookSource = false,
 }) async {
-  if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
-  final preferences = BookOpenPreferences.instance;
-  await preferences.load();
-  if (!context.mounted || !DramaFeaturePreferences.allowsKind(item.kind)) {
-    return;
-  }
-  final direct =
-      allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   NovelSource? bookSource;
   ApiClient? novelApi;
   if (item.kind == 'book') {
@@ -2689,8 +2663,8 @@ Future<void> openBookDetail(
       if (!context.mounted) return;
     }
 
-    if (direct &&
-        ((package == null && directoryLoader == null) ||
+    if (allowAutoOpen &&
+        (package == null ||
             !(await (connectivity ?? currentConnectivity)()).online)) {
       CachedBook? cached;
       try {
@@ -2711,23 +2685,55 @@ Future<void> openBookDetail(
       }
     }
     if (!context.mounted) return;
-    if (directoryLoader == null &&
-        (bookSource == null ||
-            !identical(package, registry.plugin(item.source)))) {
+    if (bookSource == null ||
+        !identical(package, registry.plugin(item.source))) {
+      if (confirmMissingBookSource) {
+        final openManager = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('原著书源暂不可用'),
+            content: const Text('可以在书源插件里检查提供这部剧的书源。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('书源插件'),
+              ),
+            ],
+          ),
+        );
+        if (openManager != true || !context.mounted) return;
+      }
       await openNovelPlugins(context, registry: registry);
       return;
     }
   }
+  if (isVideoKind(item.kind) || item.kind == 'manga' || item.kind == 'audio') {
+    final registry = novelRegistry ?? NovelPluginRegistry.instance;
+    try {
+      await registry.load();
+      novelApi = registry.mediaApi(item.source, kind: item.kind);
+    } catch (_) {
+      // Previously saved content can still open without its online source.
+    }
+    if (!context.mounted) return;
+  }
+  final preferences = BookOpenPreferences.instance;
+  await preferences.load();
+  if (!context.mounted) return;
+  final direct =
+      allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   if (direct &&
-      (bookSource != null || directoryLoader != null) &&
+      bookSource != null &&
       await openRecentBook(
         context,
         item,
         cache: cache,
         readerStore: readerStore,
         bookSource: bookSource,
-        directoryLoader: directoryLoader,
-        novelRegistry: novelRegistry,
       )) {
     return;
   }
@@ -2738,17 +2744,12 @@ Future<void> openBookDetail(
       builder: (_) => DetailPage(
         item: item,
         novelApi: novelApi,
-        novelRegistry: novelRegistry,
         bookSource: bookSource,
+        novelRegistry: novelRegistry,
         readerStore: readerStore,
         chapterCache: cache,
         connectivity: connectivity,
         autoOpenReader: direct,
-        directoryLoader: directoryLoader == null
-            ? null
-            : (bookId, {String tab = '小说'}) async => [
-                await directoryLoader(bookId),
-              ],
       ),
     ),
   );

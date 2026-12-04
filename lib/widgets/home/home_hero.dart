@@ -9,7 +9,7 @@ import 'home_design.dart';
 /// 官方书城顶栏（`res/layout/alx.xml` 的 `fua` 搜索行）。
 ///
 /// 2026-10-26 首页重做后不再逐像素对齐官方：搜索框从 36dp / 6dp 圆角改成
-/// 40dp / 20dp 的胶囊，右端「分类」入口同高同圆角。下面是官方的原尺寸，
+/// 40dp / 20dp 的胶囊，右端主题按钮同高同圆角。下面是官方的原尺寸，
 /// 留作对照（文案与热搜轮换仍与官方一致）。
 ///
 /// 官方在这一层是一条 51dp 的搜索行：`SearchWordDisplayView`（`h21`）占
@@ -26,9 +26,10 @@ import 'home_design.dart';
 class HomeHero extends StatefulWidget {
   static const double searchBarHeight = 40;
   static const double searchBarRadius = 20;
+  static const searchBarVerticalInsets = EdgeInsets.only(top: 8, bottom: 10);
 
   /// 搜索行在宽屏上的最大宽度。手机与平板永远吃不满这一档，只有桌面需要
-  /// 它兜住：没有上限时窗口多宽、那条空胶囊就多宽，「分类」被挤到最右。
+  /// 它兜住：没有上限时窗口多宽、那条空胶囊就多宽，主题按钮被挤到最右。
   /// 1120 ≈ 默认窗口的六列书卡宽（6×186 + 5×12 ≈ 1176，取整收一点），
   /// 左端与网格、分区头同一条 16dp 竖线。
   static const double maxToolbarWidth = 1120;
@@ -36,14 +37,10 @@ class HomeHero extends StatefulWidget {
   /// 官方 `@string/duw`：`SearchWordDisplayView` 的默认文案。
   static const String searchHint = '请输入书名或作者名';
 
-  /// 官方 `@string/gl`。
-  static const String categoryLabel = '分类';
-
   final VoidCallback onSearch;
   final Widget? leading;
 
-  /// 右上角「分类」入口。null 时不占位（与官方 `i_y` gone 一致）。
-  final VoidCallback? onCategory;
+  final Widget? trailing;
 
   /// 搜索框热搜词（`/api/v1/search/cue`）。null 表示不接入——测试与离线
   /// 场景框内保持静态提示语；拉取失败同样回退静态提示语。
@@ -53,7 +50,7 @@ class HomeHero extends StatefulWidget {
     super.key,
     required this.onSearch,
     this.leading,
-    this.onCategory,
+    this.trailing,
     this.cueLoader,
   });
 
@@ -109,8 +106,7 @@ class _HomeHeroState extends State<HomeHero> {
     final palette = HomePalette.of(context);
     final animate = !MediaQuery.disableAnimationsOf(context);
     return Padding(
-      // 官方 fua：paddingTop 6dp / paddingBottom 9dp，左右 16dp。
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      padding: HomeHero.searchBarVerticalInsets.copyWith(left: 16, right: 16),
       // 桌面宽窗里不再把搜索行拉满整条：2560 的窗口下一枚 2528 宽的空胶囊
       // 只剩一条灰带，「分类」还被推到窗口最右端。工具栏收到
       // [HomeHero.maxToolbarWidth]——约等于 6 张卡片的宽度，左端仍与网格、
@@ -156,9 +152,9 @@ class _HomeHeroState extends State<HomeHero> {
                   ),
                 ),
               ),
-              if (widget.onCategory != null) ...[
+              if (widget.trailing case final action?) ...[
                 SizedBox(width: widget.leading == null ? 16 : 8),
-                _categoryPill(palette),
+                action,
               ],
             ],
           ),
@@ -187,33 +183,6 @@ class _HomeHeroState extends State<HomeHero> {
         children: [...previousChildren, ?currentChild],
       ),
       child: word,
-    );
-  }
-
-  /// 搜索行右端的「分类」入口：与搜索框同高同圆角的 40dp 胶囊。
-  Widget _categoryPill(HomePalette palette) {
-    return GestureDetector(
-      key: const Key('home_category_button'),
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.onCategory,
-      child: Container(
-        height: HomeHero.searchBarHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: palette.searchBar,
-          borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
-        ),
-        child: Row(
-          children: [
-            Icon(LucideIcons.layout_grid, size: 15, color: palette.ink),
-            const SizedBox(width: 5),
-            Text(
-              HomeHero.categoryLabel,
-              style: TextStyle(fontSize: 13, color: palette.ink),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

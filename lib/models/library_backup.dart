@@ -210,8 +210,7 @@ class LibraryBackup {
       final record = _map(value);
       final source = _historySource(record);
       final novelPlugin = record['novelPlugin'] == true;
-      if ((source != ShelfIdentity.defaultSource || novelPlugin) &&
-          version != 3) {
+      if ((source != ShelfIdentity.defaultSource || novelPlugin) && version != 3) {
         throw const FormatException('旧版备份不能携带来源限定的历史进度');
       }
       final clean = _common(record);
@@ -230,8 +229,9 @@ class LibraryBackup {
         clean['bookId'] = clean['id'];
       } else if (source != ShelfIdentity.defaultSource) {
         final id = clean['id'] as String;
+        final kind = clean['kind'] as String;
         final bookId = clean['bookId'] as String? ?? id;
-        if (clean['kind'] != 'book' ||
+        if ((kind != 'book' && !isVideoKind(kind)) ||
             !ShelfIdentity.isValidContentId(id) ||
             bookId != id) {
           throw const FormatException('备份中的书源进度标识无效');
@@ -286,13 +286,6 @@ class LibraryBackup {
         if (record[key] == null) continue;
         if (record[key] is! bool) throw FormatException('备份字段 $key 无效');
         clean[key] = record[key];
-      }
-      final legacyImported = record['fanqieImported'];
-      if (legacyImported != null) {
-        if (legacyImported is! bool) {
-          throw const FormatException('备份字段 fanqieImported 无效');
-        }
-        clean.putIfAbsent('accountImported', () => legacyImported);
       }
       history.add(Map.unmodifiable(clean));
     }
@@ -396,8 +389,7 @@ class LibraryBackup {
       final prefix = '$source:';
       result['bookId'] =
           parseNovelPluginBookId(storedBookId)?.bookId ??
-          (source != ShelfIdentity.defaultSource &&
-                  storedBookId.startsWith(prefix)
+          (source != ShelfIdentity.defaultSource && storedBookId.startsWith(prefix)
               ? storedBookId.substring(prefix.length)
               : storedBookId);
     }

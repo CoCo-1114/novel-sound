@@ -1,10 +1,10 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/home_cell.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/novel_filter.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/home_feed_cache.dart';
@@ -31,8 +31,6 @@ Future<void> _flushMicrotasks() async {
 }
 
 void main() {
-  final videoTabIndex = HomeNotifier.tabs.indexOf('视频');
-
   setUpAll(() async {
     final directory = await Directory.systemTemp.createTemp(
       'fqapp-home-feed-cache-test-',
@@ -76,20 +74,83 @@ void main() {
     expect(snapshot, isNotNull);
     expect(snapshot!.items.map((item) => item.id), ['a', 'b']);
     expect(snapshot.hasMore, isTrue);
-    expect(snapshot.lastVid, isNull);
     await cache.close();
   });
 
-  test('lastVid round trips through save and load', () async {
-    HomeFeedCache.hiveReady = true;
-    final cache = HomeFeedCache();
-    await cache.save(1, [_item('a')], hasMore: true, lastVid: 'a');
-    expect(cache.load(1)!.lastVid, 'a');
-    // Empty strings and missing keys both restore as null.
-    await cache.save(1, [_item('a')], hasMore: true, lastVid: '');
-    expect(cache.load(1)!.lastVid, isNull);
-    await cache.close();
-  });
+  test(
+    'plugin snapshots survive reopening and stay scoped to publisher and channel',
+    () async {
+      HomeFeedCache.hiveReady = true;
+      final cache = HomeFeedCache();
+      const filters = [
+        NovelSearchFilter('status', '状态', 'creationStatus', [
+          NovelSearchFilterOption('ended', '完结', 0, 1),
+        ]),
+        NovelSearchFilter('sort', '排序', null, [
+          NovelSearchFilterOption('hot', '热门', null, null),
+        ]),
+      ];
+      await cache.savePlugin(
+        'fanqie',
+        'qa-key',
+        'novels',
+        [_item('novel-cache', kind: 'book')],
+        pluginVersion: '1.2.3',
+        filters: filters,
+      );
+      await cache.close();
+      await cache.warmUp();
+      final snapshot = cache.loadPlugin(
+        'fanqie',
+        'qa-key',
+        'novels',
+        pluginVersion: '1.2.3',
+      )!;
+      expect(snapshot.items.single.id, 'novel-cache');
+      expect(
+        snapshot.filters.map((filter) => filter.toJson()),
+        filters.map((filter) => filter.toJson()),
+      );
+      final upgraded = cache.loadPlugin(
+        'fanqie',
+        'qa-key',
+        'novels',
+        pluginVersion: '1.2.4',
+      )!;
+      expect(upgraded.items.single.id, 'novel-cache');
+      expect(upgraded.filters, isEmpty);
+      expect(cache.loadPlugin('fanqie', 'qa-key', 'recommended'), isNull);
+      expect(cache.loadPlugin('fanqie', 'other-key', 'novels'), isNull);
+      expect(cache.loadPlugin('shuqi', 'qa-key', 'novels'), isNull);
+
+      await cache.savePlugin(
+        'fanqie',
+        'qa-key',
+        'novels',
+        [],
+        pluginVersion: '1.2.3',
+        filters: filters,
+      );
+      expect(
+        cache
+            .loadPlugin('fanqie', 'qa-key', 'novels', pluginVersion: '1.2.3')!
+            .filters,
+        hasLength(2),
+      );
+      await cache.savePlugin(
+        'fanqie',
+        'qa-key',
+        'novels',
+        [],
+        pluginVersion: '1.2.3',
+      );
+      expect(
+        cache.loadPlugin('fanqie', 'qa-key', 'novels', pluginVersion: '1.2.3'),
+        isNull,
+      );
+      await cache.close();
+    },
+  );
 
   test('cells round trip and old stream layouts fall back', () async {
     HomeFeedCache.hiveReady = true;
@@ -127,7 +188,6 @@ void main() {
       4,
       [_item('c1'), _item('c2')],
       hasMore: true,
-      lastVid: 'c2',
       cells: [rankCell, gridCell],
     );
 
@@ -152,7 +212,7 @@ void main() {
     expect(restoredGrid.items.first.tag?.text, '爆款');
 
     // v1.0.205 wrote v2 cells before streamLayout existed. Their 385 order may
-    // be corrupted, but the flat items and video position are still valid.
+    // be corrupted, but the flat items are still valid.
     final box = await Hive.openBox('home_feed_cache_v1');
     final raw = Map<String, dynamic>.from(box.get('4') as Map);
     expect(raw['streamLayout'], 1);
@@ -160,7 +220,6 @@ void main() {
     await box.put('4', raw);
     final migrated = cache.load(4)!;
     expect(migrated.items.map((item) => item.id), ['c1', 'c2']);
-    expect(migrated.lastVid, 'c2');
     expect(migrated.cells, isEmpty);
 
     // The migration is scoped to stream layouts: a drama cell and a rank-only
@@ -229,56 +288,6 @@ void main() {
     await cache.close();
   });
 
-  test('a 看剧 grid cold start replaces despite playback capability', () async {
-    HomeFeedCache.hiveReady = true;
-    final cache = HomeFeedCache();
-    await cache.save(
-      dramaTabIndex,
-      [_item('cached-1'), _item('cached-2')],
-      hasMore: true,
-      lastVid: 'cached-2',
-    );
-
-    final networkStarted = Completer<void>();
-    final releaseNetwork = Completer<void>();
-    final provider = NotifierProvider<HomeNotifier, HomeState>(
-      // The drama page opts into playback resume, but 看剧 is tab_type=8 and
-      // renders a grid, so the snapshot must still be replaced.
-      () => HomeNotifier(
-        feedCache: cache,
-        initialTabIndex: dramaTabIndex,
-        usesLocalTabs: true,
-        resumeVideoFeed: true,
-        homepageLoader:
-            ({int tabType = 2, int offset = 0, String? sessionId}) async {
-              networkStarted.complete();
-              await releaseNetwork.future;
-              return HomepagePage(
-                items: [_item('fresh-1')],
-                nextOffset: 1,
-                sessionId: null,
-              );
-            },
-        searchLoader: (query, {int page = 1}) async => [],
-      ),
-    );
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final notifier = container.read(provider.notifier);
-    final loading = notifier.load();
-
-    // Before the network answers, the snapshot is already on screen.
-    expect(container.read(provider).items.map((item) => item.id), [
-      'cached-1',
-      'cached-2',
-    ]);
-    expect(container.read(provider).isLoading, isTrue);
-
-    releaseNetwork.complete();
-    await loading;
-    expect(container.read(provider).items.map((item) => item.id), ['fresh-1']);
-  });
-
   test(
     'a failed refresh keeps the cached feed visible with the error',
     () async {
@@ -308,184 +317,13 @@ void main() {
     },
   );
 
-  test(
-    'a resumed cold start appends the fresh feed after the resume card',
-    () async {
-      HomeFeedCache.hiveReady = true;
-      final cache = HomeFeedCache();
-      await cache.save(
-        videoTabIndex,
-        [_item('old-1'), _item('last'), _item('old-3')],
-        hasMore: true,
-        lastVid: 'last',
-      );
-
-      final provider = NotifierProvider<HomeNotifier, HomeState>(
-        () => HomeNotifier(
-          feedCache: cache,
-          initialTabIndex: videoTabIndex,
-          resumeVideoFeed: true,
-          homepageLoader:
-              ({int tabType = 2, int offset = 0, String? sessionId}) async =>
-                  HomepagePage(
-                    // 'last' reappears in the response: the seen set must
-                    // deduplicate it (the client-side equivalent of the
-                    // official filterIds request parameter).
-                    items: [_item('fresh-1'), _item('last'), _item('fresh-2')],
-                    nextOffset: 1,
-                    sessionId: null,
-                  ),
-          searchLoader: (query, {int page = 1}) async => [],
-        ),
-      );
-      final container = ProviderContainer();
-      addTearDown(container.dispose);
-      final notifier = container.read(provider.notifier);
-      final loading = notifier.load();
-
-      // The visible list starts AT the resume card: earlier snapshot cards are
-      // dropped, matching the official single-video landing cache.
-      expect(container.read(provider).items.map((item) => item.id), [
-        'last',
-        'old-3',
-      ]);
-
-      await loading;
-      // The fresh list is appended after the visible card, never replacing it —
-      // the on-screen video must not flip to a different one.
-      expect(container.read(provider).items.map((item) => item.id), [
-        'last',
-        'old-3',
-        'fresh-1',
-        'fresh-2',
-      ]);
-    },
-  );
-
-  test('a resume card already at index zero still appends instead of '
-      'replacing', () async {
+  test('a book cold start replaces the displayed snapshot', () async {
     HomeFeedCache.hiveReady = true;
     final cache = HomeFeedCache();
-    await cache.save(
-      videoTabIndex,
-      [_item('last'), _item('old-2')],
-      hasMore: true,
-      lastVid: 'last',
-    );
-
-    final provider = NotifierProvider<HomeNotifier, HomeState>(
-      () => HomeNotifier(
-        feedCache: cache,
-        initialTabIndex: videoTabIndex,
-        resumeVideoFeed: true,
-        homepageLoader:
-            ({int tabType = 2, int offset = 0, String? sessionId}) async =>
-                HomepagePage(
-                  items: [_item('fresh-1')],
-                  nextOffset: 1,
-                  sessionId: null,
-                ),
-        searchLoader: (query, {int page = 1}) async => [],
-      ),
-    );
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final notifier = container.read(provider.notifier);
-    await notifier.load();
-    expect(container.read(provider).items.map((item) => item.id), [
-      'last',
-      'old-2',
-      'fresh-1',
-    ]);
-  });
-
-  test(
-    'a resume point outside the snapshot falls back to wholesale replace',
-    () async {
-      HomeFeedCache.hiveReady = true;
-      final cache = HomeFeedCache();
-      await cache.save(
-        videoTabIndex,
-        [_item('a'), _item('b')],
-        hasMore: true,
-        lastVid: 'gone',
-      );
-
-      final provider = NotifierProvider<HomeNotifier, HomeState>(
-        () => HomeNotifier(
-          feedCache: cache,
-          initialTabIndex: videoTabIndex,
-          resumeVideoFeed: true,
-          homepageLoader:
-              ({int tabType = 2, int offset = 0, String? sessionId}) async =>
-                  HomepagePage(
-                    items: [_item('fresh-1')],
-                    nextOffset: 1,
-                    sessionId: null,
-                  ),
-          searchLoader: (query, {int page = 1}) async => [],
-        ),
-      );
-      final container = ProviderContainer();
-      addTearDown(container.dispose);
-      final notifier = container.read(provider.notifier);
-      await notifier.load();
-      expect(container.read(provider).items.map((item) => item.id), [
-        'fresh-1',
-      ]);
-      HomeFeedSnapshot? saved;
-      for (var i = 0; i < 80 && saved?.lastVid != 'fresh-1'; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        saved = cache.load(videoTabIndex);
-      }
-      expect(saved?.lastVid, 'fresh-1');
-    },
-  );
-
-  test('a manual refresh replaces the list instead of resuming', () async {
-    HomeFeedCache.hiveReady = true;
-    final cache = HomeFeedCache();
-    await cache.save(
-      videoTabIndex,
-      [_item('a'), _item('b')],
-      hasMore: true,
-      lastVid: 'b',
-    );
-
-    final provider = NotifierProvider<HomeNotifier, HomeState>(
-      () => HomeNotifier(
-        feedCache: cache,
-        initialTabIndex: videoTabIndex,
-        resumeVideoFeed: true,
-        homepageLoader:
-            ({int tabType = 2, int offset = 0, String? sessionId}) async =>
-                HomepagePage(
-                  items: [_item('fresh-1')],
-                  nextOffset: 1,
-                  sessionId: null,
-                ),
-        searchLoader: (query, {int page = 1}) async => [],
-      ),
-    );
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final notifier = container.read(provider.notifier);
-    await notifier.load(manualRefresh: true);
-    // Official Refresh path: the response replaces page one wholesale.
-    expect(container.read(provider).items.map((item) => item.id), ['fresh-1']);
-  });
-
-  // The book grid has no visible-card reporter. Its saved first id is not a
-  // video-style resume point, so page one must replace the snapshot wholesale.
-  test('a book cold start replaces instead of video-resuming', () async {
-    HomeFeedCache.hiveReady = true;
-    final cache = HomeFeedCache();
-    await cache.save(
-      0,
-      [_item('old-1', kind: 'book'), _item('last', kind: 'book')],
-      hasMore: true,
-      lastVid: 'last',
-    );
+    await cache.save(0, [
+      _item('old-1', kind: 'book'),
+      _item('last', kind: 'book'),
+    ], hasMore: true);
 
     const rankCell = HomeCell(
       showType: 511,
@@ -547,72 +385,6 @@ void main() {
     expect(saved, isNotNull);
     expect(saved!.items.map((item) => item.id), ['fresh-book']);
     expect(saved.cells.single.showType, 511);
-    expect(saved.lastVid, isNull);
     await cache.close();
   });
-
-  test(
-    'the position reported by the page is persisted as the resume point',
-    () async {
-      HomeFeedCache.hiveReady = true;
-      final cache = HomeFeedCache();
-      final requestedTabs = <int>[];
-      final channelStarted = Completer<void>();
-      final releaseChannel = Completer<void>();
-      final provider = NotifierProvider<HomeNotifier, HomeState>(
-        () => HomeNotifier(
-          feedCache: cache,
-          initialTabIndex: videoTabIndex,
-          usesLocalTabs: true,
-          resumeVideoFeed: true,
-          homepageLoader:
-              ({int tabType = 2, int offset = 0, String? sessionId}) async {
-                requestedTabs.add(tabType);
-                if (tabType == 8) {
-                  channelStarted.complete();
-                  await releaseChannel.future;
-                  return HomepagePage(
-                    items: [_item('drama-1')],
-                    nextOffset: 1,
-                    sessionId: null,
-                  );
-                }
-                return HomepagePage(
-                  items: [_item('fresh-1'), _item('fresh-2')],
-                  nextOffset: 1,
-                  sessionId: null,
-                );
-              },
-          searchLoader: (query, {int page = 1}) async => [],
-        ),
-      );
-      final container = ProviderContainer();
-      addTearDown(container.dispose);
-      final notifier = container.read(provider.notifier);
-      await notifier.load();
-      notifier.noteCurrentVid('fresh-2');
-      // Switching to the first 看剧 grid completes another tab's initial load
-      // before the two-second video-position debounce expires. That load must
-      // not cancel the video tab's pending write.
-      notifier.selectTab(dramaTabIndex);
-      await channelStarted.future;
-      releaseChannel.complete();
-      await _flushMicrotasks();
-      final dramaState = container.read(provider);
-      expect(requestedTabs, [16, 8]);
-      expect(dramaState.tabIndex, dramaTabIndex);
-      expect(dramaState.isLoading, isFalse);
-      expect(dramaState.items.map((item) => item.id), ['drama-1']);
-
-      // The original video position eventually lands even though another tab
-      // has since replaced itself and written its own snapshot.
-      HomeFeedSnapshot? saved;
-      for (var i = 0; i < 120 && saved?.lastVid != 'fresh-2'; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        saved = cache.load(videoTabIndex);
-      }
-      expect(saved?.lastVid, 'fresh-2');
-      await cache.close();
-    },
-  );
 }

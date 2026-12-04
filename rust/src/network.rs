@@ -1,16 +1,34 @@
 //! Explicit desktop proxies override default routing without a direct fallback.
 //! Linux defaults retain OS/environment routing; Windows defaults force direct.
 //! Desktop client caches rotate with each core initialization.
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "macos"
+))]
 use std::sync::{Mutex, RwLock};
 
 use crate::config::NetworkProxy;
 
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "macos"
+))]
 #[derive(Clone, Default)]
 pub(crate) struct Policy {
     generation: u64,
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     proxy: Option<reqwest::Proxy>,
 }
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "macos"
+))]
 static POLICY: RwLock<Policy> = RwLock::new(Policy {
     generation: 0,
     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -70,32 +88,13 @@ pub(crate) fn apply(config: &NetworkProxy) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(test, source_handlers))]
-pub(crate) fn policy() -> Policy {
-    POLICY.read().expect("network policy lock").clone()
-}
-
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "macos"
+))]
 impl Policy {
-    #[cfg(any(test, source_handlers))]
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    pub(crate) fn configure(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-        builder
-    }
-
-    #[cfg(all(
-        any(test, source_handlers),
-        any(target_os = "windows", target_os = "linux")
-    ))]
-    pub(crate) fn configure(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-        match &self.proxy {
-            Some(proxy) => builder.no_proxy().proxy(proxy.clone()),
-            None => {
-                #[cfg(target_os = "windows")]
-                let builder = builder.no_proxy();
-                builder
-            }
-        }
-    }
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     pub(crate) fn configure_blocking(
         &self,
@@ -111,9 +110,7 @@ impl Policy {
         }
     }
 
-    /// iOS and macOS build the same desktop media path but apply no proxy policy
-    /// (the shared `configure` is a no-op there too), so the blocking client
-    /// is passed through untouched.
+    /// iOS and macOS use the default media client routing.
     #[cfg(any(target_os = "ios", target_os = "macos"))]
     pub(crate) fn configure_blocking(
         &self,
@@ -123,7 +120,19 @@ impl Policy {
     }
 }
 
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "macos"
+))]
 pub(crate) struct ClientCache<T>(Mutex<Option<(u64, T)>>);
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "macos"
+))]
 impl<T: Clone> ClientCache<T> {
     pub(crate) const fn new() -> Self {
         Self(Mutex::new(None))

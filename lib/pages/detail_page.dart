@@ -2634,11 +2634,6 @@ Future<void> openBookDetail(
   BookDirectoryLoader? directoryLoader,
   bool confirmMissingBookSource = false,
 }) async {
-  final preferences = BookOpenPreferences.instance;
-  await preferences.load();
-  if (!context.mounted) return;
-  final direct =
-      allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   NovelSource? bookSource;
   ApiClient? novelApi;
   if (item.kind == 'book') {
@@ -2675,7 +2670,7 @@ Future<void> openBookDetail(
     }
 
     if (allowAutoOpen &&
-        ((package == null && direct) ||
+        (package == null ||
             !(await (connectivity ?? currentConnectivity)()).online)) {
       CachedBook? cached;
       try {
@@ -2732,7 +2727,11 @@ Future<void> openBookDetail(
     }
     if (!context.mounted) return;
   }
+  final preferences = BookOpenPreferences.instance;
+  await preferences.load();
   if (!context.mounted) return;
+  final direct =
+      allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   if (direct &&
       bookSource != null &&
       await openRecentBook(

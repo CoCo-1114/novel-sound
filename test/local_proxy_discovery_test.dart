@@ -70,7 +70,9 @@ Active Connections
             ipv6: ipv6,
           );
           addTearDown(proxy.close);
-          final results = await _discovery([proxy.endpoint]).discover();
+          final results = await LocalProxyDiscovery(
+            readListeners: () async => [proxy.endpoint],
+          ).discover();
           expect(results.map((candidate) => candidate.url), [
             ipv6
                 ? 'socks5://[::1]:${proxy.port}'

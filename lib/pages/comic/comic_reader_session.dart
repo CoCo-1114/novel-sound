@@ -2,8 +2,6 @@ part of '../comic_reader_page.dart';
 
 /// 漫画阅读器的会话逻辑：章节加载、位置记录、阅读时长与章节跳转。
 ///
-/// 从 `comic_reader_page.dart` 拆出的 part，和 `reader_page.dart` 的
-/// `reader/reader_page_progress.dart` 同一组织方式：这里只搬代码，行为不变。
 extension _ComicReaderSession on _ComicReaderPageState {
   /// 记住目录，让「最近阅读/书架」下次能跳过详情页直接进漫画。
   ///
@@ -43,6 +41,7 @@ extension _ComicReaderSession on _ComicReaderPageState {
       _ratios = const [];
       _readyImages.clear();
       _layout = null;
+      _previousLayout = null;
       _restoreAnchor = null;
       _visiblePage = 0;
     });
@@ -74,7 +73,8 @@ extension _ComicReaderSession on _ComicReaderPageState {
       _setState(() {
         _images = List.unmodifiable(images);
         _ratios = images.map(_initialRatio).toList();
-        _restoreAnchor = position;
+        _restoreAnchor = _pagedMode ? null : position;
+        _restoring = !_pagedMode;
         _lastPosition = position;
         _visiblePage = position.floor().clamp(0, images.length - 1);
         ++_layoutRevision;
@@ -121,17 +121,17 @@ extension _ComicReaderSession on _ComicReaderPageState {
     if (!mounted || generation != _loadGeneration || index >= _images.length) {
       return;
     }
-    _readyImages.add(index);
+    final newlyReady = _readyImages.add(index);
     final ratio = (width / height).clamp(0.01, 20.0);
     if ((_ratios[index] - ratio).abs() > 0.0001) {
-      // Capture against the layout that is on screen, before changing heights.
-      _restoreAnchor ??= _logicalPosition();
-      _restoring = true;
-      _setState(() {
-        _ratios[index] = ratio;
-        ++_layoutRevision;
-      });
-    } else {
+      _ratios[index] = ratio;
+      ++_layoutRevision;
+      if (!_pagedMode) {
+        _setState(() {});
+        return;
+      }
+    }
+    if (newlyReady) {
       _recordVisiblePosition();
     }
   }
@@ -151,8 +151,7 @@ extension _ComicReaderSession on _ComicReaderPageState {
         _builtLayoutRevision == _layoutRevision) {
       return _layout!;
     }
-    _restoreAnchor ??= _logicalPosition();
-    _restoring = true;
+    _previousLayout = _restoreAnchor == null ? _layout : null;
     _layout = ComicPageLayout(
       _ratios.map((ratio) => (width / ratio).clamp(96.0, width * 100)),
     );
@@ -162,34 +161,54 @@ extension _ComicReaderSession on _ComicReaderPageState {
     return _layout!;
   }
 
-  /// 首帧后完成位置恢复。
-  ///
-  /// 条漫模式依赖滚动偏移，翻页模式由 [PageController.initialPage] 定位，
-  /// 只需解除 [_restoring] 让同一套进度记录逻辑接管。
+  /// 在绘制前按最新手势位置补偿页高变化，避免打断拖动或惯性滚动。
+  double _takeLayoutCorrection() {
+    final previous = _previousLayout;
+    _previousLayout = null;
+    if (previous == null || !_scroll.hasClients) return 0;
+    final scroll = _scroll.position;
+    if (!scroll.hasContentDimensions || !scroll.hasPixels) return 0;
+    final oldMax = scroll.maxScrollExtent;
+    final oldOffset = scroll.pixels.clamp(0.0, oldMax);
+    final newLayout = _layout!;
+    final newMax = math.max(
+      0.0,
+      newLayout.totalHeight - scroll.viewportDimension,
+    );
+    final atEnd =
+        oldMax > 0 &&
+        oldOffset >= oldMax - 1 &&
+        _readyImages.contains(_images.length - 1);
+    final newOffset = atEnd
+        ? newMax
+        : newLayout
+              .offsetForPosition(previous.positionAtOffset(oldOffset))
+              .clamp(0.0, newMax);
+    return newOffset - oldOffset;
+  }
+
+  /// 只有打开章节或切回条漫时才主动跳转。
   void _scheduleRestore() {
     final generation = _loadGeneration;
     final ticket = ++_restoreTicket;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           generation != _loadGeneration ||
-          ticket != _restoreTicket) {
+          ticket != _restoreTicket ||
+          _pagedMode ||
+          !_scroll.hasClients ||
+          _layout == null) {
         return;
       }
-      if (_pagedMode) {
-        final controller = _pageController;
-        if (controller == null || !controller.hasClients) return;
-        _restoring = false;
-        _recordVisiblePosition();
-        return;
-      }
-      if (!_scroll.hasClients || _layout == null) return;
-      final anchor = _restoreAnchor ?? 0;
+      final anchor = _restoreAnchor;
       _restoreAnchor = null;
-      _scroll.jumpTo(
-        _layout!
-            .offsetForPosition(anchor)
-            .clamp(0.0, _scroll.position.maxScrollExtent),
-      );
+      if (anchor != null) {
+        _scroll.jumpTo(
+          _layout!
+              .offsetForPosition(anchor)
+              .clamp(0.0, _scroll.position.maxScrollExtent),
+        );
+      }
       _restoring = false;
       _recordVisiblePosition();
     });
@@ -250,6 +269,7 @@ extension _ComicReaderSession on _ComicReaderPageState {
     _setState(() {
       _pagedMode = paged;
       if (paged) {
+        _restoreAnchor = null;
         _visiblePage = page;
         if (_readyImages.contains(page)) _lastPosition = page.toDouble();
         _restoring = false;

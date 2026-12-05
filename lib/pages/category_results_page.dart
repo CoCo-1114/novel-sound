@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/media_item.dart';
 import '../services/desktop_platform.dart';
 import '../services/novel_plugins.dart';
+import '../services/search_filters.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
@@ -45,7 +46,11 @@ class CategoryResultsPage extends StatefulWidget {
 }
 
 class _CategoryResultsPageState extends State<CategoryResultsPage> {
-  final _items = <MediaItem>[];
+  static const _paginationThreshold = 480.0;
+
+  final _scrollController = ScrollController(keepScrollOffset: false);
+  final _results = FilteredMediaResults();
+  final _loadedCursors = <String>{};
   late List<NovelSearchFilter> _filters = widget.initialFilters;
   final _selections = <String, String>{};
   String? _cursor;
@@ -57,19 +62,42 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_loadNextIfNeeded);
     unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _loadNextIfNeeded() {
+    if (_cursor == null || _loading || _failed) return;
+    if (_scrollController.hasClients) {
+      final position = _scrollController.position;
+      if (!position.hasContentDimensions ||
+          position.extentAfter >= _paginationThreshold) {
+        return;
+      }
+    }
+    unawaited(_load());
+  }
+
+  void _checkPaginationAfterLayout() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadNextIfNeeded();
+    });
   }
 
   Map<String, String> get _remoteSelections =>
       remoteNovelFilterSelections(_filters, _selections);
 
-  bool _matchesLocalFilters(MediaItem item) =>
-      matchesLocalNovelFilters(item, _filters, _selections);
-
   void _adoptFilters(List<NovelSearchFilter>? nextFilters) {
     if (nextFilters == null || nextFilters.isEmpty) return;
     _filters = nextFilters;
     reconcileNovelFilterSelections(nextFilters, _selections);
+    _results.updateFilters(_filters, _selections);
   }
 
   Future<void> _load() async {
@@ -84,15 +112,16 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
     try {
       final page = await widget.loader(cursor: cursor, filters: remoteFilters);
       if (!mounted || generation != _generation) return;
-      final keys = {for (final item in _items) (item.kind, item.id)};
+      if (cursor != null) _loadedCursors.add(cursor);
       setState(() {
-        _items.addAll(
-          page.items.where((item) => keys.add((item.kind, item.id))),
-        );
-        _cursor = page.nextCursor == cursor ? null : page.nextCursor;
         _adoptFilters(page.filters);
+        _results.addAll(page.items);
+        _cursor = _loadedCursors.contains(page.nextCursor)
+            ? null
+            : page.nextCursor;
         _loading = false;
       });
+      _checkPaginationAfterLayout();
     } catch (_) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -105,11 +134,14 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
   void _reloadFromStart() {
     ++_generation;
     setState(() {
-      _items.clear();
+      _results.clear();
+      _results.updateFilters(_filters, _selections);
+      _loadedCursors.clear();
       _cursor = null;
       _loading = false;
       _failed = false;
     });
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
     unawaited(_load());
   }
 
@@ -121,24 +153,34 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
       } else {
         _selections[filter.id] = value;
       }
+      if (filter.field != null) _results.updateFilters(_filters, _selections);
     });
     if (filter.field == null) {
       _reloadFromStart();
+    } else {
+      _checkPaginationAfterLayout();
     }
   }
 
   void _clearFilters() {
     if (_selections.isEmpty) return;
     final reload = _remoteSelections.isNotEmpty;
-    setState(() => _selections.clear());
-    if (reload) _reloadFromStart();
+    setState(() {
+      _selections.clear();
+      if (!reload) _results.updateFilters(_filters, _selections);
+    });
+    if (reload) {
+      _reloadFromStart();
+    } else {
+      _checkPaginationAfterLayout();
+    }
   }
 
   Widget _content(List<MediaItem> visibleItems, {required bool classic}) {
-    if (_items.isEmpty && _loading) {
+    if (visibleItems.isEmpty && !_failed && (_loading || _cursor != null)) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_items.isEmpty && _failed) {
+    if (visibleItems.isEmpty && _failed) {
       return HomeStateView(
         icon: LucideIcons.cloud_off,
         title: '分类结果加载失败',
@@ -151,8 +193,6 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
       return HomeStateView(
         icon: LucideIcons.search,
         title: _selections.isNotEmpty ? '暂无符合筛选条件的作品' : '暂无符合条件的作品',
-        actionLabel: _cursor != null ? '加载更多' : null,
-        onAction: _cursor != null ? _load : null,
         scrollable: true,
       );
     }
@@ -173,6 +213,7 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
 
     final gutter = classic ? homeGutter : 20.0;
     return CustomScrollView(
+      controller: _scrollController,
       slivers: [
         SliverPadding(
           padding: EdgeInsets.symmetric(horizontal: gutter, vertical: 8),
@@ -185,14 +226,7 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
                   gridDensity: classic
                       ? ClassicSearchResultCard.gridDensity
                       : const BookGridDensity.auto(),
-                  masonryLayoutKey: (
-                    _generation,
-                    Object.hashAllUnordered(
-                      _selections.entries.map(
-                        (entry) => (entry.key, entry.value),
-                      ),
-                    ),
-                  ),
+                  masonryLayoutKey: (classic, _results.layoutRevision),
                   itemCount: visibleItems.length,
                   itemBuilder: resultRow,
                 )
@@ -218,18 +252,17 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
     if (_loading) return const HomeStreamFooter.loading();
     if (_failed) return HomeStreamFooter.retry(onRetry: _load);
     if (_cursor == null) return const HomeStreamFooter.done();
-    return Center(
-      child: TextButton(onPressed: _load, child: const Text('加载更多')),
-    );
+    return const SizedBox.shrink();
   }
 
   @override
   Widget build(BuildContext context) {
-    final visibleItems = _items
-        .where(_matchesLocalFilters)
-        .toList(growable: false);
+    final visibleItems = _results.visibleItems;
     final classic = AppUiScope.isClassic(context);
     final palette = HomePalette.of(context);
+    final hasFilters = _filters.isNotEmpty;
+    void toggleLayout() => setState(() => _listView = !_listView);
+
     return Scaffold(
       backgroundColor: classic ? palette.canvas : null,
       appBar: AppBar(
@@ -248,19 +281,45 @@ class _CategoryResultsPageState extends State<CategoryResultsPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                ClassicSearchContentToolbar(
-                  listView: _listView,
-                  onToggleLayout: () => setState(() => _listView = !_listView),
-                  filters: _filters.isEmpty
-                      ? null
-                      : NovelFilterBar(
-                          filters: _filters,
-                          selections: _selections,
-                          onSelect: _setFilter,
-                          onClear: _clearFilters,
+                if (hasFilters)
+                  ClassicSearchContentToolbar(
+                    listView: _listView,
+                    onToggleLayout: toggleLayout,
+                    filters: NovelFilterBar(
+                      filters: _filters,
+                      selections: _selections,
+                      onSelect: _setFilter,
+                      onClear: _clearFilters,
+                    ),
+                  ),
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      NotificationListener<ScrollMetricsNotification>(
+                        onNotification: (notification) {
+                          if (notification.depth == 0) {
+                            _loadNextIfNeeded();
+                          }
+                          return false;
+                        },
+                        child: _content(visibleItems, classic: classic),
+                      ),
+                      if (!hasFilters)
+                        PositionedDirectional(
+                          top: 0,
+                          end: homeGutter - 8,
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: SearchResultLayoutButton(
+                              listView: _listView,
+                              onPressed: toggleLayout,
+                            ),
+                          ),
                         ),
+                    ],
+                  ),
                 ),
-                Expanded(child: _content(visibleItems, classic: classic)),
               ],
             ),
           ),

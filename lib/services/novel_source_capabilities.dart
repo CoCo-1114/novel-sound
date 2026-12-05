@@ -10,6 +10,7 @@ enum NovelCapability {
   bookReviews,
   commentReplies,
   chapterReviews,
+  sourceParagraphIds,
   author,
   relatedWorks,
   audio,
@@ -116,6 +117,7 @@ class NovelSourceCapabilities {
           _declares(NovelCapability.audioProvider) ||
               _plugin?.hasNativeCatalog == true,
         NovelCapability.accountImport ||
+        NovelCapability.sourceParagraphIds ||
         NovelCapability.audioProvider ||
         NovelCapability.mediaCatalog => false,
       };
@@ -171,9 +173,12 @@ class NovelSourceCapabilities {
         for (final raw in _list(result['items'])) ?_homeItem(_object(raw)),
       ];
       final rawFilters = result['filters'];
+      final rankPreview = supports(NovelCapability.rankings)
+          ? _homeRankPreview(result['rankPreview'])
+          : null;
       return (
         items: items,
-        cells: const <HomeCell>[],
+        cells: [?rankPreview],
         nextCursor: _cursor(result['nextCursor']),
         filters: rawFilters is List
             ? parseNovelFilters(rawFilters, native: false)
@@ -193,6 +198,37 @@ class NovelSourceCapabilities {
           ? null
           : jsonEncode({'offset': page.nextOffset, 'session': page.sessionId}),
       filters: null,
+    );
+  }
+
+  HomeCell? _homeRankPreview(Object? raw) {
+    if (raw is! Map<String, dynamic>) return null;
+    final catalog = RankCatalog.fromJson(raw);
+    final algo = raw['algo'];
+    final categoryId = raw['categoryId'];
+    if (catalog == null ||
+        !ShelfIdentity.isValidContentId(catalog.rankId) ||
+        algo is! int ||
+        !catalog.tabs.any((tab) => tab.algo == algo) ||
+        categoryId is! int ||
+        categoryId < 0) {
+      return null;
+    }
+    final items = [
+      for (final entry in RankBoard.fromJson(raw).entries)
+        if (ShelfIdentity.isValidContentId(entry.id) &&
+            entry.title.trim().isNotEmpty)
+          entry.toMediaItem().copyWith(
+            source: _plugin!.id,
+            cover: _allowedMediaUrl(entry.cover),
+          ),
+    ];
+    if (items.isEmpty) return null;
+    return HomeCell.rankPreview(
+      catalog: catalog,
+      algo: algo,
+      categoryId: categoryId,
+      items: items,
     );
   }
 
@@ -527,8 +563,12 @@ class NovelSourceCapabilities {
     final rawCursor = _text(result['nextCursor']);
     final cursor = rawCursor.isEmpty ? null : _cursor(rawCursor);
     final nextOffset = _integer(result['nextOffset']);
+    final emojiImages = CommentEmoji.decodeImages(result['emojiImages']);
     return BookCommentPage(
-      comments: [for (final entry in _list(result['items'])) ?_review(entry)],
+      comments: [
+        for (final entry in _list(result['items']))
+          ?_review(entry, emojiImages),
+      ],
       totalCount: result['totalCount'] is int ? result['totalCount'] as int : 0,
       hasMore: cursor != null || nextOffset > offset,
       nextOffset: nextOffset,
@@ -536,13 +576,17 @@ class NovelSourceCapabilities {
     );
   }
 
-  BookComment? _review(Object? raw) {
+  BookComment? _review(Object? raw, Map<String, Uint8List> emojiImages) {
     final value = _object(raw);
     final text = _text(value['text']);
     final images = value['imageUrls'];
+    final emojiText = _text(value['emojiText']);
     final comment = BookComment(
       id: _text(value['id']),
       text: text,
+      emoji: emojiText.isEmpty || emojiImages.isEmpty
+          ? null
+          : CommentEmoji(emojiText, emojiImages),
       imageUrls: images is List
           ? images.map(_allowedMediaUrl).where((url) => url.isNotEmpty).toList()
           : const [],
@@ -551,6 +595,8 @@ class NovelSourceCapabilities {
       score: value['score'] is int ? value['score'] as int : 0,
       diggCount: _integer(value['diggCount']),
       replyCount: value['replyCount'] is int ? value['replyCount'] as int : 0,
+      createdAt: parseCommentTimestamp(value['createdAt']),
+      timeLabel: _text(value['timeLabel']),
       isAuthor: value['isAuthor'] == true,
     );
     return comment.isEmpty ? null : comment;
@@ -584,17 +630,22 @@ class NovelSourceCapabilities {
       ],
       {'cursor': ?cursor},
     );
+    final emojiImages = CommentEmoji.decodeImages(data['emojiImages']);
     return CommentReplyPage(
       replies: [
         for (final item in _entries(data['items']))
-          if (_review(item) case final reply?)
+          if (_review(item, emojiImages) case final reply?)
             CommentReply(
               id: reply.id,
               text: reply.text,
+              emoji: reply.emoji,
               imageUrls: reply.imageUrls,
               userName: reply.userName,
               userAvatar: reply.userAvatar,
+              replyToUserName: _text(item['replyToUserName']),
               diggCount: reply.diggCount,
+              createdAt: reply.createdAt,
+              timeLabel: reply.timeLabel,
             ),
       ],
       totalCount: _integer(data['totalCount']),

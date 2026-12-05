@@ -44,7 +44,8 @@ extension _ReaderJoinedContent on _ReaderPageState {
     final ideas = await ideasFuture;
     var text = loaded.text;
     var content = ChapterContent.fromCacheText(text);
-    if (ideas.chapterEndIndex != null && _needsIdeaAnchors(ideas, content)) {
+    if ((!widget.localOnly && _needsSourceParagraphIds(content)) ||
+        (ideas.chapterEndIndex != null && _needsIdeaAnchors(ideas, content))) {
       await _refreshCachedChapter(chapter);
       text = _chapterCache[chapter.itemId] ?? text;
       content = ChapterContent.fromCacheText(text);
@@ -67,17 +68,15 @@ extension _ReaderJoinedContent on _ReaderPageState {
     final replacement = view.composition.replacement;
     final marks = await marksFuture;
     if (!mounted) throw StateError('Reader disposed');
+    final bubblesVisible =
+        _preferences.showParagraphBubbles && !_needsSourceParagraphIds(content);
     final layout = ReaderChapterLayout(
       title: chapter.title,
       content: content,
       replacement: replacement,
       spec: spec,
-      paragraphBubbles: _preferences.showParagraphBubbles
-          ? ideas.bubbleCounts
-          : const {},
-      paragraphBubbleVariants: _preferences.showParagraphBubbles
-          ? ideas.bubbleVariants
-          : const {},
+      paragraphBubbles: bubblesVisible ? ideas.bubbleCounts : const {},
+      paragraphBubbleVariants: bubblesVisible ? ideas.bubbleVariants : const {},
       underlinedParagraphs: marks.ids,
       bubbleBuilder: (paraIndex, count, variant) => ReaderParagraphBubble(
         count: count,

@@ -167,6 +167,7 @@ Future<void> openNovelPluginSearch(
   BuildContext context, {
   String query = '',
   String? sourceId,
+  NovelPluginRegistry? registry,
 }) => Navigator.of(context).push(
   SearchRoute.open<void>(
     context,
@@ -174,6 +175,7 @@ Future<void> openNovelPluginSearch(
       initialQuery: query,
       initialCategory: SearchCategory.book,
       novelSourceId: sourceId,
+      novelRegistry: registry,
     ),
   ),
 );
@@ -225,6 +227,7 @@ class _SearchPageState extends State<SearchPage> {
       _usesNovelPlugins && _plugins.supportsZipPackages;
   NovelPlugin? _searchPlugin;
   late String? _selectedPluginId = widget.novelSourceId;
+  String? _lastHomeSourceId;
   final _pluginSelections = <SearchCategory, Map<String, String>>{};
   bool _pluginSelectionReady = false;
   bool _searchAsKeyword = false;
@@ -268,6 +271,7 @@ class _SearchPageState extends State<SearchPage> {
       await _plugins.loadHomeSourcePreference();
       if (!mounted) return;
       _pluginSelectionReady = true;
+      _lastHomeSourceId = _plugins.selectedHomeSourceId;
     }
     try {
       await _plugins.load();
@@ -281,6 +285,7 @@ class _SearchPageState extends State<SearchPage> {
     final plugin = _plugins.plugin(id);
     if (plugin == null) return;
     _selectedPluginId = id;
+    _lastHomeSourceId = id;
     _changeSearchPlugin(plugin);
     _plugins.selectHomeSource(id);
   }
@@ -290,6 +295,11 @@ class _SearchPageState extends State<SearchPage> {
     if (!mounted) return;
     if (_pluginSearchMode) {
       if (!_pluginSelectionReady) return;
+      final homeId = _plugins.selectedHomeSourceId;
+      if (homeId != _lastHomeSourceId) {
+        _lastHomeSourceId = homeId;
+        if (homeId != null) _selectedPluginId = homeId;
+      }
       final source = _preferredSearchPlugin();
       if (identical(source, _searchPlugin)) {
         setState(() {});
@@ -465,6 +475,7 @@ class _SearchPageState extends State<SearchPage> {
     if (_usesNovelPlugins) {
       _plugins.addListener(_pluginsChanged);
       if (_pluginSearchMode) {
+        _lastHomeSourceId = _plugins.selectedHomeSourceId;
         _pluginSelectionReady = widget.novelSourceId != null;
         if (_pluginSelectionReady) _searchPlugin = _preferredSearchPlugin();
         unawaited(_loadSearchPlugins());
@@ -537,10 +548,13 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  List<NovelSearchFilter> get _categoryFilters => [
+  List<NovelSearchFilter> get _categoryFilters =>
+      _filtersFor(_categories[_tabIndex]);
+
+  List<NovelSearchFilter> _filtersFor(SearchCategory category) => [
     for (final filter
         in _searchPlugin?.searchFilters ?? const <NovelSearchFilter>[])
-      if (filter.appliesToSearch(_categories[_tabIndex].name)) filter,
+      if (filter.appliesToSearch(category.name)) filter,
   ];
 
   Map<String, String> get _selections =>
@@ -555,9 +569,15 @@ class _SearchPageState extends State<SearchPage> {
         (filter) => filter.field != null && _selections.containsKey(filter.id),
       );
 
-  bool _matchesFilters(MediaItem item) =>
-      (_idQuery != null || SearchFilters(tag: _entryTag).matches(item)) &&
-      matchesLocalNovelFilters(item, _categoryFilters, _selections);
+  void _updateResultFilters(int index) {
+    final category = _categories[index];
+    final selections = _pluginSelections[category] ?? const <String, String>{};
+    _feeds[index].results.updateFilters(
+      selections.isEmpty ? const [] : _filtersFor(category),
+      selections,
+      entryFilters: SearchFilters(tag: _idQuery == null ? _entryTag : null),
+    );
+  }
 
   void _reloadPluginTab() {
     setState(() {
@@ -579,6 +599,7 @@ class _SearchPageState extends State<SearchPage> {
       } else {
         selections[filter.id] = value;
       }
+      if (filter.field != null) _updateResultFilters(_tabIndex);
     });
     if (filter.field == null) {
       _reloadPluginTab();
@@ -594,6 +615,9 @@ class _SearchPageState extends State<SearchPage> {
     setState(() {
       _entryTag = null;
       _pluginSelections.remove(_categories[_tabIndex]);
+      for (var index = 0; index < _feeds.length; index++) {
+        if (!reload || index != _tabIndex) _updateResultFilters(index);
+      }
     });
     if (reload) _reloadPluginTab();
   }
@@ -603,14 +627,10 @@ class _SearchPageState extends State<SearchPage> {
   String _resultIdentity(MediaItem item) =>
       '${item.source}:${item.kind}:${item.id}';
 
-  Object get _resultMasonryLayoutKey => (
-    _requestGeneration,
-    _tabIndex,
-    _searchPlugin?.id,
-    Object.hashAllUnordered(
-      _selections.entries.map((entry) => (entry.key, entry.value)),
-    ),
-  );
+  Object get _resultMasonryLayoutKey {
+    final results = _feeds[_tabIndex].results;
+    return (results, results.layoutRevision);
+  }
 
   /// [KeyedSubtree] 的类型在两种主题、列表/网格之间保持一致，GlobalKey 才能
   /// 在同一帧里跟着内容移动；行/卡片自身仍保留原来的 ValueKey。
@@ -623,8 +643,7 @@ class _SearchPageState extends State<SearchPage> {
   List<MediaItem> _visibleResultItems() {
     if (_query.isEmpty || _refining || _showSuggestions) return const [];
     final feed = _feeds[_tabIndex];
-    if (!feed.initialized || feed.items.isEmpty) return const [];
-    return feed.items.where(_matchesFilters).toList(growable: false);
+    return feed.initialized ? feed.results.visibleItems : const [];
   }
 
   RenderBox? _resultBox(MediaItem item) {
@@ -1073,7 +1092,8 @@ class _SearchPageState extends State<SearchPage> {
           final feed = _feeds[index];
           final kind = _categories[index].kind;
           if (item != null && (kind == null || kind == item.kind)) {
-            feed.items.add(item);
+            _updateResultFilters(index);
+            feed.results.add(item);
           }
           feed.initialized = true;
           feed.loading = false;
@@ -1237,7 +1257,8 @@ class _SearchPageState extends State<SearchPage> {
       );
       if (!mounted || generation != _requestGeneration) return;
 
-      final before = feed.items.where(_matchesFilters).length;
+      _updateResultFilters(index);
+      final before = feed.results.visibleItems.length;
       setState(() {
         for (final item in [
           ...?main.page?.items.where(
@@ -1249,7 +1270,7 @@ class _SearchPageState extends State<SearchPage> {
               (category.kind != null && category.kind != item.kind)) {
             continue;
           }
-          if (feed.seen.add('${item.kind}:${item.id}')) feed.items.add(item);
+          feed.results.add(item);
         }
         if (combinedMedia && loadMain) {
           feed.mainExhausted = feed.mediaOffsets.isEmpty;
@@ -1281,7 +1302,7 @@ class _SearchPageState extends State<SearchPage> {
       });
       // A filtered-empty or duplicate page can still advance. Leave a manual
       // continuation instead of chaining requests without new visible results.
-      if (feed.items.where(_matchesFilters).length > before) {
+      if (feed.results.visibleItems.length > before) {
         _scheduleLoadMoreIfNeeded(index, generation);
       }
     } catch (e) {
@@ -1369,7 +1390,8 @@ class _SearchPageState extends State<SearchPage> {
       if (!mounted || request.isCancelled || generation != _requestGeneration) {
         return;
       }
-      final before = feed.items.length;
+      _updateResultFilters(index);
+      final before = feed.results.visibleItems.length;
       setState(() {
         for (final item in [...?books.page?.items, ...?media.page?.items]) {
           if (item.id.isEmpty ||
@@ -1380,9 +1402,7 @@ class _SearchPageState extends State<SearchPage> {
                   item.episodeId != id)) {
             continue;
           }
-          if (feed.seen.add('${item.kind}:${item.id}')) {
-            feed.items.add(item.copyWith(source: plugin.id));
-          }
+          feed.results.add(item.copyWith(source: plugin.id));
         }
         if (books.page case final page?) {
           final next = page.nextCursor;
@@ -1412,7 +1432,7 @@ class _SearchPageState extends State<SearchPage> {
         feed.error = error == null ? null : userFacingError(error);
         feed.loading = false;
       });
-      if (index == _tabIndex && feed.items.skip(before).any(_matchesFilters)) {
+      if (index == _tabIndex && feed.results.visibleItems.length > before) {
         _scheduleLoadMoreIfNeeded(index, generation);
       }
     } catch (error) {
@@ -1575,7 +1595,11 @@ class _SearchPageState extends State<SearchPage> {
       ? '搜索书名或作者'
       : '搜索名称或作品 ID';
 
-  Widget _searchScope(BuildContext context, Widget categories) {
+  Widget _searchScope(
+    BuildContext context,
+    Widget categories, {
+    double selectorHeight = HomeHero.searchBarHeight,
+  }) {
     if (!_pluginSearchMode) return categories;
     return Padding(
       padding: const EdgeInsets.only(right: homeGutter),
@@ -1587,6 +1611,7 @@ class _SearchPageState extends State<SearchPage> {
           const SizedBox(width: 8),
           NovelSourceSelector(
             triggerKey: const Key('search-plugin-source'),
+            height: selectorHeight,
             registry: _plugins,
             plugin: _searchPlugin,
             palette: HomePalette.of(context),
@@ -1738,13 +1763,13 @@ class _SearchPageState extends State<SearchPage> {
       }
       return _notice(context, notice);
     }
-    final items = feed.items.where(_matchesFilters).toList(growable: false);
+    final items = feed.results.visibleItems;
     if (items.isEmpty) {
       final filtered = _hasResultFilters;
       final notice = ContentNotice(
         icon: CupertinoIcons.search,
         title: _idQuery != null
-            ? (_feeds.every((feed) => feed.items.isEmpty)
+            ? (_feeds.every((feed) => feed.results.items.isEmpty)
                   ? '未找到该 ID 对应的作品'
                   : '该分类下没有匹配的作品')
             : filtered
@@ -2032,6 +2057,7 @@ class _SearchPageState extends State<SearchPage> {
                   selectedIndex: _tabIndex,
                   onSelectCategory: _selectTab,
                 ),
+                selectorHeight: ClassicSearchScopeBar.chipHeightFor(context),
               ),
             ),
           ),
@@ -2203,7 +2229,7 @@ class _SearchPageState extends State<SearchPage> {
         ),
       );
     }
-    final items = feed.items.where(_matchesFilters).toList(growable: false);
+    final items = feed.results.visibleItems;
     if (items.isEmpty) {
       return _classicResultsShell(
         context,
@@ -2234,7 +2260,7 @@ class _SearchPageState extends State<SearchPage> {
 
   String _classicEmptyMessage(_SearchFeed feed) {
     if (_idQuery != null) {
-      return _feeds.every((feed) => feed.items.isEmpty)
+      return _feeds.every((feed) => feed.results.items.isEmpty)
           ? '未找到该 ID 对应的作品'
           : '该分类下没有匹配的作品';
     }
@@ -2435,8 +2461,7 @@ class _SearchResultAnchor {
 }
 
 class _SearchFeed {
-  final items = <MediaItem>[];
-  final seen = <String>{};
+  final results = FilteredMediaResults();
   bool initialized = false;
   bool loading = false;
   bool hasMore = false;

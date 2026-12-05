@@ -248,7 +248,7 @@ extension _ReaderBookPanel on _ReaderPageState {
           for (final block in layout.blocks) {
             if (block.isTitle || block.isImage) continue;
             if (mark.paraIndex != null
-                ? block.paraIndex == mark.paraIndex
+                ? block.textId == mark.paraIndex
                 : block.index == mark.blockIndex + 1) {
               target = block;
               break;

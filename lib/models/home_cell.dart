@@ -1,4 +1,5 @@
 import 'media_item.dart';
+import 'rank.dart';
 
 /// One block of the bookstore feed, kept as the upstream shaped it.
 ///
@@ -52,6 +53,34 @@ class HomeCell {
     this.url = '',
     this.extra = const {},
   });
+
+  factory HomeCell.rankPreview({
+    required RankCatalog catalog,
+    required int algo,
+    required int categoryId,
+    required List<MediaItem> items,
+  }) => HomeCell(
+    showType: kHomeCellRankShowType,
+    name: '排行榜',
+    id: catalog.rankId,
+    style: const {},
+    items: items,
+    children: const [],
+    extra: {
+      'rank_with_category_data': {
+        'rank_algo_list': [
+          for (final tab in catalog.tabs)
+            {'rank_name': tab.name, 'rank_algo': tab.algo},
+        ],
+        'default_algo': algo,
+        'default_category_id': categoryId,
+        'drama_algos': [
+          for (final tab in catalog.tabs)
+            if (tab.isDrama) tab.algo,
+        ],
+      },
+    },
+  );
 
   bool get isEmpty => items.isEmpty && children.every((c) => c.isEmpty);
 

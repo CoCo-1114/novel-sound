@@ -10,6 +10,8 @@ import '../widgets/category/category_dim_rail.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
+import '../widgets/home/novel_source_selector.dart';
+import '../widgets/search/novel_filter_strip.dart';
 import 'category_results_page.dart';
 import 'novel_plugins_page.dart';
 import 'search_page.dart';
@@ -26,7 +28,6 @@ class CategoryDestination extends StatefulWidget {
 
 class _CategoryDestinationState extends State<CategoryDestination> {
   late final _registry = widget.registry ?? NovelPluginRegistry.instance;
-  String? _sourceId;
   String? _error;
   bool _loading = true;
 
@@ -42,6 +43,7 @@ class _CategoryDestinationState extends State<CategoryDestination> {
       _loading = true;
     });
     try {
+      await _registry.loadHomeSourcePreference();
       await _registry.load();
     } catch (error) {
       if (mounted) _error = userFacingError(error);
@@ -59,7 +61,8 @@ class _CategoryDestinationState extends State<CategoryDestination> {
       listenable: _registry,
       builder: (context, _) {
         final sources = _registry.plugins;
-        if (_loading || sources.isEmpty) {
+        final source = _registry.homeSource;
+        if (_loading || sources.isEmpty || source == null) {
           final error = _error;
           return Scaffold(
             backgroundColor: HomePalette.of(context).canvas,
@@ -82,14 +85,12 @@ class _CategoryDestinationState extends State<CategoryDestination> {
             ),
           );
         }
-        final source =
-            sources.where((source) => source.id == _sourceId).firstOrNull ??
-            sources.first;
         final capabilities = _registry.source(source.id).optional;
         final hasCategories = capabilities.supports(NovelCapability.categories);
         return CategoryPage(
           key: ObjectKey(source),
           sourceId: source.id,
+          registry: _registry,
           showBackButton: false,
           firstSectionTitle: hasCategories ? '热门标签' : '按题材搜索',
           loader: hasCategories ? capabilities.categories : _genreSearch,
@@ -99,8 +100,8 @@ class _CategoryDestinationState extends State<CategoryDestination> {
                     builder: (_) => CategoryResultsPage(
                       title: name,
                       initialFilters: filters,
-                      loader: ({cursor, filters = const {}}) => capabilities
-                          .categoryResults(
+                      loader: ({cursor, filters = const {}}) =>
+                          capabilities.categoryResults(
                             selection,
                             cursor: cursor,
                             filters: filters,
@@ -110,18 +111,16 @@ class _CategoryDestinationState extends State<CategoryDestination> {
                   ),
                 )
               : null,
-          sourceSelector: sources.length == 1
-              ? null
-              : PopupMenuButton<String>(
-                  tooltip: '切换书源',
-                  initialValue: source.id,
-                  onSelected: (id) => setState(() => _sourceId = id),
-                  itemBuilder: (_) => [
-                    for (final option in sources)
-                      PopupMenuItem(value: option.id, child: Text(option.name)),
-                  ],
-                  icon: const Icon(LucideIcons.layers_2, size: 20),
-                ),
+          sourceSelector: NovelSourceSelector(
+            triggerKey: const Key('category_plugin_source'),
+            showBackground: false,
+            registry: _registry,
+            plugin: source,
+            palette: HomePalette.of(context),
+            tooltip: '切换书源',
+            onSelected: _registry.selectHomeSource,
+            onImport: () => openNovelPlugins(context, registry: _registry),
+          ),
         );
       },
     );
@@ -171,6 +170,7 @@ class CategoryPage extends StatefulWidget {
     super.key,
     this.loader,
     this.sourceId,
+    this.registry,
     this.showBackButton = true,
     this.firstSectionTitle = '热门标签',
     this.sourceSelector,
@@ -180,6 +180,7 @@ class CategoryPage extends StatefulWidget {
   final bool showBackButton;
   final String firstSectionTitle;
   final Widget? sourceSelector;
+  final NovelPluginRegistry? registry;
   final void Function(
     String name,
     String selection,
@@ -382,6 +383,7 @@ class _CategoryPageState extends State<CategoryPage> {
         context,
         query: query ?? tag ?? '',
         sourceId: source,
+        registry: widget.registry,
       );
       return;
     }
@@ -547,36 +549,12 @@ class _TopBar extends StatelessWidget {
           Expanded(
             child: tabs.isEmpty
                 ? const SizedBox.shrink()
-                : ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.only(right: 8),
-                    itemCount: tabs.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 24),
-                    itemBuilder: (context, index) {
-                      final tab = tabs[index];
-                      final isSelected = int.tryParse(tab.value) == selected;
-                      return GestureDetector(
-                        key: ValueKey('category_tab_${tab.value}'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => onSelect(tab.value),
-                        child: Center(
-                          child: Text(
-                            tab.name,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: isSelected
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                              color: isSelected
-                                  ? palette.ink
-                                  : (palette.eink
-                                        ? palette.ink
-                                        : const Color(0xFF8C8C8C)),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
+                : NovelFilterStrip(
+                    scrollKey: const Key('category_channel_tabs'),
+                    endFadeKey: const Key('category_channel_end_fade'),
+                    fadeLeading: false,
+                    spacing: 24,
+                    pills: [for (final tab in tabs) _tab(tab, palette)],
                   ),
           ),
           ?sourceSelector,
@@ -588,6 +566,30 @@ class _TopBar extends StatelessWidget {
               onPressed: onSearch,
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _tab(CategoryTab tab, HomePalette palette) {
+    final isSelected = int.tryParse(tab.value) == selected;
+    return GestureDetector(
+      key: ValueKey('category_tab_${tab.value}'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => onSelect(tab.value),
+      child: SizedBox(
+        height: 48,
+        child: Center(
+          child: Text(
+            tab.name,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w400,
+              color: isSelected || palette.eink
+                  ? palette.ink
+                  : const Color(0xFF8C8C8C),
+            ),
+          ),
+        ),
       ),
     );
   }

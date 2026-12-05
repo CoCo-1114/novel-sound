@@ -12,9 +12,12 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/widgets/wenku/wenku_segments.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/reader_bubble.dart';
+import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
+import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 
 import 'support/fakes.dart';
 import 'support/reader_settings_nav.dart';
@@ -434,6 +437,143 @@ void main() {
       expect(saved.paragraphIdsChecked, isTrue);
       expect(saved.illustrationsChecked, isFalse);
     });
+
+    for (final mode in ['paged', 'scroll']) {
+      testWidgets(
+        'upgraded plugin repairs cached source paragraph ids in $mode',
+        (tester) async {
+          SharedPreferences.setMockInitialValues({'reader_page_mode': mode});
+          final cache = MemoryChapterCache();
+          const bookId = 'plugin:fanqie_category_v2:book';
+          await cache.write(
+            bookId: bookId,
+            chapterId: 'c1',
+            title: '第一章',
+            pinned: true,
+            text: ChapterContent(
+              blocks: const [
+                ChapterParagraph('第一章', paraIndex: 0),
+                ChapterParagraph('第一段话。', paraIndex: 1),
+                ChapterParagraph('第二段话。', paraIndex: 2),
+              ],
+            ).toCacheText(),
+          );
+          final refreshed = Completer<Uint8List>();
+          var requests = 0;
+          final registry = NovelPluginRegistry(
+            supportsZipPackages: true,
+            bridge: (action, args, _) async {
+              if (action == 'list') {
+                return Uint8List.fromList(
+                  utf8.encode(
+                    jsonEncode({
+                      'value': [
+                        {
+                          'sourceId': 'fanqie_category_v2',
+                          'name': '番茄新版分类',
+                          'protocol': 'json-v1',
+                          'version': '1.0.30',
+                          'publisher': 'test',
+                          'capabilities': {
+                            'chapterReviews': 1,
+                            'sourceParagraphIds': 1,
+                          },
+                        },
+                      ],
+                    }),
+                  ),
+                );
+              }
+              expect(args['path'], '/v1/books/book/chapters/c1');
+              requests++;
+              return refreshed.future;
+            },
+          );
+          addTearDown(registry.dispose);
+          await registry.load();
+          final source = registry.source('fanqie_category_v2');
+          final opened = <int>[];
+          Widget app() => MaterialApp(
+            home: ReaderPage(
+              bookId: bookId,
+              sourceBookId: 'book',
+              title: '测试书',
+              chapters: _chapters,
+              startIndex: 0,
+              novelCapabilities: source.optional,
+              readerStore: MemoryReaderStore(),
+              chapterCache: cache,
+              chapterLoader: (chapter) async =>
+                  (await source.chapter('book', chapter)).toCacheText(),
+              ideasLoader: (_) async => _ideas(),
+              commentResolver: (_, paragraph, _) async {
+                opened.add(paragraph.paraIndex);
+                return const BookCommentPage();
+              },
+            ),
+          );
+
+          await tester.pumpWidget(app());
+          await tester.pumpAndSettle();
+          expect(requests, 1);
+          expect(
+            find.textContaining('第一段话。', findRichText: true),
+            findsOneWidget,
+          );
+          expect(find.byType(ReaderParagraphBubble), findsNothing);
+
+          final payload = utf8.encode(
+            jsonEncode({
+              'blocks': [
+                {'type': 'paragraph', 'text': '第一章'},
+                {'type': 'paragraph', 'text': '第一段话。', 'paraIndex': 0},
+                {'type': 'paragraph', 'text': '第二段话。', 'paraIndex': 1},
+              ],
+            }),
+          );
+          final packet = Uint8List(payload.length + 4)..setAll(4, payload);
+          ByteData.sublistView(packet).setInt32(0, 200);
+          refreshed.complete(packet);
+          await tester.pumpAndSettle();
+          expect(find.text('42'), findsOneWidget);
+          expect(find.text('7'), findsOneWidget);
+          final saved = ChapterContent.fromCacheText(
+            cache.content[bookId]!['c1']!,
+          );
+          expect(saved.sourceParagraphIds, isTrue);
+          expect(
+            saved.blocks.whereType<ChapterParagraph>().map((p) => p.paraIndex),
+            [null, 0, 1],
+          );
+          final layout = mode == 'paged'
+              ? tester
+                    .widget<ReaderPagedView>(find.byType(ReaderPagedView))
+                    .layout
+              : tester
+                    .widget<ReaderJoinedScroll>(find.byType(ReaderJoinedScroll))
+                    .chapter
+                    .layout;
+          final first = layout.blocks.singleWhere(
+            (block) => block.text == '第一段话。',
+          );
+          expect(first.textId, 1);
+          expect(first.paraIndex, 0);
+          expect(cache.pinned[bookId], {'c1'});
+
+          await tester.tap(find.text('42'));
+          await tester.pumpAndSettle();
+          expect(opened, [0]);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          await tester.pumpWidget(app());
+          await tester.pumpAndSettle();
+          expect(requests, 1);
+          expect(find.text('42'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
 
     for (final previouslyChecked in [false, true]) {
       testWidgets('old caches (paragraph ids checked: $previouslyChecked) '

@@ -178,6 +178,9 @@ class ChapterContent {
   /// A checked source may legitimately contain no ids; do not keep refetching it.
   final bool paragraphIdsChecked;
 
+  /// The plugin preserved upstream ids instead of numbering display blocks.
+  final bool sourceParagraphIds;
+
   /// Whether the markup behind this text was already examined for a spoken
   /// timeline. Like [paragraphIdsChecked], a checked source may legitimately
   /// carry none — most books have no audio at all — so this only distinguishes
@@ -189,6 +192,7 @@ class ChapterContent {
     String? legacyText,
     this.illustrationsChecked = true,
     this.paragraphIdsChecked = true,
+    this.sourceParagraphIds = false,
     this.timelineChecked = true,
   }) : blocks = List.unmodifiable(blocks),
        legacyText =
@@ -293,6 +297,7 @@ class ChapterContent {
       legacyText: legacy,
       illustrationsChecked: illustrationsChecked,
       paragraphIdsChecked: paragraphIdsChecked,
+      sourceParagraphIds: sourceParagraphIds,
       timelineChecked: timelineChecked,
     );
   }
@@ -303,6 +308,7 @@ class ChapterContent {
         'version': 2,
         'illustrationsChecked': illustrationsChecked,
         'paragraphIdsChecked': paragraphIdsChecked,
+        if (sourceParagraphIds) 'sourceParagraphIds': true,
         'timelineChecked': timelineChecked,
         'paragraphParserRevision': _paragraphParserRevision,
         'legacyText': legacyText,
@@ -313,6 +319,8 @@ class ChapterContent {
                 'type': 'text',
                 'text': block.text,
                 if (block.paraIndex != null) 'idx': block.paraIndex,
+                if (block.legacyParaIndex != null)
+                  'legacyIdx': block.legacyParaIndex,
                 if (block.startMs != null) 'start': block.startMs,
                 if (block.isImageCaption) 'caption': true,
                 if (block.blkSpans.isNotEmpty)
@@ -357,6 +365,9 @@ class ChapterContent {
         // Never infer upstream ids or start times from display order: titles
         // and pictures can shift it. Older caches are refreshed from source.
         final paraIndex = raw['idx'] is int ? raw['idx'] as int : null;
+        final legacyParaIndex = raw['legacyIdx'] is int
+            ? raw['legacyIdx'] as int
+            : null;
         final startMs = raw['start'] is int ? raw['start'] as int : null;
         final isCaption = raw['caption'] == true;
         final blkSpans = _blkSpansFromCache(raw['blk']);
@@ -366,6 +377,7 @@ class ChapterContent {
             ChapterParagraph(
               paragraphs[i],
               paraIndex: i == 0 ? paraIndex : null,
+              legacyParaIndex: i == 0 ? legacyParaIndex : null,
               // A split continuation starts its spoken audio where the
               // original paragraph starts — null here would strand 从本段听
               // on the chapter opening for every piece after the first.
@@ -399,6 +411,7 @@ class ChapterContent {
       paragraphIdsChecked:
           data['paragraphParserRevision'] == _paragraphParserRevision &&
           data['paragraphIdsChecked'] == true,
+      sourceParagraphIds: data['sourceParagraphIds'] == true,
       // A cache written before this revision never recorded start times, so it
       // is refreshed once before 从本段听 can seek into it.
       timelineChecked:

@@ -24,8 +24,8 @@ class SliverMasonryGrid extends SliverMultiBoxAdaptorWidget {
   final double mainAxisSpacing;
   final double crossAxisSpacing;
 
-  /// When this key changes, cached offscreen child heights are discarded so
-  /// replaced datasets or text styles re-measure from index 0.
+  /// Change this key when the items or styles before the viewport change.
+  /// Appending items can keep the existing placements.
   final Object? layoutKey;
 
   @override
@@ -99,8 +99,12 @@ class RenderSliverMasonryGrid extends RenderSliverMultiBoxAdaptor {
     markNeedsLayout();
   }
 
-  double? _lastCrossAxisExtent;
-  final List<double> _childExtents = <double>[];
+  (Axis, double)? _lastGeometry;
+  final _placements = <({int column, double bottom, double furthestBottom})>[];
+  // Keep column bottoms at regular index boundaries. Restoring an anchor
+  // replays at most one block of placements, regardless of scroll depth.
+  static const _checkpointStride = 32;
+  final _columnCheckpoints = <List<double>>[];
   bool _needsFullReset = false;
 
   @override
@@ -126,12 +130,56 @@ class RenderSliverMasonryGrid extends RenderSliverMultiBoxAdaptor {
     return best;
   }
 
-  void _recordExtent(int index, double extent) {
-    if (index < _childExtents.length) {
-      _childExtents[index] = extent;
-    } else if (index == _childExtents.length) {
-      _childExtents.add(extent);
+  int _cachedAnchor(double scrollOffset) {
+    var low = 0;
+    var high = _placements.length;
+    // Individual bottoms can be out of order. The largest bottom so far
+    // also accounts for tall cards that overlap later, shorter cards.
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (_placements[mid].furthestBottom <= scrollOffset) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
     }
+    return _placements.isEmpty ? 0 : math.min(low, _placements.length - 1);
+  }
+
+  List<double> _columnBottomsAt(int index) {
+    if (index == 0) return List<double>.filled(_columns, 0);
+    final block = (index - 1) ~/ _checkpointStride;
+    final bottoms = List<double>.of(_columnCheckpoints[block]);
+    for (var i = block * _checkpointStride; i < index; i++) {
+      final placement = _placements[i];
+      bottoms[placement.column] = placement.bottom + _mainAxisSpacing;
+    }
+    return bottoms;
+  }
+
+  void _discardPlacementsFrom(int index) {
+    _placements.length = index;
+    _columnCheckpoints.length =
+        (index + _checkpointStride - 1) ~/ _checkpointStride;
+  }
+
+  void _recordPlacement(
+    int index,
+    int column,
+    double bottom,
+    List<double> columnBottoms,
+  ) {
+    if (index < _placements.length) _discardPlacementsFrom(index);
+    if (index % _checkpointStride == 0) {
+      _columnCheckpoints.add(List<double>.of(columnBottoms));
+    }
+    _placements.add((
+      column: column,
+      bottom: bottom,
+      furthestBottom: _placements.isEmpty
+          ? bottom
+          : math.max(_placements.last.furthestBottom, bottom),
+    ));
   }
 
   BoxConstraints _childBoxConstraints(double childCrossExtent) {
@@ -153,31 +201,21 @@ class RenderSliverMasonryGrid extends RenderSliverMultiBoxAdaptor {
     childManager.didStartLayout();
     childManager.setDidUnderflow(false);
 
-    if (_lastCrossAxisExtent != constraints.crossAxisExtent) {
-      _lastCrossAxisExtent = constraints.crossAxisExtent;
-      _needsFullReset = true;
-    }
-
+    final geometryKey = (constraints.axis, constraints.crossAxisExtent);
     final estimatedTotal = childManager.estimatedChildCount;
+    if (_needsFullReset || _lastGeometry != geometryKey) {
+      _lastGeometry = geometryKey;
+      _needsFullReset = false;
+      _discardPlacementsFrom(0);
+      if (firstChild != null) collectGarbage(childCount, 0);
+    } else if (estimatedTotal != null && estimatedTotal < _placements.length) {
+      _discardPlacementsFrom(estimatedTotal);
+    }
     if (estimatedTotal == 0) {
       if (firstChild != null) collectGarbage(childCount, 0);
-      _childExtents.clear();
-      _needsFullReset = false;
       geometry = SliverGeometry.zero;
       childManager.didFinishLayout();
       return;
-    }
-
-    if (_needsFullReset ||
-        (firstChild != null &&
-            (indexOf(firstChild!) > _childExtents.length ||
-                (estimatedTotal != null &&
-                    indexOf(firstChild!) >= estimatedTotal)))) {
-      _needsFullReset = false;
-      _childExtents.clear();
-      if (firstChild != null) {
-        collectGarbage(childCount, 0);
-      }
     }
 
     final double scrollOffset = math.max(
@@ -195,52 +233,46 @@ class RenderSliverMasonryGrid extends RenderSliverMultiBoxAdaptor {
       childCrossExtent,
     );
 
-    if (firstChild == null) {
-      if (!addInitialChild()) {
+    final anchor = _cachedAnchor(scrollOffset);
+    final oldFirst = firstChild;
+    if (oldFirst != null) {
+      final oldFirstIndex = indexOf(oldFirst);
+      if (oldFirstIndex > _placements.length ||
+          (estimatedTotal != null && oldFirstIndex >= estimatedTotal) ||
+          anchor > indexOf(lastChild!) ||
+          (anchor < oldFirstIndex &&
+              (childScrollOffset(oldFirst) ?? 0) >= targetEndScrollOffset)) {
+        collectGarbage(childCount, 0);
+      }
+    }
+    if (firstChild == null && !addInitialChild(index: anchor)) {
+      if (anchor != 0) {
+        // A delegate without a child count can shrink behind the cache.
+        _discardPlacementsFrom(0);
+        addInitialChild();
+      }
+      if (firstChild == null) {
         geometry = SliverGeometry.zero;
         childManager.didFinishLayout();
         return;
       }
+      childManager.setDidUnderflow(false);
     }
 
-    // Recompute column bottoms for any offscreen leading items using cached
-    // extents, and re-insert leading children if scrollOffset moved back up.
-    int firstIndex = indexOf(firstChild!);
-    final preTops = List<double>.filled(_columns, 0.0);
-    int earliestNeeded = firstIndex;
-    for (var i = 0; i < firstIndex; i++) {
-      final col = _shortestColumn(preTops);
-      final top = preTops[col];
-      final bottom = top + _childExtents[i];
-      if (bottom > scrollOffset && earliestNeeded == firstIndex) {
-        earliestNeeded = i;
-      }
-      preTops[col] = bottom + _mainAxisSpacing;
-    }
-
-    while (firstIndex > earliestNeeded) {
+    while (indexOf(firstChild!) > anchor) {
       final inserted = insertAndLayoutLeadingChild(
         childConstraints,
         parentUsesSize: true,
       );
       if (inserted == null) break;
-      firstIndex = indexOf(firstChild!);
     }
 
-    final columnBottoms = List<double>.filled(_columns, 0.0);
-    for (var i = 0; i < firstIndex; i++) {
-      final col = _shortestColumn(columnBottoms);
-      columnBottoms[col] = columnBottoms[col] + _childExtents[i] + _mainAxisSpacing;
-    }
-
-    var reachedEnd = false;
-
-    final mountedTops = <double>[];
-    final mountedBottoms = <double>[];
-
+    final firstIndex = indexOf(firstChild!);
+    final columnBottoms = _columnBottomsAt(firstIndex);
     RenderBox? previousChild;
     RenderBox? child = firstChild;
     var index = firstIndex;
+    var reachedEnd = false;
 
     while (true) {
       if (child == null || indexOf(child) != index) {
@@ -259,30 +291,29 @@ class RenderSliverMasonryGrid extends RenderSliverMultiBoxAdaptor {
         child.layout(childConstraints, parentUsesSize: true);
       }
 
-      final extent = paintExtentOf(child);
-      _recordExtent(index, extent);
-
-      final col = _shortestColumn(columnBottoms);
+      final cached = index < _placements.length ? _placements[index] : null;
+      final col = cached?.column ?? _shortestColumn(columnBottoms);
       final top = columnBottoms[col];
-      final bottom = top + extent;
+      final bottom = top + paintExtentOf(child);
+      if (bottom != cached?.bottom) {
+        _recordPlacement(index, col, bottom, columnBottoms);
+      }
       columnBottoms[col] = bottom + _mainAxisSpacing;
 
       final parentData = child.parentData! as SliverGridParentData;
       parentData.layoutOffset = top;
       parentData.crossAxisOffset = col * (childCrossExtent + _crossAxisSpacing);
 
-      mountedTops.add(top);
-      mountedBottoms.add(bottom);
-
       previousChild = child;
       child = childAfter(child);
       index += 1;
-
-      var minNextTop = columnBottoms[0];
-      for (var c = 1; c < _columns; c++) {
-        if (columnBottoms[c] < minNextTop) minNextTop = columnBottoms[c];
+      if (index == estimatedTotal) {
+        reachedEnd = true;
+        break;
       }
-      if (minNextTop >= targetEndScrollOffset && !targetEndScrollOffset.isInfinite) {
+      if (targetEndScrollOffset.isFinite &&
+          columnBottoms[_shortestColumn(columnBottoms)] >=
+              targetEndScrollOffset) {
         break;
       }
     }
@@ -297,8 +328,8 @@ class RenderSliverMasonryGrid extends RenderSliverMultiBoxAdaptor {
     // Count leading garbage from the head until the first child still intersecting
     // [scrollOffset, ...]. Keep at least one child if scrolled past the end.
     var leadingGarbage = 0;
-    while (leadingGarbage < mountedBottoms.length - 1 &&
-        mountedBottoms[leadingGarbage] <= scrollOffset) {
+    while (firstIndex + leadingGarbage < index - 1 &&
+        _placements[firstIndex + leadingGarbage].bottom <= scrollOffset) {
       leadingGarbage += 1;
     }
 
@@ -307,39 +338,35 @@ class RenderSliverMasonryGrid extends RenderSliverMultiBoxAdaptor {
 
     final firstKeptIndex = indexOf(firstChild!);
     final lastKeptIndex = indexOf(lastChild!);
-    var leadingScrollOffset = double.infinity;
-    var trailingScrollOffset = 0.0;
-    for (var i = leadingGarbage; i < mountedTops.length; i++) {
-      leadingScrollOffset = math.min(leadingScrollOffset, mountedTops[i]);
-      trailingScrollOffset = math.max(trailingScrollOffset, mountedBottoms[i]);
+    final leadingScrollOffset = childScrollOffset(firstChild!)!;
+    final trailingScrollOffset = _placements[lastKeptIndex].furthestBottom;
+    if (reachedEnd && index < _placements.length) {
+      _discardPlacementsFrom(index);
     }
 
-    // Trim cached extents beyond the last kept item if the item count shrank.
-    if (reachedEnd && _childExtents.length > lastKeptIndex + 1) {
-      _childExtents.removeRange(lastKeptIndex + 1, _childExtents.length);
-    }
-
-    final double estimatedTotalExtent = reachedEnd
-        ? trailingScrollOffset
-        : childManager.estimateMaxScrollOffset(
-            constraints,
-            firstIndex: firstKeptIndex,
-            lastIndex: lastKeptIndex,
-            leadingScrollOffset: leadingScrollOffset,
-            trailingScrollOffset: trailingScrollOffset,
+    final knownExtent = _placements.last.furthestBottom;
+    final double estimatedTotalExtent =
+        reachedEnd || estimatedTotal == _placements.length
+        ? knownExtent
+        : math.max(
+            knownExtent,
+            childManager.estimateMaxScrollOffset(
+              constraints,
+              firstIndex: firstKeptIndex,
+              lastIndex: lastKeptIndex,
+              leadingScrollOffset: leadingScrollOffset,
+              trailingScrollOffset: trailingScrollOffset,
+            ),
           );
 
-    final double safeLeading = leadingScrollOffset.isFinite
-        ? leadingScrollOffset
-        : 0.0;
     final double paintExtent = calculatePaintOffset(
       constraints,
-      from: math.min(constraints.scrollOffset, safeLeading),
+      from: math.min(constraints.scrollOffset, leadingScrollOffset),
       to: trailingScrollOffset,
     );
     final double cacheExtent = calculateCacheOffset(
       constraints,
-      from: safeLeading,
+      from: leadingScrollOffset,
       to: trailingScrollOffset,
     );
 
@@ -354,7 +381,7 @@ class RenderSliverMasonryGrid extends RenderSliverMultiBoxAdaptor {
           constraints.overlap != 0.0,
     );
 
-    if (estimatedTotalExtent == trailingScrollOffset) {
+    if (reachedEnd) {
       childManager.setDidUnderflow(true);
     }
     childManager.didFinishLayout();

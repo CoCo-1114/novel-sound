@@ -19,7 +19,9 @@ import '../models/chapter_ideas.dart';
 import '../models/reader_video_match.dart';
 import '../models/book_detail.dart';
 import '../models/category_front.dart';
+import '../models/comment_emoji.dart';
 import '../models/comment_reply.dart';
+import '../models/comment_time.dart';
 import '../models/home_cell.dart';
 import '../models/novel_filter.dart';
 import '../models/rank.dart';
@@ -187,6 +189,8 @@ class NovelPluginRegistry extends ChangeNotifier {
   Future<void> _writes = Future.value();
   String? _homeSourceId;
 
+  String? get selectedHomeSourceId => _homeSourceId;
+
   NovelPlugin? get homeSource {
     final id = _homeSourceId;
     return (id == null ? null : plugin(id)) ?? plugins.firstOrNull;
@@ -195,7 +199,11 @@ class NovelPluginRegistry extends ChangeNotifier {
   Future<void> loadHomeSourcePreference() async {
     try {
       final preferences = await SharedPreferences.getInstance();
-      _homeSourceId ??= preferences.getString(_homeSourcePreference);
+      final saved = preferences.getString(_homeSourcePreference);
+      if (_homeSourceId == null && saved != null) {
+        _homeSourceId = saved;
+        notifyListeners();
+      }
     } catch (_) {
       // The in-memory selection is usable without preferences.
     }
@@ -1116,6 +1124,10 @@ class _JsonNovelSource extends NovelSource {
       _id(chapter.itemId),
     ]);
     final blocks = <ChapterBlock>[];
+    final sourceParagraphIds = optional.supports(
+      NovelCapability.sourceParagraphIds,
+    );
+    var paragraphOrdinal = 0;
     for (final raw in _list(response['blocks'])) {
       final block = _object(raw);
       switch (block['type']) {
@@ -1127,6 +1139,7 @@ class _JsonNovelSource extends NovelSource {
                 final int index when index >= 0 => index,
                 _ => null,
               },
+              legacyParaIndex: sourceParagraphIds ? paragraphOrdinal++ : null,
             ),
           );
         case 'image':
@@ -1142,6 +1155,7 @@ class _JsonNovelSource extends NovelSource {
     return ChapterContent(
       blocks: blocks,
       illustrationsChecked: response['illustrationsChecked'] != false,
+      sourceParagraphIds: sourceParagraphIds,
     );
   }
 

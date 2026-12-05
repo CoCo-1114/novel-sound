@@ -34,11 +34,15 @@ class UgcStoryFeed extends ConsumerStatefulWidget {
     required this.scrollController,
     required this.active,
     this.api,
+    this.leadingSlivers = const [],
+    this.onInitialLoadComplete,
   });
 
   final ScrollController scrollController;
   final bool active;
   final ApiClient? api;
+  final List<Widget> leadingSlivers;
+  final VoidCallback? onInitialLoadComplete;
 
   @override
   ConsumerState<UgcStoryFeed> createState() => _UgcStoryFeedState();
@@ -167,7 +171,13 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !widget.active || revision != _activationRevision) return;
       _stories.cancelInFlight();
-      unawaited(_stories.load());
+      unawaited(
+        _stories.load().then((_) {
+          if (mounted && widget.active && revision == _activationRevision) {
+            widget.onInitialLoadComplete?.call();
+          }
+        }),
+      );
       unawaited(_maybeLoadMore());
     });
   }
@@ -382,7 +392,10 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
               physics: const BouncingScrollPhysics(
                 parent: AlwaysScrollableScrollPhysics(),
               ),
-              slivers: _slivers(state, side, classic),
+              slivers: [
+                ...widget.leadingSlivers,
+                ..._slivers(state, side, classic),
+              ],
             );
           },
         ),

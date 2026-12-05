@@ -82,6 +82,8 @@ pwsh ./scripts/package_novel_zip.ps1 -Source qimao -Module rust/target/qimao/was
 
 栏目 ID 在升级时保持稳定。首页保存每个插件的栏目顺序和显隐。支持 `home` 的第三方 ZIP 实现 `GET /v1/home/{channelId}?cursor=…&filters=…`，返回 `{"items":[书籍对象],"nextCursor":null}`，沿用搜索结果的书籍对象和游标；可选返回 `filters`（结构同下方 `searchFilters`，若非空则更新当前栏目的筛选选项，选择远端筛选条件时经 `filters` 查询参数传递 JSON 对象并从第一页重新加载）。只有基础小说能力的插件仍可搜索和阅读。
 
+同时声明 `rankings` 的插件，其首个可见栏目会展示榜单预览。首页可选返回 `rankPreview`，其中 `rankId` 和 `tabs` 沿用排行榜目录格式，`algo` 指明预览对应的榜单，`categoryId` 指明分类，`entries` 沿用排行榜页的条目格式。`algo` 应出现在 `tabs` 中。宿主优先显示首页随附的预览。首页没有可用预览时，宿主先显示栏目内容，再通过排行榜目录和榜单页接口加载预览。点击榜名会通过现有榜单页接口更新榜单区域。
+
 | 能力 | 第三方接口 |
 | --- | --- |
 | `bookReviews` | `GET /v1/books/{bookId}/reviews?offset=0` 返回 `items`、`totalCount` 和可选整数 `nextOffset`。条目包含 `id`、`text`，可提供 `imageUrls`、`userName`、`userAvatar`、`score` 和 `replyCount`。 |
@@ -97,7 +99,11 @@ pwsh ./scripts/package_novel_zip.ps1 -Source qimao -Module rust/target/qimao/was
 
 新可选接口返回的封面、评论图片和音频 URL 应使用清单中的 HTTPS 域名。旧版基础书源的插图格式继续按原协议读取。
 
-插件应在评论、回复和弹幕的正文中直接返回 Unicode 表情。宿主按收到的正文显示，未识别的方括号内容会作为普通文字保留。
+从展示顺序编号迁移到原始段落编号的书源可在 `/v1/meta` 的 `capabilities` 中声明 `"sourceParagraphIds": 1`。声明后，正文的 `paraIndex` 使用上游段落编号，与评论索引一致。标题、续行和缺少编号的段落可省略 `paraIndex`。宿主在打开章节时刷新此次迁移前的正文缓存。
+
+评论和回复条目可提供整数 `diggCount` 和发布时间 `createdAt`（Unix 秒或毫秒）。上游只提供格式化时间时，可通过 `timeLabel` 传入日期文字。回复条目可用 `replyToUserName` 提供被回复用户的昵称。
+
+评论和回复的 `text` 可用 Unicode 表情提供纯文字回退。插件可同时给条目提供保留方括号标记的 `emojiText`，并在同一页响应的 `emojiImages` 对象里为标记提供 Base64 编码的静态 VP8X WebP。宿主支持每页前 64 张、单张不超过 8 KiB、边长不超过 256 像素的素材，并在对应的正文位置显示。未声明素材的标记沿用文字。表情图片随插件模块提供。
 
 ## 搜索筛选
 

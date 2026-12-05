@@ -270,6 +270,9 @@ fn reviews<'a>(rows: impl Iterator<Item = &'a Value>, prefix: &str) -> Vec<Value
             "id": format!("{prefix}_{id}"), "text": body, "imageUrls": images,
             "userName": first_text(user, &["nickname", "user_name"]),
             "userAvatar": https_url(first_text(user, &["avatar", "head_image"])),
+            "replyToUserName": text(&row["reference"]["nickname"]),
+            // Qimao appends the IP region after the formatted date.
+            "timeLabel": text(&row["comment_time"]).split_whitespace().next().unwrap_or_default(),
             "diggCount": number(&row["like_count"]).unwrap_or(0),
             "replyCount": number(&row["reply_count"]).or_else(|| number(&row["sub_comment_count"])).unwrap_or(0),
             "isAuthor": row["is_author"] == true || number(&row["is_author"]) == Some(1),

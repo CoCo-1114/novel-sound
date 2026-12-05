@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../home/home_design.dart';
 
-/// Keeps filter pills on one line and softens only the edges that overflow.
+/// Keeps controls on one line and softens only the edges that overflow.
 class NovelFilterStrip extends StatefulWidget {
   const NovelFilterStrip({
     super.key,
@@ -14,6 +14,7 @@ class NovelFilterStrip extends StatefulWidget {
     this.endFadeKey = const ValueKey('novel-filter-end-fade'),
     this.fadeLeading = true,
     this.padding = EdgeInsets.zero,
+    this.spacing = 6,
   });
 
   static const fadeWidth = 24.0;
@@ -23,6 +24,7 @@ class NovelFilterStrip extends StatefulWidget {
   final Key endFadeKey;
   final bool fadeLeading;
   final EdgeInsetsGeometry padding;
+  final double spacing;
 
   @override
   State<NovelFilterStrip> createState() => _NovelFilterStripState();
@@ -70,7 +72,7 @@ class _NovelFilterStripState extends State<NovelFilterStrip> {
                 controller: _scroll,
                 scrollDirection: Axis.horizontal,
                 padding: widget.padding,
-                child: Row(spacing: 6, children: widget.pills),
+                child: Row(spacing: widget.spacing, children: widget.pills),
               ),
             ),
           ),

@@ -71,11 +71,16 @@ class NovelFilterBar extends StatelessWidget {
 
   Widget _menu(BuildContext context, NovelSearchFilter filter) {
     final current = selections[filter.id] ?? '';
+    final allOption = filter.options
+        .where((option) => option.id == 'all')
+        .firstOrNull;
     final values = {
-      '': filter.title,
-      for (final option in filter.options) option.id: option.title,
+      '': allOption?.title ?? filter.title,
+      for (final option in filter.options)
+        if (option.id != 'all') option.id: option.title,
     };
-    final label = values[current] ?? filter.title;
+    final label =
+        current.isEmpty ? filter.title : (values[current] ?? filter.title);
     return NovelFilterPill(
       label: label,
       active: current.isNotEmpty && values.containsKey(current),

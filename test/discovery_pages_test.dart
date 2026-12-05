@@ -570,7 +570,7 @@ void main() {
       );
       // Nothing fetched until the reader asks.
       expect(calls, 0);
-      expect(find.text('回复 5'), findsOneWidget);
+      expect(find.text('展开 5 条回复'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey('detail_reply_toggle_7532767563971527448')),
@@ -623,7 +623,7 @@ void main() {
         find.byKey(const ValueKey('detail_reply_toggle_7532767563971527448')),
         findsNothing,
       );
-      expect(find.text('5'), findsOneWidget);
+      expect(find.text('回复 5'), findsOneWidget);
     });
 
     testWidgets('回复为空但上游报了总数时给出可重试回执', (tester) async {
@@ -642,7 +642,7 @@ void main() {
         find.byKey(const ValueKey('detail_reply_error_7532767563971527448')),
         findsOneWidget,
       );
-      expect(find.text('回复 5'), findsOneWidget);
+      expect(find.text('展开 5 条回复'), findsOneWidget);
     });
   });
 

@@ -7,7 +7,9 @@ import '../../models/book_comment.dart';
 import '../../models/chapter_ideas.dart';
 import '../../models/comment_reply.dart';
 import '../../services/reader_preferences.dart';
+import '../comment_body.dart';
 import '../comment_images.dart';
+import '../comment_thread.dart';
 import '../home/home_design.dart';
 import 'reader_theme.dart';
 
@@ -353,9 +355,11 @@ enum _MoreStatus { idle, fetching, held, failed }
 
 /// Avatar beside the name and body; date, reply and reactions below the body.
 ///
-/// Tapping the reply counter expands that comment's replies in place. They load
-/// on first tap only: a paragraph can carry many comments and most are never
-/// expanded (issue #95).
+const _commentGap = 16.0;
+const _nameGap = 6.0;
+const _activityGap = 10.0;
+
+/// Replies load on first expansion and stay with the comment while it is shown.
 class _CommentRow extends StatefulWidget {
   final BookComment comment;
   final Color textColor;
@@ -378,6 +382,7 @@ class _CommentRow extends StatefulWidget {
 
 class _CommentRowState extends State<_CommentRow> {
   CommentReplyPage? _replies;
+  bool _expanded = false;
   bool _loading = false;
   bool _failed = false;
 
@@ -385,15 +390,11 @@ class _CommentRowState extends State<_CommentRow> {
   Color get textColor => widget.textColor;
   Color get mutedColor => widget.mutedColor;
 
-  /// Zero-reply comments get no collapsible footer (issue #173); the official
-  /// list only appends one when replies remain.
-  bool get _hasReplies => (_replies?.totalCount ?? comment.replyCount) > 0;
-
   Future<void> _toggleReplies() async {
     if (_loading) return;
     if (_replies != null) {
       setState(() {
-        _replies = null;
+        _expanded = !_expanded;
         _failed = false;
       });
       return;
@@ -420,7 +421,9 @@ class _CommentRowState extends State<_CommentRow> {
       if (!mounted) return;
       setState(() {
         if (previous == null) {
-          _replies = page;
+          _failed = page.isEmpty;
+          _replies = page.isEmpty ? null : page;
+          _expanded = page.isNotEmpty;
         } else {
           final seen = previous.replies.map((reply) => reply.id).toSet();
           _replies = CommentReplyPage(
@@ -446,61 +449,17 @@ class _CommentRowState extends State<_CommentRow> {
     }
   }
 
-  /// Reply counter: tap to expand, chevron rotates with the state.
-  ///
-  /// The three labels follow the official state machine
-  /// (`xt1/e0.java` `A2()`, driven by the holder's state):
-  ///
-  /// | 状态 | 文案 | 箭头 |
-  /// | --- | --- | --- |
-  /// | 可展开 | `展开%d条回复` (strings `b9g`) | 0° |
-  /// | 已展开 | `收起` (strings `b9i`) | 180° |
-  /// | 加载中 | `加载中` (strings `b9j`) | — |
-  ///
-  /// Without a loader it stays a plain count, exactly as before: an offline
-  /// caller must not get a control that can only fail.
-  Widget _replyCounter(TextStyle metaStyle) {
-    final canOpen = widget.replyLoader != null;
-    final open = _replies != null;
-    final label = _replies?.totalCount ?? comment.replyCount;
-    // 不可展开时保留原来的只读计数，不冒充「展开 N 条回复」。
-    if (!canOpen) {
-      return Text(
-        label > 0 ? '回复 ${formatCount(label)}' : '回复',
-        style: metaStyle,
-      );
-    }
-    final text = _loading
-        ? '加载中'
-        : open
-        ? '收起'
-        : '展开 ${formatCount(label)} 条回复';
-    return GestureDetector(
-      key: ValueKey('reader_reply_toggle_${comment.id}'),
-      behavior: HitTestBehavior.opaque,
-      onTap: () => unawaited(_toggleReplies()),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(text, style: metaStyle),
-          const SizedBox(width: 2),
-          // 官方是把同一个箭头旋转 0°/180°，这里用上下箭头等价表达。
-          AnimatedRotation(
-            turns: open ? 0.5 : 0,
-            duration: const Duration(milliseconds: 160),
-            child: Icon(LucideIcons.chevron_down, size: 13, color: mutedColor),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final time = comment.paragraphTime();
-    final metaStyle = TextStyle(color: mutedColor, fontSize: 12.5, height: 1.3);
+    final authorStyle = TextStyle(color: mutedColor, fontSize: 14, height: 1.3);
+    final bodyStyle = TextStyle(color: textColor, fontSize: 16, height: 1.5);
+    final loaded = _replies;
+    final replyCount = loaded != null && loaded.totalCount > 0
+        ? loaded.totalCount
+        : comment.replyCount;
+    final canExpand = widget.replyLoader != null && replyCount > 0;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: _commentGap),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -521,11 +480,7 @@ class _CommentRowState extends State<_CommentRow> {
                         comment.userName.isEmpty ? '读者' : comment.userName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: mutedColor,
-                          fontSize: 14,
-                          height: 1.3,
-                        ),
+                        style: authorStyle,
                       ),
                     ),
                     if (comment.isAuthor) ...[
@@ -540,37 +495,48 @@ class _CommentRowState extends State<_CommentRow> {
                     ],
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: _nameGap),
                 if (comment.text.isNotEmpty)
-                  Text(
+                  CommentBody(
                     comment.text,
-                    style: TextStyle(
-                      color: textColor,
-                      fontSize: 16,
-                      height: 1.5,
-                    ),
+                    emoji: comment.emoji,
+                    style: bodyStyle,
                   ),
                 if (comment.imageUrls.isNotEmpty) ...[
                   if (comment.text.isNotEmpty) const SizedBox(height: 8),
                   CommentImages(imageUrls: comment.imageUrls),
                 ],
-                if (_replies case final CommentReplyPage loaded) ...[
-                  const SizedBox(height: 8),
-                  _ReplyList(
-                    page: loaded,
-                    textColor: textColor,
-                    mutedColor: mutedColor,
-                  ),
-                  if (widget.loadMoreReplies != null &&
-                      loaded.hasMore &&
-                      loaded.cursor.isNotEmpty)
-                    TextButton(
-                      onPressed: _loading
-                          ? null
-                          : () =>
-                                unawaited(_loadReplies(cursor: loaded.cursor)),
-                      child: Text(_loading ? '加载中' : '查看更多回复'),
+                const SizedBox(height: _activityGap),
+                CommentActivity(
+                  time: comment.paragraphTime(),
+                  diggCount: comment.diggCount,
+                  color: mutedColor,
+                  readOnlyReplyCount: canExpand ? 0 : replyCount,
+                ),
+                if (_expanded && loaded != null) ...[
+                  for (final reply in loaded.replies)
+                    _ReplyTile(
+                      reply: reply,
+                      authorStyle: authorStyle,
+                      bodyStyle: bodyStyle,
+                      mutedColor: mutedColor,
                     ),
+                  if (loaded.hasMore)
+                    if (widget.loadMoreReplies != null &&
+                        loaded.cursor.isNotEmpty)
+                      TextButton(
+                        onPressed: _loading
+                            ? null
+                            : () => unawaited(
+                                _loadReplies(cursor: loaded.cursor),
+                              ),
+                        child: Text(_loading ? '加载中' : '查看更多回复'),
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text('仅显示部分回复', style: authorStyle),
+                      ),
                 ],
                 if (_failed) ...[
                   const SizedBox(height: 6),
@@ -580,48 +546,15 @@ class _CommentRowState extends State<_CommentRow> {
                     style: TextStyle(color: mutedColor, fontSize: 12.5),
                   ),
                 ],
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 12,
-                        runSpacing: 4,
-                        children: [
-                          if (time.isNotEmpty) Text(time, style: metaStyle),
-                          if (_hasReplies) _replyCounter(metaStyle),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    // The backend exposes counts but no reaction writes. Keep
-                    // these as read-only indicators, without fake tap handlers.
-                    Semantics(
-                      label: '${comment.diggCount}人点赞',
-                      excludeSemantics: true,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(LucideIcons.heart, size: 20, color: mutedColor),
-                          const SizedBox(width: 5),
-                          Text(
-                            comment.diggCount > 0
-                                ? formatCount(comment.diggCount)
-                                : '点赞',
-                            style: metaStyle,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 24),
-                    Icon(
-                      LucideIcons.heart_crack,
-                      size: 20,
-                      color: mutedColor,
-                      semanticLabel: '不喜欢',
-                    ),
-                  ],
-                ),
+                if (canExpand)
+                  CommentReplyToggle(
+                    key: ValueKey('reader_reply_toggle_${comment.id}'),
+                    count: replyCount,
+                    expanded: _expanded,
+                    loading: _loading && !_expanded,
+                    color: textColor,
+                    onTap: () => unawaited(_toggleReplies()),
+                  ),
               ],
             ),
           ),
@@ -631,66 +564,23 @@ class _CommentRowState extends State<_CommentRow> {
   }
 }
 
-/// Read-only reply list under an expanded paragraph comment.
-class _ReplyList extends StatelessWidget {
-  final CommentReplyPage page;
-  final Color textColor;
-  final Color mutedColor;
-
-  const _ReplyList({
-    required this.page,
-    required this.textColor,
-    required this.mutedColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    if (page.isEmpty) return const SizedBox.shrink();
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
-      decoration: BoxDecoration(
-        color: mutedColor.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final reply in page.replies)
-            _ReplyTile(
-              reply: reply,
-              textColor: textColor,
-              mutedColor: mutedColor,
-            ),
-          if (page.hasMore)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                '仅显示部分回复',
-                style: TextStyle(color: mutedColor, fontSize: 11.5),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 class _ReplyTile extends StatelessWidget {
   final CommentReply reply;
-  final Color textColor;
+  final TextStyle authorStyle;
+  final TextStyle bodyStyle;
   final Color mutedColor;
 
   const _ReplyTile({
     required this.reply,
-    required this.textColor,
+    required this.authorStyle,
+    required this.bodyStyle,
     required this.mutedColor,
   });
 
   @override
   Widget build(BuildContext context) {
-    final time = reply.relativeTime();
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.only(top: _commentGap),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -705,36 +595,24 @@ class _ReplyTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                RichText(
-                  text: TextSpan(
-                    style: TextStyle(
-                      color: textColor,
-                      fontSize: 13.5,
-                      height: 1.4,
-                    ),
-                    children: [
-                      TextSpan(
-                        text: reply.userName.isEmpty ? '读者' : reply.userName,
-                        style: TextStyle(
-                          color: mutedColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (time.isNotEmpty)
-                        TextSpan(
-                          text: '  $time',
-                          style: TextStyle(color: mutedColor, fontSize: 11.5),
-                        ),
-                      // Image-only replies would otherwise leave a blank line.
-                      if (reply.text.isNotEmpty)
-                        TextSpan(text: '\n${reply.text}'),
-                    ],
-                  ),
+                CommentReplyAuthor(
+                  userName: reply.userName,
+                  replyToUserName: reply.replyToUserName,
+                  style: authorStyle,
                 ),
+                const SizedBox(height: _nameGap),
+                if (reply.text.isNotEmpty)
+                  CommentBody(reply.text, emoji: reply.emoji, style: bodyStyle),
                 if (reply.imageUrls.isNotEmpty) ...[
-                  const SizedBox(height: 6),
+                  if (reply.text.isNotEmpty) const SizedBox(height: 8),
                   CommentImages(imageUrls: reply.imageUrls),
                 ],
+                const SizedBox(height: _activityGap),
+                CommentActivity(
+                  time: reply.displayTime(),
+                  diggCount: reply.diggCount,
+                  color: mutedColor,
+                ),
               ],
             ),
           ),

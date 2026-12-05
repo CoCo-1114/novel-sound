@@ -14,7 +14,10 @@ import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/app_style_tokens.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/home_feed_cache.dart';
+import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
 import 'package:fqapp/widgets/home/home_tab_bar.dart';
+import 'package:fqapp/widgets/search/novel_filter_bar.dart';
+import 'package:fqapp/widgets/wenku/sliver_masonry_grid.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -122,6 +125,68 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('刷新书单'), findsOneWidget);
     expect(filterButton, findsNothing);
+  });
+
+  testWidgets('plugin home keeps its masonry layout while appending a page', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final nextPage = Completer<Uint8List>();
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    var requestedNextPage = false;
+
+    List<Map<String, String>> books(int start, int count) => [
+      for (var i = start; i < start + count; i++)
+        {'bookId': 'book-$i', 'title': 'Book $i'},
+    ];
+
+    final registry = NovelPluginRegistry(
+      supportsZipPackages: true,
+      bridge: (action, args, _) async {
+        if (action == 'list') {
+          return metadata([
+            {
+              'sourceId': 'pagination_fixture',
+              'name': 'Pagination fixture',
+              'version': '1.0.0',
+              'publisher': 'fixture-key',
+              'protocol': 'json-v1',
+              'capabilities': {'home': 1},
+              'channels': [
+                {'id': 'books', 'title': '书单'},
+              ],
+            },
+          ]);
+        }
+        if (Uri.splitQueryString(args['query'] ?? '')['cursor'] == 'next') {
+          requestedNextPage = true;
+          return nextPage.future;
+        }
+        return frame({'items': books(0, 30), 'nextCursor': 'next'});
+      },
+    );
+    addTearDown(registry.dispose);
+
+    SliverMasonryGrid grid() => tester.widget(find.byType(SliverMasonryGrid));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginHomePage(registry: registry, scrollController: scroll),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final layoutKey = grid().layoutKey;
+    expect(grid().delegate.estimatedChildCount, 30);
+
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pump();
+    expect(requestedNextPage, isTrue);
+    expect(grid().layoutKey, layoutKey);
+
+    nextPage.complete(frame({'items': books(30, 10)}));
+    await tester.pumpAndSettle();
+    expect(grid().delegate.estimatedChildCount, 40);
+    expect(grid().layoutKey, layoutKey);
   });
 
   testWidgets('home cards display the fields supplied by each channel', (
@@ -980,11 +1045,15 @@ void main() {
   );
 
   testWidgets(
-    'json-v1 plugin with rankings shows rank books on recommended home and switches boards',
+    'the first visible channel loads its books before a separate rank preview',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      SharedPreferences.setMockInitialValues({'drama_feature_enabled': false});
+      SharedPreferences.setMockInitialValues({
+        'drama_feature_enabled': false,
+        'home.novelChannels.qimao_rank_test':
+            '[["recommended",false],["books",true]]',
+      });
       mockSecureKeyStorage();
       const connectivity = MethodChannel(
         'dev.fluttercommunity.plus/connectivity',
@@ -999,6 +1068,10 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       final boardQueries = <String>[];
+      final requests = <String>[];
+      final firstBoard = Completer<Uint8List>();
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
       final registry = NovelPluginRegistry(
         supportsZipPackages: true,
         bridge: (action, args, _) async {
@@ -1013,15 +1086,19 @@ void main() {
                 'capabilities': {'home': 1, 'rankings': 1},
                 'channels': [
                   {'id': 'recommended', 'title': '推荐'},
+                  {'id': 'books', 'title': '书目'},
                 ],
               },
             ]);
           }
           final path = args['path'] ?? '';
-          if (path == '/v1/home/recommended') {
+          requests.add(path);
+          if (path == '/v1/home/books') {
             return frame({
               'items': [
                 {'bookId': 'rec-1', 'title': '推荐网格书'},
+                for (var index = 0; index < 30; index++)
+                  {'bookId': 'extra-$index', 'title': '补充网格书 $index'},
               ],
             });
           }
@@ -1042,25 +1119,11 @@ void main() {
             final query = args['query'] ?? '';
             boardQueries.add(query);
             final algo = Uri.splitQueryString(query)['algo'];
+            if (algo == '1') return firstBoard.future;
             return frame({
-              'entries': algo == '2'
-                  ? [
-                      {
-                        'position': 1,
-                        'id': 'rank-201',
-                        'title': '必读榜第一名',
-                        'author': '必读作者',
-                      },
-                    ]
-                  : [
-                      {
-                        'position': 1,
-                        'id': 'rank-101',
-                        'title': '推荐榜第一名',
-                        'author': '推荐作者',
-                      },
-                    ],
-              'hasMore': false,
+              'entries': [
+                {'position': 1, 'id': 'rank-201', 'title': '必读榜第一名'},
+              ],
             });
           }
           if (path == '/v1/books/rank-201') {
@@ -1080,9 +1143,37 @@ void main() {
           theme: ThemeData(
             extensions: [AppStyleTokens.forStyle(AppThemeStyle.classic)],
           ),
-          home: PluginHomePage(registry: registry),
+          home: PluginHomePage(registry: registry, scrollController: scroll),
         ),
       );
+      await tester.pumpAndSettle();
+
+      expect(requests, [
+        '/v1/home/books',
+        '/v1/rankings',
+        '/v1/rankings/novel',
+      ]);
+      expect(find.text('推荐网格书'), findsOneWidget);
+      expect(find.text('推荐榜第一名'), findsNothing);
+      expect(find.text('排行榜'), findsOneWidget);
+
+      scroll.jumpTo(500);
+      await tester.pumpAndSettle();
+      final visibleBook = find.textContaining('补充网格书').hitTestable().first;
+      final title = tester.widget<Text>(visibleBook);
+      final anchor = find.text(title.data ?? title.textSpan!.toPlainText());
+      final anchorY = tester.getTopLeft(anchor).dy;
+
+      firstBoard.complete(
+        frame({
+          'entries': [
+            {'position': 1, 'id': 'rank-101', 'title': '推荐榜第一名'},
+          ],
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(anchor).dy, closeTo(anchorY, 0.1));
+      scroll.jumpTo(0);
       await tester.pumpAndSettle();
 
       expect(find.text('排行榜'), findsOneWidget);
@@ -1120,6 +1211,104 @@ void main() {
       expect(detail.item.id, 'rank-201');
     },
   );
+
+  testWidgets('an inline rank preview follows the first visible channel', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final requests = <String>[];
+    final registry = NovelPluginRegistry(
+      supportsZipPackages: true,
+      bridge: (action, args, _) async {
+        if (action == 'list') {
+          return metadata([
+            {
+              'sourceId': 'inline_rank_source',
+              'name': '内嵌榜单测试',
+              'publisher': 'inline-rank-key',
+              'version': '1.0.0',
+              'protocol': 'json-v1',
+              'capabilities': {'home': 1, 'rankings': 1},
+              'channels': [
+                {'id': 'fiction', 'title': '小说馆'},
+                {'id': 'finished', 'title': '完本馆'},
+              ],
+            },
+          ]);
+        }
+        final path = args['path']!;
+        requests.add(path);
+        final fiction = path == '/v1/home/fiction';
+        return frame({
+          'items': [
+            {'bookId': 'book-1', 'title': fiction ? '小说馆作品' : '完本馆作品'},
+          ],
+          'rankPreview': {
+            'rankId': 'novel',
+            'tabs': [
+              {'name': '人气榜', 'algo': 1},
+              {'name': '完本榜', 'algo': 2},
+            ],
+            'algo': fiction ? 1 : 2,
+            'categoryId': 0,
+            'entries': [
+              {'id': 'rank-1', 'title': fiction ? '小说馆榜首' : '完本馆榜首'},
+            ],
+          },
+        });
+      },
+    );
+    addTearDown(registry.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          extensions: [AppStyleTokens.forStyle(AppThemeStyle.classic)],
+        ),
+        home: PluginHomePage(registry: registry),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('小说馆榜首'), findsOneWidget);
+    expect(find.text('小说馆作品'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('home_manage_channels')));
+    await tester.pumpAndSettle();
+    tester
+        .widget<ReorderableListView>(find.byType(ReorderableListView))
+        .onReorderItem!(0, 1);
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(find.text('小说馆作品'), findsOneWidget);
+    expect(find.text('排行榜'), findsNothing);
+
+    await tester.tap(find.text('完本馆'));
+    await tester.pumpAndSettle();
+    expect(find.text('完本馆榜首'), findsOneWidget);
+    expect(find.text('完本馆作品'), findsOneWidget);
+    expect(
+      tester
+          .widget<ClassicHomeRankRail>(find.byType(ClassicHomeRankRail))
+          .selectedIndex,
+      1,
+    );
+
+    await tester.tap(find.byKey(const Key('home_manage_channels')));
+    await tester.pumpAndSettle();
+    final row = find.ancestor(
+      of: find.text('完本馆').last,
+      matching: find.byType(ListTile),
+    );
+    await tester.tap(find.descendant(of: row, matching: find.byType(Switch)));
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(find.text('小说馆榜首'), findsOneWidget);
+    expect(find.text('完本馆榜首'), findsNothing);
+    expect(requests, ['/v1/home/fiction', '/v1/home/finished']);
+  });
 
   for (final (failure, logMessage) in [
     ('empty catalog', '榜单目录缺少榜单 ID 或标签'),
@@ -1211,4 +1400,148 @@ void main() {
       if (failure.endsWith('500')) expect(log.message, contains('HTTP 500'));
     });
   }
+
+  for (final style in AppThemeStyle.values) {
+    testWidgets(
+      '${style.name} home hides channel title and manage button when plugin has only one channel',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        SharedPreferences.setMockInitialValues({
+          // Even a stale hidden entry from a previous multi-channel setup
+          // must not hide the sole channel when management is unavailable.
+          'home.novelChannels.single_channel': '[["only",false]]',
+        });
+        final registry = NovelPluginRegistry(
+          supportsZipPackages: true,
+          bridge: (action, args, _) async {
+            if (action == 'list') {
+              return metadata([
+                {
+                  'sourceId': 'single_channel',
+                  'name': '单频道源',
+                  'version': '1.0.0',
+                  'publisher': 'single-key',
+                  'protocol': 'json-v1',
+                  'capabilities': {'home': 1},
+                  'channels': [
+                    {'id': 'only', 'title': '唯一频道'},
+                  ],
+                },
+              ]);
+            }
+            return frame({
+              'items': [
+                {'bookId': 'only-1', 'title': '单频道作品'},
+              ],
+            });
+          },
+        );
+        addTearDown(registry.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(extensions: [AppStyleTokens.forStyle(style)]),
+            home: PluginHomePage(registry: registry),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(HomeTabBar), findsNothing);
+        expect(find.text('唯一频道'), findsNothing);
+        expect(find.byKey(const Key('home_manage_channels')), findsNothing);
+        expect(find.text('单频道作品'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets(
+    'home filter sheet keeps >24 options and highlights id=all option without adding active pill',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      String lastQuery = '';
+      final registry = NovelPluginRegistry(
+        supportsZipPackages: true,
+        bridge: (action, args, _) async {
+          if (action == 'list') {
+            return metadata([
+              {
+                'sourceId': 'filter_limit_test',
+                'name': '筛选数量测试',
+                'version': '1.0.0',
+                'publisher': 'filter-key',
+                'protocol': 'json-v1',
+                'capabilities': {'home': 1},
+                'channels': [
+                  {'id': 'short', 'title': '全部'},
+                ],
+              },
+            ]);
+          }
+          lastQuery = args['query'] ?? '';
+          return frame({
+            'filters': [
+              {
+                'id': 'genre',
+                'title': '体裁',
+                'options': [
+                  {'id': 'all', 'title': '全部体裁'},
+                  {'id': 'short_play', 'title': '真人剧'},
+                ],
+              },
+              {
+                'id': 'category_dim_role',
+                'title': '设定',
+                'options': [
+                  {'id': 'all', 'title': '全部'},
+                  for (var i = 1; i <= 35; i++)
+                    {'id': 'cate_$i', 'title': '设定项$i'},
+                ],
+              },
+            ],
+            'items': [
+              {'bookId': 'book-1', 'title': '测试作品'},
+            ],
+          });
+        },
+      );
+      addTearDown(registry.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            extensions: [AppStyleTokens.forStyle(AppThemeStyle.classic)],
+          ),
+          home: PluginHomePage(registry: registry),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('全部筛选'));
+      await tester.pumpAndSettle();
+
+      final allGenrePill = find.byWidgetPredicate(
+        (w) => w is NovelFilterPill && w.label == '全部体裁',
+      );
+      expect(tester.widget<NovelFilterPill>(allGenrePill).active, isTrue);
+      expect(find.text('设定项35'), findsOneWidget);
+
+      await tester.tap(find.text('真人剧'));
+      await tester.pumpAndSettle();
+      expect(
+        Uri.splitQueryString(lastQuery)['filters'],
+        contains('"genre":"short_play"'),
+      );
+
+      await tester.tap(allGenrePill);
+      await tester.pumpAndSettle();
+      expect(Uri.splitQueryString(lastQuery)['filters'], isNull);
+      expect(tester.widget<NovelFilterPill>(allGenrePill).active, isTrue);
+    },
+  );
 }

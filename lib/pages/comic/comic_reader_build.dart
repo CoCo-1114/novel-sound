@@ -12,6 +12,10 @@ extension _ComicReaderBuild on _ComicReaderPageState {
         ? SystemUiOverlayStyle.light
         : SystemUiOverlayStyle.dark;
     final padding = MediaQuery.paddingOf(context);
+    // 全屏时正文铺到屏幕边缘，菜单仍使用安全区。
+    final readerPadding = _showSystemStatusBar == false
+        ? EdgeInsets.zero
+        : padding;
     final scaffold = Scaffold(
       backgroundColor: palette.canvas,
       // 菜单覆盖正文，显隐时保留同一个阅读视口和滚动位置。
@@ -78,7 +82,7 @@ extension _ComicReaderBuild on _ComicReaderPageState {
             ),
       body: Padding(
         padding: _error == null
-            ? padding
+            ? readerPadding
             : EdgeInsets.only(left: padding.left, right: padding.right),
         child: _buildReaderArea(palette, empty),
       ),
@@ -104,9 +108,11 @@ extension _ComicReaderBuild on _ComicReaderPageState {
           StatefulBuilder(
             builder: (context, setSheetState) => SwitchListTile(
               title: const Text('系统状态栏'),
+              subtitle: const Text('关闭后同时隐藏底部导航栏'),
               value: _showSystemStatusBar!,
               onChanged: (show) {
-                setSheetState(() => _showSystemStatusBar = show);
+                _setState(() => _showSystemStatusBar = show);
+                setSheetState(() {});
                 _syncSystemBars();
                 unawaited(_saveStatusBarPreference(show));
               },
@@ -160,6 +166,7 @@ extension _ComicReaderBuild on _ComicReaderPageState {
       ensurePageController: _ensurePageController,
       scrollController: _scroll,
       layoutFor: _layoutFor,
+      takeLayoutCorrection: _takeLayoutCorrection,
       onPageChanged: _onPageChanged,
       onImageReady: _updateImageSizeForGeneration,
       onImageFailed: _imageFailedForGeneration,

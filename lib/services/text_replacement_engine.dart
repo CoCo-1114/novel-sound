@@ -200,6 +200,8 @@ class TextReplacementEngine {
                 ChapterParagraph(
                   change.$1,
                   paraIndex: (source.blocks[i] as ChapterParagraph).paraIndex,
+                  legacyParaIndex:
+                      (source.blocks[i] as ChapterParagraph).legacyParaIndex,
                   startMs: (source.blocks[i] as ChapterParagraph).startMs,
                   isImageCaption:
                       (source.blocks[i] as ChapterParagraph).isImageCaption,
@@ -210,6 +212,7 @@ class TextReplacementEngine {
           legacyText: source.legacyText,
           illustrationsChecked: source.illustrationsChecked,
           paragraphIdsChecked: source.paragraphIdsChecked,
+          sourceParagraphIds: source.sourceParagraphIds,
           timelineChecked: source.timelineChecked,
         ),
       );

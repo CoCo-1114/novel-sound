@@ -8,41 +8,44 @@
 /// .agents/notes/implemented/feature/2026-09-11-discovery-pages.md
 library;
 
+import 'comment_emoji.dart';
 import 'comment_image.dart';
+import 'comment_time.dart';
 
 class CommentReply {
   const CommentReply({
     this.id = '',
     this.text = '',
+    this.emoji,
     this.imageUrls = const [],
     this.userName = '',
     this.userAvatar = '',
+    this.replyToUserName = '',
     this.diggCount = 0,
     this.createdAt,
+    this.timeLabel = '',
   });
 
   final String id;
   final String text;
+  final CommentEmoji? emoji;
   final List<String> imageUrls;
   final String userName;
   final String userAvatar;
+  final String replyToUserName;
   final int diggCount;
   final DateTime? createdAt;
+  final String timeLabel;
 
   bool get isEmpty => text.trim().isEmpty && imageUrls.isEmpty;
 
   /// Relative publish time, matching the review list.
-  String relativeTime({DateTime? now}) {
-    final created = createdAt;
-    if (created == null) return '';
-    final seconds = (now ?? DateTime.now()).difference(created).inSeconds;
-    if (seconds < 60) return '刚刚';
-    if (seconds < 3600) return '${seconds ~/ 60}分钟前';
-    if (seconds < 86400) return '${seconds ~/ 3600}小时前';
-    if (seconds < 86400 * 30) return '${seconds ~/ 86400}天前';
-    if (seconds < 86400 * 365) return '${seconds ~/ (86400 * 30)}个月前';
-    return '${seconds ~/ (86400 * 365)}年前';
-  }
+  String relativeTime({DateTime? now}) => timeLabel.isNotEmpty
+      ? timeLabel
+      : formatCommentRelativeTime(createdAt, now: now);
+
+  String displayTime({DateTime? now}) =>
+      timeLabel.isNotEmpty ? timeLabel : formatCommentDate(createdAt, now: now);
 
   static CommentReply? fromRaw(dynamic raw) {
     if (raw is! Map) return null;
@@ -66,10 +69,28 @@ class CommentReply {
       imageUrls: imageUrls,
       userName: _string(baseMap['user_name']),
       userAvatar: _string(baseMap['user_avatar']),
+      replyToUserName: _replyToUserName(raw, common),
       diggCount: _int(statMap['digg_count']),
-      createdAt: _timestamp(common['create_timestamp']),
+      createdAt: parseCommentTimestamp(common['create_timestamp']),
     );
   }
+}
+
+String _replyToUserName(Map reply, Map common) {
+  for (final source in [reply, common]) {
+    final name = _string(source['reply_to_reply_username']);
+    if (name.isNotEmpty) return name;
+  }
+  for (final key in ['reply_to_reply_user_info', 'reply_to_user_info']) {
+    for (final source in [reply, common]) {
+      final user = source[key];
+      if (user is! Map) continue;
+      final base = user['base_info'];
+      final name = _string(base is Map ? base['user_name'] : user['user_name']);
+      if (name.isNotEmpty) return name;
+    }
+  }
+  return '';
 }
 
 /// A page of replies plus whether more remain.
@@ -125,13 +146,4 @@ int _int(dynamic value) {
   if (value is num) return value.isFinite ? value.toInt() : 0;
   if (value is String) return int.tryParse(value.trim()) ?? 0;
   return 0;
-}
-
-/// Seconds upstream; milliseconds tolerated.
-DateTime? _timestamp(dynamic value) {
-  final raw = value is int ? value : int.tryParse('$value');
-  if (raw == null || raw <= 0) return null;
-  final milliseconds = raw > 100000000000 ? raw : raw * 1000;
-  if (milliseconds > 8640000000000000) return null;
-  return DateTime.fromMillisecondsSinceEpoch(milliseconds);
 }

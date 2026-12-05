@@ -12,11 +12,14 @@ extension _ReaderPageProgress on _ReaderPageState {
           ? 'Home Serif'
           : _fontFamily ?? Theme.of(context).textTheme.bodyLarge?.fontFamily,
     );
+    final bubblesVisible =
+        _preferences.showParagraphBubbles &&
+        !_needsSourceParagraphIds(_chapterContent);
     if (_chapterLayout?.spec == spec &&
         _layoutMode == _preferences.pageMode &&
         _layoutIdeasRevision == _ideasRevision &&
         _layoutUnderlineRevision == _underlineRevision &&
-        _layoutBubblesVisible == _preferences.showParagraphBubbles &&
+        _layoutBubblesVisible == bubblesVisible &&
         _layoutDisplayRevision == _aiRevision) {
       return _chapterLayout!;
     }
@@ -26,7 +29,6 @@ extension _ReaderPageProgress on _ReaderPageState {
     // The bubble switch gates the data itself (not just the builder):
     // the layout reserves placeholder space from bubbleCount, so a null
     // builder alone would leave an empty gap at the paragraph end.
-    final bubblesVisible = _preferences.showParagraphBubbles;
     final reusable =
         _chapterLayout?.spec == spec &&
         _layoutIdeasRevision == _ideasRevision &&
@@ -387,7 +389,10 @@ extension _ReaderPageProgress on _ReaderPageState {
       'kind': 'book',
       'title': widget.title,
       'bookId': widget.bookId,
-      if (scopedBook != null) ...{'contentId': scopedBook.bookId, 'source': scopedBook.source},
+      if (scopedBook != null) ...{
+        'contentId': scopedBook.bookId,
+        'source': scopedBook.source,
+      },
       if (pluginBook != null) ...{
         'contentId': pluginBook.bookId,
         'source': pluginBook.source,

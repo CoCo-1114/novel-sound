@@ -492,6 +492,7 @@ extension _ReaderPageSelection on _ReaderPageState {
   }) async {
     final textId = block.textId;
     if (textId == null) return;
+    final paraIndex = textId >= 0 ? textId : null;
     final store = widget.underlineStore ?? ReaderUnderlineStore.instance;
     final blockIndex = block.index - 1;
     final chapterId = _chapter.itemId;
@@ -502,7 +503,7 @@ extension _ReaderPageSelection on _ReaderPageState {
           ReaderUnderline(
             bookId: widget.bookId,
             chapterId: chapterId,
-            paraIndex: block.paraIndex,
+            paraIndex: paraIndex,
             blockIndex: blockIndex,
             text: _chapterLayout!.sourceTextInRange(
               _chapterLayout!.sourceOffsetForDisplay(block.start),
@@ -519,7 +520,7 @@ extension _ReaderPageSelection on _ReaderPageState {
           ReaderUnderlineStore.keyFor(
             bookId: widget.bookId,
             chapterId: chapterId,
-            paraIndex: block.paraIndex,
+            paraIndex: paraIndex,
             blockIndex: blockIndex,
           ),
         );

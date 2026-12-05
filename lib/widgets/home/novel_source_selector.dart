@@ -18,6 +18,8 @@ class NovelSourceSelector extends StatelessWidget {
     required this.onSelected,
     required this.onImport,
     this.emptyLabel = '导入插件',
+    this.height = HomeHero.searchBarHeight,
+    this.showBackground = true,
   });
 
   final Key triggerKey;
@@ -28,6 +30,8 @@ class NovelSourceSelector extends StatelessWidget {
   final ValueChanged<String> onSelected;
   final VoidCallback onImport;
   final String emptyLabel;
+  final double height;
+  final bool showBackground;
 
   @override
   Widget build(BuildContext context) {
@@ -70,13 +74,12 @@ class NovelSourceSelector extends StatelessWidget {
       overflow: animate ? TextOverflow.clip : TextOverflow.ellipsis,
     );
     final pillRadius = BorderRadius.circular(HomeHero.searchBarRadius);
-    final pill = Ink(
-      height: HomeHero.searchBarHeight,
+    final labelAndIcon = Ink(
+      height: height,
       padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: palette.searchBar,
-        borderRadius: pillRadius,
-      ),
+      decoration: showBackground
+          ? BoxDecoration(color: palette.searchBar, borderRadius: pillRadius)
+          : null,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -106,74 +109,101 @@ class NovelSourceSelector extends StatelessWidget {
         ],
       ),
     );
+    // The styled IconButton keeps its padded hit area outside the ink surface.
+    final styleTrigger = !showBackground || height != HomeHero.searchBarHeight;
+    final triggerStyle = styleTrigger
+        ? IconButton.styleFrom(
+            minimumSize: Size.zero,
+            padding: EdgeInsets.zero,
+            shape: const StadiumBorder(),
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.padded,
+            overlayColor: showBackground ? palette.ink : Colors.transparent,
+            splashFactory: showBackground ? null : NoSplash.splashFactory,
+          )
+        : null;
     if (registry.plugins.isEmpty) {
+      if (styleTrigger) {
+        return IconButton(
+          key: triggerKey,
+          onPressed: onImport,
+          style: triggerStyle,
+          icon: labelAndIcon,
+        );
+      }
       return HomePressable(
         key: triggerKey,
         onTap: onImport,
         borderRadius: pillRadius,
-        child: pill,
+        child: labelAndIcon,
       );
     }
-    return Material(
-      color: Colors.transparent,
+    final menu = PopupMenuButton<String>(
+      key: triggerKey,
+      tooltip: nameWidth > labelWidth ? '$tooltip · $name' : tooltip,
       borderRadius: pillRadius,
+      padding: styleTrigger ? EdgeInsets.zero : const EdgeInsets.all(8),
+      style: triggerStyle,
+      position: PopupMenuPosition.under,
+      offset: const Offset(0, 6),
+      constraints: const BoxConstraints(minWidth: 160, maxWidth: 216),
+      menuPadding: const EdgeInsets.symmetric(vertical: 4),
       clipBehavior: Clip.antiAlias,
-      child: PopupMenuButton<String>(
-        key: triggerKey,
-        tooltip: nameWidth > labelWidth ? '$tooltip · $name' : tooltip,
-        borderRadius: pillRadius,
-        position: PopupMenuPosition.under,
-        offset: const Offset(0, 6),
-        constraints: const BoxConstraints(minWidth: 160, maxWidth: 216),
-        menuPadding: const EdgeInsets.symmetric(vertical: 4),
-        clipBehavior: Clip.antiAlias,
-        color: palette.surface,
-        onSelected: (id) {
-          if (id.isEmpty) {
-            onImport();
-          } else {
-            onSelected(id);
-          }
-        },
-        itemBuilder: (_) => [
-          for (final candidate in registry.plugins)
-            PopupMenuItem<String>(
-              value: candidate.id,
-              child: Semantics(
-                selected: selected?.id == candidate.id,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        candidate.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+      color: palette.surface,
+      onSelected: (id) {
+        if (id.isEmpty) {
+          onImport();
+        } else {
+          onSelected(id);
+        }
+      },
+      itemBuilder: (_) => [
+        for (final candidate in registry.plugins)
+          PopupMenuItem<String>(
+            value: candidate.id,
+            child: Semantics(
+              selected: selected?.id == candidate.id,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      candidate.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(width: 8),
-                    if (selected?.id == candidate.id)
-                      Icon(LucideIcons.check, size: 16, color: palette.ink)
-                    else
-                      const SizedBox(width: 16),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (selected?.id == candidate.id)
+                    Icon(LucideIcons.check, size: 16, color: palette.ink)
+                  else
+                    const SizedBox(width: 16),
+                ],
               ),
             ),
-          if (selected == null)
-            PopupMenuItem<String>(value: '', child: Text(emptyLabel)),
-          for (final candidate in registry.legacyPlugins)
-            PopupMenuItem<String>(
-              enabled: false,
-              child: Text(
-                '${candidate.name} · 待更新',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
+          ),
+        if (selected == null)
+          PopupMenuItem<String>(value: '', child: Text(emptyLabel)),
+        for (final candidate in registry.legacyPlugins)
+          PopupMenuItem<String>(
+            enabled: false,
+            child: Text(
+              '${candidate.name} · 待更新',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
             ),
-        ],
-        child: pill,
-      ),
+          ),
+      ],
+      icon: styleTrigger ? labelAndIcon : null,
+      child: styleTrigger ? null : labelAndIcon,
     );
+    return styleTrigger
+        ? menu
+        : Material(
+            color: Colors.transparent,
+            borderRadius: pillRadius,
+            clipBehavior: Clip.antiAlias,
+            child: menu,
+          );
   }
 }
 

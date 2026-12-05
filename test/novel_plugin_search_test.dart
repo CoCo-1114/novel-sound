@@ -262,6 +262,39 @@ void main() {
       expect(searchSegment('综合'), findsOneWidget);
       expect(searchSegment('小说'), findsOneWidget);
       expect(searchSegment('短剧'), findsOneWidget);
+      if (style == AppThemeStyle.classic) {
+        final selectorPill = find.descendant(
+          of: searchSelector,
+          matching: find.byType(Ink),
+        );
+        final categoryChip = find.ancestor(
+          of: searchSegment('短剧'),
+          matching: find.byType(ChoiceChip),
+        );
+        expect(
+          tester.getSize(selectorPill).height,
+          tester.getSize(categoryChip).height,
+        );
+        expect(
+          tester.getCenter(selectorPill).dy,
+          tester.getCenter(categoryChip).dy,
+        );
+        final feedback = find.descendant(
+          of: searchSelector,
+          matching: find.byType(InkWell),
+        );
+        expect(tester.getRect(feedback), tester.getRect(selectorPill));
+        expect(
+          tester.getSize(searchSelector).height,
+          greaterThan(tester.getSize(feedback).height),
+        );
+        final inkWell = tester.widget<InkWell>(feedback);
+        expect(inkWell.customBorder, isA<StadiumBorder>());
+        expect(
+          inkWell.overlayColor?.resolve({WidgetState.pressed})?.a,
+          greaterThan(0),
+        );
+      }
       expect(find.text('评分不限'), findsOneWidget);
       expect(find.text('漫画题材'), findsNothing);
 
@@ -281,7 +314,8 @@ void main() {
       expect(find.text('漫画题材'), findsOneWidget);
       expect(find.text('评分不限'), findsNothing);
 
-      await tester.tap(searchSelector);
+      final selectorRect = tester.getRect(searchSelector);
+      await tester.tapAt(Offset(selectorRect.center.dx, selectorRect.top + 2));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(PopupMenuItem<String>, '书旗'));
       await tester.pumpAndSettle();

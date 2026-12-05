@@ -438,7 +438,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       unawaited(_prefetchAround(_index));
       unawaited(_loadIdeas(chapter, generation));
       unawaited(_loadUnderlines());
-      if (!loaded.fetched && content.needsRefresh()) {
+      if (!loaded.fetched && _needsChapterRefresh(content)) {
         unawaited(_refreshCachedChapter(chapter));
       }
     } catch (e) {
@@ -450,6 +450,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       });
     }
   }
+
+  bool _needsChapterRefresh(ChapterContent content) =>
+      content.needsRefresh() ||
+      (!widget.localOnly && _needsSourceParagraphIds(content));
 
   Future<_LoadedChapter> _chapterText(
     Chapter chapter, {

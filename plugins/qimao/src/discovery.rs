@@ -55,11 +55,19 @@ pub(crate) fn home(channel: &str) -> SourceResult<Value> {
         .iter()
         .find(|(id, _, _, _)| *id == channel)
         .ok_or((404, "七猫首页栏目不存在"))?;
-    let items: Vec<_> = board_books(tab, BOARDS[*board].0)?
-        .into_iter()
-        .map(|entry| entry.book)
-        .collect();
-    Ok(json!({"items": items, "nextCursor": null}))
+    let books = board_books(tab, BOARDS[*board].0)?;
+    let mut result = json!({
+        "items": books.iter().map(|entry| &entry.book).collect::<Vec<_>>(),
+        "nextCursor": null,
+    });
+    if !books.is_empty() {
+        let mut preview = rank_catalog();
+        preview["algo"] = json!(board + 1);
+        preview["categoryId"] = json!(if *tab == "1" { 0 } else { 1 });
+        preview["entries"] = json!(rank_entries(&books));
+        result["rankPreview"] = preview;
+    }
+    Ok(result)
 }
 
 pub(crate) fn rank_catalog() -> Value {
@@ -101,11 +109,16 @@ pub(crate) fn rank_board(rank_id: &str, query: &str) -> SourceResult<Value> {
     if offset > 0 {
         return Ok(json!({"entries": [], "hasMore": false}));
     }
-    let entries: Vec<_> = board_books(tab, board)?
-        .into_iter()
+    let books = board_books(tab, board)?;
+    Ok(json!({"entries": rank_entries(&books), "hasMore": false}))
+}
+
+fn rank_entries(books: &[RankedBook]) -> Vec<Value> {
+    books
+        .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let book = entry.book;
+            let book = &entry.book;
             let status = if book["creationStatus"] == 2 {
                 0
             } else {
@@ -118,8 +131,7 @@ pub(crate) fn rank_board(rank_id: &str, query: &str) -> SourceResult<Value> {
                 "wordNumber": book["wordNumber"], "kind": "book", "tags": entry.rank_tags,
             })
         })
-        .collect();
-    Ok(json!({"entries": entries, "hasMore": false}))
+        .collect()
 }
 
 struct RankedBook {

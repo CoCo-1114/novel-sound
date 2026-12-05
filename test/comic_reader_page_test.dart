@@ -87,6 +87,15 @@ void main() {
             )
             as ResizeImage;
     expect((noHeaders.imageProvider as NetworkImage).headers, isNull);
+    const image = ComicImage(url: 'https://images.test/page.jpg');
+    final fitted =
+        defaultComicImageProvider(image, decodeWidth: 1080) as ResizeImage;
+    expect(fitted.width, 1080);
+    expect(fitted.height, 8192);
+    expect(fitted.policy, ResizeImagePolicy.fit);
+    final capped =
+        defaultComicImageProvider(image, decodeWidth: 3000) as ResizeImage;
+    expect(capped.width, 2048);
   });
 
   testWidgets('default provider fetches capability URLs and displays them', (
@@ -163,6 +172,53 @@ void main() {
   });
 
   testWidgets(
+    'long comic chapters keep accurate offsets and load nearby pages',
+    (tester) async {
+      final store = _ComicStore();
+      final providers = <String, ImageProvider<Object>>{};
+      await tester.pumpWidget(
+        _app(
+          store: store,
+          loader: (chapter) async => List.generate(
+            600,
+            (index) => ComicImage(
+              url: 'https://images.test/p$index.png',
+              width: index < 300 ? 100 : 400,
+              height: index < 300 ? 200 : 40,
+            ),
+          ),
+          provider: (image) => providers.putIfAbsent(
+            image.url,
+            () => _TestImageProvider(
+              Future.value(image.width == 100 ? portrait : landscape),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final scroll = _scroll(tester);
+      const longPagesHeight = 300 * 1600.0;
+      const shortPageHeight = 96.0;
+      expect(
+        scroll.position.maxScrollExtent,
+        longPagesHeight + 300 * shortPageHeight - 600,
+      );
+      const target = longPagesHeight + 200 * shortPageHeight + 12;
+      scroll.jumpTo(target);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(scroll.offset, target);
+      expect(
+        store.records['manga:comic-test']!['position'],
+        closeTo(500.125, 0.001),
+      );
+      expect(providers.keys, contains('https://images.test/p500.png'));
+      expect(providers.length, lessThan(35));
+      await _leave(tester);
+    },
+  );
+
+  testWidgets(
     'resuming a page waits for images and preserves its fractional position',
     (tester) async {
       final store = _ComicStore()
@@ -217,6 +273,67 @@ void main() {
     expect(find.text('第 2 / 6 页'), findsOneWidget);
     await _leave(tester);
   });
+
+  for (final inertial in [false, true]) {
+    testWidgets('late comic dimensions preserve scrolling (fling: $inertial)', (
+      tester,
+    ) async {
+      final firstImage = Completer<ui.Image>();
+      final providers = <String, ImageProvider<Object>>{};
+      await tester.pumpWidget(
+        _app(
+          store: _ComicStore(),
+          loader: (chapter) async => _images(chapter, dimensions: false),
+          provider: (image) => providers.putIfAbsent(
+            image.url,
+            () => _TestImageProvider(
+              image.url.endsWith('/0.png')
+                  ? firstImage.future
+                  : Future.value(portrait),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      final scroll = _scroll(tester);
+      TestGesture? drag;
+      if (inertial) {
+        await tester.flingFrom(
+          const Offset(100, 450),
+          const Offset(0, -180),
+          1600,
+        );
+      } else {
+        final gesture = drag = await tester.startGesture(
+          const Offset(100, 450),
+        );
+        await gesture.moveBy(const Offset(0, -100));
+        await gesture.moveBy(const Offset(0, -150));
+      }
+      await tester.pump();
+      expect(scroll.offset, greaterThan(0));
+      expect(scroll.position.isScrollingNotifier.value, isTrue);
+      final beforeResize = scroll.offset;
+
+      firstImage.complete(portrait);
+      await tester.pump();
+      await tester.pump();
+      expect(scroll.position.isScrollingNotifier.value, isTrue);
+      if (drag != null) {
+        // The estimate was 1200 px, then the decoded image made it 1600 px.
+        expect(scroll.offset, closeTo(beforeResize * 4 / 3, 0.01));
+      }
+      final beforeMoving = scroll.offset;
+      if (drag != null) await drag.moveBy(const Offset(0, -120));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(scroll.offset, greaterThan(beforeMoving));
+      await drag?.up();
+      await tester.pumpAndSettle();
+      await _leave(tester);
+    });
+  }
 
   testWidgets(
     'a pending exit write completes before a reopened reader restores',
@@ -622,9 +739,23 @@ void main() {
     await _leave(tester);
   });
 
-  testWidgets('comic status bar switch applies and persists independently', (
+  testWidgets('comic status bar switch controls and persists fullscreen', (
     tester,
   ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.displayFeatures = const [
+      ui.DisplayFeature(
+        bounds: Rect.fromLTWH(160, 0, 80, 32),
+        type: ui.DisplayFeatureType.cutout,
+        state: ui.DisplayFeatureState.unknown,
+      ),
+    ];
+    const systemBars = FakeViewPadding(top: 40, bottom: 24);
+    tester.view.padding = systemBars;
+    tester.view.viewPadding = systemBars;
+    addTearDown(tester.view.reset);
+
     const channel = MethodChannel('fqapp/reader');
     final messenger = tester.binding.defaultBinaryMessenger;
     final calls = <MethodCall>[];
@@ -642,7 +773,7 @@ void main() {
       final call = calls.lastWhere((call) => call.method == 'setImmersive');
       expect(call.arguments['enabled'], enabled);
       expect(call.arguments['showStatusBar'], status);
-      expect(call.arguments['showNavigationBar'], isTrue);
+      expect(call.arguments['showNavigationBar'], status);
     }
 
     Future<void> openComic() async {
@@ -653,6 +784,9 @@ void main() {
     }
 
     final switchTile = find.widgetWithText(SwitchListTile, '系统状态栏');
+    final strip = find.byKey(const ValueKey('comic-reader-pages'));
+    const fullScreen = Rect.fromLTWH(0, 0, 400, 800);
+    const insetScreen = Rect.fromLTRB(0, 40, 400, 776);
 
     Future<void> openSettings() async {
       await _toggleMenus(tester);
@@ -662,15 +796,30 @@ void main() {
 
     await openComic();
     expectBars(status: true);
+    expect(tester.getRect(strip), insetScreen);
     await openSettings();
     expect(tester.widget<SwitchListTile>(switchTile).value, isTrue);
     await tester.tap(switchTile);
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(switchTile).value, isFalse);
     expectBars(status: false);
+    tester.view.padding = const FakeViewPadding();
+    tester.view.viewPadding = const FakeViewPadding();
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();
+    expect(tester.getRect(strip), fullScreen);
+    expect(
+      tester.getTopLeft(find.byTooltip('阅读设置')).dy,
+      greaterThanOrEqualTo(32),
+    );
+    await tester.tap(find.byTooltip('切换为翻页模式'));
+    await tester.pumpAndSettle();
     await _toggleMenus(tester);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('comic-reader-paged-view'))),
+      fullScreen,
+    );
     expectBars(status: false);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -694,11 +843,18 @@ void main() {
 
     await openComic();
     expectBars(status: false);
+    expect(tester.getRect(strip), fullScreen);
     await openSettings();
     expect(tester.widget<SwitchListTile>(switchTile).value, isFalse);
     await tester.tap(switchTile);
     await tester.pumpAndSettle();
     expectBars(status: true);
+    tester.view.padding = systemBars;
+    tester.view.viewPadding = systemBars;
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(strip), insetScreen);
     final preferences = await SharedPreferences.getInstance();
     expect(preferences.getBool('comic_reader_show_system_status_bar'), isTrue);
     expect(preferences.getBool('reader_show_system_status_bar'), isFalse);
@@ -818,7 +974,7 @@ Widget _app({
 );
 
 ScrollController _scroll(WidgetTester tester) => tester
-    .widget<ListView>(find.byKey(const ValueKey('comic-reader-pages')))
+    .widget<CustomScrollView>(find.byKey(const ValueKey('comic-reader-pages')))
     .controller!;
 
 Future<void> _toggleMenus(WidgetTester tester) async {

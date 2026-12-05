@@ -1,4 +1,7 @@
+import 'dart:collection';
+
 import '../models/media_item.dart';
+import '../models/novel_filter.dart';
 
 /// 搜索结果与分类结果的二次筛选(状态 / 字数 / 分类词)。
 ///
@@ -53,4 +56,96 @@ class SearchFilters {
     4 => words >= 3000000,
     _ => true,
   };
+}
+
+/// Keeps loaded results in arrival order and filters only the new items when
+/// a page is appended under the same rules.
+class FilteredMediaResults {
+  final _items = <(String, String), MediaItem>{};
+  List<MediaItem> _visible = [];
+  late List<MediaItem> _visibleView = UnmodifiableListView(_visible);
+  var _entryFilters = const SearchFilters();
+  var _ranges = <String, (NovelSearchFilter, NovelSearchFilterOption)>{};
+  int _layoutRevision = 0;
+
+  Iterable<MediaItem> get items => _items.values;
+  List<MediaItem> get visibleItems => _visibleView;
+
+  /// Changes when an already laid-out item changes position or disappears.
+  int get layoutRevision => _layoutRevision;
+
+  void updateFilters(
+    Iterable<NovelSearchFilter> filters,
+    Map<String, String> selections, {
+    SearchFilters entryFilters = const SearchFilters(),
+  }) {
+    final ranges = <String, (NovelSearchFilter, NovelSearchFilterOption)>{};
+    if (selections.isNotEmpty) {
+      for (final filter in filters) {
+        final selected = selections[filter.id];
+        if (filter.field == null || selected == null) continue;
+        for (final option in filter.options) {
+          if (option.id != selected) continue;
+          ranges[filter.id] = (filter, option);
+          break;
+        }
+      }
+    }
+    if (_entryFilters.tag == entryFilters.tag &&
+        _entryFilters.status == entryFilters.status &&
+        _entryFilters.wordCount == entryFilters.wordCount &&
+        _ranges.length == ranges.length &&
+        ranges.entries.every((entry) {
+          final (filter, option) = entry.value;
+          final previous = _ranges[entry.key];
+          return previous != null &&
+              previous.$1.field == filter.field &&
+              previous.$2.min == option.min &&
+              previous.$2.max == option.max;
+        })) {
+      return;
+    }
+
+    _entryFilters = entryFilters;
+    _ranges = ranges;
+    _replaceVisible(items.where(_matches).toList());
+  }
+
+  void add(MediaItem item) {
+    final key = (item.kind, item.id);
+    if (_items.containsKey(key)) return;
+    _items[key] = item;
+    if (_matches(item)) _visible.add(item);
+  }
+
+  void addAll(Iterable<MediaItem> page) {
+    for (final item in page) {
+      add(item);
+    }
+  }
+
+  void clear() {
+    _items.clear();
+    _replaceVisible([]);
+  }
+
+  bool _matches(MediaItem item) =>
+      _entryFilters.matches(item) &&
+      _ranges.values.every((range) => range.$1.matches(item, range.$2));
+
+  void _replaceVisible(List<MediaItem> next) {
+    // A wider filter may reveal more items only at the end. In that case
+    // existing masonry positions remain valid, just as for a page append.
+    if (next.length < _visible.length) {
+      _layoutRevision++;
+    } else {
+      for (var index = 0; index < _visible.length; index++) {
+        if (identical(_visible[index], next[index])) continue;
+        _layoutRevision++;
+        break;
+      }
+    }
+    _visible = next;
+    _visibleView = UnmodifiableListView(next);
+  }
 }

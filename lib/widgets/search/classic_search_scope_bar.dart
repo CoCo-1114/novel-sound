@@ -8,6 +8,10 @@ import '../home/home_shelf.dart';
 /// 经典搜索页的横向分类栏，右边缘渐隐。
 class ClassicSearchScopeBar extends StatefulWidget {
   static const double fadeWidth = 24;
+  static const _chipDensity = VisualDensity.compact;
+
+  static double chipHeightFor(BuildContext context) =>
+      math.max(28, MediaQuery.textScalerOf(context).scale(13) * 1.4 + 8);
 
   final List<String> categories;
   final int selectedIndex;
@@ -78,7 +82,7 @@ class _ClassicSearchScopeBarState extends State<ClassicSearchScopeBar> {
           for (var index = 0; index < widget.categories.length; index++)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Center(child: _chip(palette, index)),
+              child: Center(child: _chip(context, palette, index)),
             ),
         ],
       ),
@@ -101,21 +105,29 @@ class _ClassicSearchScopeBarState extends State<ClassicSearchScopeBar> {
     );
   }
 
-  Widget _chip(HomePalette palette, int index) {
+  Widget _chip(BuildContext context, HomePalette palette, int index) {
     final category = widget.categories[index];
     final isSelected = index == widget.selectedIndex;
+    // ChoiceChip applies half the density adjustment to its laid-out label.
+    final labelHeight =
+        ClassicSearchScopeBar.chipHeightFor(context) -
+        ClassicSearchScopeBar._chipDensity.baseSizeAdjustment.dy / 2;
     return ChoiceChip(
       key: isSelected ? _selectedChip : null,
-      label: Text(category),
+      label: SizedBox(
+        height: labelHeight,
+        child: Center(widthFactor: 1, child: Text(category)),
+      ),
       selected: isSelected,
       onSelected: (_) => widget.onSelectCategory(index),
       showCheckmark: false,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      visualDensity: VisualDensity.compact,
+      visualDensity: ClassicSearchScopeBar._chipDensity,
       shape: const StadiumBorder(),
       side: BorderSide.none,
       backgroundColor: palette.soft,
       selectedColor: palette.ink,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       labelPadding: const EdgeInsets.symmetric(horizontal: 8),
       labelStyle: TextStyle(
         fontSize: 13,

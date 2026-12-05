@@ -95,7 +95,7 @@ List<NovelSearchFilter> parseNovelFilters(Object? raw, {required bool native}) {
     }
     final parsed = <NovelSearchFilterOption>[];
     final optionIds = <String>{};
-    for (final option in options.take(24)) {
+    for (final option in options.take(256)) {
       if (option is! Map) continue;
       final optionId = _filterText(option['id']);
       final label = _filterText(option['title']).trim();

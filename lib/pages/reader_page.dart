@@ -596,7 +596,7 @@ class _ReaderPageState extends State<ReaderPage>
       if (!_loading && _content.isNotEmpty) {
         _readStart = DateTime.now();
         _sessionActive = true;
-        if (_chapterContent.needsRefresh()) {
+        if (_needsChapterRefresh(_chapterContent)) {
           unawaited(_refreshCachedChapter(_chapter));
         }
       }

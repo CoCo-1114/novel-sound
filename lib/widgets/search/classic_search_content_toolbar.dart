@@ -32,21 +32,9 @@ class ClassicSearchContentToolbar extends StatelessWidget {
           Row(
             children: [
               Expanded(child: filters ?? const SizedBox.shrink()),
-              IconButton(
-                key: const Key('search-layout-toggle'),
-                tooltip: listView ? '切换为封面网格' : '切换为列表视图',
+              SearchResultLayoutButton(
+                listView: listView,
                 onPressed: onToggleLayout,
-                padding: EdgeInsets.zero,
-                iconSize: 19,
-                color: palette.ink,
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(height, height),
-                  padding: EdgeInsets.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                icon: Icon(
-                  listView ? LucideIcons.layout_grid : LucideIcons.list,
-                ),
               ),
             ],
           ),
@@ -62,6 +50,32 @@ class ClassicSearchContentToolbar extends StatelessWidget {
       ),
     );
   }
+}
+
+class SearchResultLayoutButton extends StatelessWidget {
+  const SearchResultLayoutButton({
+    super.key,
+    required this.listView,
+    required this.onPressed,
+  });
+
+  final bool listView;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    key: const Key('search-layout-toggle'),
+    tooltip: listView ? '切换为封面网格' : '切换为列表视图',
+    onPressed: onPressed,
+    iconSize: 19,
+    color: HomePalette.of(context).ink,
+    style: IconButton.styleFrom(
+      minimumSize: const Size.square(ClassicSearchContentToolbar.height),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    icon: Icon(listView ? LucideIcons.layout_grid : LucideIcons.list),
+  );
 }
 
 /// 按作品 ID 查找命中后的提示行；只在结果态出现，随内容一起滚动。

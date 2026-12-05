@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +17,7 @@ import '../services/home_daily_quote.dart';
 import '../services/home_feed_cache.dart';
 import '../services/library_store.dart';
 import '../services/novel_plugins.dart';
+import '../services/search_filters.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/home/classic_home_skeleton.dart';
 import '../widgets/home/home_archive.dart' show homeCardTitleSize;
@@ -56,6 +58,8 @@ class _PluginHomePageState extends State<PluginHomePage> {
   static const _channelPreference = 'home.novelChannels.';
   late final _registry = widget.registry ?? NovelPluginRegistry.instance;
   final _feeds = <(NovelPlugin, String), _ChannelFeed>{};
+  final _rankPreviews = <NovelPlugin, _RankPreview>{};
+  final _readyStoryFeeds = <NovelPlugin>{};
   final _lastChannels = <String, String>{};
   final _scrolls = PageStorageBucket();
   final _channelScrolls = <(String, String), ScrollController>{};
@@ -128,6 +132,10 @@ class _PluginHomePageState extends State<PluginHomePage> {
     _feeds.removeWhere(
       (key, _) => !identical(_registry.plugin(key.$1.id), key.$1),
     );
+    bool wasReplaced(NovelPlugin plugin) =>
+        !identical(_registry.plugin(plugin.id), plugin);
+    _rankPreviews.removeWhere((plugin, _) => wasReplaced(plugin));
+    _readyStoryFeeds.removeWhere(wasReplaced);
     _selectSource(_registry.homeSource);
   }
 
@@ -189,10 +197,14 @@ class _PluginHomePageState extends State<PluginHomePage> {
     return result;
   }
 
-  List<NovelHomeChannel> _visibleChannels() => [
-    for (final item in _configuredChannels())
-      if (item.visible) item.channel,
-  ];
+  List<NovelHomeChannel> _visibleChannels() {
+    final available = _capabilities?.channels ?? const [];
+    if (available.length <= 1) return available;
+    return [
+      for (final item in _configuredChannels())
+        if (item.visible) item.channel,
+    ];
+  }
 
   void _selectChannel(String id) {
     if (_channel == id) return;
@@ -206,10 +218,54 @@ class _PluginHomePageState extends State<PluginHomePage> {
   void _ensureFeed() {
     final plugin = _plugin;
     final channel = _channel;
-    if (plugin == null || channel == null) return;
-    if (channel == 'stories' && _capabilities?.storyFeedApi != null) return;
+    final capabilities = _capabilities;
+    if (plugin == null || channel == null || capabilities == null) return;
+    if (channel == 'stories' && capabilities.storyFeedApi != null) {
+      if (_readyStoryFeeds.contains(plugin)) {
+        unawaited(_ensureRankPreview(plugin, channel, capabilities));
+      }
+      return;
+    }
     final feed = _feedFor(plugin, channel);
-    if (!feed.loaded && !feed.loading) unawaited(_load());
+    if (feed.loading) return;
+    if (feed.loaded) {
+      unawaited(_ensureRankPreview(plugin, channel, capabilities));
+    } else {
+      unawaited(_load());
+    }
+  }
+
+  bool _showsRank(String channel, NovelSourceCapabilities capabilities) =>
+      capabilities.supports(NovelCapability.rankings) &&
+      channel == _visibleChannels().firstOrNull?.id;
+
+  Iterable<HomeCell> _rankCells(_ChannelFeed? feed) =>
+      (feed?.cells ?? const <HomeCell>[]).where(
+        (cell) => cell.showType == kHomeCellRankShowType && !cell.isEmpty,
+      );
+
+  Future<void> _ensureRankPreview(
+    NovelPlugin plugin,
+    String channel,
+    NovelSourceCapabilities capabilities, {
+    bool refresh = false,
+  }) async {
+    if (!identical(_plugin, plugin) ||
+        _channel != channel ||
+        !_showsRank(channel, capabilities) ||
+        _rankCells(_feeds[(plugin, channel)]).isNotEmpty) {
+      return;
+    }
+    final previous = _rankPreviews[plugin];
+    if (previous != null && (previous.loading || !refresh)) return;
+    final preview = _rankPreviews[plugin] = previous ?? _RankPreview();
+    preview.loading = true;
+    final cell = await _loadRankPreviewCell(capabilities, plugin.id);
+    if (!mounted || !identical(_rankPreviews[plugin], preview)) return;
+    setState(() {
+      preview.loading = false;
+      if (cell != null) preview.cell = cell;
+    });
   }
 
   _ChannelFeed _feedFor(NovelPlugin plugin, String channel) =>
@@ -224,9 +280,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
         if (cached != null) {
           feed.cells = cached.cells;
           feed.filters = cached.filters;
-          for (final item in cached.items) {
-            feed.items[(item.kind, item.id)] = item;
-          }
+          feed.results.addAll(cached.items);
         }
         return feed;
       });
@@ -244,14 +298,6 @@ class _PluginHomePageState extends State<PluginHomePage> {
       feed.selections,
     );
     final unfilteredFirstPage = !more && remoteFilters.isEmpty;
-    final shouldResolveRank =
-        !more &&
-        channel == 'recommended' &&
-        capabilities.supports(NovelCapability.rankings);
-    final Future<HomeCell?>? rankPreviewFuture =
-        shouldResolveRank && unfilteredFirstPage && !plugin.hasNativeCatalog
-        ? _loadRankPreviewCell(capabilities, plugin.id)
-        : null;
     setState(() {
       feed.loading = true;
       feed.error = null;
@@ -263,30 +309,18 @@ class _PluginHomePageState extends State<PluginHomePage> {
         filters: remoteFilters,
       );
       if (!mounted || !_current(plugin, channel, feed, generation)) return;
-      var nextCells = page.cells;
-      if (shouldResolveRank &&
-          !nextCells.any((cell) => cell.showType == kHomeCellRankShowType)) {
-        var fallbackRank = rankPreviewFuture != null
-            ? await rankPreviewFuture
-            : null;
-        if (fallbackRank == null &&
-            unfilteredFirstPage &&
-            plugin.hasNativeCatalog) {
-          fallbackRank = await _loadRankPreviewCell(capabilities, plugin.id);
-        }
-        fallbackRank ??= feed.cells
-            .where((cell) => cell.showType == kHomeCellRankShowType)
-            .firstOrNull;
-        if (fallbackRank != null) {
-          nextCells = [fallbackRank, ...nextCells];
-        }
-      }
-      if (!mounted || !_current(plugin, channel, feed, generation)) return;
       setState(() {
         if (!more) {
-          feed.items.clear();
+          feed.results.clear();
           feed.cursors.clear();
-          feed.cells = nextCells;
+          feed.cells = [
+            if (!unfilteredFirstPage &&
+                !page.cells.any(
+                  (cell) => cell.showType == kHomeCellRankShowType,
+                ))
+              ..._rankCells(feed),
+            ...page.cells,
+          ];
         }
         // Later pages or filtered results can omit the selector.
         final nextFilters = page.filters ?? const <NovelSearchFilter>[];
@@ -294,9 +328,8 @@ class _PluginHomePageState extends State<PluginHomePage> {
           feed.filters = nextFilters;
           reconcileNovelFilterSelections(nextFilters, feed.selections);
         }
-        for (final item in page.items) {
-          feed.items.putIfAbsent((item.kind, item.id), () => item);
-        }
+        feed.updateResultFilters();
+        feed.results.addAll(page.items);
         final cursor = page.nextCursor;
         feed.cursor = cursor != null && feed.cursors.add(cursor)
             ? cursor
@@ -309,7 +342,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
             plugin.id,
             plugin.publisher,
             channel,
-            feed.items.values.toList(),
+            feed.results.items.toList(),
             cells: feed.cells,
             pluginVersion: plugin.version,
             filters: feed.filters,
@@ -327,6 +360,16 @@ class _PluginHomePageState extends State<PluginHomePage> {
     } finally {
       if (mounted && _current(plugin, channel, feed, generation)) {
         setState(() => feed.loading = false);
+        if (!more) {
+          unawaited(
+            _ensureRankPreview(
+              plugin,
+              channel,
+              capabilities,
+              refresh: refresh && unfilteredFirstPage,
+            ),
+          );
+        }
       }
     }
   }
@@ -370,28 +413,11 @@ class _PluginHomePageState extends State<PluginHomePage> {
         AppLog.w(logTag, '书源 $sourceId 的首榜没有有效书籍（分类 $categoryId）');
         return null;
       }
-      final dramaAlgos = [
-        for (final tab in catalog.tabs)
-          if (tab.isDrama) tab.algo,
-      ];
-      return HomeCell(
-        showType: kHomeCellRankShowType,
-        name: '排行榜',
-        id: catalog.rankId,
-        style: const {},
+      return HomeCell.rankPreview(
+        catalog: catalog,
+        algo: firstTab.algo,
+        categoryId: defaultCategoryId,
         items: items,
-        children: const [],
-        extra: {
-          'rank_with_category_data': {
-            'rank_algo_list': [
-              for (final tab in catalog.tabs)
-                {'rank_name': tab.name, 'rank_algo': tab.algo},
-            ],
-            if (defaultCategoryId != 0)
-              'default_category_id': defaultCategoryId,
-            if (dramaAlgos.isNotEmpty) 'drama_algos': dramaAlgos,
-          },
-        },
       );
     } catch (error) {
       AppLog.w(logTag, '书源 $sourceId $stage 失败', error: error);
@@ -411,7 +437,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
 
   Future<void> _configureChannels() async {
     final plugin = _plugin;
-    if (plugin == null) return;
+    if (plugin == null || (_capabilities?.channels.length ?? 0) <= 1) return;
     final defaults = _capabilities!.channels;
     final entries = _configuredChannels();
     final result =
@@ -561,7 +587,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
                 onSearch: search,
                 trailing: const HomeThemeToggle(),
               ),
-            if (capabilities?.channels.isNotEmpty == true)
+            if ((capabilities?.channels.length ?? 0) > 1)
               Row(
                 children: [
                   if (visible.isEmpty)
@@ -661,6 +687,9 @@ class _PluginHomePageState extends State<PluginHomePage> {
     final active = identical(plugin, _plugin) && channel == _channel;
     final storyApi = channel == 'stories' ? capabilities.storyFeedApi : null;
     final feed = _feeds[(plugin, channel)];
+    final rankSlivers = _showsRank(channel, capabilities)
+        ? _buildRankSlivers(plugin, capabilities, feed)
+        : const <Widget>[];
     final scroll = _channelScrolls.putIfAbsent((
       plugin.id,
       channel,
@@ -677,6 +706,11 @@ class _PluginHomePageState extends State<PluginHomePage> {
           active: active,
           scrollController: scroll,
           api: storyApi,
+          leadingSlivers: rankSlivers,
+          onInitialLoadComplete: () {
+            _readyStoryFeeds.add(plugin);
+            unawaited(_ensureRankPreview(plugin, channel, capabilities));
+          },
         ),
       );
     }
@@ -685,27 +719,13 @@ class _PluginHomePageState extends State<PluginHomePage> {
         (feed.filters.isEmpty &&
             feed.loading &&
             !feed.loaded &&
-            feed.items.isEmpty)) {
+            feed.results.items.isEmpty)) {
       return _feedSkeleton(classic);
     }
 
     final recommended = channel == 'recommended';
-    final visibleItems = [
-      for (final item in feed.items.values)
-        if (matchesLocalNovelFilters(item, feed.filters, feed.selections)) item,
-    ];
+    final visibleItems = feed.results.visibleItems;
     final now = recommended ? latestReadingNow(sourceId: plugin.id) : null;
-    final rank = recommended && capabilities.supports(NovelCapability.rankings);
-    void openRanks() => Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => RankPage(
-          catalogLoader: capabilities.rankCatalog,
-          pageLoader: capabilities.rankBoard,
-          sourceId: plugin.id,
-        ),
-      ),
-    );
 
     Future<void> load({bool more = false, bool refresh = false}) async {
       if (identical(plugin, _plugin) && channel == _channel) {
@@ -715,7 +735,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
 
     void reloadCurrent() {
       if (!identical(plugin, _plugin) || channel != _channel) return;
-      feed.items.clear();
+      feed.results.clear();
       feed.cursors.clear();
       feed.cursor = null;
       feed.loaded = false;
@@ -741,6 +761,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
         } else {
           feed.selections[filter.id] = value;
         }
+        if (current.field != null) feed.updateResultFilters();
       });
       if (current.field == null) reloadCurrent();
     }
@@ -752,7 +773,10 @@ class _PluginHomePageState extends State<PluginHomePage> {
         feed.filters,
         feed.selections,
       ).isNotEmpty;
-      setState(() => feed.selections.clear());
+      setState(() {
+        feed.selections.clear();
+        if (!reload) feed.updateResultFilters();
+      });
       if (reload) reloadCurrent();
     }
 
@@ -790,54 +814,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
                       HomeContinuePreferences.instance.dismiss(now.item),
                 ),
               ),
-            if (rank)
-              for (final cell in feed.cells.where(
-                (cell) => cell.showType == kHomeCellRankShowType,
-              ))
-                SliverToBoxAdapter(
-                  child: HomeRankCell(
-                    cell: cell,
-                    onOpen: (item) => _open(item.copyWith(source: plugin.id)),
-                    onMore: openRanks,
-                    loadBoard: (id, algo) async {
-                      final rankData = cell.extra['rank_with_category_data'];
-                      final defaultCategoryId =
-                          rankData is Map &&
-                              rankData['default_category_id'] is int
-                          ? rankData['default_category_id'] as int
-                          : 0;
-                      final dramaAlgos =
-                          rankData is Map && rankData['drama_algos'] is List
-                          ? (rankData['drama_algos'] as List)
-                                .whereType<int>()
-                                .toSet()
-                          : const <int>{};
-                      final board = await capabilities.rankBoard(
-                        rankId: id,
-                        algo: algo,
-                        categoryId: dramaAlgos.contains(algo)
-                            ? 0
-                            : defaultCategoryId,
-                      );
-                      return [
-                        for (final entry in board.entries)
-                          if (entry.id.isNotEmpty)
-                            entry.toMediaItem().copyWith(source: plugin.id),
-                      ];
-                    },
-                  ),
-                ),
-            if (rank &&
-                !feed.cells.any(
-                  (cell) => cell.showType == kHomeCellRankShowType,
-                ))
-              SliverToBoxAdapter(
-                child: ListTile(
-                  title: const Text('排行榜'),
-                  trailing: const Icon(LucideIcons.chevron_right),
-                  onTap: openRanks,
-                ),
-              ),
+            ...rankSlivers,
             if (feed.filters.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
@@ -870,15 +847,8 @@ class _PluginHomePageState extends State<PluginHomePage> {
                   masonry: true,
                   masonryLayoutKey: (
                     classic,
-                    plugin.id,
-                    channel,
-                    feed.generation,
-                    Object.hashAll(
-                      feed.selections.entries.map(
-                        (entry) => Object.hash(entry.key, entry.value),
-                      ),
-                    ),
-                    visibleItems.firstOrNull?.id,
+                    feed,
+                    feed.results.layoutRevision,
                   ),
                   gridDensity: const BookGridDensity.sized(BookGridSize.medium),
                   itemCount: visibleItems.length,
@@ -894,7 +864,7 @@ class _PluginHomePageState extends State<PluginHomePage> {
                   },
                 ),
               )
-            else if (feed.loading && feed.items.isEmpty)
+            else if (feed.loading && feed.results.items.isEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(child: CircularProgressIndicator()),
@@ -955,10 +925,109 @@ class _PluginHomePageState extends State<PluginHomePage> {
       ),
     );
   }
+
+  List<Widget> _buildRankSlivers(
+    NovelPlugin plugin,
+    NovelSourceCapabilities capabilities,
+    _ChannelFeed? feed,
+  ) {
+    void openRanks() => Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RankPage(
+          catalogLoader: capabilities.rankCatalog,
+          pageLoader: capabilities.rankBoard,
+          sourceId: plugin.id,
+        ),
+      ),
+    );
+
+    final cells = _rankCells(feed).toList();
+    final fallback = _rankPreviews[plugin]?.cell;
+    if (cells.isEmpty && fallback != null) cells.add(fallback);
+    return [
+      _RankSliver(
+        child: cells.isEmpty
+            ? ListTile(
+                title: const Text('排行榜'),
+                trailing: const Icon(LucideIcons.chevron_right),
+                onTap: openRanks,
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final cell in cells)
+                    HomeRankCell(
+                      key: ObjectKey(cell),
+                      cell: cell,
+                      onOpen: (item) => _open(item.copyWith(source: plugin.id)),
+                      onMore: openRanks,
+                      loadBoard: (id, algo) async {
+                        final rankData = cell.extra['rank_with_category_data'];
+                        final defaultCategoryId = rankData is Map
+                            ? rankData['default_category_id']
+                            : null;
+                        final dramaAlgos = rankData is Map
+                            ? rankData['drama_algos']
+                            : null;
+                        final categoryId = defaultCategoryId is int
+                            ? defaultCategoryId
+                            : 0;
+                        final board = await capabilities.rankBoard(
+                          rankId: id,
+                          algo: algo,
+                          categoryId:
+                              dramaAlgos is List && dramaAlgos.contains(algo)
+                              ? 0
+                              : categoryId,
+                        );
+                        return [
+                          for (final entry in board.entries)
+                            if (entry.id.isNotEmpty)
+                              entry.toMediaItem().copyWith(source: plugin.id),
+                        ];
+                      },
+                    ),
+                ],
+              ),
+      ),
+    ];
+  }
+}
+
+class _RankPreview {
+  HomeCell? cell;
+  bool loading = false;
+}
+
+class _RankSliver extends SliverToBoxAdapter {
+  const _RankSliver({required super.child});
+
+  @override
+  RenderSliverToBoxAdapter createRenderObject(BuildContext context) =>
+      _RenderRankSliver();
+}
+
+class _RenderRankSliver extends RenderSliverToBoxAdapter {
+  double? _extent;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final previous = _extent;
+    final extent = _extent = geometry!.scrollExtent;
+    // A late preview may replace the compact link above the visible books.
+    // Correct the viewport by the height change once that link is offscreen.
+    if (previous != null &&
+        previous != extent &&
+        constraints.scrollOffset >= previous) {
+      geometry = SliverGeometry(scrollOffsetCorrection: extent - previous);
+    }
+  }
 }
 
 class _ChannelFeed {
-  final items = <(String, String), MediaItem>{};
+  final results = FilteredMediaResults();
   final cursors = <String>{};
   List<HomeCell> cells = const [];
   List<NovelSearchFilter> filters = const [];
@@ -969,4 +1038,6 @@ class _ChannelFeed {
   bool loaded = false;
   bool loading = false;
   bool retryMore = false;
+
+  void updateResultFilters() => results.updateFilters(filters, selections);
 }

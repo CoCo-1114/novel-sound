@@ -208,7 +208,7 @@ void main() {
       );
     });
 
-    testWidgets('点「回复 N」就地展开回复，再点收起（issue #95）', (tester) async {
+    testWidgets('正文下方展开回复，显示回复对象和点赞，再收起', (tester) async {
       var loads = 0;
       final page = CommentReplyPage(
         totalCount: 2,
@@ -217,12 +217,14 @@ void main() {
             id: 'r1',
             text: '同感',
             userName: '读者乙',
+            diggCount: 7,
             createdAt: DateTime(2024, 3, 1),
           ),
           CommentReply(
             id: 'r2',
             text: '我也这么想',
             userName: '读者丙',
+            replyToUserName: '读者乙',
             createdAt: DateTime(2024, 3, 2),
           ),
         ],
@@ -235,6 +237,7 @@ void main() {
               id: 'a1',
               text: '这段太真实了',
               userName: '读者甲',
+              diggCount: 25,
               replyCount: 2,
               createdAt: DateTime(2024, 2, 29),
             ),
@@ -248,6 +251,10 @@ void main() {
 
       // 展开前：官方 b9g「展开%d条回复」，只有计数没有正文。
       expect(find.text('展开 2 条回复'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('展开 2 条回复')).dy,
+        greaterThan(tester.getBottomLeft(find.text('回复')).dy),
+      );
       expect(find.text('同感'), findsNothing);
 
       await tester.tap(find.text('展开 2 条回复'));
@@ -255,6 +262,15 @@ void main() {
       expect(loads, 1);
       expect(find.textContaining('同感', findRichText: true), findsOneWidget);
       expect(find.textContaining('我也这么想', findRichText: true), findsOneWidget);
+      expect(find.text('读者丙  ▸  读者乙'), findsOneWidget);
+      expect(
+        tester.getTopRight(find.text('7')).dx,
+        tester.getTopRight(find.text('25')).dx,
+      );
+      expect(
+        tester.getTopLeft(find.text('收起')).dy,
+        greaterThan(tester.getBottomLeft(find.text('2024-03-02')).dy),
+      );
       // 展开后：官方 b9i「收起」。
       expect(find.text('收起'), findsOneWidget);
       expect(find.text('展开 2 条回复'), findsNothing);
@@ -265,6 +281,10 @@ void main() {
       expect(loads, 1);
       expect(find.text('展开 2 条回复'), findsOneWidget);
       expect(find.textContaining('同感', findRichText: true), findsNothing);
+      await tester.tap(find.text('展开 2 条回复'));
+      await tester.pumpAndSettle();
+      expect(loads, 1);
+      expect(find.text('同感'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -314,7 +334,7 @@ void main() {
 
       expect(find.text('没有回复的评论'), findsOneWidget);
       expect(find.text('展开 0 条回复'), findsNothing);
-      expect(find.text('回复'), findsNothing);
+      expect(find.text('回复'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('reader_reply_toggle_a1')),
         findsNothing,
@@ -372,17 +392,16 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('评论正文里的表情令牌渲染成图片（issue #173）', (tester) async {
+    testWidgets('评论显示插件提供的 Unicode 表情和原样文字', (tester) async {
       await pumpSheet(
         tester,
         load: (_, _) async => BookCommentPage(
-          comments: [BookComment(id: 'a1', text: '这段[微笑]太真实了')],
+          comments: [BookComment(id: 'a1', text: '这段😄太真实了 [未识别]')],
         ),
       );
 
-      expect(find.text('[微笑]'), findsNothing);
-      expect(find.text('这段[微笑]太真实了'), findsNothing);
-      expect(find.byType(Image), findsOneWidget);
+      expect(find.text('这段😄太真实了 [未识别]'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
       expect(tester.takeException(), isNull);
     });
 

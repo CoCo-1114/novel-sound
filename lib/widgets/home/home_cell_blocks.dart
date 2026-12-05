@@ -109,9 +109,7 @@ class HomeRankCell extends StatefulWidget {
 }
 
 class _HomeRankCellState extends State<HomeRankCell> {
-  /// Board picked from the names row; 0 is what the upstream previews
-  /// (`first_show=false`).
-  int _index = 0;
+  late int _index = _previewIndex(widget.cell);
 
   /// Books of [_index] once loaded; null means "still the upstream preview".
   List<MediaItem>? _loaded;
@@ -119,6 +117,13 @@ class _HomeRankCellState extends State<HomeRankCell> {
 
   /// Guards against a slow response for an older board overwriting a newer one.
   int _generation = 0;
+
+  static int _previewIndex(HomeCell cell) {
+    final data = cell.extra['rank_with_category_data'];
+    final algo = data is Map ? data['default_algo'] : null;
+    final index = algo is int ? homeRankAlgos(cell).indexOf(algo) : -1;
+    return index < 0 ? 0 : index;
+  }
 
   List<MediaItem> get _books => _loaded ?? widget.cell.flatten();
 

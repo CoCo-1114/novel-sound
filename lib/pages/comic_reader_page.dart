@@ -2,6 +2,7 @@ import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter/foundation.dart';
@@ -119,6 +120,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   List<double> _ratios = const [];
   final Set<int> _readyImages = {};
   ComicPageLayout? _layout;
+  ComicPageLayout? _previousLayout;
   double _layoutWidth = 0;
   int _layoutRevision = 0;
   int _builtLayoutRevision = -1;
@@ -177,7 +179,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
       _device.setImmersive(
         _appActive && (_routeCurrent == true || _readerPanelOpen),
         showStatusBar: showStatusBar,
-        showNavigationBar: true,
+        showNavigationBar: showStatusBar,
       ),
     );
   }

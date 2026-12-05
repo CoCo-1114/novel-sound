@@ -151,8 +151,7 @@ class ReaderContentBlock {
   final List<ChapterBlkSpan> blkSpans;
 
   /// Identity of this paragraph for local features (划线, the long-press menu):
-  /// [paraIndex] when the markup carried one, else an ordinal-derived id. The
-  /// title block has none — it is not a paragraph the user edits.
+  /// Uses the paragraph's local id when available. The title has no text id.
   final int? textId;
 
   /// Start of this paragraph's audio in the chapter, in milliseconds, when the
@@ -491,7 +490,7 @@ class ReaderChapterLayout {
       // colliding with an upstream idx="0" on the first body paragraph.
       final textId = element is ChapterParagraph && blockIndex > 0
           ? paragraphUnderlineId(
-              paraIndex: paraIndex,
+              paraIndex: element.localParagraphId,
               blockIndex: blockIndex - 1,
             )
           : null;

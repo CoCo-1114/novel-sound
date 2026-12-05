@@ -1,22 +1,26 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../models/book_comment.dart';
+import '../../models/comment_emoji.dart';
 import '../../models/comment_reply.dart';
 import '../../services/poster_cache.dart';
+import '../comment_body.dart';
 import '../comment_images.dart';
+import '../comment_thread.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
 import 'detail_sections.dart';
 
 /// Loads the replies to one review.
-///
-/// Note: 回复体在大写 `Common` 下、三个 id 均必填，且按需懒加载 — 见
-/// .agents/notes/implemented/feature/2026-09-11-discovery-pages.md
 typedef ReviewReplyLoader = Future<CommentReplyPage> Function(String commentId);
+
+const _reviewAvatarSize = 26.0;
+const _avatarGap = 8.0;
+const _reviewGap = 12.0;
 
 class DetailCommentTile extends StatefulWidget {
   final BookComment comment;
@@ -38,15 +42,14 @@ class DetailCommentTile extends StatefulWidget {
 
 class _DetailCommentTileState extends State<DetailCommentTile> {
   CommentReplyPage? _replies;
+  bool _expanded = false;
   bool _loading = false;
   bool _failed = false;
 
-  /// Replies load on first tap: a review list is long, and most reviews are
-  /// never expanded.
-  Future<void> _toggle() async {
+  Future<void> _toggleReplies() async {
     if (_loading) return;
     if (_replies != null) {
-      setState(() => _replies = null);
+      setState(() => _expanded = !_expanded);
       return;
     }
     final loader = widget.replyLoader;
@@ -58,12 +61,12 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
     try {
       final page = await loader(widget.comment.id);
       if (!mounted) return;
-      // 上游在错误命名空间里回的是 200 + 空列表 + total 0。这时把「回复」数改写成 0
-      // 会让人以为这条书评没有回复，所以保留列表自带的计数，并按失败处理（可重试）。
-      final emptyButClaimed = page.isEmpty && widget.comment.replyCount > 0;
+      // A mismatched upstream namespace returns a successful empty response.
+      // Keep the original count visible so the reader can retry.
       setState(() {
-        _replies = emptyButClaimed ? null : page;
-        _failed = emptyButClaimed;
+        _replies = page.isEmpty ? null : page;
+        _expanded = page.isNotEmpty;
+        _failed = page.isEmpty;
         _loading = false;
       });
     } catch (_) {
@@ -79,329 +82,234 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final comment = widget.comment;
-    final time = comment.relativeTime();
-    final readLabel = comment.readDurationLabel;
+    final loaded = _replies;
+    final replyCount = loaded != null && loaded.totalCount > 0
+        ? loaded.totalCount
+        : comment.replyCount;
+    final canExpand = widget.replyLoader != null && replyCount > 0;
+    final authorStyle = TextStyle(
+      color: palette.muted,
+      fontSize: 12.5,
+      fontWeight: FontWeight.w600,
+    );
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.symmetric(vertical: _reviewGap / 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              _avatar(palette),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
+          _ReviewRow(
+            palette: palette,
+            avatar: comment.userAvatar,
+            avatarSize: _reviewAvatarSize,
+            author: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    comment.userName.isEmpty ? '读者' : comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: authorStyle,
+                  ),
+                ),
+                if (comment.score > 0) ...[
+                  const SizedBox(width: 8),
+                  DetailStarRow(stars: comment.stars, size: 10),
+                ],
+              ],
+            ),
+            readLabel: comment.readDurationLabel,
+            text: comment.text,
+            emoji: comment.emoji,
+            textKey: ValueKey('detail_review_text_${comment.id}'),
+            maxTextLines: widget.maxTextLines,
+            imageUrls: comment.imageUrls,
+            time: comment.paragraphTime(),
+            diggCount: comment.diggCount,
+            readOnlyReplyCount: canExpand ? 0 : replyCount,
+          ),
+          if (canExpand)
+            Padding(
+              padding: const EdgeInsets.only(
+                left: _reviewAvatarSize + _avatarGap,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_expanded && loaded != null) ...[
+                    Column(
+                      key: ValueKey('detail_replies_${comment.id}'),
                       children: [
-                        Flexible(
-                          child: Text(
-                            comment.userName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: palette.ink,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
+                        for (final reply in loaded.replies)
+                          Padding(
+                            padding: const EdgeInsets.only(top: _reviewGap),
+                            child: _ReviewRow(
+                              palette: palette,
+                              avatar: reply.userAvatar,
+                              avatarSize: 22,
+                              author: CommentReplyAuthor(
+                                userName: reply.userName,
+                                replyToUserName: reply.replyToUserName,
+                                style: authorStyle,
+                              ),
+                              text: reply.text,
+                              emoji: reply.emoji,
+                              textKey: ValueKey(
+                                'detail_reply_text_${reply.id}',
+                              ),
+                              imageUrls: reply.imageUrls,
+                              time: reply.displayTime(),
+                              diggCount: reply.diggCount,
                             ),
                           ),
-                        ),
-                        if (comment.score > 0) ...[
-                          const SizedBox(width: 8),
-                          DetailStarRow(stars: comment.stars, size: 10),
-                        ],
                       ],
                     ),
-                    if (time.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        time,
-                        style: TextStyle(
-                          color: palette.muted,
-                          fontSize: 11,
-                          height: 1.3,
+                    if (loaded.hasMore)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          '仅显示部分回复',
+                          style: TextStyle(
+                            color: palette.muted,
+                            fontSize: 11.5,
+                          ),
                         ),
                       ),
-                    ],
                   ],
+                  if (_failed)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        '回复加载失败',
+                        key: ValueKey('detail_reply_error_${comment.id}'),
+                        style: TextStyle(color: palette.muted, fontSize: 11.5),
+                      ),
+                    ),
+                  CommentReplyToggle(
+                    key: ValueKey('detail_reply_toggle_${comment.id}'),
+                    count: replyCount,
+                    expanded: _expanded,
+                    loading: _loading,
+                    color: palette.ink,
+                    onTap: () => unawaited(_toggleReplies()),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReviewRow extends StatelessWidget {
+  const _ReviewRow({
+    required this.palette,
+    required this.avatar,
+    required this.avatarSize,
+    required this.author,
+    this.readLabel = '',
+    required this.text,
+    this.emoji,
+    required this.textKey,
+    this.maxTextLines,
+    required this.imageUrls,
+    required this.time,
+    required this.diggCount,
+    this.readOnlyReplyCount = 0,
+  });
+
+  final HomePalette palette;
+  final String avatar;
+  final double avatarSize;
+  final Widget author;
+  final String readLabel;
+  final String text;
+  final CommentEmoji? emoji;
+  final Key textKey;
+  final int? maxTextLines;
+  final List<String> imageUrls;
+  final String time;
+  final int diggCount;
+  final int readOnlyReplyCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final fallback = ColoredBox(
+      color: palette.soft,
+      child: Icon(
+        LucideIcons.user,
+        size: avatarSize * 0.54,
+        color: palette.muted,
+      ),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipOval(
+          child: SizedBox.square(
+            dimension: avatarSize,
+            child: avatar.isEmpty
+                ? fallback
+                : CachedNetworkImage(
+                    cacheManager: PosterCache.instance,
+                    imageUrl: avatar,
+                    fit: BoxFit.cover,
+                    memCacheWidth: (avatarSize * 2).round(),
+                    errorWidget: (context, _, _) => fallback,
+                  ),
+          ),
+        ),
+        const SizedBox(width: _avatarGap),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              author,
+              const SizedBox(height: 6),
+              if (readLabel.isNotEmpty) ...[
+                Text(
+                  readLabel,
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontSize: 11,
+                    height: 1.3,
+                  ),
                 ),
+                const SizedBox(height: 6),
+              ],
+              if (text.isNotEmpty)
+                CopyableText(
+                  text,
+                  child: CommentBody(
+                    text,
+                    emoji: emoji,
+                    textKey: textKey,
+                    maxLines: maxTextLines,
+                    overflow: maxTextLines == null
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.ink,
+                      fontSize: 13.5,
+                      height: 1.65,
+                    ),
+                  ),
+                ),
+              if (imageUrls.isNotEmpty) ...[
+                if (text.isNotEmpty) const SizedBox(height: 8),
+                CommentImages(imageUrls: imageUrls),
+              ],
+              const SizedBox(height: 10),
+              CommentActivity(
+                time: time,
+                diggCount: diggCount,
+                color: palette.muted,
+                readOnlyReplyCount: readOnlyReplyCount,
               ),
             ],
           ),
-          if (readLabel.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              readLabel,
-              style: TextStyle(color: palette.muted, fontSize: 11, height: 1.3),
-            ),
-          ],
-          const SizedBox(height: 6),
-          if (comment.text.isNotEmpty)
-            // #477：书评正文可长按选中复制。
-            CopyableText(
-              comment.text,
-              textKey: ValueKey('detail_review_text_${comment.id}'),
-              maxLines: widget.maxTextLines,
-              overflow: widget.maxTextLines == null
-                  ? TextOverflow.visible
-                  : TextOverflow.ellipsis,
-              style: TextStyle(
-                color: palette.ink,
-                fontSize: 13.5,
-                height: 1.65,
-              ),
-            ),
-          if (comment.imageUrls.isNotEmpty) ...[
-            if (comment.text.isNotEmpty) const SizedBox(height: 8),
-            CommentImages(imageUrls: comment.imageUrls),
-          ],
-          if (comment.diggCount > 0 || comment.replyCount > 0) ...[
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                if (comment.diggCount > 0) ...[
-                  Icon(LucideIcons.thumbs_up, size: 13, color: palette.muted),
-                  const SizedBox(width: 4),
-                  Text(
-                    '${comment.diggCount}',
-                    style: TextStyle(color: palette.muted, fontSize: 11.5),
-                  ),
-                ],
-                if (comment.diggCount > 0 && comment.replyCount > 0)
-                  const SizedBox(width: 16),
-                if (comment.replyCount > 0) _replyToggle(palette, comment),
-              ],
-            ),
-          ],
-          if (_failed) ...[
-            const SizedBox(height: 8),
-            Text(
-              '回复加载失败',
-              key: ValueKey('detail_reply_error_${comment.id}'),
-              style: TextStyle(color: palette.muted, fontSize: 11.5),
-            ),
-          ],
-          if (_replies case final CommentReplyPage loaded)
-            _ReplyList(
-              key: ValueKey('detail_replies_${comment.id}'),
-              page: loaded,
-            ),
-        ],
-      ),
-    );
-  }
-
-  /// 26dp reviewer avatar; falls back to a neutral person glyph.
-  Widget _avatar(HomePalette palette) {
-    final fallback = ColoredBox(
-      color: palette.soft,
-      child: Icon(LucideIcons.user, size: 14, color: palette.muted),
-    );
-    final avatar = widget.comment.userAvatar;
-    return ClipOval(
-      child: SizedBox.square(
-        dimension: 26,
-        child: avatar.isEmpty
-            ? fallback
-            : CachedNetworkImage(
-                cacheManager: PosterCache.instance,
-                imageUrl: avatar,
-                fit: BoxFit.cover,
-                // Decode at 2×; CachedNetworkImage also adds the disk cache a
-                // bare Image.network lacks.
-                memCacheWidth: 56,
-                errorWidget: (context, _, _) => fallback,
-              ),
-      ),
-    );
-  }
-
-  /// `回复 N` doubles as the expand/collapse control, so the count the official
-  /// page shows becomes the way to read them.
-  Widget _replyToggle(HomePalette palette, BookComment comment) {
-    final open = _replies != null;
-    final canOpen = widget.replyLoader != null;
-    final label = _replies?.totalCount ?? comment.replyCount;
-    final row = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(LucideIcons.message_circle, size: 13, color: palette.muted),
-        const SizedBox(width: 4),
-        Text(
-          canOpen ? '回复 $label' : '$label',
-          style: TextStyle(color: palette.muted, fontSize: 11.5),
         ),
-        if (canOpen) ...[
-          const SizedBox(width: 2),
-          Icon(
-            open ? LucideIcons.chevron_up : LucideIcons.chevron_down,
-            size: 13,
-            color: palette.muted,
-          ),
-        ],
       ],
-    );
-    if (!canOpen) return row;
-    return HomePressable(
-      key: ValueKey('detail_reply_toggle_${comment.id}'),
-      semanticLabel: open ? '收起回复' : '查看 $label 条回复',
-      onTap: () => unawaited(_toggle()),
-      borderRadius: BorderRadius.circular(6),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: _loading
-            ? SizedBox.square(
-                dimension: 13,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: palette.muted,
-                ),
-              )
-            : row,
-      ),
-    );
-  }
-}
-
-/// Replies to one review, indented under it.
-class _ReplyList extends StatelessWidget {
-  final CommentReplyPage page;
-
-  const _ReplyList({super.key, required this.page});
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    if (page.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Text(
-          '暂无回复',
-          style: TextStyle(color: palette.muted, fontSize: 11.5),
-        ),
-      );
-    }
-    return Container(
-      margin: const EdgeInsets.only(top: 10),
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-      decoration: BoxDecoration(
-        color: palette.soft,
-        borderRadius: BorderRadius.circular(10),
-        border: palette.eink ? Border.all(color: palette.line) : null,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const SizedBox(height: 6),
-          for (final reply in page.replies) _ReplyTile(reply: reply),
-          if (page.hasMore)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                '仅显示部分回复',
-                style: TextStyle(color: palette.muted, fontSize: 11),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ReplyTile extends StatelessWidget {
-  final CommentReply reply;
-
-  const _ReplyTile({required this.reply});
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    final time = reply.relativeTime();
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ClipOval(
-            child: SizedBox.square(
-              dimension: 22,
-              child: reply.userAvatar.isEmpty
-                  ? ColoredBox(
-                      color: palette.surface,
-                      child: Icon(
-                        LucideIcons.user,
-                        size: 11,
-                        color: palette.muted,
-                      ),
-                    )
-                  : CachedNetworkImage(
-                      cacheManager: PosterCache.instance,
-                      imageUrl: reply.userAvatar,
-                      fit: BoxFit.cover,
-                      // 22dp avatar; decode at 2×.
-                      memCacheWidth: 48,
-                      errorWidget: (context, _, _) => ColoredBox(
-                        color: palette.surface,
-                        child: Icon(
-                          LucideIcons.user,
-                          size: 11,
-                          color: palette.muted,
-                        ),
-                      ),
-                    ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        reply.userName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: palette.muted,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (time.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        time,
-                        style: TextStyle(color: palette.muted, fontSize: 10.5),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 3),
-                if (reply.text.isNotEmpty)
-                  CopyableText(
-                    reply.text,
-                    textKey: ValueKey('detail_reply_text_${reply.id}'),
-                    style: TextStyle(
-                      color: palette.ink,
-                      fontSize: 12.5,
-                      height: 1.55,
-                    ),
-                  ),
-                if (reply.imageUrls.isNotEmpty) ...[
-                  if (reply.text.isNotEmpty) const SizedBox(height: 8),
-                  CommentImages(imageUrls: reply.imageUrls),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

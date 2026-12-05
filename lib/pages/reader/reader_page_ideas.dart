@@ -52,6 +52,11 @@ extension _ReaderPageIdeas on _ReaderPageState {
                 (paragraph) => paragraph.paraIndex != null,
               )));
 
+  bool _needsSourceParagraphIds(ChapterContent content) =>
+      !content.sourceParagraphIds &&
+      widget.novelCapabilities?.supports(NovelCapability.sourceParagraphIds) ==
+          true;
+
   /// The in-text paragraph-comment bubble, built during layout so it can be
   /// measured as a placeholder at the end of the paragraph.
   ///

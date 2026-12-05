@@ -4,11 +4,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/novel_plugin_book_id.dart';
 import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
+import 'package:fqapp/widgets/comment_body.dart';
 
 Uint8List metadata(Object? data) =>
     Uint8List.fromList(utf8.encode(jsonEncode({'value': data})));
@@ -198,6 +200,93 @@ void main() {
     expect(requests, [
       ('fanqie_category', 'POST', '/api/v1/comments/8/replies', '42'),
     ]);
+  });
+
+  testWidgets('plugin reviews and replies display the supplied inline artwork', (
+    tester,
+  ) async {
+    // A generated 2x2 alpha WebP, independent of any provider's artwork.
+    const webp =
+        'UklGRlAAAABXRUJQVlA4WAoAAAAQAAAAAQAAAQAAQUxQSAUAAAAAZGRkZABWUDggJAAAAFABAJ0BKgIAAgABQCYlAE6ALqAA/vsuS8XdiOMnh1VT19+gAA==';
+    final registry = NovelPluginRegistry(
+      supportsZipPackages: true,
+      bridge: (action, args, _) async {
+        if (action == 'list') {
+          return metadata([
+            {
+              ...package('example', '1.0.0'),
+              'capabilities': {'bookReviews': 1, 'commentReplies': 1},
+            },
+          ]);
+        }
+        return frame({
+          'emojiImages': {'[测试]': webp, '[损坏]': 'invalid image'},
+          'items': [
+            if (args['path']!.endsWith('/replies'))
+              {
+                'id': 'reply',
+                'text': '我也这么想 🙂',
+                'emojiText': '我也[测试]这么想 [损坏]',
+                'userName': '读者乙',
+                'replyToUserName': '读者甲',
+                'timeLabel': '11-02',
+                'diggCount': 7,
+              }
+            else
+              {
+                'id': 'review',
+                'text': '书评正文 🙂',
+                'emojiText': '[测试]书评正文',
+                'createdAt': 1793000000,
+                'diggCount': 25,
+                'replyCount': 1,
+              },
+          ],
+        });
+      },
+    );
+    addTearDown(registry.dispose);
+    await registry.load();
+    final source = registry.source('example').optional;
+    final comment = (await source.bookReviews('42')).comments.single;
+    expect(comment.createdAt?.millisecondsSinceEpoch, 1793000000000);
+    expect(comment.diggCount, 25);
+    expect(comment.emoji?.images.keys, ['[测试]']);
+
+    final reply = (await source.commentReplies(
+      '42',
+      comment.id,
+    )).replies.single;
+    expect(reply.userName, '读者乙');
+    expect(reply.replyToUserName, '读者甲');
+    expect(reply.displayTime(), '11-02');
+    expect(reply.diggCount, 7);
+    expect(reply.emoji?.images.keys, ['[测试]']);
+    expect(reply.text, '我也这么想 🙂');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              CommentBody(
+                comment.text,
+                emoji: comment.emoji,
+                style: const TextStyle(fontSize: 16),
+              ),
+              CommentBody(
+                reply.text,
+                emoji: reply.emoji,
+                style: const TextStyle(fontSize: 16),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    final images = tester.widgetList<Image>(find.byType(Image));
+    expect(images.map((image) => image.semanticLabel), ['[测试]', '[测试]']);
+    expect(find.textContaining('[损坏]', findRichText: true), findsOneWidget);
   });
 
   test('optional reviews and audio use only the declared source', () async {

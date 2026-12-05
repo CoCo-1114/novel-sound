@@ -9,15 +9,19 @@ import 'package:fqapp/models/category_front.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/category_page.dart';
 import 'package:fqapp/pages/category_results_page.dart';
+import 'package:fqapp/pages/plugin_home_page.dart';
+import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/app_theme.dart' show einkModeNotifier;
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
+import 'package:fqapp/widgets/home/novel_source_selector.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
 import 'package:fqapp/widgets/search/novel_filter_bar.dart';
 import 'package:fqapp/widgets/wenku/book_collection_layout.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
 import 'novel_plugins_test.dart' show frame, metadata;
 import 'support/app_ui_host.dart';
 
@@ -60,7 +64,28 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('search-layout-toggle')));
+    expect(find.byType(NovelFilterBar), findsNothing);
+    expect(
+      tester.getTopLeft(find.byType(CustomScrollView)).dy,
+      tester.getBottomLeft(find.byType(AppBar)).dy,
+    );
+    final layoutToggle = find.byKey(const Key('search-layout-toggle'));
+    final firstRow = find.byType(ClassicSearchResultRow).first;
+    expect(
+      tester.getRect(firstRow).contains(tester.getCenter(layoutToggle)),
+      isTrue,
+    );
+    expect(
+      tester
+          .widget<Material>(
+            find
+                .ancestor(of: layoutToggle, matching: find.byType(Material))
+                .first,
+          )
+          .type,
+      MaterialType.transparency,
+    );
+    await tester.tap(layoutToggle);
     await tester.pumpAndSettle();
 
     final cards = find.byType(ClassicSearchResultCard);
@@ -79,6 +104,7 @@ void main() {
   testWidgets('renders supplied groups and opens the selected filter', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({});
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var resultRequests = 0;
@@ -127,12 +153,21 @@ void main() {
         final query = Uri.splitQueryString(args['query'] as String);
         expect(query['selection'], 'selected_items=creation_status_end');
         resultRequests++;
-        if (resultRequests == 2) expect(query['cursor'], '20');
-        return frame({
-          'items': [
-            {'bookId': '$resultRequests', 'title': '完结作品 $resultRequests'},
-          ],
-          'nextCursor': resultRequests == 1 ? '20' : null,
+        expect(query['cursor'], [null, '20', '40'][resultRequests - 1]);
+        return frame(switch (resultRequests) {
+          1 => {
+            'items': [
+              for (var index = 1; index <= 24; index++)
+                {'bookId': '$index', 'title': '完结作品 $index'},
+            ],
+            'nextCursor': '20',
+          },
+          2 => {'items': [], 'nextCursor': '40'},
+          _ => {
+            'items': [
+              {'bookId': '25', 'title': '完结作品 25'},
+            ],
+          },
         });
       },
     );
@@ -149,15 +184,31 @@ void main() {
     await tester.tap(find.text('完结'));
     await tester.pumpAndSettle();
     expect(find.text('完结作品 1'), findsOneWidget);
-    await tester.tap(find.text('加载更多'));
+    expect(resultRequests, 1);
+    expect(find.text('加载更多'), findsNothing);
+
+    final layoutToggle = find.byKey(const Key('search-layout-toggle'));
+    final layoutPosition = tester.getCenter(layoutToggle);
+    final results = find.descendant(
+      of: find.byType(CategoryResultsPage),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(
+      find.text('完结作品 25'),
+      350,
+      scrollable: results,
+    );
     await tester.pumpAndSettle();
-    expect(find.text('完结作品 2'), findsOneWidget);
-    expect(resultRequests, 2);
+    expect(find.text('完结作品 25'), findsOneWidget);
+    expect(resultRequests, 3);
+    expect(tester.getCenter(layoutToggle), layoutPosition);
+    expect(layoutToggle.hitTestable(), findsOneWidget);
   });
 
   testWidgets(
     'category destination uses the selected plugin and supports genre search',
     (tester) async {
+      SharedPreferences.setMockInitialValues({});
       await tester.binding.setSurfaceSize(const Size(400, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final registry = NovelPluginRegistry(
@@ -185,6 +236,10 @@ void main() {
           expect(args['sourceId'], 'tags');
           expect(args['path'], '/v1/categories');
           return frame({
+            'tabs': [
+              for (var index = 1; index <= 8; index++)
+                {'name': '分类频道$index', 'value': '$index'},
+            ],
             'tiles': [
               {'name': '书源专属题材', 'id': 'sample'},
             ],
@@ -200,9 +255,43 @@ void main() {
       expect(find.text('书源专属题材'), findsOneWidget);
       expect(find.byKey(const Key('category_back')), findsNothing);
 
-      await tester.tap(find.byTooltip('切换书源'));
+      final selector = find.byKey(const Key('category_plugin_source'));
+      final selectorInk = find.descendant(
+        of: selector,
+        matching: find.byType(Ink),
+      );
+      expect(tester.widget<Ink>(selectorInk).decoration, isNull);
+      final selectorFeedback = tester.widget<InkWell>(
+        find.descendant(of: selector, matching: find.byType(InkWell)),
+      );
+      expect(selectorFeedback.splashFactory, NoSplash.splashFactory);
+      expect(
+        selectorFeedback.overlayColor?.resolve({WidgetState.pressed}),
+        Colors.transparent,
+      );
+      final endFade = find.byKey(const Key('category_channel_end_fade'));
+      expect(endFade, findsOneWidget);
+      expect(tester.getRect(endFade).right, tester.getRect(selector).left);
+      final strip = find.byKey(const Key('category_channel_tabs'));
+      final scroll = tester.state<ScrollableState>(
+        find.descendant(of: strip, matching: find.byType(Scrollable)),
+      );
+      scroll.position.jumpTo(scroll.position.maxScrollExtent);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('小说书源'));
+      expect(endFade, findsNothing);
+      expect(find.text('分类频道8').hitTestable(), findsOneWidget);
+
+      await tester.binding.setSurfaceSize(const Size(1400, 800));
+      await tester.pumpAndSettle();
+      expect(scroll.position.maxScrollExtent, 0);
+      expect(endFade, findsNothing);
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      await tester.pumpAndSettle();
+      expect(endFade, findsOneWidget);
+
+      await tester.tap(selector);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, '小说书源'));
       await tester.pumpAndSettle();
       expect(find.text('书源专属题材'), findsNothing);
       expect(find.text('都市'), findsOneWidget);
@@ -210,6 +299,152 @@ void main() {
         tester.widget<CategoryPage>(find.byType(CategoryPage)).sourceId,
         'novels',
       );
+    },
+  );
+
+  testWidgets(
+    'category destination shows NovelSourceSelector and syncs with home and search',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({});
+      final registry = NovelPluginRegistry(
+        supportsZipPackages: true,
+        bridge: (action, args, _) async {
+          if (action == 'list') {
+            return metadata([
+              {
+                'sourceId': 'alpha',
+                'name': '甲书源',
+                'version': '1.0.0',
+                'publisher': 'sample',
+                'protocol': 'json-v1',
+                'capabilities': {'home': 1, 'categories': 1},
+                'channels': [
+                  {'id': 'main', 'title': '精选'},
+                ],
+              },
+              {
+                'sourceId': 'beta',
+                'name': '乙书源',
+                'version': '1.0.0',
+                'publisher': 'sample',
+                'protocol': 'json-v1',
+                'capabilities': {'home': 1, 'categories': 1},
+                'channels': [
+                  {'id': 'main', 'title': '精选'},
+                ],
+              },
+            ]);
+          }
+          final sourceId = args['sourceId'];
+          final path = args['path'];
+          final tag = sourceId == 'alpha' ? '甲类' : '乙类';
+          if (path == '/v1/categories') {
+            return frame({
+              'tiles': [
+                {'name': tag},
+              ],
+            });
+          }
+          if (path == '/v1/home/main') {
+            return frame({
+              'items': [
+                {'bookId': '$sourceId-1', 'title': '$sourceId 首页作品'},
+              ],
+            });
+          }
+          return frame({'items': []});
+        },
+      );
+      addTearDown(registry.dispose);
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+      await tester.pumpWidget(
+        AppUiHost(
+          store: AppThemeStyleStore()..value = AppThemeStyle.classic,
+          home: ValueListenableBuilder<int>(
+            valueListenable: tabIndex,
+            builder: (_, index, _) => IndexedStack(
+              index: index,
+              children: [
+                PluginHomePage(registry: registry),
+                CategoryDestination(registry: registry),
+                SearchPage(novelRegistry: registry),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final homeSelector = find.byKey(const Key('home_plugin_source'));
+      final categorySelector = find.byKey(const Key('category_plugin_source'));
+      final searchSelector = find.byKey(const Key('search-plugin-source'));
+      String? selectedPluginId(Finder trigger) => tester
+          .widget<NovelSourceSelector>(
+            find.ancestor(
+              of: trigger,
+              matching: find.byType(NovelSourceSelector),
+            ),
+          )
+          .plugin
+          ?.id;
+      expect(selectedPluginId(homeSelector), 'alpha');
+      expect(find.text('alpha 首页作品'), findsOneWidget);
+
+      // 1. Switch on Home -> Category and Search follow.
+      await tester.tap(homeSelector);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, '乙书源'));
+      await tester.pumpAndSettle();
+      expect(find.text('beta 首页作品'), findsOneWidget);
+
+      tabIndex.value = 1;
+      await tester.pumpAndSettle();
+      expect(selectedPluginId(categorySelector), 'beta');
+      expect(find.text('乙类'), findsOneWidget);
+
+      tabIndex.value = 2;
+      await tester.pumpAndSettle();
+      expect(selectedPluginId(searchSelector), 'beta');
+
+      // 2. Switch on Category -> Home and Search follow.
+      tabIndex.value = 1;
+      await tester.pumpAndSettle();
+      await tester.tap(categorySelector);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, '甲书源'));
+      await tester.pumpAndSettle();
+      expect(selectedPluginId(categorySelector), 'alpha');
+      expect(find.text('甲类'), findsOneWidget);
+
+      tabIndex.value = 0;
+      await tester.pumpAndSettle();
+      expect(selectedPluginId(homeSelector), 'alpha');
+      expect(find.text('alpha 首页作品'), findsOneWidget);
+
+      tabIndex.value = 2;
+      await tester.pumpAndSettle();
+      expect(selectedPluginId(searchSelector), 'alpha');
+
+      // 3. Switch on Search -> Home and Category follow.
+      await tester.tap(searchSelector);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, '乙书源'));
+      await tester.pumpAndSettle();
+      expect(selectedPluginId(searchSelector), 'beta');
+
+      tabIndex.value = 0;
+      await tester.pumpAndSettle();
+      expect(selectedPluginId(homeSelector), 'beta');
+
+      tabIndex.value = 1;
+      await tester.pumpAndSettle();
+      expect(selectedPluginId(categorySelector), 'beta');
+      expect(find.text('乙类'), findsOneWidget);
     },
   );
 
@@ -631,9 +866,98 @@ void main() {
     expect(f.tiles.last.dim, '3145728');
   });
 
+  testWidgets('a later category page can change the selected threshold', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final registry = NovelPluginRegistry(supportsZipPackages: false);
+    addTearDown(registry.dispose);
+    final nextPage = Completer<NovelCategoryResultsPage>();
+    final requestedCursors = <String?>[];
+
+    List<NovelSearchFilter> scoreFilters(num min) => [
+      NovelSearchFilter('score', '按评分筛选', 'score', [
+        NovelSearchFilterOption('high', '高评分', min, null),
+      ]),
+    ];
+    MediaItem book(int index, double score) => MediaItem(
+      id: '$index',
+      title: '作品 $index',
+      author: '',
+      cover: '',
+      kind: 'book',
+      badge: '',
+      ep: '',
+      score: score,
+    );
+
+    await tester.pumpWidget(
+      AppUiHost(
+        store: AppThemeStyleStore()..value = AppThemeStyle.classic,
+        home: CategoryResultsPage(
+          title: '玄幻',
+          registry: registry,
+          loader: ({cursor, filters = const {}}) async {
+            expect(filters, isEmpty);
+            requestedCursors.add(cursor);
+            if (cursor != null) return nextPage.future;
+            return (
+              items: [book(0, 8.5), for (var i = 1; i < 30; i++) book(i, 9.4)],
+              filters: scoreFilters(9),
+              nextCursor: 'next',
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('search-layout-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('按评分筛选'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('高评分'));
+    await tester.pumpAndSettle();
+
+    final grid = find.byType(BookCollectionSliver);
+    BookCollectionSliver collection() => tester.widget(grid);
+    String firstBook() =>
+        (collection().itemBuilder(tester.element(grid), 0)
+                as ClassicSearchResultCard)
+            .item
+            .id;
+    final layoutKey = collection().masonryLayoutKey;
+    expect(firstBook(), '1');
+
+    final scrollable = tester.state<ScrollableState>(
+      find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+    await tester.pump();
+    expect(requestedCursors, [null, 'next']);
+    expect(collection().masonryLayoutKey, layoutKey);
+
+    nextPage.complete((
+      items: [book(30, 8.2)],
+      filters: scoreFilters(8),
+      nextCursor: null,
+    ));
+    await tester.pumpAndSettle();
+    expect(collection().itemCount, 31);
+    expect(collection().masonryLayoutKey, isNot(layoutKey));
+    expect(firstBook(), '0');
+  });
+
   testWidgets(
     'category results page shows dynamic and local filters and reloads',
     (tester) async {
+      SharedPreferences.setMockInitialValues({});
       await tester.binding.setSurfaceSize(const Size(360, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const highScore = '仅显示评分九分及以上的高分小说作品';
@@ -769,6 +1093,8 @@ void main() {
       expect(find.byType(ClassicSearchResultRow), findsNWidgets(2));
 
       final bar = find.byType(NovelFilterBar);
+      expect(tester.getCenter(layoutToggle).dy, tester.getCenter(bar).dy);
+      expect(tester.getRect(layoutToggle).left, tester.getRect(bar).right);
       final barHeight = tester.getSize(bar).height;
       // Local field filter narrows visible rows without a new network request.
       await tester.tap(find.text('评分不限'));

@@ -32,14 +32,16 @@ class NovelHomeFilterBar extends StatelessWidget {
     NovelSearchFilterOption option, {
     VoidCallback? onChanged,
   }) {
-    final active = selections[filter.id] == option.id;
+    final current = selections[filter.id] ?? '';
+    final isAll = option.id == 'all';
+    final active = isAll ? current.isEmpty : current == option.id;
     return Semantics(
       selected: active,
       child: NovelFilterPill(
         label: option.title,
         active: active,
         onTap: () {
-          onSelect(filter, selections[filter.id] == option.id ? '' : option.id);
+          onSelect(filter, (isAll || current == option.id) ? '' : option.id);
           onChanged?.call();
         },
       ),

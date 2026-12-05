@@ -26,6 +26,9 @@ Map<String, dynamic> _payload({bool hasMore = false, int total = 2}) => {
       },
       {
         'reply_id': '2',
+        'reply_to_reply_user_info': {
+          'base_info': {'user_name': '羡长生.^'},
+        },
         'Common': {
           'content': {'text': '不就是虐文吗？等我消息'},
           'create_timestamp': 1755132718,
@@ -51,6 +54,8 @@ void main() {
       expect(first.userName, '羡长生.^');
       expect(first.userAvatar, 'https://example.test/u.heic');
       expect(first.diggCount, 3);
+      expect(first.replyToUserName, isEmpty);
+      expect(page.replies.last.replyToUserName, '羡长生.^');
     });
 
     test('accepts the lowercase common key too', () {

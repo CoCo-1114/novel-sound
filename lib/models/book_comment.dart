@@ -7,19 +7,23 @@
 /// (a ready-made `2.6万人点评` label).
 library;
 
+import 'comment_emoji.dart';
 import 'comment_image.dart';
+import 'comment_time.dart';
 
 /// One book review.
 class BookComment {
   const BookComment({
     this.id = '',
     this.text = '',
+    this.emoji,
     this.imageUrls = const [],
     this.score = 0,
     this.diggCount = 0,
     this.replyCount = 0,
     this.readSeconds = 0,
     this.createdAt,
+    this.timeLabel = '',
     this.userName = '',
     this.userAvatar = '',
     this.isAuthor = false,
@@ -27,6 +31,7 @@ class BookComment {
 
   final String id;
   final String text;
+  final CommentEmoji? emoji;
   final List<String> imageUrls;
 
   /// Upstream rating on a 0-10 scale.
@@ -37,6 +42,7 @@ class BookComment {
   /// How long the reviewer had read the book, in seconds.
   final int readSeconds;
   final DateTime? createdAt;
+  final String timeLabel;
   final String userName;
   final String userAvatar;
   final bool isAuthor;
@@ -47,35 +53,14 @@ class BookComment {
   bool get isEmpty => text.trim().isEmpty && imageUrls.isEmpty;
 
   /// Relative publish time (`1天前`), matching the official list.
-  String relativeTime({DateTime? now}) {
-    final created = createdAt;
-    if (created == null) return '';
-    final reference = now ?? DateTime.now();
-    final seconds = reference.difference(created).inSeconds;
-    if (seconds < 0) return '刚刚';
-    if (seconds < 60) return '刚刚';
-    if (seconds < 3600) return '${seconds ~/ 60}分钟前';
-    if (seconds < 86400) return '${seconds ~/ 3600}小时前';
-    if (seconds < 86400 * 30) return '${seconds ~/ 86400}天前';
-    if (seconds < 86400 * 365) return '${seconds ~/ (86400 * 30)}个月前';
-    return '${seconds ~/ (86400 * 365)}年前';
-  }
+  String relativeTime({DateTime? now}) => timeLabel.isNotEmpty
+      ? timeLabel
+      : formatCommentRelativeTime(createdAt, now: now);
 
   /// Paragraph lists show recent times, then MM-dd or yyyy-MM-dd for older
   /// comments, matching the date line beneath each comment in the reader.
-  String paragraphTime({DateTime? now}) {
-    final created = createdAt;
-    if (created == null) return '';
-    final reference = now ?? DateTime.now();
-    if (reference.difference(created) < const Duration(days: 1)) {
-      return relativeTime(now: reference);
-    }
-    final month = created.month.toString().padLeft(2, '0');
-    final day = created.day.toString().padLeft(2, '0');
-    return created.year == reference.year
-        ? '$month-$day'
-        : '${created.year}-$month-$day';
-  }
+  String paragraphTime({DateTime? now}) =>
+      timeLabel.isNotEmpty ? timeLabel : formatCommentDate(createdAt, now: now);
 
   /// `阅读14小时后点评` style caption, omitted when the reader did not read.
   String get readDurationLabel {
@@ -102,7 +87,7 @@ class BookComment {
       diggCount: _int(raw['digg_count']),
       replyCount: _int(raw['reply_count']),
       readSeconds: _int(raw['read_duration']),
-      createdAt: _timestamp(raw['create_timestamp']),
+      createdAt: parseCommentTimestamp(raw['create_timestamp']),
       userName: _string(userMap['user_name']),
       userAvatar: _string(userMap['user_avatar']),
       isAuthor: userMap['is_author'] == true,
@@ -252,7 +237,7 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
     diggCount: _int(statMap['digg_count']),
     replyCount: _int(statMap['reply_count']),
     readSeconds: _int(statMap['read_duration']),
-    createdAt: _timestamp(commonMap['create_timestamp']),
+    createdAt: parseCommentTimestamp(commonMap['create_timestamp']),
     userName: _string(baseMap['user_name']),
     userAvatar: _string(baseMap['user_avatar']),
     isAuthor: tagMap['is_author'] == true,
@@ -286,15 +271,6 @@ String formatCount(int value) {
   }
   final text = (value / 100000000).toStringAsFixed(1);
   return '${text.endsWith('.0') ? text.substring(0, text.length - 2) : text}亿';
-}
-
-/// Upstream timestamps are seconds; tolerate milliseconds as well.
-DateTime? _timestamp(dynamic value) {
-  final raw = value is int ? value : int.tryParse('$value');
-  if (raw == null || raw <= 0) return null;
-  final milliseconds = raw > 100000000000 ? raw : raw * 1000;
-  if (milliseconds > 8640000000000000) return null;
-  return DateTime.fromMillisecondsSinceEpoch(milliseconds);
 }
 
 String _string(dynamic value) => value == null ? '' : '$value'.trim();

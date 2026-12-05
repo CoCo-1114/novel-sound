@@ -1,0 +1,44 @@
+name: iOS unsigned package
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.99.1'
+          targets: aarch64-apple-ios
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+      - name: Build and package unsigned iOS app
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          flutter config --no-enable-swift-package-manager
+          flutter pub get --enforce-lockfile
+          bash scripts/build_rust_ios.sh
+          (cd ios && pod install)
+          flutter build ios --release --no-codesign --no-pub
+          mkdir -p "$RUNNER_TEMP/ios-package/Payload"
+          ditto build/ios/iphoneos/Runner.app "$RUNNER_TEMP/ios-package/Payload/Runner.app"
+          (cd "$RUNNER_TEMP/ios-package" && zip -qry "$GITHUB_WORKSPACE/fqapp-ios-unsigned.ipa" Payload)
+          unzip -tq fqapp-ios-unsigned.ipa
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fqapp-ios-unsigned
+          path: fqapp-ios-unsigned.ipa
+          if-no-files-found: error

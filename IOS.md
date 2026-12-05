@@ -35,8 +35,8 @@ Rust 模拟器库按当前 Mac 架构编译，Xcode 根据 SDK 自动选择，�
 
 ## 没有 Mac 或 iPhone 时
 
-仓库不再运行 iOS CI；未签名的 iOS 构建和模拟器启动必须在本机 Mac 上完成。没有 Mac 时，
-不应把 iOS 构建或启动视为已验证，其他平台的 CI 结果也不能代替。
+fork 的 `codex/zip-source-migration` 自动发布会使用 GitHub 的 macOS runner 构建未签名 IPA。
+模拟器启动仍需在 Mac 上单独验证。真机安装需为 IPA 签名，并在 iPhone 上验收。
 
 模拟器启动证据只代表冷启动，不代表搜索、播放、登录、分享或 TTS 交互已经验收；
 锁屏后台音频、来电和蓝牙中断仍需真机。生产上游媒体源、实际声音、登录及分享仍需单独验收；

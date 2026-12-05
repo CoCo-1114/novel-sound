@@ -1,0 +1,119 @@
+name: Fork multi-platform release
+
+on:
+  push:
+    branches: [codex/zip-source-migration]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-package-release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Set release version and Android build number
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(awk '/^version:/ {split($2, parts, "+"); print parts[1]; exit}' pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # 2246 was the last locally signed coexisting build before this workflow.
+          echo "build_number=$((2246 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: version
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      fork_build_number: ${{ needs.version.outputs.build_number }}
+    secrets:
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.FORK_ANDROID_KEYSTORE_BASE64 }}
+      RELEASE_STORE_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
+      RELEASE_KEY_PASSWORD: ${{ secrets.FORK_ANDROID_KEYSTORE_PASSWORD }}
+
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  linux:
+    uses: ./.github/workflows/linux.yml
+
+  macos:
+    uses: ./.github/workflows/macos.yml
+
+  ios:
+    uses: ./.github/workflows/ios-package.yml
+
+  release:
+    name: Publish the GitHub prerelease
+    needs: [version, android, windows, linux, macos, ios]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: artifacts
+      - name: Assemble verified release assets
+        run: |
+          set -euo pipefail
+          mkdir out
+          copy_asset() {
+            local pattern="$1" destination="$2"
+            local -a matches=()
+            mapfile -d '' -t matches < <(find artifacts -type f -name "$pattern" -print0)
+            if (( ${#matches[@]} != 1 )); then
+              echo "::error::Expected exactly one artifact file named $pattern, found ${#matches[@]}."
+              return 1
+            fi
+            cp -- "${matches[0]}" "$destination"
+          }
+          copy_asset app-arm64-v8a-release.apk "out/fqapp-mod-$VERSION-$BUILD_NUMBER-arm64-v8a.apk"
+          copy_asset app-armeabi-v7a-release.apk "out/fqapp-mod-$VERSION-$BUILD_NUMBER-armeabi-v7a.apk"
+          copy_asset fqapp-windows-x64-preview.zip "out/fqapp-windows-$VERSION-x64.zip"
+          copy_asset 'fqapp-*-x86_64.pkg.tar.zst' out/
+          copy_asset fqapp-bundle.tar.zst "out/fqapp-linux-$VERSION-x86_64.tar.zst"
+          copy_asset fqapp-macos-arm64.zip out/fqapp-macos-arm64.zip
+          copy_asset fqapp-macos-x64.zip out/fqapp-macos-x64.zip
+          copy_asset fqapp-ios-unsigned.ipa out/fqapp-ios-unsigned.ipa
+          (cd out && sha256sum -- * > SHA256SUMS)
+      - name: Publish once all assets are available
+        run: |
+          set -euo pipefail
+          tag="fork-$VERSION-$BUILD_NUMBER"
+          title="什锦铺·改 $VERSION（$BUILD_NUMBER）"
+          cat > notes.md <<EOF
+          本预发布由 codex/zip-source-migration 自动构建，源码提交 $GITHUB_SHA。
+
+          - Android 提供 ARM64 和 ARMv7 共存包，包名为 com.fqapp.fqapp.mod，使用原共存包证书签名。
+          - Windows 提供 x64 便携包。Linux 提供 Arch x86_64 实验包及通用压缩包。
+          - macOS 提供 Apple Silicon 和 Intel 包，采用 ad-hoc 签名。
+          - iOS 附件为未签名 IPA，安装到真机前需要重新签名。
+
+          [构建记录]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)
+          EOF
+          if state=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json targetCommitish,isDraft --jq '[.targetCommitish, .isDraft] | @tsv'); then
+            read -r target draft <<< "$state"
+            [[ "$target" == "$GITHUB_SHA" ]]
+            if [[ "$draft" == false ]]; then
+              exit 0
+            fi
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$title" --notes-file notes.md --draft --prerelease --latest=false
+          fi
+          gh release upload "$tag" out/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

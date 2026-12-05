@@ -44,6 +44,20 @@ on:
     # unrelated PRs from running the full build.
     paths: *app_paths
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      fork_build_number:
+        type: string
+        required: true
+    secrets:
+      RELEASE_KEYSTORE_BASE64:
+        required: true
+      RELEASE_STORE_PASSWORD:
+        required: true
+      RELEASE_KEY_PASSWORD:
+        required: true
+      RELEASE_KEY_ALIAS:
+        required: false
 
 permissions:
   contents: read
@@ -65,7 +79,9 @@ env:
   # this, so a package signed with the wrong key -- or not signed at all --
   # fails here instead of being published. The matching keystore is stored
   # as a repository secret.
-  RELEASE_SIGNER_SHA256: 'e8471cd8a935fd71fd8197355b5558d245449d5bc8294f60f88616f60451c550'
+  RELEASE_SIGNER_SHA256: ${{ inputs.fork_build_number && '12d6c3c7265356524a50e1ff54a5190ec288e1de6a69166e14b13a2e308dc287' || 'e8471cd8a935fd71fd8197355b5558d245449d5bc8294f60f88616f60451c550' }}
+  FQAPP_COEXIST: ${{ inputs.fork_build_number && 'true' || 'false' }}
+  FQAPP_FORK_BUILD_NUMBER: ${{ inputs.fork_build_number }}
   FQAPP_USE_MAVEN_MIRRORS: 'false'
   # workers.max / CMAKE_BUILD_PARALLEL_LEVEL stay at 2. Raising them to 4 was
   # measured and made things WORSE on the 4-vCPU / 16 GB runner: the release APK
@@ -387,7 +403,7 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_ALIAS: ${{ inputs.fork_build_number && 'novel-local' || secrets.RELEASE_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           missing=()
@@ -395,6 +411,10 @@ jobs:
             [[ -n "${!name}" ]] || missing+=("$name")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
+            if [ -n "$FQAPP_FORK_BUILD_NUMBER" ]; then
+              echo '::error::Configure FORK_ANDROID_KEYSTORE_BASE64 and FORK_ANDROID_KEYSTORE_PASSWORD to sign the coexisting APKs.'
+              exit 1
+            fi
             printf '::warning::No release signing secrets (%s); building an UNSIGNED package. It installs for inspection only and cannot be upgraded onto a signed build.\n' \
               "$(IFS=,; printf '%s' "${missing[*]}")"
             printf 'has_release_signing=false\n' >> "$GITHUB_OUTPUT"
@@ -404,7 +424,7 @@ jobs:
           signing_path="$RUNNER_TEMP/fqapp-release.jks"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$signing_path"
           actual_signer="$(keytool -exportcert -keystore "$signing_path" \
-            -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" | sha256sum | cut -d ' ' -f 1)"
+            -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" | sha256sum | cut -d ' ' -f 1)"
           if [[ "$actual_signer" != "$RELEASE_SIGNER_SHA256" ]]; then
             # Wrong-key is a real defect, not a missing capability: fail loudly
             # rather than shipping a package the maintainer cannot upgrade.
@@ -441,7 +461,13 @@ jobs:
         # app-armeabi-v7a-release.apk) instead of a fat APK, so a 32-bit
         # device does not download the ARM64 native libraries and vice versa.
         # Keep pub enabled to regenerate the release plugin registrant after tests.
-        run: flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi
+        run: |
+          build_number=()
+          if [ -n "$FQAPP_FORK_BUILD_NUMBER" ]; then
+            [[ "$FQAPP_FORK_BUILD_NUMBER" =~ ^[0-9]+$ ]]
+            build_number=(--build-number "$FQAPP_FORK_BUILD_NUMBER")
+          fi
+          flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi "${build_number[@]}"
 
       - name: Test Android runtime boundaries
         working-directory: app/android
@@ -499,6 +525,10 @@ jobs:
               "${signer_args[@]}" \
               "${version_args[@]}" \
               --report-dir "build/ci-artifacts/verification/$abi"
+            if [ -n "$FQAPP_FORK_BUILD_NUMBER" ]; then
+              grep -Fq "name='com.fqapp.fqapp.mod' versionCode='$FQAPP_FORK_BUILD_NUMBER'" \
+                "build/ci-artifacts/verification/$abi/aapt-badging.log"
+            fi
             cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "build/ci-artifacts/app-$abi-release.apk"
           done
           {

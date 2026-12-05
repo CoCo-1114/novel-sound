@@ -93,6 +93,7 @@ jobs:
           git restore --source=HEAD -- analysis_options.yaml
           CARGO_NET_OFFLINE=false cargo fetch --manifest-path rust/Cargo.toml --locked
           flutter analyze --no-pub
+          flutter test --no-pub test/desktop_platform_test.dart test/source_login_test.dart
           python test/linux_packaging_test.py
           python test/linux_tts_lifetime_test.py
           bash scripts/build_linux_package.sh /tmp/arch-package HEAD

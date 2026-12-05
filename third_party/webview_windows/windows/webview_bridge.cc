@@ -683,6 +683,16 @@ void WebviewBridge::HandleMethodCall(
     return result->Error(kMethodFailed);
   }
 
+  if (method_name == "clearProfileData") {
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> shared_result = std::move(result);
+    const auto complete = [shared_result](bool success) {
+      if (success) shared_result->Success();
+      else shared_result->Error(kMethodFailed, "Cannot clear profile browsing data.");
+    };
+    if (!webview_->ClearProfileData(complete)) complete(false);
+    return;
+  }
+
   // setCacheDisabled: bool
   if (method_name.compare(kMethodSetCacheDisabled) == 0) {
     if (const auto disabled = std::get_if<bool>(method_call.arguments())) {

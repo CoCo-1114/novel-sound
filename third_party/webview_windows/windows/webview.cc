@@ -477,6 +477,22 @@ bool Webview::ClearCache() {
                                               L"{}", nullptr) == S_OK;
 }
 
+bool Webview::ClearProfileData(std::function<void(bool)> callback) {
+  if (!IsValid()) return false;
+  const auto webview = webview_.try_query<ICoreWebView2_13>();
+  wil::com_ptr<ICoreWebView2Profile> profile;
+  if (!webview || FAILED(webview->get_Profile(profile.put())) || !profile) {
+    return false;
+  }
+  const auto browsing_data = profile.try_query<ICoreWebView2Profile2>();
+  return browsing_data && SUCCEEDED(browsing_data->ClearBrowsingDataAll(
+      Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+          [callback](HRESULT error) {
+            callback(SUCCEEDED(error));
+            return S_OK;
+          }).Get()));
+}
+
 bool Webview::SetCacheDisabled(bool disabled) {
   if (!IsValid()) {
     return false;

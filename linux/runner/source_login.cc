@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -24,6 +25,9 @@ struct Login {
 };
 
 std::shared_ptr<Login> active;
+std::unordered_map<std::string,
+                   std::unique_ptr<WebKitWebContext, decltype(&g_object_unref)>>
+    profiles;
 
 std::string text(FlValue* value) {
   return value && fl_value_get_type(value) == FL_VALUE_TYPE_STRING
@@ -96,6 +100,7 @@ void read_finished(GObject* manager, GAsyncResult* result, gpointer data) {
   g_list_free_full(cookies, +[](gpointer cookie) { soup_cookie_free(static_cast<SoupCookie*>(cookie)); });
   if (login->finished) return;
   login->reading = false;
+  if (!allowed(*login, webkit_web_view_get_uri(login->browser))) return;
   if (ready && header.size() <= 12 * 1024) {
     finish(login, header.c_str());
   } else {
@@ -124,7 +129,8 @@ void response(GtkDialog*, gint code, gpointer data) {
   if (!login || login.get() != data) return;
   if (code != GTK_RESPONSE_ACCEPT) {
     finish(login);
-  } else if (!login->reading) {
+  } else if (!login->reading &&
+             allowed(*login, webkit_web_view_get_uri(login->browser))) {
     login->reading = true;
     auto* cookies = webkit_web_context_get_cookie_manager(webkit_web_view_get_context(login->browser));
     webkit_cookie_manager_get_cookies(cookies, login->cookie_url.c_str(), nullptr,
@@ -160,7 +166,11 @@ void handle(FlMethodChannel*, FlMethodCall* call, gpointer parent) {
     fail("LOGIN_BUSY", "登录窗口正在处理");
     return;
   }
-  if (method == "clearSession") { success(call); return; }
+  if (method == "clearSession") {
+    profiles.erase(profile);
+    success(call);
+    return;
+  }
   auto login = std::make_shared<Login>(call);
   login->profile = profile;
   login->hosts = list(read("navigationHosts"));
@@ -168,7 +178,7 @@ void handle(FlMethodChannel*, FlMethodCall* call, gpointer parent) {
   login->cookie_url = text(read("cookieUrl"));
   const auto entry = text(read("entryUrl"));
   const auto title = text(read("title"));
-  if (login->cookie_names.empty() || !allowed(*login, entry.c_str()) ||
+  if (title.empty() || login->cookie_names.empty() || !allowed(*login, entry.c_str()) ||
       !allowed(*login, login->cookie_url.c_str())) {
     fail("INVALID_LOGIN", "登录配置无效");
     return;
@@ -177,8 +187,12 @@ void handle(FlMethodChannel*, FlMethodCall* call, gpointer parent) {
       GtkDialogFlags(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
       "取消", GTK_RESPONSE_CANCEL, "完成登录", GTK_RESPONSE_ACCEPT, nullptr);
   gtk_window_set_default_size(GTK_WINDOW(login->dialog), 800, 640);
-  g_autoptr(WebKitWebContext) context = webkit_web_context_new_ephemeral();
-  GtkWidget* browser = webkit_web_view_new_with_context(context);
+  auto context = profiles.find(profile);
+  if (context == profiles.end()) {
+    context = profiles.try_emplace(profile, webkit_web_context_new_ephemeral(),
+                                   g_object_unref).first;
+  }
+  GtkWidget* browser = webkit_web_view_new_with_context(context->second.get());
   login->browser = WEBKIT_WEB_VIEW(browser);
   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(login->dialog))),
                      browser, TRUE, TRUE, 0);

@@ -106,24 +106,52 @@ class _NovelPluginsPageState extends State<NovelPluginsPage> {
     appBar: AppBar(title: const Text('书源插件')),
     body: ListenableBuilder(
       listenable: _registry,
-      builder: (context, _) => ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (_busy) const LinearProgressIndicator(),
-          if (_registry.supportsZipPackages)
-            FilledButton.icon(
-              onPressed: _busy ? null : _importZip,
-              icon: const Icon(Icons.folder_zip_outlined),
-              label: const Text('导入或更新插件 ZIP'),
-            ),
-          if (!_registry.supportsZipPackages)
-            const ListTile(title: Text('此平台暂不可导入 ZIP 插件')),
-          for (final plugin in [
-            ..._registry.plugins,
-            ..._registry.legacyPlugins,
-          ])
-            ListTile(
-              leading: const Icon(Icons.extension_outlined),
+      builder: (context, _) {
+        final plugins = _registry.installedPlugins;
+        return ReorderableListView.builder(
+          padding: const EdgeInsets.all(16),
+          buildDefaultDragHandles: false,
+          header: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_busy) const LinearProgressIndicator(),
+              if (_registry.supportsZipPackages)
+                FilledButton.icon(
+                  onPressed: _busy ? null : _importZip,
+                  icon: const Icon(Icons.folder_zip_outlined),
+                  label: const Text('导入或更新插件 ZIP'),
+                )
+              else
+                const ListTile(title: Text('此平台暂不可导入 ZIP 插件')),
+            ],
+          ),
+          itemCount: plugins.length,
+          onReorderItem: (oldIndex, newIndex) {
+            if (oldIndex == newIndex) return;
+            _run(
+              () => _registry.reorderPlugin(
+                plugins[oldIndex].id,
+                plugins[newIndex].id,
+              ),
+            );
+          },
+          itemBuilder: (context, index) {
+            final plugin = plugins[index];
+            return ListTile(
+              key: ValueKey(plugin.id),
+              leading: plugins.length < 2
+                  ? const Icon(Icons.extension_outlined)
+                  : ReorderableDragStartListener(
+                      index: index,
+                      enabled: !_busy,
+                      child: Tooltip(
+                        message: '拖动排序 ${plugin.name}',
+                        child: const SizedBox.square(
+                          dimension: 40,
+                          child: Icon(Icons.drag_handle),
+                        ),
+                      ),
+                    ),
               title: Text(plugin.name),
               subtitle: Text(
                 '${plugin.version} · ZIP 插件${plugin.needsReimport ? ' · 待重新导入' : ''}',
@@ -164,9 +192,10 @@ class _NovelPluginsPageState extends State<NovelPluginsPage> {
                   ),
                 ],
               ),
-            ),
-        ],
-      ),
+            );
+          },
+        );
+      },
     ),
   );
 }

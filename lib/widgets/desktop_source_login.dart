@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -97,8 +98,7 @@ class DesktopSourceLogin extends StatefulWidget {
     WebviewController? controller;
     try {
       final browser = controller = await _newController(profile);
-      await browser.clearCookies();
-      await browser.clearCache();
+      await browser.clearProfileData();
     } finally {
       try {
         await controller?.dispose();
@@ -123,11 +123,18 @@ class _DesktopSourceLoginState extends State<DesktopSourceLogin> {
   void initState() {
     super.initState();
     _hint = '登录站点 ${widget.login.entryUrl.host}';
-    DesktopSourceLogin._cancel = () {
-      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.pop(context);
+    void dismiss() {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) {
+        route.navigator?.removeRoute(route);
       }
-    };
+    }
+
+    DesktopSourceLogin._cancel = dismiss;
+    if (DesktopSourceLogin._cancelled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => dismiss());
+    }
     _navigation = widget.controller.url.listen((url) {
       final uri = Uri.tryParse(url);
       if (!mounted) return;
@@ -158,12 +165,14 @@ class _DesktopSourceLoginState extends State<DesktopSourceLogin> {
 
   Future<void> _read() async {
     final current = _currentUrl;
-    if (current == null || !_allowed(current)) return;
+    if (_reading || current == null || !_allowed(current)) return;
     setState(() => _reading = true);
     try {
       final result = await widget.controller.getCookiesForUrl(
         widget.login.cookieUrl.toString(),
       );
+      final current = _currentUrl;
+      if (!mounted || current == null || !_allowed(current)) return;
       final origin = widget.login.cookieUrl.host;
       final cookies = (result['cookies'] as List? ?? []).whereType<Map>().where(
         (cookie) {
@@ -188,7 +197,9 @@ class _DesktopSourceLoginState extends State<DesktopSourceLogin> {
         return;
       }
       final value = cookies.map((c) => '${c['name']}=${c['value']}').join('; ');
-      if (value.length > 12 * 1024) throw StateError('cookie size');
+      if (utf8.encode(value).length > 12 * 1024) {
+        throw StateError('cookie size');
+      }
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         Navigator.pop(context, value);
       }

@@ -11,6 +11,7 @@ import 'package:fqapp/models/novel_plugin_book_id.dart';
 import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
 import 'package:fqapp/widgets/comment_body.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 Uint8List metadata(Object? data) =>
     Uint8List.fromList(utf8.encode(jsonEncode({'value': data})));
@@ -205,6 +206,7 @@ void main() {
   testWidgets('plugin reviews and replies display the supplied inline artwork', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({});
     // A generated 2x2 alpha WebP, independent of any provider's artwork.
     const webp =
         'UklGRlAAAABXRUJQVlA4WAoAAAAQAAAAAQAAAQAAQUxQSAUAAAAAZGRkZABWUDggJAAAAFABAJ0BKgIAAgABQCYlAE6ALqAA/vsuS8XdiOMnh1VT19+gAA==';

@@ -65,6 +65,7 @@ final class SourceLoginBridge: NSObject, WKNavigationDelegate {
     private let result: FlutterResult
     private let browser: WKWebView
     private var finished = false
+    private var reading = false
     #if os(macOS)
     private var panel: NSWindow?
     #else
@@ -93,15 +94,23 @@ final class SourceLoginBridge: NSObject, WKNavigationDelegate {
                     if active?.flow.profile == Flow.profile(args) { active?.finish(nil) }
                     result(nil)
                 case "clearSession":
-                    guard let profile = Flow.profile(args), active?.flow.profile != profile else {
+                    guard let profile = Flow.profile(args) else {
+                        result(FlutterError(code: "INVALID_LOGIN", message: "登录配置无效", details: nil))
+                        return
+                    }
+                    guard active?.flow.profile != profile else {
                         result(FlutterError(code: "LOGIN_BUSY", message: "登录窗口正在处理", details: nil))
                         return
                     }
                     stores.removeValue(forKey: profile)
                     result(nil)
                 case "login":
-                    guard active == nil, let flow = Flow(args) else {
-                        result(FlutterError(code: "INVALID_LOGIN", message: "登录配置无效或已有登录窗口", details: nil))
+                    guard active == nil else {
+                        result(FlutterError(code: "LOGIN_BUSY", message: "登录窗口正在处理", details: nil))
+                        return
+                    }
+                    guard let flow = Flow(args) else {
+                        result(FlutterError(code: "INVALID_LOGIN", message: "登录配置无效", details: nil))
                         return
                     }
                     let bridge = SourceLoginBridge(flow: flow, result: result)
@@ -122,9 +131,13 @@ final class SourceLoginBridge: NSObject, WKNavigationDelegate {
     @objc private func cancel() { finish(nil) }
 
     @objc private func accept() {
+        guard !reading, let url = browser.url, flow.allows(url) else { return }
+        reading = true
         browser.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
             DispatchQueue.main.async {
                 guard let self = self, !self.finished else { return }
+                self.reading = false
+                guard let url = self.browser.url, self.flow.allows(url) else { return }
                 let scoped = cookies.filter(self.flow.includes)
                 guard scoped.contains(where: { self.flow.cookieNames.contains($0.name) && !$0.value.isEmpty })
                 else {

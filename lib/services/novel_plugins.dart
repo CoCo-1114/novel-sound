@@ -178,6 +178,7 @@ class NovelPluginRegistry extends ChangeNotifier {
         Platform.isLinux,
   );
   static const _homeSourcePreference = 'home.novelSource';
+  static const _pluginOrderPreference = 'novelPlugins.order';
   static const _maximumZipBytes = 16 * 1024 * 1024;
 
   final bool supportsZipPackages;
@@ -188,12 +189,14 @@ class NovelPluginRegistry extends ChangeNotifier {
   bool _loaded = false;
   Future<void> _writes = Future.value();
   String? _homeSourceId;
+  List<String> _pluginOrder = const [];
 
   String? get selectedHomeSourceId => _homeSourceId;
 
   NovelPlugin? get homeSource {
     final id = _homeSourceId;
-    return (id == null ? null : plugin(id)) ?? plugins.firstOrNull;
+    return (id == null ? null : plugin(id)) ??
+        _packages.values.where((package) => !package.needsReimport).firstOrNull;
   }
 
   Future<void> loadHomeSourcePreference() async {
@@ -227,12 +230,21 @@ class NovelPluginRegistry extends ChangeNotifier {
     }
   }
 
+  List<NovelPlugin> get installedPlugins {
+    final remaining = Map.of(_packages);
+    return [
+      for (final id in _pluginOrder) ?remaining.remove(id),
+      ...remaining.values.where((package) => !package.needsReimport),
+      ...remaining.values.where((package) => package.needsReimport),
+    ];
+  }
+
   List<NovelPlugin> get plugins => [
-    for (final package in _packages.values)
+    for (final package in installedPlugins)
       if (!package.needsReimport) package,
   ];
   List<NovelPlugin> get legacyPlugins => [
-    for (final package in _packages.values)
+    for (final package in installedPlugins)
       if (package.needsReimport) package,
   ];
   NovelPlugin? plugin(String id) {
@@ -253,6 +265,15 @@ class NovelPluginRegistry extends ChangeNotifier {
 
   Future<void> _refresh() async {
     final rows = _list(await _metadata('list'));
+    if (!_loaded) {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        _pluginOrder =
+            preferences.getStringList(_pluginOrderPreference) ?? const [];
+      } catch (_) {
+        // Keep the default order if the saved preference cannot be read.
+      }
+    }
     final next = <String, NovelPlugin>{};
     for (final row in rows) {
       final package = NovelPlugin.fromMetadata(_object(row));
@@ -566,8 +587,26 @@ class NovelPluginRegistry extends ChangeNotifier {
   });
 
   Future<void> uninstall(String id) => _enqueue(() async {
+    await load();
     await _metadata('uninstall', arguments: {'sourceId': id});
     await _refresh();
+  });
+
+  /// Moves [id] to the position occupied by [targetId].
+  Future<void> reorderPlugin(String id, String targetId) => _enqueue(() async {
+    await load();
+    final order = installedPlugins.map((package) => package.id).toList();
+    final oldIndex = order.indexOf(id);
+    final newIndex = order.indexOf(targetId);
+    if (oldIndex == -1 || newIndex == -1 || oldIndex == newIndex) return;
+    order.insert(newIndex, order.removeAt(oldIndex));
+
+    final preferences = await SharedPreferences.getInstance();
+    if (!await preferences.setStringList(_pluginOrderPreference, order)) {
+      throw const ApiException('书源排序保存失败，请重试');
+    }
+    _pluginOrder = order;
+    notifyListeners();
   });
 
   Future<Object?> _metadata(

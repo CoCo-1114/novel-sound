@@ -59,7 +59,7 @@ jobs:
         run: >-
           flutter test --no-pub
           test/desktop_detail_layout_test.dart test/desktop_platform_test.dart
-          test/desktop_video_layout_test.dart test/player_page_test.dart
+          test/desktop_video_layout_test.dart test/player_page_test.dart test/source_login_test.dart
           test/drama_download_store_test.dart test/player_connectivity_fallback_test.dart
           test/book_open_entry_test.dart
           test/backend_service_test.dart test/network_proxy_preferences_test.dart
@@ -87,7 +87,7 @@ jobs:
       - name: Verify Windows core proxy over real FFI
         shell: pwsh
         run: |
-          cargo test --locked --manifest-path rust/Cargo.toml --lib app_novel_routes_do_not_request_the_builtin_upstream_without_plugins
+          cargo test --locked --manifest-path rust/Cargo.toml --lib app_novel_routes_require_an_installed_plugin
           if ($LASTEXITCODE -ne 0) { throw 'Windows novel routing test failed' }
           ./scripts/run_rust_host_tests.ps1
       - name: Save verified-source release binaries

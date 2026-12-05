@@ -61,7 +61,7 @@ jobs:
         run: |
           python3 scripts/test_verify_macos_bundle.py
           flutter analyze --no-pub
-          flutter test --no-pub test/desktop_platform_test.dart test/desktop_detail_layout_test.dart test/desktop_video_layout_test.dart
+          flutter test --no-pub test/desktop_platform_test.dart test/desktop_detail_layout_test.dart test/desktop_video_layout_test.dart test/source_login_test.dart
       - name: Build, check architectures and package
         run: |
           set -o pipefail

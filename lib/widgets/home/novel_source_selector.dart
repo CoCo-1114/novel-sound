@@ -36,6 +36,7 @@ class NovelSourceSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selected = plugin;
+    final hasSelectableSource = registry.plugins.isNotEmpty;
     final name = selected?.name ?? emptyLabel;
     final style = TextStyle(
       inherit: false,
@@ -100,9 +101,7 @@ class NovelSourceSelector extends StatelessWidget {
           ),
           const SizedBox(width: 3),
           Icon(
-            registry.plugins.isEmpty
-                ? LucideIcons.plus
-                : LucideIcons.chevron_down,
+            hasSelectableSource ? LucideIcons.chevron_down : LucideIcons.plus,
             size: 15,
             color: palette.ink,
           ),
@@ -122,7 +121,7 @@ class NovelSourceSelector extends StatelessWidget {
             splashFactory: showBackground ? null : NoSplash.splashFactory,
           )
         : null;
-    if (registry.plugins.isEmpty) {
+    if (!hasSelectableSource) {
       if (styleTrigger) {
         return IconButton(
           key: triggerKey,
@@ -158,40 +157,38 @@ class NovelSourceSelector extends StatelessWidget {
         }
       },
       itemBuilder: (_) => [
-        for (final candidate in registry.plugins)
+        for (final candidate in registry.installedPlugins)
           PopupMenuItem<String>(
             value: candidate.id,
-            child: Semantics(
-              selected: selected?.id == candidate.id,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      candidate.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+            enabled: !candidate.needsReimport,
+            child: candidate.needsReimport
+                ? Text(
+                    '${candidate.name} · 待更新',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : Semantics(
+                    selected: selected?.id == candidate.id,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            candidate.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (selected?.id == candidate.id)
+                          Icon(LucideIcons.check, size: 16, color: palette.ink)
+                        else
+                          const SizedBox(width: 16),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  if (selected?.id == candidate.id)
-                    Icon(LucideIcons.check, size: 16, color: palette.ink)
-                  else
-                    const SizedBox(width: 16),
-                ],
-              ),
-            ),
           ),
         if (selected == null)
           PopupMenuItem<String>(value: '', child: Text(emptyLabel)),
-        for (final candidate in registry.legacyPlugins)
-          PopupMenuItem<String>(
-            enabled: false,
-            child: Text(
-              '${candidate.name} · 待更新',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
       ],
       icon: styleTrigger ? labelAndIcon : null,
       child: styleTrigger ? null : labelAndIcon,

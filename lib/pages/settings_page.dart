@@ -112,7 +112,7 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsCategory(
         icon: Icons.extension_outlined,
         title: '书源插件',
-        subtitle: '导入、更新和卸载小说书源',
+        subtitle: '导入、更新、排序和卸载书源',
         pageBuilder: (_) => const NovelPluginsPage(),
         items: const [],
       ),

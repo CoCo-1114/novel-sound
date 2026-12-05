@@ -229,6 +229,39 @@ void main() {
     },
   );
 
+  test('Linux forwards the book source login lifecycle to WebKitGTK', () async {
+    const window = MethodChannel('window_manager');
+    const login = MethodChannel('fqapp/source_login');
+    const sourceLogin = AppMethodChannel('fqapp/source_login');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(window, (_) async => null);
+    messenger.setMockMethodCallHandler(login, (call) async {
+      calls.add(call);
+      return call.method == 'login' ? 'test_session=fixture' : null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(window, null);
+      messenger.setMockMethodCallHandler(login, null);
+    });
+
+    await LinuxPlatform.install();
+    const profile = {'profile': 'source_test'};
+    expect(
+      await sourceLogin.invokeMethod<String>('login', profile),
+      'test_session=fixture',
+    );
+    await sourceLogin.invokeMethod<void>('cancelLogin', profile);
+    await sourceLogin.invokeMethod<void>('clearSession', profile);
+    expect(calls.map((call) => call.method), [
+      'login',
+      'cancelLogin',
+      'clearSession',
+    ]);
+    expect(calls.map((call) => call.arguments), everyElement(profile));
+  });
+
   test(
     'Linux uses the same absolute bundled core and visible inactive state',
     () {

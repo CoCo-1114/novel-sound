@@ -67,6 +67,7 @@ class LinuxPlatform with WindowListener {
     }
     PlatformChannels.invoke = (channel, method, arguments) async {
       if (channel == 'fqapp/system_tts' ||
+          channel == 'fqapp/source_login' ||
           (channel == 'fqapp/native_player' &&
               (method == 'startListenForeground' ||
                   method == 'stopListenForeground'))) {

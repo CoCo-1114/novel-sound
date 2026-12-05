@@ -417,6 +417,10 @@ class WebviewController extends ValueNotifier<WebviewValue> {
     return _methodChannel.invokeMethod('clearCache');
   }
 
+  /// Waits for WebView2 to clear all browsing data for this browser's profile.
+  Future<void> clearProfileData() =>
+      _methodChannel.invokeMethod<void>('clearProfileData');
+
   /// Toggles ignoring cache for each request. If true, cache will not be used.
   Future<void> setCacheDisabled(bool disabled) async {
     if (_isDisposed) {

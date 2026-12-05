@@ -149,6 +149,7 @@ class Webview {
   bool SetNavigationHosts(std::vector<std::wstring> hosts);
   bool ClearCookies();
   bool ClearCache();
+  bool ClearProfileData(std::function<void(bool)> callback);
   bool SetCacheDisabled(bool disabled);
   void SetPopupWindowPolicy(WebviewPopupWindowPolicy policy);
   bool SetUserAgent(const std::string& user_agent);

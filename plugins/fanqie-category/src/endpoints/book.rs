@@ -186,19 +186,24 @@ fn directory<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Va
                 .await;
         }
 
-        let u = format!(
-            "{HOST_FQNOVEL}{DIRECTORY_READING_PATH}?book_type=0&item_data_list_md5=&catalog_data_md5=&book_id={}{DIRECTORY_READING_QUERY_SUFFIX}",
-            go_query_escape(&book_id)
-        );
-        Upstream::new(ctx.up.clone())
-            .json(&UpstreamRequestSpec {
-                mode: UpstreamMode::DeviceSigned,
-                raw_url: Some(u),
-                headers: user_agent_headers(UA_ANDROID_BROWSER),
-                ..Default::default()
-            })
-            .await
+        let raw = reading_directory(ctx, &book_id).await?;
+        crate::endpoints::util::raw_json(&raw)
     })
+}
+
+pub(crate) async fn reading_directory(ctx: &Ctx, book_id: &str) -> ApiResult<Vec<u8>> {
+    let url = format!(
+        "{HOST_FQNOVEL}{DIRECTORY_READING_PATH}?book_type=0&item_data_list_md5=&catalog_data_md5=&book_id={}{DIRECTORY_READING_QUERY_SUFFIX}",
+        go_query_escape(book_id)
+    );
+    Upstream::new(ctx.up.clone())
+        .raw(&UpstreamRequestSpec {
+            mode: UpstreamMode::DeviceSigned,
+            raw_url: Some(url),
+            headers: user_agent_headers(UA_ANDROID_BROWSER),
+            ..Default::default()
+        })
+        .await
 }
 
 // -------------------------------------------------------------------------

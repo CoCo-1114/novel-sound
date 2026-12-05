@@ -32,6 +32,8 @@ Windows 登录使用独立的 WebView2 配置文件。macOS 和 iOS 使用系统
 
 插件用 `"mediaCatalog": 1` 声明短剧、漫剧和漫画接口。短剧和漫剧可由书源首页频道提供。`/v1/home/{channel}` 返回的剧集卡片包含 `id`、`title` 和 `kind`（`video` 为短剧，`manju` 为漫剧），可附 `seriesId`、`episodeId` 和封面。应用通过对应书源读取剧集目录和播放地址。漫画分章请求可调用操作 4，把最多 8 MiB 的 PNG、JPEG、GIF 或 WebP 写入宿主的媒体缓存。宿主返回文件名，模块可用 `/src/<文件名>` 引用。
 
+漫画分章请求也可调用操作 6，由宿主并行下载并缓存按横条倒序存放的分页图片。参数为 `images`（每项为 `[HTTPS URL, 横条数]`）、`userAgent`、`referer` 和 `requestedWith`。横条数为 2 至 20，传入 0 时直接缓存原图。返回的 JSON 数组与输入顺序一致，成功项为缓存文件名，失败项为 `null`。操作只在带媒体缓存的漫画分章请求中可用，沿用同一份 HTTPS 白名单和单章预算。
+
 ### 插件签名
 
 主程序内置随发行版使用的公钥。自建变体可在编译各平台的 Rust 核心时设置 `FQ_NOVEL_WASM_PUBLISHER`。迁移自有签名时，用 `FQ_NOVEL_WASM_LEGACY_PUBLISHER` 指定旧公钥。两个变量只接收公钥。更新同一发布者的包时，递增版本并沿用对应的 Ed25519 私钥。
@@ -47,6 +49,17 @@ Windows 登录使用独立的 WebView2 配置文件。macOS 和 iOS 使用系统
 ```powershell
 cargo build --manifest-path plugins/qimao/Cargo.toml --locked --release --target wasm32-wasip1 --target-dir rust/target/qimao
 pwsh ./scripts/package_novel_zip.ps1 -Source qimao -Module rust/target/qimao/wasm32-wasip1/release/qimao_novel_source.wasm -SigningKey path/to/qimao-publisher.pem -Version 1.0.2 -Output dist/plugins/qimao-plugin-1.0.2.zip
+```
+
+### 构建禁漫天堂 ZIP
+
+插件迁移了附件书源中的三个首页栏目、类别和题材浏览、关键词及 JM ID 搜索、作品详情、目录和漫画分页。多页图片还原使用操作 6，需要含该操作的应用构建。已适配上游访客可访问的内容。原 MD3 的账号表单、自动签到和图片诊断界面暂未迁移。
+
+首次签名可用 `openssl genpkey -algorithm ED25519 -out path/to/jmcomic-publisher.pem` 在仓库外生成专用密钥。后续版本保留同一密钥并递增版本号。
+
+```powershell
+cargo build --manifest-path plugins/jmcomic/Cargo.toml --locked --release --target wasm32-wasip1 --target-dir rust/target/jmcomic
+pwsh ./scripts/package_novel_zip.ps1 -Source jmcomic -Module rust/target/jmcomic/wasm32-wasip1/release/jmcomic_novel_source.wasm -SigningKey path/to/jmcomic-publisher.pem -Version 1.0.0 -Output dist/plugins/jmcomic-plugin-1.0.0.zip
 ```
 
 ## 书籍详情与内容协议

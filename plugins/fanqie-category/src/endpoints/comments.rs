@@ -285,7 +285,7 @@ fn handle_book_reviews<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Ap
                 ..Default::default()
             })
             .await
-            .map(with_comment_emoji)
+            .map(with_book_comment_emoji)
     })
 }
 
@@ -786,7 +786,7 @@ fn handle_book_comments_legacy<'a>(
                 ..Default::default()
             })
             .await
-            .map(with_comment_emoji)
+            .map(with_book_comment_emoji)
     })
 }
 
@@ -933,7 +933,7 @@ fn handle_comment_replies<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a,
                 ..Default::default()
             })
             .await
-            .map(with_comment_emoji)
+            .map(with_book_comment_emoji)
     })
 }
 
@@ -986,87 +986,103 @@ pub(crate) fn register_novels(s: &mut Server) {
     s.add_route("chapter_summary", handle_chapter_summary);
 }
 
-/// Converts the source's text aliases before sending comments to the host.
-fn with_comment_emoji(mut response: Value) -> Value {
-    const ALIASES: &[(&str, &str)] = &[
-        ("[微笑]", "🙂"),
-        ("[偷笑]", "🤭"),
-        ("[笑]", "😄"),
-        ("[什么]", "😯"),
-        ("[害羞]", "😊"),
-        ("[爱慕]", "😍"),
-        ("[飞吻]", "😘"),
-        ("[奸笑]", "😏"),
-        ("[尬笑]", "😅"),
-        ("[思考]", "🤔"),
-        ("[撇嘴]", "😒"),
-        ("[做鬼脸]", "😜"),
-        ("[酷]", "😎"),
-        ("[翻白眼]", "🙄"),
-        ("[惊呆]", "😳"),
-        ("[震惊]", "😱"),
-        ("[送心]", "🫶"),
-        ("[委屈]", "😞"),
-        ("[快哭了]", "🥺"),
-        ("[笑哭]", "😂"),
-        ("[哭]", "😢"),
-        ("[大笑]", "🤣"),
-        ("[舔屏]", "😋"),
-        ("[怒]", "😡"),
-        ("[捂脸]", "🤦"),
-        ("[吐]", "🤮"),
-        ("[恐惧]", "😨"),
-        ("[抓狂]", "😫"),
-        ("[敬礼]", "🫡"),
-        ("[石化]", "🗿"),
-        ("[OK]", "👌"),
-        ("[赞]", "👍"),
-        ("[爱心]", "❤️"),
-        ("[伤心]", "💔"),
-        ("[KISS]", "💋"),
-        ("[懂了]", "💡"),
-        ("[探究]", "🔍"),
-        ("[重拳出击]", "👊"),
-        ("[吃瓜]", "🍉"),
-        ("[盯]", "👀"),
-        ("[你细品]", "🧐"),
-        ("[赶稿中]", "✍️"),
-        ("[注意]", "⚠️"),
-        ("[饱了]", "😌"),
-        ("[码住]", "🔖"),
-        ("[学会了]", "📝"),
-        ("[顶帖]", "⬆️"),
-        ("[求爆更]", "🙏"),
-        ("[求关注]", "🔔"),
-        ("[我也强推]", "👍"),
-        ("[雀食神作]", "🌟"),
-        ("[已种草]", "🌱"),
-        ("[书架加一]", "📚"),
-    ];
+pub(crate) const COMMENT_EMOJI_ALIASES: &[(&str, &str)] = &[
+    ("[微笑]", "🙂"),
+    ("[偷笑]", "🤭"),
+    ("[笑]", "😄"),
+    ("[什么]", "😯"),
+    ("[害羞]", "😊"),
+    ("[爱慕]", "😍"),
+    ("[飞吻]", "😘"),
+    ("[奸笑]", "😏"),
+    ("[尬笑]", "😅"),
+    ("[思考]", "🤔"),
+    ("[撇嘴]", "😒"),
+    ("[做鬼脸]", "😜"),
+    ("[酷]", "😎"),
+    ("[翻白眼]", "🙄"),
+    ("[惊呆]", "😳"),
+    ("[震惊]", "😱"),
+    ("[送心]", "🫶"),
+    ("[委屈]", "😞"),
+    ("[快哭了]", "🥺"),
+    ("[笑哭]", "😂"),
+    ("[哭]", "😢"),
+    ("[大笑]", "🤣"),
+    ("[舔屏]", "😋"),
+    ("[怒]", "😡"),
+    ("[捂脸]", "🤦"),
+    ("[吐]", "🤮"),
+    ("[恐惧]", "😨"),
+    ("[抓狂]", "😫"),
+    ("[敬礼]", "🫡"),
+    ("[石化]", "🗿"),
+    ("[OK]", "👌"),
+    ("[赞]", "👍"),
+    ("[爱心]", "❤️"),
+    ("[伤心]", "💔"),
+    ("[KISS]", "💋"),
+    ("[懂了]", "💡"),
+    ("[探究]", "🔍"),
+    ("[重拳出击]", "👊"),
+    ("[吃瓜]", "🍉"),
+    ("[盯]", "👀"),
+    ("[你细品]", "🧐"),
+    ("[赶稿中]", "✍️"),
+    ("[注意]", "⚠️"),
+    ("[饱了]", "😌"),
+    ("[码住]", "🔖"),
+    ("[学会了]", "📝"),
+    ("[顶帖]", "⬆️"),
+    ("[求爆更]", "🙏"),
+    ("[求关注]", "🔔"),
+    ("[我也强推]", "👍"),
+    ("[雀食神作]", "🌟"),
+    ("[已种草]", "🌱"),
+    ("[书架加一]", "📚"),
+];
 
-    fn visit(value: &mut Value) {
+fn with_book_comment_emoji(response: Value) -> Value {
+    convert_comment_emoji(response, cfg!(feature = "novel-wasm-fanqie-json"))
+}
+
+fn with_comment_emoji(response: Value) -> Value {
+    convert_comment_emoji(response, false)
+}
+
+/// Keep token identities for the JSON adapter while preserving the plain text
+/// fallback for clients that only display Unicode.
+fn convert_comment_emoji(mut response: Value, keep_source: bool) -> Value {
+    fn visit(value: &mut Value, keep_source: bool) {
         match value {
             Value::Object(fields) => {
+                let mut source = None;
                 for (key, field) in fields.iter_mut() {
                     if let ("text", Value::String(text)) = (key.as_str(), &mut *field) {
                         if text.contains('[') {
-                            for &(alias, emoji) in ALIASES {
+                            for &(alias, emoji) in COMMENT_EMOJI_ALIASES {
                                 if text.contains(alias) {
+                                    if keep_source && source.is_none() {
+                                        source = Some(text.clone());
+                                    }
                                     *text = text.replace(alias, emoji);
                                 }
                             }
                         }
                     } else {
-                        visit(field);
+                        visit(field, keep_source);
                     }
                 }
+                if let Some(source) = source {
+                    fields.insert("emoji_source_text".into(), Value::String(source));
+                }
             }
-            Value::Array(items) => items.iter_mut().for_each(visit),
+            Value::Array(items) => items.iter_mut().for_each(|item| visit(item, keep_source)),
             _ => {}
         }
     }
 
-    visit(&mut response);
+    visit(&mut response, keep_source);
     response
 }
 

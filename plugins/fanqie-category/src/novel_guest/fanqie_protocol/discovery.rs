@@ -801,6 +801,10 @@ pub(super) async fn rank_catalog(server: &Server) -> SourceResult {
     let Some(card) = find_rank_card(&response, 12) else {
         return Ok(json!({"tabs":[],"categories":[]}));
     };
+    rank_catalog_from_card(card)
+}
+
+fn rank_catalog_from_card(card: &Value) -> SourceResult {
     let rank_id = text(card, &["cell_id_str", "cell_id"]);
     if !super::book_id(&rank_id) {
         return Err(super::super::failure(502, "书源未返回有效的榜单标识"));
@@ -828,6 +832,27 @@ pub(super) async fn rank_catalog(server: &Server) -> SourceResult {
         .take(80)
         .collect();
     Ok(json!({"rankId":rank_id,"tabs":tabs,"categories":categories}))
+}
+
+pub(super) fn home_rank_preview(section: &Value) -> Option<(&Value, Value)> {
+    use crate::endpoints::home::{HOMEPAGE_RANK_ALGO, HOMEPAGE_RANK_CATEGORY_ID};
+
+    let card = find_rank_card(section, 12)?;
+    let mut preview = rank_catalog_from_card(card).ok()?;
+    if !rows(&preview["tabs"])
+        .iter()
+        .any(|tab| integer(&tab["algo"]) == Some(HOMEPAGE_RANK_ALGO))
+    {
+        return None;
+    }
+    let entries = rank_entries(collect_books(card, 12), 0);
+    if entries.is_empty() {
+        return None;
+    }
+    preview["algo"] = json!(HOMEPAGE_RANK_ALGO);
+    preview["categoryId"] = json!(HOMEPAGE_RANK_CATEGORY_ID);
+    preview["entries"] = json!(entries);
+    Some((card, preview))
 }
 
 fn find_rank_card(value: &Value, depth: usize) -> Option<&Value> {
@@ -859,8 +884,12 @@ pub(super) async fn rank_page(server: &Server, id: &str, params: &Params) -> Sou
     )
     .await?;
     let data = payload(&response);
-    let entries: Vec<_> = collect_books(&data["cell_view"]["cell_data"], 8)
-        .into_iter()
+    let entries = rank_entries(collect_books(&data["cell_view"]["cell_data"], 8), offset);
+    Ok(json!({"hasMore":!entries.is_empty() && data["has_more"] == true,"entries":entries}))
+}
+
+fn rank_entries(books: Vec<Value>, offset: u64) -> Vec<Value> {
+    books.into_iter()
         .enumerate()
         .map(|(index, item)| {
             json!({
@@ -877,8 +906,7 @@ pub(super) async fn rank_page(server: &Server, id: &str, params: &Params) -> Sou
                 "kind": "book",
             })
         })
-        .collect();
-    Ok(json!({"hasMore":!entries.is_empty() && data["has_more"] == true,"entries":entries}))
+        .collect()
 }
 
 pub(super) async fn author(server: &Server, id: &str) -> SourceResult {

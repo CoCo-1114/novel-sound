@@ -1,7 +1,7 @@
 //! A transport with the same shape as the native implementation. The guest
 //! produces the complete request and the host owns its HTTPS connection.
 
-use std::{io::Read, time::Duration};
+use std::{borrow::Cow, io::Read, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
@@ -36,10 +36,11 @@ pub enum TransportError {
 pub struct HttpTransport(Duration);
 
 #[derive(Deserialize)]
-struct Reply {
+struct Reply<'a> {
     status: u16,
     headers: Vec<(String, String)>,
-    body: String,
+    #[serde(borrow)]
+    body: Cow<'a, str>,
 }
 
 impl HttpTransport {
@@ -93,8 +94,10 @@ impl HttpTransport {
                 network_error()
             }
         })?;
-        let reply: Reply = serde_json::from_slice(&reply).map_err(|_| network_error())?;
-        let mut body = STANDARD.decode(reply.body).map_err(|_| network_error())?;
+        let reply: Reply<'_> = serde_json::from_slice(&reply).map_err(|_| network_error())?;
+        let mut body = STANDARD
+            .decode(reply.body.as_bytes())
+            .map_err(|_| network_error())?;
         if body.starts_with(&[0x1f, 0x8b]) {
             let mut plain = Vec::new();
             flate2::read::GzDecoder::new(body.as_slice())

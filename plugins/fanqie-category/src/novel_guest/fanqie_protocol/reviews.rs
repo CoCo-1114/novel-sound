@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use super::{
-    book_id, cover_url, discovery::bounded_number, fetch, integer, payload, rows, text, Params,
-    Server, SourceResult,
+    book_id, cover_url, directory, discovery::bounded_number, fetch, integer, payload, rows, text,
+    Params, Server, SourceResult,
 };
 
 pub(super) async fn book(server: &Server, id: &str, params: &Params) -> SourceResult {
@@ -25,11 +27,11 @@ pub(super) async fn book(server: &Server, id: &str, params: &Params) -> SourceRe
         .collect();
     let next_offset = integer(&data["next_offset"])
         .filter(|&next| data["has_more"] == true && next > offset && next <= super::MAX_OFFSET);
-    Ok(json!({
+    Ok(with_emoji_images(json!({
         "items": items,
         "totalCount": integer(&data["comment_cnt"]).unwrap_or(0),
         "nextOffset": next_offset,
-    }))
+    })))
 }
 
 pub(super) async fn ideas(server: &Server, chapter: &str) -> SourceResult {
@@ -86,14 +88,7 @@ pub(super) async fn paragraph(
     if cursor.len() > 512 {
         return Err(super::super::failure(400, "无效的分页游标"));
     }
-    let directory = fetch(server, &format!("/api/v1/books/{book}/directory"), &[]).await?;
-    let version = super::directory_items(payload(&directory))
-        .into_iter()
-        .flatten()
-        .find(|row| text(row, &["item_id", "itemId", "chapter_id"]) == chapter)
-        .map(|row| text(row, &["version", "item_version", "itemVersion"]))
-        .filter(|version| !version.is_empty() && version.len() <= 128)
-        .ok_or_else(|| super::super::failure(404, "书源未返回此章节的版本信息"))?;
+    let version = directory::chapter_version(server, book, chapter).await?;
     let mut query = vec![
         ("group_id", chapter),
         ("group_type", "15"),
@@ -115,11 +110,11 @@ pub(super) async fn paragraph(
         .filter_map(|row| nested_review(&row["comment"], "comment_id", &row["stat"]))
         .take(50)
         .collect();
-    Ok(json!({
+    Ok(with_emoji_images(json!({
         "items":items,
         "totalCount":integer(&list_info["total"]).unwrap_or(0),
         "nextCursor":next_cursor(list_info, cursor),
-    }))
+    })))
 }
 
 pub(super) async fn replies(
@@ -152,20 +147,69 @@ pub(super) async fn replies(
     }
     let response = fetch(server, &format!("/api/v1/comments/{comment}/replies"), &query).await?;
     let data = payload(&response);
-    let items: Vec<_> = rows(&data["reply_list"])
-        .iter()
-        .filter_map(|row| nested_review(row, "reply_id", &Value::Null))
-        .take(50)
-        .collect();
+    let items = normalize_replies(rows(&data["reply_list"]));
     let info = data
         .get("common_list_info")
         .filter(|info| info.is_object())
         .unwrap_or(&data["comment_list_info"]);
-    Ok(json!({
+    Ok(with_emoji_images(json!({
         "items": items,
         "totalCount": integer(&info["total"]).unwrap_or(0),
         "nextCursor": next_cursor(info, cursor),
-    }))
+    })))
+}
+
+fn with_emoji_images(mut page: Value) -> Value {
+    let images = super::comment_emoji::images(rows(&page["items"]));
+    if !images.is_empty() {
+        page["emojiImages"] = Value::Object(images);
+    }
+    page
+}
+
+fn normalize_replies(rows: &[Value]) -> Vec<Value> {
+    let mut replies = HashMap::new();
+    let mut users = HashMap::new();
+    for row in rows {
+        let base = &row.get("Common").unwrap_or(&row["common"])["user_info"]["base_info"];
+        let name = text(base, &["user_name"]);
+        if name.is_empty() {
+            continue;
+        }
+        let reply_id = text(row, &["reply_id"]);
+        if book_id(&reply_id) {
+            replies.insert(reply_id, name.clone());
+        }
+        let user_id = text(base, &["user_id"]);
+        if book_id(&user_id) {
+            users.insert(user_id, name);
+        }
+    }
+    rows.iter()
+        .filter_map(|row| {
+            let mut item = nested_review(row, "reply_id", &Value::Null)?;
+            if item["replyToUserName"].is_null() {
+                let reply_id = text(row, &["reply_to_reply_id"]);
+                let user_id = text(&row["reply_to_user_info"], &["user_id"]);
+                if let Some(name) = replies.get(&reply_id).or_else(|| users.get(&user_id)) {
+                    item["replyToUserName"] = json!(name);
+                }
+            }
+            Some(item)
+        })
+        .take(50)
+        .collect()
+}
+
+fn avatar_url(value: &str) -> Option<String> {
+    let mut url = url::Url::parse(value).ok()?;
+    if url.scheme() == "http"
+        && url.port().is_none()
+        && matches!(url.host_str(), Some("p3-reading-sign.fqnovelpic.com" | "p9-reading-sign.fqnovelpic.com"))
+    {
+        url.set_scheme("https").ok()?;
+    }
+    cover_url(url.as_str())
 }
 
 fn next_cursor(info: &Value, current_cursor: &str) -> Option<String> {
@@ -196,10 +240,12 @@ fn legacy_review(raw: &Value) -> Option<Value> {
     let user = &raw["user_info"];
     Some(json!({
         "id":id, "text":body, "imageUrls":images, "userName":text(user,&["user_name"]),
-        "userAvatar":cover_url(&text(user,&["user_avatar"])),
+        "userAvatar":avatar_url(&text(user,&["user_avatar"])),
+        "emojiText":raw.get("emoji_source_text"),
         "score":integer(&raw["score"]).unwrap_or(0).min(10),
         "diggCount":integer(&raw["digg_count"]).unwrap_or(0),
         "replyCount":integer(&raw["reply_count"]).unwrap_or(0),
+        "createdAt":integer(&raw["create_timestamp"]),
         "isAuthor":user["is_author"] == true,
     }))
 }
@@ -215,9 +261,23 @@ fn nested_review(raw: &Value, id_field: &str, sibling_stat: &Value) -> Option<Va
     let user = &common["user_info"];
     let base = &user["base_info"];
     let stat = raw.get("stat").unwrap_or(sibling_stat);
+    let reply_to = [raw, common]
+        .into_iter()
+        .map(|row| text(row, &["reply_to_reply_username"]))
+        .find(|name| !name.is_empty())
+        .or_else(|| {
+            ["reply_to_reply_user_info", "reply_to_user_info"]
+                .into_iter()
+                .flat_map(|key| [&raw[key], &common[key]])
+                .map(|user| text(user.get("base_info").unwrap_or(user), &["user_name"]))
+                .find(|name| !name.is_empty())
+        });
     Some(json!({
         "id":id, "text":body, "imageUrls":images, "userName":text(base,&["user_name"]),
-        "userAvatar":cover_url(&text(base,&["user_avatar"])),
+        "userAvatar":avatar_url(&text(base,&["user_avatar"])),
+        "emojiText":common["content"].get("emoji_source_text"),
+        "replyToUserName":reply_to,
+        "createdAt":integer(&common["create_timestamp"]),
         "diggCount":integer(&stat["digg_count"]).unwrap_or(0),
         "replyCount":integer(&stat["reply_count"]).unwrap_or(0),
         "isAuthor":user["user_tag"]["is_author"] == true,

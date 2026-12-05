@@ -4,18 +4,19 @@ use std::collections::HashMap;
 
 use once_cell::sync::Lazy;
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::endpoints::{content_util::process_full_content, Params, Server};
 use crate::novel_profile::NovelPluginProfile;
 
+mod comment_emoji;
 mod discovery;
+mod directory;
 mod media;
 mod reviews;
 
 const MAX_OFFSET: u64 = 1_000_000;
-const DIRECTORY_PAGE: usize = 300;
 
 pub(super) fn meta(mut base: Value) -> Value {
     base["bookstoreFeed"] = json!(false);
@@ -29,6 +30,7 @@ pub(super) fn meta(mut base: Value) -> Value {
         "bookReviews",
         "commentReplies",
         "chapterReviews",
+        "sourceParagraphIds",
         "adaptation",
     ] {
         base["capabilities"][capability] = json!(1);
@@ -96,7 +98,7 @@ pub(super) async fn request(server: &Server, path: &str, query: &str) -> (u16, V
         }
         ["books", id] if book_id(id) => detail(server, id).await,
         ["books", id, "chapters"] if book_id(id) => match offset(&params) {
-            Some(offset) => directory(server, id, offset as usize).await,
+            Some(offset) => directory::load(server, id, offset as usize).await,
             None => Err(super::failure(400, "无效的分页游标")),
         },
         ["books", book, "chapters", chapter] if book_id(book) && book_id(chapter) => {
@@ -118,6 +120,22 @@ async fn fetch(server: &Server, path: &str, params: &[(&str, &str)]) -> SourceRe
         .finish();
     let (status, response) =
         super::native_request(server, NovelPluginProfile::Fanqie, path, &query).await;
+    checked_response(status, response)
+}
+
+// These parameters are constructed from bookmall responses, not from raw API queries.
+async fn fetch_bookstore(server: &Server, path: &str, params: &[(&str, &str)]) -> SourceResult {
+    let query = Params::from_pairs(
+        params
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+    );
+    let (status, response) = super::dispatch_native(server, path, &query).await;
+    checked_response(status, response)
+}
+
+fn checked_response(status: u16, response: Value) -> SourceResult {
     if status != 200 {
         return Err((status, response));
     }
@@ -198,46 +216,6 @@ fn adaptation_result(data: &Value) -> Value {
     result
 }
 
-async fn directory(server: &Server, id: &str, offset: usize) -> SourceResult {
-    let response = fetch(server, &format!("/api/v1/books/{id}/directory"), &[]).await?;
-    let data = payload(&response);
-    let chapters = directory_items(data).ok_or_else(|| super::failure(502, "书源未返回目录"))?;
-    let mut items = Vec::new();
-    for (position, entry) in chapters
-        .iter()
-        .enumerate()
-        .skip(offset)
-        .take(DIRECTORY_PAGE)
-    {
-        let chapter_id = text(entry, &["item_id", "itemId", "chapter_id"]);
-        if !book_id(&chapter_id) {
-            continue;
-        }
-        let mut title = text(entry, &["title", "item_name", "chapter_name"]);
-        if title.trim().is_empty() {
-            title = format!("第 {} 章", position + 1);
-        }
-        items.push(json!({
-            "chapterId": chapter_id,
-            "title":title,
-            "volumeName":text(entry, &["volume_name", "volumeName"]),
-            "version":text(entry, &["version", "item_version", "itemVersion"]),
-        }));
-    }
-    let next = offset + DIRECTORY_PAGE;
-    Ok(json!({
-        "items":items,
-        "nextCursor": (next < chapters.len()).then(|| next.to_string()),
-    }))
-}
-
-fn directory_items(data: &Value) -> Option<&[Value]> {
-    data.get("item_data_list")
-        .or_else(|| data["data"].get("item_data_list"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-}
-
 async fn chapter_content(server: &Server, book: &str, id: &str) -> SourceResult {
     let response = fetch(server, &format!("/api/v1/chapters/{id}"), &[]).await?;
     let data = payload(&response);
@@ -252,15 +230,168 @@ async fn chapter_content(server: &Server, book: &str, id: &str) -> SourceResult 
     Ok(json!({"blocks": blocks, "illustrationsChecked": true}))
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HomeCursor {
     offset: u64,
     #[serde(default)]
     session: String,
-    #[serde(default, rename = "cellId")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     cell_id: Option<String>,
-    #[serde(default)]
-    search: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tail: Option<HomeCellCursor>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct HomeCellCursor {
+    id: String,
+    offset: u64,
+}
+
+#[derive(Clone, Copy)]
+struct TabPlacement {
+    index: usize,
+    template: Option<u64>,
+}
+
+static BOOKSTORE_TABS: Lazy<std::sync::Mutex<HashMap<u64, TabPlacement>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn tab_placement(tab: u64) -> Option<TabPlacement> {
+    BOOKSTORE_TABS.lock().ok()?.get(&tab).copied()
+}
+
+fn tab_has_cells(tab: &Value) -> bool {
+    tab["cell_data"].is_array() || tab["video_view_data"].is_array()
+}
+
+fn select_home_tab(data: &Value, tab: u64) -> Option<(usize, &Value)> {
+    let tabs = data["tab_item"].as_array()?;
+    let requested = |row: &Value| integer(&row["tab_type"]) == Some(tab);
+    let selected = integer(&data["tab_index"])
+        .and_then(|i| usize::try_from(i).ok())
+        .and_then(|i| tabs.get(i).filter(|row| requested(row)).map(|row| (i, row)));
+    selected
+        .filter(|(_, row)| tab_has_cells(row))
+        .or_else(|| {
+            tabs.iter()
+                .enumerate()
+                .find(|(_, row)| requested(row) && tab_has_cells(row))
+        })
+        .or(selected)
+        .or_else(|| tabs.iter().enumerate().find(|(_, row)| requested(row)))
+}
+
+async fn bookstore_section(server: &Server, tab: u64, cursor: &HomeCursor) -> SourceResult {
+    let mut placement = tab_placement(tab).unwrap_or(TabPlacement {
+        index: 0,
+        template: None,
+    });
+    let tab_type = tab.to_string();
+    let offset = cursor.offset.to_string();
+    for attempt in 0..2 {
+        let index = placement.index.to_string();
+        let template = cursor
+            .template
+            .or(placement.template)
+            .map(|value| value.to_string());
+        let mut params = vec![
+            ("tab_type", tab_type.as_str()),
+            ("tab_index", index.as_str()),
+            ("offset", offset.as_str()),
+            ("session_id", cursor.session.as_str()),
+            (
+                "client_req_type",
+                if cursor.offset == 0 { "3" } else { "2" },
+            ),
+        ];
+        if let Some(template) = template.as_deref() {
+            params.push(("client_template", template));
+        }
+        let response = fetch_bookstore(server, "/api/v1/recommend/homepage", &params).await?;
+        let data = payload(&response);
+        if !data["tab_item"].is_array()
+            && tab_has_cells(data)
+            && integer(&data["tab_type"]).is_none_or(|value| value == tab)
+        {
+            return Ok(data.clone());
+        }
+        let Some((actual_index, section)) = select_home_tab(data, tab) else {
+            return Err(super::failure(502, "书城未返回所选频道，请下拉刷新"));
+        };
+        if cursor.offset == 0 && rows(&data["tab_item"]).len() > 1 {
+            if let Ok(mut placements) = BOOKSTORE_TABS.lock() {
+                for (i, row) in rows(&data["tab_item"]).iter().enumerate().rev() {
+                    if let Some(id) = integer(&row["tab_type"]) {
+                        placements.insert(
+                            id,
+                            TabPlacement {
+                                index: i,
+                                template: integer(&row["client_template"]),
+                            },
+                        );
+                    }
+                }
+                placements.insert(
+                    tab,
+                    TabPlacement {
+                        index: actual_index,
+                        template: integer(&section["client_template"]),
+                    },
+                );
+            }
+        }
+        if tab_has_cells(section) {
+            return Ok(section.clone());
+        }
+        // The server can return only the catalogue when the selection moved.
+        if attempt != 0 || actual_index == placement.index {
+            return Err(super::failure(502, "书城未返回所选频道内容，请下拉刷新"));
+        }
+        placement = TabPlacement {
+            index: actual_index,
+            template: integer(&section["client_template"]),
+        };
+    }
+    unreachable!("the last attempt returns its result")
+}
+
+fn home_feed_cell(section: &Value, tab: u64) -> Option<HomeCellCursor> {
+    let types: &[u64] = match tab {
+        2 => &[385, 338, 337],
+        5 => &[337, 338],
+        8 => &[506, 385],
+        9 => &[187],
+        _ => &[385],
+    };
+    fn find(row: &Value, types: &[u64], parent: Option<&str>, depth: u8) -> Option<HomeCellCursor> {
+        let value = text(row, &["cell_id_str", "cell_id"]);
+        let id = book_id(&value).then_some(value.as_str()).or(parent);
+        if depth > 0 {
+            if let Some(cell) = rows(&row["cell_data"])
+                .iter()
+                .rev()
+                .find_map(|child| find(child, types, id, depth - 1))
+            {
+                return Some(cell);
+            }
+        }
+        let id = id?;
+        let kind = integer(&row["show_type"])?;
+        let offset = integer(&row["next_offset"]).unwrap_or(0);
+        (types.contains(&kind) && row["has_more"] != false && offset <= MAX_OFFSET).then(|| {
+            HomeCellCursor {
+                id: id.to_owned(),
+                offset,
+            }
+        })
+    }
+    rows(&section["cell_data"])
+        .iter()
+        .rev()
+        .find_map(|row| find(row, types, None, 3))
 }
 
 #[derive(Default, Clone)]
@@ -273,25 +404,7 @@ struct NovelHomeState {
 static NOVEL_HOME_STATE: std::sync::Mutex<Option<NovelHomeState>> = std::sync::Mutex::new(None);
 
 fn novel_feed_cell(section: &Value) -> Option<String> {
-    if let Some(cell) = media::feed_cell(section) {
-        return Some(cell);
-    }
-    let cells = section["cell_data"].as_array()?;
-    cells.iter().find_map(|block| {
-        let nested = block["cell_data"].as_array()?;
-        nested.iter().find_map(|row| {
-            if integer(&row["show_type"]) != Some(385) {
-                return None;
-            }
-            let value = text(row, &["cell_id_str", "cell_id"]);
-            book_id(&value)
-                .then_some(value)
-                .or_else(|| {
-                    let parent = text(block, &["cell_id_str", "cell_id"]);
-                    book_id(&parent).then_some(parent)
-                })
-        })
-    })
+    home_feed_cell(section, 25).map(|cell| cell.id)
 }
 
 async fn novels_filtered_stream(
@@ -318,27 +431,16 @@ async fn novels_filtered_stream(
         .unwrap_or_default();
 
     if cell_id.is_none() {
-        let response = fetch(
-            server,
-            "/api/v1/recommend/homepage",
-            &[("tab_type", "25"), ("offset", "0"), ("session_id", "")],
-        )
-        .await?;
-        let data = payload(&response);
-        if let Some(section) = data["tab_item"]
-            .as_array()
-            .and_then(|tabs| tabs.iter().find(|item| integer(&item["tab_type"]) == Some(25)))
-        {
-            cell_id = novel_feed_cell(section);
-            session = session_id(section, &session).to_owned();
-            cached_filters = discovery::novel_home_filters(section);
-            if let Ok(mut guard) = NOVEL_HOME_STATE.lock() {
-                *guard = Some(NovelHomeState {
-                    cell_id: cell_id.clone(),
-                    session: session.clone(),
-                    filters: cached_filters.clone(),
-                });
-            }
+        let section = bookstore_section(server, 25, &HomeCursor::default()).await?;
+        cell_id = novel_feed_cell(&section);
+        session = session_id(&section, &session).to_owned();
+        cached_filters = discovery::novel_home_filters(&section);
+        if let Ok(mut guard) = NOVEL_HOME_STATE.lock() {
+            *guard = Some(NovelHomeState {
+                cell_id: cell_id.clone(),
+                session: session.clone(),
+                filters: cached_filters.clone(),
+            });
         }
     }
 
@@ -384,16 +486,14 @@ async fn novels_filtered_stream(
     } else {
         fresh_filters
     };
-    let next = next_offset(page, cursor.offset)
-        .or_else(|| advancing_offset(page, cursor.offset))
-        .map(|offset| {
-            json!({
-                "offset": offset,
-                "cellId": cell_id,
-                "session": next_session,
-            })
-            .to_string()
-        });
+    let next = next_offset(page, cursor.offset).map(|offset| {
+        json!({
+            "offset": offset,
+            "cellId": cell_id,
+            "session": next_session,
+        })
+        .to_string()
+    });
     let mut body = json!({"items": items, "nextCursor": next});
     if !active_filters.is_empty() {
         body["filters"] = json!(active_filters);
@@ -409,17 +509,21 @@ async fn home(server: &Server, channel: &str, params: &Params) -> SourceResult {
             .filter(|cursor| {
                 cursor.offset <= MAX_OFFSET
                     && cursor.session.len() <= 256
-                    && cursor.cell_id.as_deref().map_or(true, book_id)
+                    && cursor.cell_id.as_deref().is_none_or(book_id)
+                    && cursor
+                        .tail
+                        .as_ref()
+                        .is_none_or(|cell| book_id(&cell.id) && cell.offset <= MAX_OFFSET)
             })
-            .ok_or_else(|| super::failure(400, "无效的首页游标"))?,
+            .ok_or_else(|| super::failure(400, "无效的首页游标，请下拉刷新"))?,
     };
-    let home_filters = discovery::parse_home_filters(params.get("filters"))
+    let filters = discovery::parse_home_filters(params.get("filters"))
         .map_err(|()| super::failure(400, "无效的首页筛选条件"))?;
-    if channel != "novels" && !home_filters.is_empty() {
+    if !filters.is_empty() {
+        if channel == "novels" {
+            return novels_filtered_stream(server, &cursor, &filters).await;
+        }
         return Err(super::failure(400, "此栏目不支持筛选条件"));
-    }
-    if channel == "novels" && (!home_filters.is_empty() || cursor.cell_id.is_some()) {
-        return novels_filtered_stream(server, &cursor, &home_filters).await;
     }
     let (tab, kind) = match channel {
         "novels" => (25, None),
@@ -429,59 +533,24 @@ async fn home(server: &Server, channel: &str, params: &Params) -> SourceResult {
         "audiobooks" => (5, Some("audio")),
         _ => (2, None),
     };
-    if cursor.search {
-        return home_search_page(server, kind, cursor.offset).await;
-    }
     if let Some(cell_id) = cursor.cell_id.as_deref() {
-        let Some(kind @ ("video" | "manju")) = kind else {
-            return Err(super::failure(400, "分页游标不属于此栏目"));
-        };
-        return series_stream(server, tab, kind, cell_id, &cursor).await;
+        return home_cell_page(server, tab, kind, cell_id, &cursor).await;
     }
-    let endpoint = if kind.is_some() {
-        "/api/v1/recommend/media-home"
+
+    let section = bookstore_section(server, tab, &cursor).await?;
+    let rank_preview = if channel == "recommended" && cursor.offset == 0 {
+        discovery::home_rank_preview(&section)
     } else {
-        "/api/v1/recommend/homepage"
+        None
     };
-    let response = match fetch(
-        server,
-        endpoint,
-        &[
-            ("tab_type", &tab.to_string()),
-            ("offset", &cursor.offset.to_string()),
-            ("session_id", &cursor.session),
-        ],
-    )
-    .await
-    {
-        Ok(response) => response,
-        Err(_) if kind.is_none() && cursor.offset > 0 => {
-            return home_search_page(server, kind, 0).await;
-        }
-        Err(error) => return Err(error),
-    };
-    let data = payload(&response);
-    let section = match data["tab_item"].as_array() {
-        Some(tabs) => tabs
-            .iter()
-            .find(|item| integer(&item["tab_type"]) == Some(tab))
-            .ok_or_else(|| super::failure(502, "书源未返回所选栏目"))?,
-        None => data,
-    };
-    let items = match kind {
-        Some(kind @ ("video" | "manju")) => media::series_cards(section, kind),
-        Some(kind) => collect_catalog(section, 12, Some(kind)),
-        None => collect_books(section, 12),
-    };
-    let session = session_id(section, &cursor.session);
+    let items = home_items(&section, kind, rank_preview.as_ref().map(|(card, _)| *card));
     let novel_filters = if channel == "novels" {
-        let cell_id = novel_feed_cell(section);
-        let filters = discovery::novel_home_filters(section);
+        let filters = discovery::novel_home_filters(&section);
         if cursor.offset == 0 {
             if let Ok(mut guard) = NOVEL_HOME_STATE.lock() {
                 *guard = Some(NovelHomeState {
-                    cell_id,
-                    session: session.to_owned(),
+                    cell_id: novel_feed_cell(&section),
+                    session: session_id(&section, &cursor.session).to_owned(),
                     filters: filters.clone(),
                 });
             }
@@ -490,105 +559,96 @@ async fn home(server: &Server, channel: &str, params: &Params) -> SourceResult {
     } else {
         Vec::new()
     };
-    if items.is_empty() && kind.is_some() {
-        return media_search_page(server, kind, 0).await;
-    }
-    let next_offset = if kind.is_none() {
-        // The bookstore tab may report has_more=false even with a valid
-        // continuation. The original feed follows the increasing offset.
-        advancing_offset(section, cursor.offset)
-    } else {
-        next_offset(section, cursor.offset)
-    };
-    if items.is_empty() && next_offset.is_none() && novel_filters.is_empty() {
-        return home_search_page(server, kind, 0).await;
-    }
-    let next = match next_offset {
-        Some(offset) => {
-            let cell = match kind {
-                Some("video" | "manju") if !session.is_empty() => media::feed_cell(section),
-                _ => None,
-            };
-            Some(json!({"offset": offset, "session": session, "cellId": cell}).to_string())
-        }
-        None => Some(home_search_cursor(0)),
-    };
+    let next = home_next_cursor(&section, tab, cursor).map(|cursor| json!(cursor).to_string());
     let mut body = json!({"items": items, "nextCursor": next});
+    if let Some((_, preview)) = rank_preview {
+        body["rankPreview"] = preview;
+    }
     if !novel_filters.is_empty() {
         body["filters"] = json!(novel_filters);
     }
     Ok(body)
 }
 
-async fn series_stream(
+fn home_items(section: &Value, kind: Option<&str>, excluded: Option<&Value>) -> Vec<Value> {
+    match kind {
+        Some(kind @ ("video" | "manju")) => media::series_cards(section, kind),
+        _ => collect_catalog(section, 12, kind, excluded),
+    }
+}
+
+fn home_next_cursor(section: &Value, tab: u64, previous: HomeCursor) -> Option<HomeCursor> {
+    let session = session_id(section, &previous.session).to_owned();
+    let template = integer(&section["client_template"]).or(previous.template);
+    let tail = match section["bottom_unlimited"].as_bool() {
+        Some(true) => home_feed_cell(section, tab),
+        Some(false) => None,
+        None => previous.tail,
+    };
+    if let Some(offset) = next_offset(section, previous.offset) {
+        return Some(HomeCursor {
+            offset,
+            session,
+            template,
+            tail,
+            ..HomeCursor::default()
+        });
+    }
+    // The tail has its own offset, independent of the bookstore tab offset.
+    let cell = tail.filter(|_| !session.is_empty())?;
+    Some(HomeCursor {
+        offset: cell.offset,
+        session,
+        template,
+        cell_id: Some(cell.id),
+        ..HomeCursor::default()
+    })
+}
+
+async fn home_cell_page(
     server: &Server,
     tab: u64,
-    kind: &str,
+    kind: Option<&str>,
     cell_id: &str,
     cursor: &HomeCursor,
 ) -> SourceResult {
-    let response = fetch(
-        server,
-        "/api/v1/recommend/series-feed",
-        &[
-            ("cell_id", cell_id),
-            ("tab_type", &tab.to_string()),
-            ("offset", &cursor.offset.to_string()),
-            ("session_id", &cursor.session),
-            ("client_req_type", "2"),
-            ("unlimited_selector_change_type", if cursor.offset == 0 { "2" } else { "1" }),
-        ],
-    ).await?;
-    let page = payload(&response);
-    let items = media::series_cards(page, kind);
-    let next = next_offset(page, cursor.offset).map(|offset| {
-        json!({
-            "offset": offset,
-            "cellId": cell_id,
-            "session": session_id(page, &cursor.session),
-        }).to_string()
-    }).or_else(|| Some(home_search_cursor(0)));
-    Ok(json!({"items": items, "nextCursor": next}))
-}
-
-fn home_search_cursor(offset: u64) -> String {
-    json!({"offset": offset, "search": true}).to_string()
-}
-
-async fn home_search_page(server: &Server, kind: Option<&str>, offset: u64) -> SourceResult {
-    if kind.is_some() {
-        return media_search_page(server, kind, offset).await;
+    let tab_type = tab.to_string();
+    let offset = cursor.offset.to_string();
+    let template = cursor.template.map(|value| value.to_string());
+    let mut params = vec![
+        ("cell_id", cell_id),
+        ("tab_type", tab_type.as_str()),
+        ("offset", offset.as_str()),
+        ("session_id", cursor.session.as_str()),
+        ("client_req_type", "2"),
+        ("change_type", "0"),
+        ("unlimited_selector_change_type", "1"),
+    ];
+    if let Some(template) = template.as_deref() {
+        params.push(("client_template", template));
     }
-    let mut page = search_books(server, "小说", offset).await?;
-    page["nextCursor"] = integer(&page["nextCursor"])
-        .map(home_search_cursor)
-        .into();
-    Ok(page)
-}
-
-async fn media_search_page(server: &Server, kind: Option<&str>, offset: u64) -> SourceResult {
-    let (kind, query, tab_type) = match kind {
-        Some("video") => ("video", "短剧", 11),
-        Some("manju") => ("manju", "漫剧", 11),
-        Some("manga") => ("manga", "漫画", 8),
-        Some("audio") => ("audio", "听书", 2),
-        _ => return Err(super::failure(400, "分页游标不属于此栏目")),
-    };
-    let response = fetch(
-        server,
-        "/api/v1/search/media",
-        &[("query", query), ("tab_type", &tab_type.to_string()), ("offset", &offset.to_string())],
-    ).await?;
-    let data = payload(&response);
-    let section = rows(&data["search_tabs"]).iter()
-        .find(|row| integer(&row["tab_type"]) == Some(tab_type))
-        .ok_or_else(|| super::failure(502, "书源未返回所选栏目"))?;
-    let items = match kind {
-        "video" | "manju" => media::search_series_cards(&section["data"], kind),
-        _ => collect_catalog(&section["data"], 12, Some(kind)),
-    };
-    let next = next_offset(section, offset).map(home_search_cursor);
-    Ok(json!({"items": items, "nextCursor": next}))
+    match tab {
+        2 => params.push(("limit", "10")),
+        9 => params.push(("limit", "20")),
+        _ => {}
+    }
+    let response = fetch_bookstore(server, "/api/v1/recommend/series-feed", &params).await?;
+    let page = payload(&response);
+    let view = page["cell_view"]
+        .as_object()
+        .map(|_| &page["cell_view"])
+        .ok_or_else(|| super::failure(502, "书城未返回推荐区块内容"))?;
+    let next = next_offset(page, cursor.offset).map(|offset| {
+        json!(HomeCursor {
+            offset,
+            cell_id: Some(cell_id.to_owned()),
+            session: session_id(page, &cursor.session).to_owned(),
+            template: cursor.template,
+            ..HomeCursor::default()
+        })
+        .to_string()
+    });
+    Ok(json!({"items": home_items(view, kind, None), "nextCursor": next}))
 }
 
 fn session_id<'a>(page: &'a Value, previous: &'a str) -> &'a str {
@@ -769,18 +829,24 @@ mod author_tests {
 }
 
 fn collect_books(value: &Value, depth: usize) -> Vec<Value> {
-    collect_catalog(value, depth, None)
+    collect_catalog(value, depth, None, None)
 }
 
-fn collect_catalog(value: &Value, depth: usize, kind: Option<&str>) -> Vec<Value> {
+fn collect_catalog(
+    value: &Value,
+    depth: usize,
+    kind: Option<&str>,
+    excluded: Option<&Value>,
+) -> Vec<Value> {
     fn visit(
         value: &Value,
         depth: usize,
         kind: Option<&str>,
+        excluded: Option<&Value>,
         seen: &mut HashMap<String, usize>,
         output: &mut Vec<Value>,
     ) {
-        if output.len() >= 120 {
+        if output.len() >= 120 || excluded.is_some_and(|card| std::ptr::eq(value, card)) {
             return;
         }
         if let Some(mut item) = match kind {
@@ -804,7 +870,7 @@ fn collect_catalog(value: &Value, depth: usize, kind: Option<&str>) -> Vec<Value
         }
         if let Some(items) = value.as_array() {
             for item in items {
-                visit(item, depth - 1, kind, seen, output);
+                visit(item, depth - 1, kind, excluded, seen, output);
             }
         } else if let Some(fields) = value.as_object() {
             for (key, value) in fields {
@@ -824,14 +890,14 @@ fn collect_catalog(value: &Value, depth: usize, kind: Option<&str>) -> Vec<Value
                         | "book"
                         | "content" | "audio_data" | "manga_data" | "comic_data" | "album_data"
                 ) {
-                    visit(value, depth - 1, kind, seen, output);
+                    visit(value, depth - 1, kind, excluded, seen, output);
                 }
             }
         }
     }
 
     let mut output = Vec::new();
-    visit(value, depth, kind, &mut HashMap::new(), &mut output);
+    visit(value, depth, kind, excluded, &mut HashMap::new(), &mut output);
     output
 }
 
@@ -883,10 +949,8 @@ mod home_cover_tests {
     use super::*;
 
     #[test]
-    fn bookstore_tab_keeps_advancing_offset_when_has_more_is_false() {
+    fn pagination_stops_when_has_more_is_false() {
         let page = json!({"has_more": false, "next_offset": 12});
-        assert_eq!(advancing_offset(&page, 0), Some(12));
-        assert_eq!(advancing_offset(&page, 12), None);
         assert_eq!(next_offset(&page, 0), None);
     }
 
@@ -911,6 +975,12 @@ static NON_CONTENT: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?is)<(?:head|header|footer|script|style)\b[^>]*>.*?</(?:head|header|footer|script|style)\s*>").unwrap()
 });
 static IMAGES: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap());
+static PARAGRAPH_TAG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?is)<(/?)p(\s(?:[^>"']|"[^"]*"|'[^']*')*|/?)>"#).unwrap()
+});
+static PARAGRAPH_INDEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)\sidx\s*=\s*(?:"([0-9]+)"|'([0-9]+)'|([0-9]+)(?:\s|/|$))"#).unwrap()
+});
 static IMAGE_ATTR: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?i)(?:\s|^)(src|data-src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap()
 });
@@ -946,22 +1016,46 @@ fn entities(raw: &str) -> String {
 }
 
 fn chapter_blocks(raw: &str) -> Vec<Value> {
-    fn paragraphs(text: &str, blocks: &mut Vec<Value>, index: &mut usize) {
+    let content = NON_CONTENT.replace_all(raw, "");
+    let mut blocks = Vec::new();
+    let mut start = 0;
+    let mut index = None;
+    for tag in PARAGRAPH_TAG.captures_iter(&content) {
+        let whole = tag.get(0).unwrap();
+        append_chapter_fragment(&content[start..whole.start()], index, &mut blocks);
+        let attributes = &tag[2];
+        // Headings, images and empty paragraphs do not change the numbering
+        // the upstream comment service uses for <p idx="...">.
+        index = if tag[1].is_empty() && !attributes.trim_end().ends_with('/') {
+            PARAGRAPH_INDEX.captures(attributes).and_then(|matched| {
+                matched.iter().skip(1).flatten().next()?.as_str().parse().ok()
+            })
+        } else {
+            None
+        };
+        start = whole.end();
+    }
+    append_chapter_fragment(&content[start..], index, &mut blocks);
+    blocks
+}
+
+fn append_chapter_fragment(content: &str, mut index: Option<u32>, blocks: &mut Vec<Value>) {
+    let mut paragraphs = |text: &str, blocks: &mut Vec<Value>| {
         let text = process_full_content(text);
         for paragraph in text.lines() {
             let value = entities(paragraph).trim().to_owned();
             if !value.is_empty() {
-                blocks.push(json!({"type":"paragraph","text":value,"paraIndex":*index}));
-                *index += 1;
+                let mut block = json!({"type": "paragraph", "text": value});
+                if let Some(index) = index.take() {
+                    block["paraIndex"] = json!(index);
+                }
+                blocks.push(block);
             }
         }
-    }
-    let content = NON_CONTENT.replace_all(raw, "");
-    let mut blocks = Vec::new();
+    };
     let mut start = 0;
-    let mut index = 0;
-    for image in IMAGES.find_iter(&content) {
-        paragraphs(&content[start..image.start()], &mut blocks, &mut index);
+    for image in IMAGES.find_iter(content) {
+        paragraphs(&content[start..image.start()], blocks);
         let mut image_url = None;
         let mut alt = String::new();
         for capture in IMAGE_ATTR.captures_iter(image.as_str()) {
@@ -980,6 +1074,29 @@ fn chapter_blocks(raw: &str) -> Vec<Value> {
         }
         start = image.end();
     }
-    paragraphs(&content[start..], &mut blocks, &mut index);
-    blocks
+    paragraphs(&content[start..], blocks);
+}
+
+#[cfg(test)]
+mod chapter_block_tests {
+    use super::*;
+
+    #[test]
+    fn paragraph_ids_survive_headings_empty_paragraphs_and_inline_images() {
+        let blocks = chapter_blocks(concat!(
+            r#"<h1 idx="10000">第一章</h1><p idx="0">第一段<br/>续行</p>"#,
+            r#"<p idx="2"/><p idx="3">&nbsp;</p>"#,
+            r#"<p idx='5'><img src="https://p3-novel-sign.byteimg.com/1.jpg"/>配图正文</p>"#,
+            r#"<p>无编号</p><p idx=9>后续正文</p>"#,
+        ));
+        assert_eq!(json!(blocks), json!([
+            {"type": "paragraph", "text": "第一章"},
+            {"type": "paragraph", "text": "第一段", "paraIndex": 0},
+            {"type": "paragraph", "text": "续行"},
+            {"type": "image", "url": "https://p3-novel-sign.byteimg.com/1.jpg", "alt": ""},
+            {"type": "paragraph", "text": "配图正文", "paraIndex": 5},
+            {"type": "paragraph", "text": "无编号"},
+            {"type": "paragraph", "text": "后续正文", "paraIndex": 9},
+        ]));
+    }
 }

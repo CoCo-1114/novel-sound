@@ -4,6 +4,10 @@
 
 新版分类插件的 ID 为 `fanqie_category_v2`。使用同一发布者签名的新版 ZIP 可在「书源插件」中导入升级。
 
+1.0.33 从书城下发的频道位置获取六个栏目的内容。首页按频道或推荐区块的游标续页，列表到末尾后结束。
+
+1.0.32 在推荐首屏随书单返回首页榜单预览，支持该字段的什锦铺可以直接显示默认榜。
+
 1.0.28 修复小说详情里的作者入口，优先使用作者资料的用户 ID，并兼容带 `2_` 前缀的小说作者 ID。
 
 1.0.27 修复新版分类插件的段评回复加载，补齐回复列表的分页游标。
@@ -24,9 +28,7 @@
 
 1.0.18 补充匿名取流所需的播放设备注册、激活和视频地址解析域名权限。
 
-短剧和漫剧的分页优先使用推荐区块的上游游标。推荐快照到末尾时，沿用原版按内容类型搜索翻页的方式，并由宿主去重。
-
-推荐和小说优先沿用书城的下一页偏移。书城列表到末尾后，接着浏览小说搜索结果。
+频道级分页沿用书城游标。书城下发可以继续加载的推荐区块时，按区块自己的会话与偏移续页。
 
 漫画章节由宿主并发加载图片，并按章节顺序交给阅读器。听书使用宿主的音色选择和播放进度。
 
@@ -38,9 +40,11 @@
 rustup target add wasm32-wasip1
 $env:FQ_FANQIE_JSON_SOURCE_ID = 'fanqie_category_v2'
 cargo build --locked --release --target wasm32-wasip1 --no-default-features --features novel-wasm-fanqie-json --lib
-python package.py --module target/wasm32-wasip1/release/fqapi_core.wasm --key path/to/ed25519.pem --source-id fanqie_category_v2 --name '番茄（新版分类）' --output fanqie-category-v2-1.0.28.zip
+python package.py --module target/wasm32-wasip1/release/fqapi_core.wasm --key path/to/ed25519.pem --source-id fanqie_category_v2 --name '番茄（新版分类）' --output fanqie-category-v2-1.0.33.zip
 ```
 
 首次创建独立发布者时，可以使用 `openssl genpkey -algorithm ED25519 -out path/to/ed25519.pem`。给已有用户发布更新时，沿用同一私钥并提高 `manifest-template.json` 中的版本。发布 ZIP 只包含公钥、签名和 WebAssembly 模块。
+
+可运行 `node --no-warnings tests/official-home.cjs target/wasm32-wasip1/release/fqapi_core.wasm` 回归六个频道的首屏、分页和频道位置变化。
 
 `src/novel_guest/fanqie_protocol.rs` 声明频道、分页和分类接口。`src/novel_guest/fanqie_protocol/media.rs` 将媒体列表转换为宿主可打开的卡片。其余 Rust 模块来自原书源实现，并按随附的 GPL-3.0 许可分发。

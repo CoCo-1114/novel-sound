@@ -46,33 +46,13 @@ pub(super) fn catalog_card(row: &Value, kind: &str) -> Option<Value> {
 /// Convert bookstore video cells into the JSON v1 cards consumed by the host.
 pub(super) fn series_cards(section: &Value, kind: &str) -> Vec<Value> {
     let mut cards = Vec::new();
-    collect(section, kind, false, 12, &mut HashSet::new(), &mut cards);
+    collect(section, kind, 12, &mut HashSet::new(), &mut cards);
     cards
-}
-
-pub(super) fn search_series_cards(section: &Value, kind: &str) -> Vec<Value> {
-    let mut cards = Vec::new();
-    collect(section, kind, true, 12, &mut HashSet::new(), &mut cards);
-    cards
-}
-
-pub(super) fn feed_cell(section: &Value) -> Option<String> {
-    let cells = section["cell_data"].as_array()?;
-    let id = |row: &Value| {
-        let value = text(row, &["cell_id_str", "cell_id"]);
-        book_id(&value).then_some(value)
-    };
-    cells
-        .iter()
-        .filter(|row| integer(&row["show_type"]) == Some(385))
-        .find_map(id)
-        .or_else(|| cells.iter().find_map(id))
 }
 
 fn collect(
     node: &Value,
     kind: &str,
-    classify: bool,
     depth: usize,
     seen: &mut HashSet<String>,
     cards: &mut Vec<Value>,
@@ -82,33 +62,37 @@ fn collect(
     }
     if let Some(entries) = node.as_array() {
         for entry in entries {
-            collect(entry, kind, classify, depth - 1, seen, cards);
+            collect(entry, kind, depth - 1, seen, cards);
         }
         return;
     }
     if !node.is_object() {
         return;
     }
-    if let Some((id, card)) = series_card(node, kind, classify) {
+    if let Some((id, card)) = series_card(node, kind) {
         if seen.insert(id) {
             cards.push(card);
         }
     }
-    for key in ["cell_data", "cell_view", "video_data", "items", "data"] {
+    for key in [
+        "cell_data",
+        "cell_view",
+        "video_data",
+        "video_view_data",
+        "items",
+        "data",
+    ] {
         if let Some(child) = node.get(key) {
-            collect(child, kind, classify, depth - 1, seen, cards);
+            collect(child, kind, depth - 1, seen, cards);
         }
     }
 }
 
-fn series_card(row: &Value, kind: &str, classify: bool) -> Option<(String, Value)> {
+fn series_card(row: &Value, kind: &str) -> Option<(String, Value)> {
     if row["disable_play"] == true || integer(&row["disable_play"]) == Some(1) {
         return None;
     }
     let detail = &row["video_detail"];
-    if classify && (is_manju(row) || is_manju(detail)) != (kind == "manju") {
-        return None;
-    }
     let parts = [detail, row];
     let id = parts
         .iter()
@@ -145,19 +129,4 @@ fn series_card(row: &Value, kind: &str, classify: bool) -> Option<(String, Value
         "intro": intro,
     });
     Some((id, card))
-}
-
-fn is_manju(row: &Value) -> bool {
-    fn has_tag(value: &Value) -> bool {
-        match value {
-            Value::String(text) => matches!(text.trim(), "漫剧" | "动态漫" | "动态漫画"),
-            Value::Array(items) => items.iter().any(has_tag),
-            Value::Object(_) => has_tag(&value["text"]),
-            _ => false,
-        }
-    }
-    integer(&row["genre"]) == Some(205)
-        || ["tag_info", "cover_tag_info_list", "book_type_name", "type"]
-            .iter()
-            .any(|key| has_tag(&row[key]))
 }

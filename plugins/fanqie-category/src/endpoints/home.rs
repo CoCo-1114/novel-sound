@@ -15,6 +15,8 @@ use crate::endpoints::{Ctx, Params, Server, INTERNAL_DEVICE_PIN_KEY};
 use crate::error::{ApiError, ApiResult};
 
 const HOMEPAGE_RECOMMEND_PATH: &str = "/reading/bookapi/bookmall/tab/v";
+pub(crate) const HOMEPAGE_RANK_ALGO: u64 = 101;
+pub(crate) const HOMEPAGE_RANK_CATEGORY_ID: u64 = 0;
 const SERIES_FEED_PATH: &str = "/reading/bookapi/bookmall/cell/change/v";
 const SERIES_RELATED_PATH: &str = "/reading/bookapi/plan/v";
 #[cfg(any(test, legacy_catalog_handlers))]
@@ -42,6 +44,7 @@ fn strip_indexes(params: &Params) -> (String, String) {
 fn homepage_recommend<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<Value>> {
     Box::pin(async move {
         let client_template = default_val(&params.get_str("client_template"), "0");
+        let client_req_type = default_val(&params.get_str("client_req_type"), "1");
         let tab_type = default_val(&params.get_str("tab_type"), "2");
         let offset = default_val(&params.get_str("offset"), "0");
         let (tab_index, last_tab_index) = strip_indexes(params);
@@ -62,7 +65,7 @@ fn homepage_recommend<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Api
         p.set("ecom_refresh_type", "0");
         p.set("pad_column_cover", "0");
         p.set("last_tab_type", "0");
-        p.set("req_rank_category_id", "0");
+        p.set("req_rank_category_id", HOMEPAGE_RANK_CATEGORY_ID.to_string());
         p.set("video_tab_cold_start", "0");
         p.set("offset", offset);
         if !session_id.is_empty() {
@@ -87,8 +90,8 @@ fn homepage_recommend<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, Api
         p.set("auth_backward", "true");
         p.set("pad_column_detail", "0");
         p.set("after_genre_preference_popup", "0");
-        p.set("client_req_type", "1");
-        p.set("req_rank_algo", "101");
+        p.set("client_req_type", client_req_type);
+        p.set("req_rank_algo", HOMEPAGE_RANK_ALGO.to_string());
         p.set("unlimited_short_series_next_offset", "0");
         p.set("normal_session_cnt_in_day", "6");
         p.set("cold_start_session_cnt_in_day", "2");
@@ -184,6 +187,11 @@ fn series_feed<'a>(ctx: &'a Ctx, params: &'a Params) -> BoxFuture<'a, ApiResult<
 
         let mut p = reading724_params();
         p.set("cell_id", cell_id);
+        for key in ["change_type", "limit"] {
+            if let Some(value) = params.get(key) {
+                p.set(key, value);
+            }
+        }
         p.set("last_search_query_from_rec", "false");
         p.set("ClickedContent", "");
         p.set("client_template", client_template);

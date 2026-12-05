@@ -22,6 +22,9 @@ use wasmi::{
 
 use super::{encode, package::Package, write_atomic};
 
+#[path = "../manga_strip.rs"]
+mod manga_strip;
+
 pub(super) const REQUEST_BUDGET: Duration = Duration::from_secs(18);
 // A comic chapter can download and decode several pages before it returns.
 // Only requests with a host-supplied image cache receive the longer budget.
@@ -365,6 +368,10 @@ fn invoke(mut caller: Caller<'_, Context>, operation: i32, pointer: i32, size: i
             let Ok(runtime) = IO.as_ref() else { return -1 };
             runtime.block_on(cache_comic_chapter(state, &input))
         }
+        6 => {
+            let Ok(runtime) = IO.as_ref() else { return -1 };
+            runtime.block_on(cache_strip_chapter(state, &input))
+        }
         _ => Err(-1),
     };
     match result {
@@ -439,6 +446,85 @@ async fn cache_encrypted_image(
         .open_in_place(nonce, Aad::empty(), ciphertext)
         .map_err(|_| -1)?;
     String::from_utf8(cache_image(state, image)?).map_err(|_| -1)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StripChapterRequest {
+    images: Vec<(String, usize)>,
+    user_agent: String,
+    referer: String,
+    requested_with: String,
+}
+
+async fn cache_strip_chapter(state: &mut Context, input: &[u8]) -> Result<Vec<u8>, i32> {
+    if state.asset_cache.is_none() {
+        return Err(-1);
+    }
+    let request: StripChapterRequest = serde_json::from_slice(input).map_err(|_| -1)?;
+    let count = request.images.len();
+    if count > MAX_COMIC_REQUEST_CALLS.saturating_sub(state.calls)
+        || request
+            .images
+            .iter()
+            .any(|(_, strips)| !matches!(strips, 0 | 2..=20))
+    {
+        return Err(-1);
+    }
+    state.calls += count;
+    let deadline = state.deadline - Duration::from_secs(3);
+    let headers = vec![
+        ("user-agent".to_owned(), request.user_agent),
+        ("referer".to_owned(), request.referer),
+        ("x-requested-with".to_owned(), request.requested_with),
+    ];
+    let state = &*state;
+    let headers = &headers;
+    let mut pending = stream::iter(request.images.into_iter().enumerate().map(
+        |(index, (url, strips))| async move {
+            let result = cache_strip_image(state, url, headers, strips, deadline).await;
+            (index, result.ok())
+        },
+    ))
+    .buffer_unordered(COMIC_DOWNLOAD_CONCURRENCY);
+    let mut pages = vec![None; count];
+    while let Some((index, page)) = pending.next().await {
+        pages[index] = page;
+    }
+    encode(&json!(pages)).map_err(|_| -1)
+}
+
+async fn cache_strip_image(
+    state: &Context,
+    url: String,
+    headers: &[(String, String)],
+    strips: usize,
+    deadline: Instant,
+) -> Result<String, i32> {
+    let request = HttpRequest {
+        method: "GET".into(),
+        url,
+        headers: headers.to_vec(),
+        body: None,
+        timeout_ms: 5_000,
+        limit: MAX_BODY,
+    };
+    let (status, _, content) = fetch_https(state, request, deadline).await?;
+    if status != 200 {
+        return Err(-1);
+    }
+    let content = if strips == 0 {
+        content
+    } else {
+        tokio::task::spawn_blocking(move || manga_strip::restore(&content, strips))
+            .await
+            .map_err(|_| -1)?
+            .map_err(|_| -1)?
+    };
+    if Instant::now() >= deadline || content.len() > MAX_BODY {
+        return Err(-1);
+    }
+    String::from_utf8(cache_image(state, &content)?).map_err(|_| -1)
 }
 
 fn cache_image(state: &Context, input: &[u8]) -> Result<Vec<u8>, i32> {

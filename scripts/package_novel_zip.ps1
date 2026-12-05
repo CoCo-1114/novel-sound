@@ -1,5 +1,5 @@
 ﻿param(
-    [Parameter(Mandatory)][ValidateSet('qimao', 'qqbrowser', 'copymanga', 'hongguo')][string]$Source,
+    [Parameter(Mandatory)][ValidateSet('qimao', 'qqbrowser', 'copymanga', 'hongguo', 'jmcomic')][string]$Source,
     [Parameter(Mandatory)][string]$Module,
     [Parameter(Mandatory)][string]$SigningKey,
     [Parameter(Mandatory)][string]$Output,
@@ -61,6 +61,26 @@ $sourceConfigs = @{
             'sx.mangafunb.fun',
             'sy.mangafunb.fun',
             'sz.mangafunb.fun'
+        )
+    }
+    jmcomic = @{
+        name = '🎨禁漫天堂'
+        hosts = @(
+            'www.cdnhjk.net',
+            'www.cdngwc.cc',
+            'www.cdngwc.net',
+            'www.cdngwc.club',
+            'cdn-msp.jmapiproxy1.cc',
+            'cdn-msp.jmapiproxy3.cc',
+            'cdn-msp.jmapinodeudzn.net',
+            'cdn-msp.jmdanjonproxy.xyz',
+            'cdn-msp2.jmapiproxy1.cc',
+            'cdn-msp2.jmapiproxy3.cc',
+            'cdn-msp2.jmapinodeudzn.net',
+            'cdn-msp3.jmapinodeudzn.net',
+            'cdn-msp3.jmapiproxy1.cc',
+            'cdn-msp3.jmapiproxy3.cc',
+            'tencent.jmdanjonproxy.xyz'
         )
     }
     hongguo = @{

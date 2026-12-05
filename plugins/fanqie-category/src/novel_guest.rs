@@ -180,7 +180,11 @@ async fn native_request(server: &Server, profile: NovelPluginProfile, path: &str
         "/api/v1/recommend/media-home" => "/api/v1/recommend/homepage",
         value => value,
     };
-    let Some(route) = endpoints::router::match_rest_path(route_path, &query) else {
+    dispatch_native(server, route_path, &query).await
+}
+
+async fn dispatch_native(server: &Server, route_path: &str, query: &Params) -> (u16, Value) {
+    let Some(route) = endpoints::router::match_rest_path(route_path, query) else {
         return failure(404, "书源接口不存在");
     };
     let Some(handler) = server.handler(route.api) else {

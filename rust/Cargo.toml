@@ -11,8 +11,8 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 default = ["app"]
-app = ["dep:flutter_rust_bridge", "dep:wasmi", "dep:wasmi_wasi", "dep:zip", "dep:ring"]
-service = ["dep:wasmi", "dep:wasmi_wasi", "dep:zip", "dep:ring"]
+app = ["dep:flutter_rust_bridge", "dep:wasmi", "dep:wasmi_wasi", "dep:zip", "dep:ring", "dep:image"]
+service = ["dep:wasmi", "dep:wasmi_wasi", "dep:zip", "dep:ring", "dep:image"]
 [[bin]]
 name = "fqapi_server"
 path = "src/bin/fqapi_server.rs"
@@ -37,6 +37,7 @@ zeroize = { version = "1", features = ["derive"] }
 url = "2"
 futures = "0.3"
 log = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "fs"] }

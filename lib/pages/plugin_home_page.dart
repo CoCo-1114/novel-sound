@@ -37,6 +37,7 @@ import '../widgets/settings/settings_widgets.dart';
 import '../widgets/tab_swipe_area.dart';
 import '../widgets/home/home_theme_toggle.dart';
 import '../widgets/home/novel_home_filter_bar.dart';
+import '../widgets/reorderable_row.dart';
 import '../widgets/wenku/book_collection_layout.dart';
 import 'detail_page.dart';
 import 'novel_plugins_page.dart';
@@ -452,6 +453,10 @@ class _PluginHomePageState extends State<PluginHomePage> {
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
                     buildDefaultDragHandles: false,
+                    proxyDecorator: (child, _, _) => ReorderableRowProxy(
+                      backgroundColor: homeSheetColor(HomePalette.of(context)),
+                      child: child,
+                    ),
                     itemCount: entries.length,
                     onReorderItem: (oldIndex, newIndex) => update(() {
                       entries.insert(newIndex, entries.removeAt(oldIndex));
@@ -460,9 +465,9 @@ class _PluginHomePageState extends State<PluginHomePage> {
                       final item = entries[index];
                       return ListTile(
                         key: ValueKey(item.channel.id),
-                        leading: ReorderableDragStartListener(
+                        leading: ReorderableRowHandle(
                           index: index,
-                          child: const Icon(LucideIcons.grip_vertical),
+                          icon: LucideIcons.grip_vertical,
                         ),
                         title: Text(item.channel.title),
                         trailing: SettingsSwitch(

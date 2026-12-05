@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/category_page.dart';
@@ -5,7 +7,9 @@ import 'package:fqapp/pages/novel_plugins_page.dart';
 import 'package:fqapp/pages/plugin_home_page.dart';
 import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/novel_plugins.dart';
+import 'package:fqapp/widgets/reorderable_row.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'novel_plugins_test.dart' show metadata;
 
@@ -52,7 +56,15 @@ void main() {
   testWidgets('drag order is saved and shared by all browsing source menus', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.resetStatic();
+    final previousPlatform = SharedPreferencesStorePlatform.instance;
+    final preferences = _DelayedOrderWrite();
+    SharedPreferencesStorePlatform.instance = preferences;
+    addTearDown(() {
+      SharedPreferencesStorePlatform.instance = previousPlatform;
+      SharedPreferences.resetStatic();
+    });
+    const background = Color(0xFFF0EBE5);
     final sources = {'alpha': '甲源', 'beta': '乙源', 'legacy': '旧源'};
     NovelPluginRegistry makeRegistry() => NovelPluginRegistry(
       supportsZipPackages: true,
@@ -85,6 +97,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         navigatorKey: navigator,
+        theme: ThemeData(scaffoldBackgroundColor: background),
         home: PluginHomePage(registry: registry),
       ),
     );
@@ -102,16 +115,54 @@ void main() {
       await tester.pump();
       await drag.moveTo(Offset(from.dx, target + 10));
       await tester.pumpAndSettle();
+
+      final proxy = find.byType(ReorderableRowProxy);
+      final material = tester.widget<Material>(
+        find.descendant(of: proxy, matching: find.byType(Material)).first,
+      );
+      expect(material.color, background);
+      expect(material.elevation, 0);
+      final movingHandle = find.descendant(
+        of: proxy,
+        matching: find.byType(ReorderableRowHandle),
+      );
+      final decoration =
+          tester
+                  .widget<DecoratedBox>(
+                    find.descendant(
+                      of: movingHandle,
+                      matching: find.byType(DecoratedBox),
+                    ),
+                  )
+                  .decoration
+              as BoxDecoration;
+      expect(decoration.color, isNotNull);
+
       await drag.up();
       await tester.pumpAndSettle();
+      expect(proxy, findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
     }
 
+    final importButton = find.widgetWithText(FilledButton, '导入或更新插件 ZIP');
+    final initialButtonPosition = tester.getTopLeft(importButton);
     await dragToTop('乙源', 'alpha');
+    expect(preferences.orderWrites, 1);
     expect(registry.plugins.map((plugin) => plugin.id), ['beta', 'alpha']);
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('beta'))).dy,
+      lessThan(tester.getTopLeft(find.byKey(const ValueKey('alpha'))).dy),
+    );
     await dragToTop('旧源', 'beta');
     const order = ['legacy', 'beta', 'alpha'];
     expect(registry.installedPlugins.map((plugin) => plugin.id), order);
+    expect(preferences.orderWrites, 1);
+    expect(tester.getTopLeft(importButton), initialButtonPosition);
+    expect(tester.widget<FilledButton>(importButton).onPressed, isNotNull);
     expect(registry.homeSource?.id, 'alpha');
+    preferences.release.complete();
+    await tester.pumpAndSettle();
+    expect(preferences.orderWrites, 2);
 
     final restarted = makeRegistry();
     addTearDown(restarted.dispose);
@@ -154,4 +205,19 @@ void main() {
     await tester.pumpAndSettle();
     await expectMenuOrder('category_plugin_source');
   });
+}
+
+class _DelayedOrderWrite extends InMemorySharedPreferencesStore {
+  _DelayedOrderWrite() : super.empty();
+
+  final release = Completer<void>();
+  int orderWrites = 0;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (key == 'flutter.novelPlugins.order' && ++orderWrites == 1) {
+      await release.future;
+    }
+    return super.setValue(valueType, key, value);
+  }
 }

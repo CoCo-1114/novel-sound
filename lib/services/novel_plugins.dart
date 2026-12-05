@@ -190,6 +190,7 @@ class NovelPluginRegistry extends ChangeNotifier {
   Future<void> _writes = Future.value();
   String? _homeSourceId;
   List<String> _pluginOrder = const [];
+  List<String> _savedPluginOrder = const [];
 
   String? get selectedHomeSourceId => _homeSourceId;
 
@@ -268,8 +269,9 @@ class NovelPluginRegistry extends ChangeNotifier {
     if (!_loaded) {
       try {
         final preferences = await SharedPreferences.getInstance();
-        _pluginOrder =
+        _savedPluginOrder =
             preferences.getStringList(_pluginOrderPreference) ?? const [];
+        _pluginOrder = _savedPluginOrder;
       } catch (_) {
         // Keep the default order if the saved preference cannot be read.
       }
@@ -592,22 +594,33 @@ class NovelPluginRegistry extends ChangeNotifier {
     await _refresh();
   });
 
-  /// Moves [id] to the position occupied by [targetId].
-  Future<void> reorderPlugin(String id, String targetId) => _enqueue(() async {
-    await load();
+  /// Moves [id] immediately and saves the order in the background once loaded.
+  Future<void> reorderPlugin(String id, String targetId) async {
+    if (!_loaded) await load();
     final order = installedPlugins.map((package) => package.id).toList();
     final oldIndex = order.indexOf(id);
     final newIndex = order.indexOf(targetId);
     if (oldIndex == -1 || newIndex == -1 || oldIndex == newIndex) return;
     order.insert(newIndex, order.removeAt(oldIndex));
 
-    final preferences = await SharedPreferences.getInstance();
-    if (!await preferences.setStringList(_pluginOrderPreference, order)) {
-      throw const ApiException('书源排序保存失败，请重试');
-    }
     _pluginOrder = order;
+    final save = _enqueue(() async {
+      try {
+        final preferences = await SharedPreferences.getInstance();
+        if (!await preferences.setStringList(_pluginOrderPreference, order)) {
+          throw const ApiException('书源排序保存失败，请重试');
+        }
+        _savedPluginOrder = order;
+      } catch (_) {
+        if (!identical(_pluginOrder, order)) return;
+        _pluginOrder = _savedPluginOrder;
+        notifyListeners();
+        throw const ApiException('书源排序保存失败，请重试');
+      }
+    });
     notifyListeners();
-  });
+    await save;
+  }
 
   Future<Object?> _metadata(
     String action, {

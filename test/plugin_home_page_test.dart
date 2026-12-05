@@ -15,7 +15,9 @@ import 'package:fqapp/services/app_style_tokens.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/home_feed_cache.dart';
 import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
+import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_tab_bar.dart';
+import 'package:fqapp/widgets/reorderable_row.dart';
 import 'package:fqapp/widgets/search/novel_filter_bar.dart';
 import 'package:fqapp/widgets/wenku/sliver_masonry_grid.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
@@ -668,9 +670,43 @@ void main() {
 
         await tester.tap(find.byKey(const Key('home_manage_channels')));
         await tester.pumpAndSettle();
-        tester
-            .widget<ReorderableListView>(find.byType(ReorderableListView))
-            .onReorderItem!(0, 1);
+        final channelList = find.byType(ReorderableListView);
+        final firstChannel = find.byKey(const ValueKey('popular'));
+        final secondChannelHandle = find.descendant(
+          of: find.byKey(const ValueKey('complete')),
+          matching: find.byType(ReorderableRowHandle),
+        );
+        final from = tester.getCenter(secondChannelHandle);
+        final to = tester.getCenter(firstChannel);
+        final drag = await tester.startGesture(from);
+        await drag.moveBy(const Offset(0, -24));
+        await tester.pump();
+        await drag.moveTo(Offset(from.dx, to.dy + 10));
+        await tester.pumpAndSettle();
+
+        final proxy = find.byType(ReorderableRowProxy);
+        final material = tester.widget<Material>(
+          find.descendant(of: proxy, matching: find.byType(Material)).first,
+        );
+        expect(
+          material.color,
+          homeSheetColor(HomePalette.of(tester.element(channelList))),
+        );
+        expect(material.elevation, 0);
+        expect(
+          find.descendant(
+            of: proxy,
+            matching: find.byType(ReorderableRowHandle),
+          ),
+          findsOneWidget,
+        );
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(proxy, findsNothing);
+        expect(
+          tester.getCenter(secondChannelHandle).dy,
+          lessThan(tester.getCenter(firstChannel).dy),
+        );
         await tester.tap(find.text('完成'));
         await tester.pumpAndSettle();
         expect(

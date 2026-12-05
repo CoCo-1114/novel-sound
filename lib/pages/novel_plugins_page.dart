@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../services/novel_plugins.dart';
 import '../services/user_facing_error.dart';
+import '../widgets/reorderable_row.dart';
 
 Future<void> openNovelPlugins(
   BuildContext context, {
@@ -31,9 +32,12 @@ class _NovelPluginsPageState extends State<NovelPluginsPage> {
     _run(_registry.load);
   }
 
-  Future<void> _run(Future<void> Function() command) async {
+  Future<void> _run(
+    Future<void> Function() command, {
+    bool showProgress = true,
+  }) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    if (showProgress) setState(() => _busy = true);
     try {
       await command();
     } catch (error) {
@@ -41,7 +45,7 @@ class _NovelPluginsPageState extends State<NovelPluginsPage> {
         _message(userFacingError(error));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (showProgress && mounted) setState(() => _busy = false);
     }
   }
 
@@ -111,6 +115,10 @@ class _NovelPluginsPageState extends State<NovelPluginsPage> {
         return ReorderableListView.builder(
           padding: const EdgeInsets.all(16),
           buildDefaultDragHandles: false,
+          proxyDecorator: (child, _, _) => ReorderableRowProxy(
+            backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+            child: child,
+          ),
           header: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -133,6 +141,7 @@ class _NovelPluginsPageState extends State<NovelPluginsPage> {
                 plugins[oldIndex].id,
                 plugins[newIndex].id,
               ),
+              showProgress: false,
             );
           },
           itemBuilder: (context, index) {
@@ -141,16 +150,12 @@ class _NovelPluginsPageState extends State<NovelPluginsPage> {
               key: ValueKey(plugin.id),
               leading: plugins.length < 2
                   ? const Icon(Icons.extension_outlined)
-                  : ReorderableDragStartListener(
+                  : ReorderableRowHandle(
                       index: index,
                       enabled: !_busy,
-                      child: Tooltip(
-                        message: '拖动排序 ${plugin.name}',
-                        child: const SizedBox.square(
-                          dimension: 40,
-                          child: Icon(Icons.drag_handle),
-                        ),
-                      ),
+                      icon: Icons.drag_handle,
+                      size: 40,
+                      tooltip: '拖动排序 ${plugin.name}',
                     ),
               title: Text(plugin.name),
               subtitle: Text(

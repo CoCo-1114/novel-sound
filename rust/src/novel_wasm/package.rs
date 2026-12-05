@@ -20,7 +20,6 @@ fn previous_publisher() -> &'static str {
     option_env!("FQ_NOVEL_WASM_LEGACY_PUBLISHER").unwrap_or(PREVIOUS_DISTRIBUTION_PUBLISHER)
 }
 
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Manifest {
@@ -128,7 +127,8 @@ pub(super) fn read_package(data: &[u8], allow_legacy: bool) -> Result<Package, S
     let legacy = allow_legacy && is_legacy(&fields.publisher);
     if (fields.protocol != "json-v1"
         && !(fields.protocol == "native-v1" && ((trusted && fields.bookstore_feed) || legacy)))
-        || (is_legacy(&fields.publisher) && !allow_legacy) {
+        || (is_legacy(&fields.publisher) && !allow_legacy)
+    {
         return Err("插件发布者或接口类型不受支持".into());
     }
     let key = STANDARD

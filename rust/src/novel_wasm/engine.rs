@@ -144,7 +144,11 @@ impl Runtime {
     }
 
     pub fn request_with_asset_cache(
-        &mut self, method: &str, path: &str, query: &str, cache: &Path,
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        cache: &Path,
     ) -> Result<(u16, Vec<u8>), String> {
         self.store.data_mut().asset_cache = Some(cache.to_path_buf());
         let response = self.request(method, path, query);
@@ -161,14 +165,17 @@ impl Runtime {
         self.store.data_mut().probing = false;
         let (status, body) = result?;
         let meta: Value = serde_json::from_slice(&body).map_err(|_| "书源元数据无效")?;
-        if status != 200 || meta["sourceId"] != id || meta["apiVersion"] != 1
+        if status != 200
+            || meta["sourceId"] != id
+            || meta["apiVersion"] != 1
             || (full && meta["bookstoreFeed"] != true)
         {
             return Err("模块与书源清单不匹配".into());
         }
         let mut summary = serde_json::Map::new();
         if let Some(capabilities) = meta["capabilities"].as_object() {
-            let supported = capabilities.iter()
+            let supported = capabilities
+                .iter()
                 .filter(|(name, value)| name.len() <= 48 && value.as_u64() == Some(1))
                 .take(32)
                 .map(|(name, version)| (name.clone(), version.clone()))
@@ -176,15 +183,19 @@ impl Runtime {
             summary.insert("capabilities".into(), Value::Object(supported));
         }
         if let Some(channels) = meta["channels"].as_array() {
-            let channels = channels.iter().take(32).filter_map(|channel| {
-                let id = channel["id"].as_str()?;
-                let title = channel["title"].as_str()?;
-                let kind = channel["kind"].as_str().unwrap_or("book");
-                if id.is_empty() || id.len() > 128 || title.len() > 128 || kind.len() > 24 {
-                    return None;
-                }
-                Some(json!({"id": id, "title": title, "kind": kind}))
-            }).collect();
+            let channels = channels
+                .iter()
+                .take(32)
+                .filter_map(|channel| {
+                    let id = channel["id"].as_str()?;
+                    let title = channel["title"].as_str()?;
+                    let kind = channel["kind"].as_str().unwrap_or("book");
+                    if id.is_empty() || id.len() > 128 || title.len() > 128 || kind.len() > 24 {
+                        return None;
+                    }
+                    Some(json!({"id": id, "title": title, "kind": kind}))
+                })
+                .collect();
             summary.insert("channels".into(), Value::Array(channels));
         }
         if let Some(filters) = meta["searchFilters"].as_array() {
@@ -199,7 +210,10 @@ impl Runtime {
                 summary.insert("login".into(), meta["login"].clone());
             }
         }
-        if let Some(template) = meta["bookShareUrl"].as_str().filter(|value| value.len() <= 2048) {
+        if let Some(template) = meta["bookShareUrl"]
+            .as_str()
+            .filter(|value| value.len() <= 2048)
+        {
             summary.insert("bookShareUrl".into(), Value::String(template.to_owned()));
         }
         let summary = Value::Object(summary);
@@ -207,12 +221,21 @@ impl Runtime {
         Ok(summary)
     }
 
-    pub fn request(&mut self, method: &str, path: &str, query: &str) -> Result<(u16, Vec<u8>), String> {
+    pub fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+    ) -> Result<(u16, Vec<u8>), String> {
         self.request_with_body(method, path, query, &[])
     }
 
     pub fn request_with_body(
-        &mut self, method: &str, path: &str, query: &str, body: &[u8],
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: &[u8],
     ) -> Result<(u16, Vec<u8>), String> {
         self.store.data_mut().account_request = !body.is_empty();
         let trace = path == "/api/v1/recommend/homepage";
@@ -233,7 +256,11 @@ impl Runtime {
     }
 
     fn request_frame(
-        &mut self, method: &str, path: &str, query: &str, body: &[u8],
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: &[u8],
     ) -> Result<(u16, Vec<u8>), String> {
         let failed = |error: wasmi::Error| match error.as_trap_code() {
             Some(TrapCode::OutOfFuel) => "插件执行超出 WebAssembly 指令预算".to_owned(),
@@ -530,8 +557,8 @@ fn storage(state: &Context, operation: i32, input: &[u8]) -> Result<Vec<u8>, i32
         .into();
     let mut entries: BTreeMap<String, Vec<u8>> = match fs::read(&state.storage) {
         Ok(bytes) if bytes.len() <= MAX_STORAGE + 128 => {
-            let plain = crate::pool_crypto::decrypt_pool_file_with_key(&bytes, &key)
-                .map_err(|_| -1)?;
+            let plain =
+                crate::pool_crypto::decrypt_pool_file_with_key(&bytes, &key).map_err(|_| -1)?;
             serde_json::from_slice(&plain).map_err(|_| -1)?
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
@@ -628,8 +655,11 @@ async fn fetch_https(
         let mut outgoing = transport.request(method, url.clone());
         for (name, value) in request.headers {
             let name = name.to_ascii_lowercase();
-            let limit = if state.account_request
-                && name == "cookie" { 12 * 1024 } else { 8192 };
+            let limit = if state.account_request && name == "cookie" {
+                12 * 1024
+            } else {
+                8192
+            };
             if matches!(
                 name.as_str(),
                 "host" | "content-length" | "connection" | "transfer-encoding"

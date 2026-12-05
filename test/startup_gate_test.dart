@@ -2,7 +2,7 @@
 //
 // 成功路径上，AppBootstrap（本地数据）与 RootShell（本地服务）都不再整屏
 // 遮罩：界面先出来，初始化在后台静默完成，等待反馈交给页面内的骨架。
-// 失败路径必须原样保留：原因、重试，以及服务面板/离线阅读入口。
+// 不支持 ZIP 书源的平台仍可通过失败页重试或打开服务面板和离线书库。
 
 import 'dart:async';
 
@@ -15,12 +15,18 @@ import 'package:fqapp/main.dart';
 import 'package:fqapp/pages/api_service_page.dart';
 import 'package:fqapp/pages/cached_books_page.dart';
 import 'package:fqapp/pages/home_page.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/widgets/home/home_skeleton.dart';
 
 import 'support/pump_until.dart';
 
 void main() {
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  late NovelPluginRegistry registry;
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    registry = NovelPluginRegistry(supportsZipPackages: false);
+    addTearDown(registry.dispose);
+  });
 
   // 启动态骨架是无限脉动，等闸门放行只能有界推进，不能 pumpAndSettle；
   // 共享助手在 test/support/pump_until.dart，骨架相关用例沿用同一写法。
@@ -54,7 +60,10 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
-          home: RootShell(backendStarter: () => pending.future),
+          home: RootShell(
+            novelRegistry: registry,
+            backendStarter: () => pending.future,
+          ),
         ),
       ),
     );
@@ -72,6 +81,7 @@ void main() {
       ProviderScope(
         child: MaterialApp(
           home: RootShell(
+            novelRegistry: registry,
             backendStarter: () async {
               throw StateError('核心起不来');
             },
@@ -116,6 +126,7 @@ void main() {
       ProviderScope(
         child: MaterialApp(
           home: RootShell(
+            novelRegistry: registry,
             backendStarter: () async {
               throw StateError('核心起不来：端口被占');
             },
@@ -134,6 +145,7 @@ void main() {
       ProviderScope(
         child: MaterialApp(
           home: RootShell(
+            novelRegistry: registry,
             backendStarter: () async {
               throw StateError('核心起不来');
             },
@@ -157,6 +169,7 @@ void main() {
       ProviderScope(
         child: MaterialApp(
           home: RootShell(
+            novelRegistry: registry,
             backendStarter: () async {
               throw StateError('核心起不来');
             },
@@ -185,6 +198,7 @@ void main() {
       ProviderScope(
         child: MaterialApp(
           home: RootShell(
+            novelRegistry: registry,
             backendStarter: () async {
               attempts++;
               if (attempts == 1) throw StateError('核心起不来');

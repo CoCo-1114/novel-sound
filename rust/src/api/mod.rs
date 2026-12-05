@@ -208,7 +208,9 @@ pub async fn novel_zip_operate(
 ) -> Result<Vec<u8>, String> {
     let root = std::path::PathBuf::from(support_dir).join("novel-wasm");
     let asset_cache = if action == "request" {
-        CORE.read().await.as_ref()
+        CORE.read()
+            .await
+            .as_ref()
             .filter(|core| !core.server.ctx.src_dir.is_empty())
             .map(|core| std::path::PathBuf::from(&core.server.ctx.src_dir))
     } else {
@@ -216,7 +218,11 @@ pub async fn novel_zip_operate(
     };
     tokio::task::spawn_blocking(move || {
         crate::novel_wasm::operate_with_asset_cache(
-            &root, &action, &arguments, &archive, asset_cache.as_deref(),
+            &root,
+            &action,
+            &arguments,
+            &archive,
+            asset_cache.as_deref(),
         )
     })
     .await

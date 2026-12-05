@@ -44,12 +44,7 @@ Future<String> init({
 /// running. Safe to call repeatedly.
 Future<void> shutdown() => RustLib.instance.api.crateApiShutdown();
 
-/// `"running"` or `"starting"`.
-///
-/// The three-value `failed: <message>` shape this used to advertise (inherited
-/// from the Kotlin/JNI bridge) was never reachable: a failed start travels back
-/// through `init_android`'s `Result`, so `status()` only ever observes a live
-/// core or none at all.
+/// Runs ZIP management and source calls on the native application host.
 Future<Uint8List> novelZipOperate({
   required String supportDir,
   required String action,
@@ -62,6 +57,7 @@ Future<Uint8List> novelZipOperate({
   archive: archive,
 );
 
+/// Returns `"running"` when the core is live and `"starting"` otherwise.
 Future<String> status() => RustLib.instance.api.crateApiStatus();
 
 /// Base URL of the loopback adapter, for resource URLs (`absoluteUrl`).

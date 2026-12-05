@@ -169,7 +169,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(requests, ['短剧:series', '短剧:series']);
+        expect(requests, ['漫剧:series', '漫剧:series']);
         // 主按钮现在写明要读的集数（`继续观看 · 第2集`）。
         expect(find.textContaining('继续观看'), findsOneWidget);
         final context = tester.element(find.byType(DetailPage));

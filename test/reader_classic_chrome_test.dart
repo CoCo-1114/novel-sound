@@ -444,12 +444,7 @@ void main() {
     await _openControls(tester);
     await tester.tap(find.byKey(const ValueKey('reader-share')));
     await tester.pumpAndSettle();
-    expect(shares, [
-      (
-        title: '经典外壳测试',
-        text: '经典外壳测试\nhttps://fanqienovel.com/page/reader-classic-chrome',
-      ),
-    ]);
+    expect(shares, [(title: '经典外壳测试', text: '经典外壳测试')]);
     expect(find.text('暂时无法打开系统分享面板'), findsNothing);
     SharePlusLite.handler = ({required title, required text}) async => false;
     await tester.tap(find.byKey(const ValueKey('reader-share')));
@@ -1232,7 +1227,7 @@ void main() {
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.classic);
-      await _mountReader(tester, store);
+      await _mountReader(tester, store, novelApi: ApiClient.instance);
       await _openControls(tester);
       expect(
         apiPaths,
@@ -1388,6 +1383,7 @@ Future<void> _mountReader(
   MemoryReaderStore? readerStore,
   MemoryChapterCache? chapterCache,
   ChapterTextLoader? chapterLoader,
+  ApiClient? novelApi,
   ReaderBookmarkStore? bookmarkStore,
   ChapterIdeasLoader? ideasLoader,
   ParagraphCommentResolver? commentResolver,
@@ -1404,6 +1400,7 @@ Future<void> _mountReader(
   final navigatorKey = GlobalKey<NavigatorState>();
   Widget page = ReaderPage(
     bookId: bookId,
+    novelApi: novelApi,
     title: '经典外壳测试',
     chapters: [
       Chapter(itemId: 'c1', title: '第一章', volumeName: '正文'),

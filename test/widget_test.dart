@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/main.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 
 void main() {
   testWidgets('long startup failures stay scrollable and retryable', (
@@ -15,6 +16,8 @@ void main() {
   ) async {
     await tester.binding.setSurfaceSize(const Size(320, 480));
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    final registry = NovelPluginRegistry(supportsZipPackages: false);
+    addTearDown(registry.dispose);
     var attempts = 0;
     await tester.pumpWidget(
       // RootShell 现在立刻渲染真实首页（#318：成功路径不再整屏遮罩），
@@ -23,6 +26,7 @@ void main() {
       ProviderScope(
         child: MaterialApp(
           home: RootShell(
+            novelRegistry: registry,
             backendStarter: () async {
               attempts++;
               throw StateError(List.filled(80, '本地服务启动失败的详细信息').join('\n'));

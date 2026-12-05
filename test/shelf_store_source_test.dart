@@ -31,7 +31,7 @@ void main() {
   });
 
   group('storage keys', () {
-    test('fanqie keys are unchanged and other sources are qualified', () {
+    test('catalog keys are unchanged and plugin sources are qualified', () {
       expect(ShelfStore.keyFor('book', '123'), 'shelf_v1:book:123');
       expect(
         ShelfStore.keyFor('book', '123', source: 'shuqi'),
@@ -48,7 +48,7 @@ void main() {
       // The series id wins for episode items.
       expect(
         ShelfStore.keyOf(_item('episode-1', kind: 'video', seriesId: '9')),
-        'shelf_v1:video:9',
+        'shelf_v1:fanqie/video:9',
       );
     });
   });
@@ -73,25 +73,28 @@ void main() {
       expect(record.item.wordNumber, 123456);
     });
 
-    test('fanqie records keep the old shape and survive a reopen', () async {
-      await shelf.add(_item('123', title: '番茄书'));
-      final box = EncryptedHive.box<dynamic>(Hive, ShelfStore.boxName);
-      final raw = box.get('shelf_v1:book:123') as Map;
-      expect(raw.containsKey('source'), isFalse);
-      expect(raw.containsKey('intro'), isFalse);
-      expect(raw.containsKey('categories'), isFalse);
+    test(
+      'fanqie plugin records keep their qualified identity across a reopen',
+      () async {
+        await shelf.add(_item('123', title: '番茄书'));
+        final box = EncryptedHive.box<dynamic>(Hive, ShelfStore.boxName);
+        final raw = box.get('shelf_v1:fanqie/book:123') as Map;
+        expect(raw['source'], 'fanqie');
+        expect(raw.containsKey('intro'), isFalse);
+        expect(raw.containsKey('categories'), isFalse);
 
-      await Hive.close();
-      await shelf.init();
-      expect(shelf.records().single.item.source, 'fanqie');
-    });
+        await Hive.close();
+        await shelf.init();
+        expect(shelf.records().single.item.source, 'fanqie');
+      },
+    );
 
     test('the same numeric id can exist for two sources', () async {
       await shelf.add(_item('123', title: '番茄书'));
       await shelf.add(_item('123', title: '书旗书', source: 'shuqi'));
 
       expect(shelf.records(), hasLength(2));
-      expect(shelf.contains('book', '123'), isTrue);
+      expect(shelf.contains('book', '123', source: 'fanqie'), isTrue);
       expect(shelf.contains('book', '123', source: 'shuqi'), isTrue);
       expect(shelf.contains('book', '123', source: 'other'), isFalse);
       expect(shelf.records().map((record) => record.item.source).toSet(), {
@@ -112,7 +115,7 @@ void main() {
           'addedAt': 0,
         });
         final record = shelf.records().single;
-        expect(record.item.source, 'fanqie');
+        expect(record.item.source, 'catalog');
         expect(record.addedAt.millisecondsSinceEpoch, 0);
 
         final applied = await shelf.applySyncedRecords(

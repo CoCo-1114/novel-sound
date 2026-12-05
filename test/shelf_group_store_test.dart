@@ -516,7 +516,7 @@ MediaItem _item(
   String id, {
   String kind = 'book',
   String? seriesId,
-  String source = 'fanqie',
+  String source = 'catalog',
   String author = '作者',
 }) => MediaItem(
   id: id,

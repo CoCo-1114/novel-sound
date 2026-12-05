@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/pages/about_page.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -325,7 +326,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-
   testWidgets('classic backup keeps the fixed restore bar and group counts', (
     tester,
   ) async {
@@ -348,7 +348,7 @@ void main() {
 
     expect(find.byType(AppBar), findsOneWidget);
     expect(find.byType(WenkuPage), findsNothing);
-    for (final title in ['导出备份', '按书导出 AI 资产', '从备份文件恢复', '导入番茄书架']) {
+    for (final title in ['导出备份', '按书导出 AI 资产', '从备份文件恢复', '从书源账号导入']) {
       expect(find.text(title), findsOneWidget);
     }
     expect(find.byType(SettingsGroupCard), findsWidgets);
@@ -393,7 +393,7 @@ void main() {
       final store = await pumpStyled(
         tester,
         const SettingsPage(),
-        size: const Size(1280, 800),
+        size: const Size(1280, 1000),
       );
 
       // The nested Navigator holds exactly one route: no back affordance, and
@@ -406,7 +406,7 @@ void main() {
 
       await tester.tap(find.widgetWithText(SettingsRow, '关于'));
       await tester.pumpAndSettle();
-      expect(find.text('什锦铺'), findsOneWidget);
+      expect(find.byType(AboutPage), findsOneWidget);
       expect(find.byType(SettingsScaffold), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
 

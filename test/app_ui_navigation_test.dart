@@ -12,7 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/main.dart';
 import 'package:fqapp/models/homepage_page.dart';
 import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/pages/home_page.dart';
+import 'package:fqapp/pages/plugin_home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
@@ -101,13 +101,13 @@ void main() {
     expect(find.byType(RootShell), findsOneWidget);
     expect(find.byKey(const ValueKey('root-page-stack')), findsOneWidget);
     expect(backendStarts, isNotEmpty);
-    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(PluginHomePage), findsOneWidget);
 
     final rootShellState = tester.state(find.byType(RootShell));
     final stackElement = tester.element(
       find.byKey(const ValueKey('root-page-stack')),
     );
-    final homeState = tester.state(find.byType(HomePage));
+    final homeState = tester.state(find.byType(PluginHomePage));
     final rootNavigator = tester.state<NavigatorState>(
       find.byType(Navigator).first,
     );
@@ -171,7 +171,7 @@ void main() {
         reason: label,
       );
       expect(
-        tester.state(find.byType(HomePage, skipOffstage: false)),
+        tester.state(find.byType(PluginHomePage, skipOffstage: false)),
         same(homeState),
         reason: label,
       );
@@ -216,8 +216,8 @@ void main() {
         'root stack': tester.element(
           find.byKey(const ValueKey('root-page-stack'), skipOffstage: false),
         ),
-        'HomePage tab': tester.element(
-          find.byType(HomePage, skipOffstage: false),
+        'PluginHomePage tab': tester.element(
+          find.byType(PluginHomePage, skipOffstage: false),
         ),
         'LibraryPage tab': tester.element(
           find.byType(LibraryPage, skipOffstage: false),

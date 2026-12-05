@@ -88,6 +88,7 @@ void main() {
     _failPreferenceWrites(failClear: true);
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
+    await tester.scrollUntilVisible(find.text('数据'), 200);
     await tester.tap(find.text('数据'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('清空历史'));

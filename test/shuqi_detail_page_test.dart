@@ -77,32 +77,33 @@ Future<void> _showDetail(
   final registry = NovelPluginRegistry(
     supportsZipPackages: true,
     bridge: (action, args, _) async {
-      if (action == 'list') return metadata([package('shuqi', '1.0.0')]);
+      if (action == 'list') {
+        return metadata([
+          {...package('shuqi', '1.0.0'), 'protocol': 'json-v1'},
+        ]);
+      }
       expect(args['sourceId'], 'shuqi');
       return switch (args['path']) {
-        '/api/v1/shuqi/book' => frame({
-          'data': {
-            'bookId': '34078',
-            'name': '凡人修仙传',
-            'author': '忘语',
-            'intro': '一个普通山村小子',
-          },
+        '/v1/books/34078' => frame({
+          'bookId': '34078',
+          'title': '凡人修仙传',
+          'author': '忘语',
+          'intro': '一个普通山村小子',
         }),
-        '/api/v1/shuqi/toc' when beforeDirectory?.call() == true => frame({
-          'error': '目录暂不可用',
-        }, status: 502),
-        '/api/v1/shuqi/toc' => frame({
-          'data': {
-            'path': 'h5',
-            'total': 2,
-            'chapters': [
-              {'chapterId': '2180322', 'title': '第1章 山边小村', 'isVip': false},
-              {'chapterId': '2180323', 'title': '第2章 山中修行', 'isVip': false},
-            ],
-          },
+        '/v1/books/34078/chapters' when beforeDirectory?.call() == true =>
+          frame({'error': '目录暂不可用'}, status: 502),
+        '/v1/books/34078/chapters' => frame({
+          'items': [
+            {'chapterId': '2180322', 'title': '第1章 山边小村'},
+            {'chapterId': '2180323', 'title': '第2章 山中修行'},
+          ],
         }),
-        '/api/v1/shuqi/chapter' => frame({
-          'data': {'content': List.filled(80, '这里有足够的正文用来验证阅读位置。').join('\n')},
+        '/v1/books/34078/chapters/2180322' ||
+        '/v1/books/34078/chapters/2180323' => frame({
+          'blocks': List.filled(80, {
+            'type': 'paragraph',
+            'text': '这里有足够的正文用来验证阅读位置。',
+          }),
         }),
         _ => throw StateError(args['path']!),
       };

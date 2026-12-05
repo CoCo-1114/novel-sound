@@ -236,6 +236,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         cache: widget.cacheStore,
         readerStore: widget.readerStore,
         connectivity: widget.connectivity,
+        novelRegistry: widget.novelRegistry,
+        directoryLoader: widget.directoryLoader,
       );
       return;
     }

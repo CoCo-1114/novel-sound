@@ -422,7 +422,7 @@ void main() {
         'audio',
       });
       expect(store.historySnapshot().map(historySource).toSet(), {
-        'fanqie',
+        'catalog',
         'shuqi',
       });
       expect(store.readTimeSnapshot(), {

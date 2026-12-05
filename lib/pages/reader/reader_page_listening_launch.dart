@@ -276,6 +276,8 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       );
       final request = AudioPage(
         novelApi: audio?.api ?? widget.novelApi,
+        novelRegistry: widget.novelRegistry,
+        source: widget.shelfItem?.source ?? ShelfIdentity.defaultSource,
         // 复用别名会话时用音频书 id：页面只是会话的视图，按会话自己的 id
         // 记账，评论/封面等读取才落对书。
         bookId: reuseLive ? listening.bookId! : audio?.bookId ?? widget.bookId,

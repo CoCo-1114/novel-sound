@@ -236,10 +236,7 @@ void main() {
         _item('123', title: '书旗书', source: 'shuqi'),
       );
       await LibraryStore.instance.addHistory({
-        'id': 'plugin:fanqie:123',
-        'contentId': '123',
-        'source': 'fanqie',
-        'novelPlugin': true,
+        'id': '123',
         'kind': 'book',
         'title': '番茄书',
         'episode': 1,
@@ -250,7 +247,7 @@ void main() {
     final cache = MemoryChapterCache();
     await cache.saveBook(
       CachedBook(
-        id: 'plugin:fanqie:123',
+        id: '123',
         title: '番茄书',
         chapters: [
           Chapter(itemId: '1', title: '第一章', volumeName: ''),
@@ -410,7 +407,7 @@ MediaItem _item(
   String id, {
   String? title,
   String kind = 'book',
-  String source = 'fanqie',
+  String source = 'catalog',
 }) => MediaItem(
   id: id,
   title: title ?? id,

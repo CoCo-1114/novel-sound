@@ -14,6 +14,7 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 
+import 'support/catalog_test_source.dart';
 import 'support/fakes.dart';
 
 final _chapters = [
@@ -261,6 +262,8 @@ void main() {
         );
       }
       final pending = Completer<List<Chapter>>();
+      final registry = catalogTestSource();
+      addTearDown(registry.dispose);
       await tester.pumpWidget(
         MaterialApp(
           home: LibraryPage(
@@ -274,6 +277,7 @@ void main() {
               },
             ),
             connectivity: () async => (online: true, metered: false),
+            novelRegistry: registry,
             directoryLoader: (_) => pending.future,
             chapterCountLoader: (_) async => 3,
           ),

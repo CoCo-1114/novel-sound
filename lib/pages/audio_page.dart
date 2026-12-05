@@ -14,6 +14,7 @@ import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/chapter_media.dart';
 import '../models/media_item.dart';
+import '../models/shelf_identity.dart';
 import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/app_theme.dart';
@@ -37,6 +38,7 @@ import '../services/library_store.dart';
 import '../services/listening_session.dart';
 import '../services/media_history_store.dart';
 import '../services/native_player.dart';
+import '../services/novel_plugins.dart';
 import '../services/playback_format.dart';
 import '../services/reader_preferences.dart';
 import '../services/shelf_store.dart';
@@ -136,10 +138,14 @@ class AudioPage extends StatefulWidget {
   final AudioDownloadStore? downloadStore;
 
   final ApiClient? novelApi;
+  final NovelPluginRegistry? novelRegistry;
+  final String source;
 
   const AudioPage({
     super.key,
     this.novelApi,
+    this.novelRegistry,
+    this.source = ShelfIdentity.defaultSource,
     required this.bookId,
     required this.title,
     required this.chapters,
@@ -1759,7 +1765,9 @@ class _AudioPageState extends State<AudioPage> {
           badge: work.label,
           ep: '',
           kind: work.kind == 'video' ? 'video' : 'book',
+          source: widget.source,
         ),
+        novelRegistry: widget.novelRegistry,
       );
     } catch (_) {
       if (!mounted) return;

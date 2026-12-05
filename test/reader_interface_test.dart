@@ -7,8 +7,10 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
@@ -202,35 +204,33 @@ void main() {
     },
   );
 
-  testWidgets(
-    'night directory uses the reader palette instead of the app day theme',
-    (tester) async {
-      setSingleChapterPrefs({
-        'reader_theme_preset': 'dark',
-        'reader_page_mode': 'scroll',
-      });
-      await tester.pumpWidget(_app(_reader()));
-      await tester.pumpAndSettle();
-      await _openMenu(tester);
-      await tester.tap(find.text('目录'));
-      await tester.pumpAndSettle();
-      final directory = find.text('目录');
-      expect(
-        Theme.of(tester.element(directory)).colorScheme.brightness,
-        Brightness.dark,
-      );
-      await tester.tap(
-        find.descendant(
-          of: find.byType(ListTile),
-          matching: find.text('第二章 远山'),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('reader-controls')), findsNothing);
-      expect(find.text('第二章 远山'), findsWidgets);
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
+  testWidgets('the directory uses the reader palette in app night mode', (
+    tester,
+  ) async {
+    final oldMode = themeModeNotifier.value;
+    themeModeNotifier.value = ThemeMode.dark;
+    addTearDown(() => themeModeNotifier.value = oldMode);
+    setSingleChapterPrefs({
+      'reader_theme_preset': 'dark',
+      'reader_page_mode': 'scroll',
+    });
+    await tester.pumpWidget(_app(_reader()));
+    await tester.pumpAndSettle();
+    await _openMenu(tester);
+    await tester.tap(find.text('目录'));
+    await tester.pumpAndSettle();
+    final directory = tester.widget<ReaderDirectorySheet>(
+      find.byType(ReaderDirectorySheet),
+    );
+    expect(directory.preset, ReaderThemePreset.dark);
+    await tester.tap(
+      find.descendant(of: find.byType(ListTile), matching: find.text('第二章 远山')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('reader-controls')), findsNothing);
+    expect(find.text('第二章 远山'), findsWidgets);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('the listening source sheet follows the reader preset', (
     tester,

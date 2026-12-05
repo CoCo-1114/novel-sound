@@ -127,8 +127,8 @@ void main() {
       );
     });
 
-    test('cached waits for the scan, then requires fanqie book rows', () {
-      final fanqie = _row('book:123');
+    test('cached waits for the scan, then requires catalog book rows', () {
+      final fanqie = _row('book:123', source: 'catalog');
       final shuqi = _row('shuqi/book:123', source: 'shuqi');
       final manga = _row('manga:123', kind: 'manga');
       const facts = ShelfFilterFacts(

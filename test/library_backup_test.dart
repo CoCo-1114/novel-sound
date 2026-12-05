@@ -298,7 +298,7 @@ void main() {
       expect(shuqi.item.creationStatus, 0);
       expect(shuqi.item.wordNumber, 123456);
       // Same numeric id, distinct source-qualified identities.
-      expect(ShelfStore.keyOf(fanqie.item), 'shelf_v1:book:123');
+      expect(ShelfStore.keyOf(fanqie.item), 'shelf_v1:fanqie/book:123');
       expect(ShelfStore.keyOf(shuqi.item), 'shelf_v1:shuqi/book:123');
       expect(restored.history, hasLength(2));
       final fanqieHistory = restored.history.singleWhere(
@@ -316,7 +316,7 @@ void main() {
 
       await LibraryBackupService().restore(restored);
       expect(shelf.records(), hasLength(2));
-      expect(shelf.contains('book', '123'), isTrue);
+      expect(shelf.contains('book', '123', source: 'fanqie'), isTrue);
       expect(shelf.contains('book', '123', source: 'shuqi'), isTrue);
       expect(
         (await library.historyEntry('123'))?['chapterId'],
@@ -377,7 +377,7 @@ void main() {
       );
       json['version'] = 3;
       json['history'] = [
-        {'id': 'not-a-book-id', 'kind': 'book', 'source': 'shuqi'},
+        {'id': 'not a book id', 'kind': 'book', 'source': 'shuqi'},
       ];
       expect(
         () => LibraryBackup.decode(

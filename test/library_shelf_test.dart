@@ -14,6 +14,7 @@ import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/novel_plugins.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
@@ -27,6 +28,7 @@ import 'package:fqapp/widgets/home/home_reading_row.dart';
 import 'package:fqapp/widgets/lazy_indexed_stack.dart';
 import 'package:fqapp/widgets/wenku/wenku_reveal.dart';
 
+import 'support/catalog_test_source.dart';
 import 'support/fakes.dart';
 
 void main() {
@@ -956,7 +958,7 @@ void main() {
         final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
         expect(reader.startIndex, 1);
         expect(reader.title, '最近读过的书');
-        expect(reader.localOnly, isFalse);
+        expect(reader.localOnly, isTrue);
         expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
         expect(connectivityChecks, 0);
         final controller = tester
@@ -981,6 +983,8 @@ void main() {
     testWidgets('关闭书架直读时即使有最近章节缓存也先看详情', (tester) async {
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       BookOpenPreferences.instance.resetForTest();
+      final registry = catalogTestSource();
+      addTearDown(registry.dispose);
       await BookOpenPreferences.instance.setShelfDirectReader(false);
       await tester.runAsync(
         () => ShelfStore.instance.add(_item('cached', title: '有缓存的书')),
@@ -995,6 +999,7 @@ void main() {
       await tester.pumpWidget(
         _app(
           cache: cache,
+          novelRegistry: registry,
           readerStore: MemoryReaderStore(entry: {'chapterId': '1'}),
           connectivity: () async => (online: true, metered: false),
         ),
@@ -1014,6 +1019,8 @@ void main() {
 
   group('书架离线直读', () {
     testWidgets('导入章节的小说开启自动续读，普通书籍仍走原入口', (tester) async {
+      final registry = catalogTestSource();
+      addTearDown(registry.dispose);
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('101', title: '已导入的小说'));
         await LibraryStore.instance.mergeImportedHistory([
@@ -1031,6 +1038,7 @@ void main() {
       await tester.pumpWidget(
         _app(
           cache: MemoryChapterCache(),
+          novelRegistry: registry,
           connectivity: () async => (online: false, metered: false),
         ),
       );
@@ -1049,6 +1057,8 @@ void main() {
     });
 
     testWidgets('普通书籍默认直达阅读器，关掉书架开关后停在详情页', (tester) async {
+      final registry = catalogTestSource();
+      addTearDown(registry.dispose);
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('plain', title: '普通小说'));
       });
@@ -1058,6 +1068,7 @@ void main() {
         await tester.pumpWidget(
           _app(
             cache: MemoryChapterCache(),
+            novelRegistry: registry,
             connectivity: () async => (online: false, metered: false),
           ),
         );
@@ -1148,7 +1159,9 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('无网但没有缓存时，仍然走详情页', (tester) async {
+    testWidgets('无网但没有缓存时，仍然走已安装书源的详情页', (tester) async {
+      final registry = catalogTestSource();
+      addTearDown(registry.dispose);
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('no-cache-book', title: '没缓存的书'));
       });
@@ -1156,6 +1169,7 @@ void main() {
       await tester.pumpWidget(
         _app(
           cache: MemoryChapterCache(),
+          novelRegistry: registry,
           connectivity: () async => (online: false, metered: false),
         ),
       );
@@ -1256,12 +1270,14 @@ Widget _app({
   VoidCallback? onBrowse,
   ChapterCache? cache,
   ReaderStore? readerStore,
+  NovelPluginRegistry? novelRegistry,
   Future<ConnectivityView> Function()? connectivity,
 }) => MaterialApp(
   home: LibraryPage(
     onBrowse: onBrowse,
     cacheStore: cache,
     readerStore: readerStore,
+    novelRegistry: novelRegistry,
     connectivity: connectivity,
   ),
 );

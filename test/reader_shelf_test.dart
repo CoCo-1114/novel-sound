@@ -112,6 +112,10 @@ void main() {
     await tester.pump();
 
     final button = find.byKey(const Key('comic_reader_shelf_button'));
+    if (button.evaluate().isEmpty) {
+      await tester.tapAt(tester.getCenter(find.byType(Scaffold)));
+      await tester.pump();
+    }
     expect(button, findsOneWidget);
     // 漫画顶栏改用项目自有 chrome（HomePressable + Lucide），书架键位挂在
     // ComicChromeButton 上，tooltip 不再是 Material IconButton 的属性。

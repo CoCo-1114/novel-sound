@@ -17,6 +17,7 @@ import '../services/api_client.dart';
 import '../services/app_theme_style.dart';
 import '../services/audio_history.dart';
 import '../services/book_open_preferences.dart';
+import '../services/book_updates.dart';
 import '../services/catalogue_order_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
@@ -2123,6 +2124,8 @@ class _DetailPageState extends State<DetailPage> {
       await _push(
         AudioPage(
           novelApi: audio?.api ?? widget.novelApi,
+          novelRegistry: widget.novelRegistry,
+          source: widget.item.source,
           bookId: audioBook,
           title: _displayItem.title,
           cover: _displayItem.cover,
@@ -2485,6 +2488,8 @@ class _DetailPageState extends State<DetailPage> {
       ),
       'audio' => AudioPage(
         novelApi: widget.novelApi,
+        novelRegistry: widget.novelRegistry,
+        source: widget.item.source,
         bookId: _contentId,
         title: _displayItem.title,
         cover: _displayItem.cover,
@@ -2626,8 +2631,14 @@ Future<void> openBookDetail(
   ReaderStore? readerStore,
   Future<ConnectivityView> Function()? connectivity,
   NovelPluginRegistry? novelRegistry,
+  BookDirectoryLoader? directoryLoader,
   bool confirmMissingBookSource = false,
 }) async {
+  final preferences = BookOpenPreferences.instance;
+  await preferences.load();
+  if (!context.mounted) return;
+  final direct =
+      allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   NovelSource? bookSource;
   ApiClient? novelApi;
   if (item.kind == 'book') {
@@ -2664,7 +2675,7 @@ Future<void> openBookDetail(
     }
 
     if (allowAutoOpen &&
-        (package == null ||
+        ((package == null && direct) ||
             !(await (connectivity ?? currentConnectivity)()).online)) {
       CachedBook? cached;
       try {
@@ -2721,11 +2732,7 @@ Future<void> openBookDetail(
     }
     if (!context.mounted) return;
   }
-  final preferences = BookOpenPreferences.instance;
-  await preferences.load();
   if (!context.mounted) return;
-  final direct =
-      allowAutoOpen && (importedResume || preferences.directReaderFor(entry));
   if (direct &&
       bookSource != null &&
       await openRecentBook(
@@ -2733,6 +2740,7 @@ Future<void> openBookDetail(
         item,
         cache: cache,
         readerStore: readerStore,
+        directoryLoader: directoryLoader,
         bookSource: bookSource,
       )) {
     return;

@@ -1,10 +1,7 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/audio_extra.dart';
@@ -12,44 +9,16 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
-import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/widgets/audio/audio_sections.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
+import 'support/catalog_test_source.dart';
 import 'support/controlled_player.dart';
 
 const _related = RelatedWork(kind: 'book', id: 'novel', title: '关联原著');
 
 void main() {
-  setUpAll(() async {
-    // Initialize this isolate's shared API with an offline HTTP client. The
-    // related-work route still builds its real DetailPage and listening entry.
-    final api = http.runWithClient(
-      () => ApiClient.instance,
-      () => MockClient((request) async {
-        final data = request.url.path.endsWith('/directory')
-            ? {
-                'chapterListWithVolume': [
-                  [
-                    {'itemId': 'novel-1', 'title': '原著第一章'},
-                  ],
-                ],
-              }
-            : <String, Object>{};
-        return http.Response(
-          jsonEncode({'code': 0, 'data': data}),
-          200,
-          headers: {'content-type': 'application/json; charset=utf-8'},
-        );
-      }),
-    );
-    expect(
-      (await api.directoryChapters('novel')).single.single.itemId,
-      'novel-1',
-    );
-  });
-
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
@@ -71,7 +40,10 @@ void main() {
       expect(original.isPlaying, isFalse);
       expect(session.store.entry?['position'], 37.5);
       expect(ListeningSession.instance.playing, isFalse);
-      expect(find.byType(DetailPage), findsOneWidget);
+      expect(
+        tester.widget<DetailPage>(find.byType(DetailPage)).item.source,
+        'test-audio',
+      );
       // The ported detail page keeps 听书 in its archive header.
       final listen = find.byKey(const Key('detail_action_听书'));
       await _waitFor(tester, listen);
@@ -203,6 +175,8 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
 }
 
 Future<void> _mount(WidgetTester tester, _Session session) async {
+  addTearDown(session.registry.dispose);
+  await session.registry.load();
   await tester.binding.setSurfaceSize(const Size(430, 932));
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox.shrink());
@@ -226,6 +200,12 @@ class _Session {
   final players = <ControlledNativePlayer>[];
   final navigator = GlobalKey<NavigatorState>();
   final pushes = _RouteObserver();
+  final registry = catalogTestSource(
+    sourceId: 'test-audio',
+    chapters: [
+      {'chapterId': 'novel-1', 'title': '原著第一章'},
+    ],
+  );
 
   _Session({this.firstPlayer, this.sourceLoader});
 
@@ -233,6 +213,8 @@ class _Session {
     navigatorKey: navigator,
     navigatorObservers: [pushes],
     home: AudioPage(
+      novelRegistry: registry,
+      source: 'test-audio',
       bookId: 'recording',
       title: '原录音',
       chapters: [

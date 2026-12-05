@@ -123,6 +123,7 @@ class LibraryPage extends StatefulWidget {
   final Future<ConnectivityView> Function()? connectivity;
   final BookDirectoryLoader? directoryLoader;
   final BookChapterCountLoader? chapterCountLoader;
+  final NovelPluginRegistry? novelRegistry;
 
   /// 后台检查目录更新的最短间隔；下拉刷新总是强制检查。测试可传
   /// [Duration.zero]，让每次可见 / 回前台都真正重查。
@@ -141,6 +142,7 @@ class LibraryPage extends StatefulWidget {
     this.connectivity,
     this.directoryLoader,
     this.chapterCountLoader,
+    this.novelRegistry,
     this.updateCheckInterval = const Duration(minutes: 10),
     this.shellIndex = 2,
   });

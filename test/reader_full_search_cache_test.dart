@@ -222,13 +222,13 @@ void main() {
 
   testWidgets('cached Shuqi misses require a source loader', (tester) async {
     final cache = MemoryChapterCache();
-    cache.content['shuqi:offline'] = {
+    cache.content['plugin:shuqi:offline'] = {
       '0': _cacheText('needle cached chapter'),
       '1': _cacheText('needle prefetched chapter'),
     };
     final panel = await _mountSearch(
       tester,
-      bookId: 'shuqi:offline',
+      bookId: 'plugin:shuqi:offline',
       cache: cache,
     );
     final errors = <Object>[];
@@ -264,7 +264,7 @@ void main() {
     final calls = <String>[];
     final panel = await _mountSearch(
       tester,
-      bookId: 'shuqi:cancel',
+      bookId: 'plugin:shuqi:cancel',
       cache: MemoryChapterCache(),
       loader: (chapter) async {
         calls.add(chapter.itemId);

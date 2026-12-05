@@ -28,9 +28,9 @@ MediaItem _item({
 void main() {
   test('identity 使用源限定键，与 ShelfIdentity 存储键同源', () {
     final fanqie = ArchiveShelfEntry(item: _item());
-    expect(fanqie.contentKey, 'book:123');
+    expect(fanqie.contentKey, 'fanqie/book:123');
     expect(fanqie.identity, fanqie.contentKey);
-    expect(shelfStorageKeyOf(fanqie.item), 'shelf_v1:book:123');
+    expect(shelfStorageKeyOf(fanqie.item), 'shelf_v1:fanqie/book:123');
 
     final shuqi = ArchiveShelfEntry(item: _item(source: 'shuqi'));
     expect(shuqi.identity, 'shuqi/book:123');
@@ -39,7 +39,7 @@ void main() {
     final drama = ArchiveShelfEntry(
       item: _item(kind: 'video', seriesId: '9', id: '7'),
     );
-    expect(drama.identity, 'video:9');
+    expect(drama.identity, 'fanqie/video:9');
   });
 
   test('整书进度原样透传，不按章节重算', () {
@@ -161,19 +161,19 @@ void main() {
     );
   });
 
-  test('fileCode 沿用搜索页 FQ-/SQ- 约定', () {
-    expect(ArchiveShelfEntry(item: _item(id: '123')).fileCode, 'FQ-00123');
+  test('fileCode uses the plugin source as its prefix', () {
+    expect(ArchiveShelfEntry(item: _item(id: '123')).fileCode, 'FANQIE-00123');
     expect(
       ArchiveShelfEntry(
         item: _item(id: '123', source: 'shuqi'),
       ).fileCode,
-      'SQ-00123',
+      'SHUQI-00123',
     );
     expect(
       ArchiveShelfEntry(item: _item(id: 'local_1_ab')).fileCode,
-      'FQ-local_1_ab',
+      'FANQIE-local_1_ab',
     );
-    expect(ArchiveShelfEntry(item: _item(id: '')).fileCode, 'FQ-UNFILED');
+    expect(ArchiveShelfEntry(item: _item(id: '')).fileCode, 'FANQIE-UNFILED');
   });
 
   test('父类字段与未知类型不抛错', () {
@@ -202,8 +202,8 @@ void main() {
   });
 
   test('archiveSourceLabel 映射来源与媒介', () {
-    expect(archiveSourceLabel(_item(), local: false), '番茄');
-    expect(archiveSourceLabel(_item(source: 'shuqi'), local: false), '书旗');
+    expect(archiveSourceLabel(_item(), local: false), 'fanqie');
+    expect(archiveSourceLabel(_item(source: 'shuqi'), local: false), 'shuqi');
     expect(archiveSourceLabel(_item(kind: 'video'), local: false), '短剧');
     expect(archiveSourceLabel(_item(kind: 'manju'), local: false), '漫剧');
     expect(archiveSourceLabel(_item(source: 'shuqi'), local: true), '本地');

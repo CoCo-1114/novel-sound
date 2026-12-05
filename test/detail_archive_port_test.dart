@@ -6,6 +6,7 @@ import 'package:fqapp/models/book_comment.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/services/catalogue_order_preferences.dart';
+import 'package:fqapp/widgets/detail/detail_archive.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 import 'support/fakes.dart';
@@ -121,9 +122,12 @@ void main() {
     expect(find.text('短剧详情'), findsOneWidget);
     expect(find.text('小说详情'), findsNothing);
     expect(find.text('图书详情'), findsNothing);
-    // The identity meta carries the matching 番茄 source, not 番茄小说.
-    expect(find.textContaining('番茄短剧'), findsOneWidget);
-    expect(find.textContaining('番茄小说'), findsNothing);
+    expect(
+      tester
+          .widget<DetailArchiveIdentity>(find.byType(DetailArchiveIdentity))
+          .sourceLabel,
+      '短剧',
+    );
   });
 
   testWidgets('the ID row and reviews stay above the inline catalogue', (

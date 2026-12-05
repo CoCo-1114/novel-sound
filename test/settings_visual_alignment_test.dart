@@ -121,6 +121,7 @@ void main() {
 
   testWidgets('清空历史使用破坏性确认框，确认键不再是红色文字按钮', (tester) async {
     await pumpSettings(tester);
+    await tester.scrollUntilVisible(find.text('数据'), 200);
     await tester.tap(find.text('数据'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('清空历史'));
@@ -214,7 +215,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 右栏默认是外观分类；嵌套 Navigator 只有一条路由，所以没有返回键。
+      // 右栏默认显示书源插件，切到外观后仍只有一条嵌套路由。
+      await tester.tap(find.widgetWithText(SettingsRow, '外观'));
+      await tester.pumpAndSettle();
       expect(find.text('主题模式'), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
 
@@ -289,11 +292,11 @@ void main() {
     expect(find.byType(SettingsSectionHeader), findsNothing);
     expect(find.byType(SettingsGroupCard), findsNothing);
     await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('backup-fanqie')),
+      find.byKey(const ValueKey('backup-source-account')),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.byKey(const ValueKey('backup-fanqie')), findsOneWidget);
-    expect(find.text('导入番茄书架'), findsOneWidget);
+    expect(find.byKey(const ValueKey('backup-source-account')), findsOneWidget);
+    expect(find.text('从书源账号导入'), findsOneWidget);
   });
 }

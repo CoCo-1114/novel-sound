@@ -266,7 +266,7 @@ Rust 核心按 `arm64-v8a` 与 `armeabi-v7a` 两个 ABI 产出（`scripts/build_
 
 向 fork 的 `codex/zip-source-migration` 推送后，[自动发布工作流](.github/workflows/fork-release.yml) 会并行构建 Android、Windows、Linux、macOS 和 iOS。全部随同一提交构建通过后，GitHub Releases 会发布带 SHA-256 校验清单的预发布。
 
-Android 使用共存包包名 `com.fqapp.fqapp.mod` 和既有的 `novel-local` 证书。fork 的 Actions Secrets 提供 `FORK_ANDROID_KEYSTORE_BASE64` 和 `FORK_ANDROID_KEYSTORE_PASSWORD`，构建号为 2246 加该发布工作流的运行编号。iOS 附件为未签名 IPA，真机安装需另行签名。
+Android 使用共存包包名 `com.fqapp.fqapp.mod` 和既有的 `novel-local` 证书。fork 的 Actions Secrets 提供 `FORK_ANDROID_KEYSTORE_BASE64` 和 `FORK_ANDROID_KEYSTORE_PASSWORD`。基础构建号为 2246 加该发布工作流的运行编号，Flutter 分架构打包时会为 ARM64 和 ARMv7 的 APK 分别增加 2000 和 1000。iOS 附件为未签名 IPA，真机安装需另行签名。
 
 打开 [Actions → Android APK](https://github.com/ch6vip/novel-sound/actions/workflows/android-apk.yml)，
 点击 **Run workflow** 即可从源码构建。`master` 上的应用、原生库及构建配置变更也会自动触发。

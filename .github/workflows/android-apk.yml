@@ -526,8 +526,20 @@ jobs:
               "${version_args[@]}" \
               --report-dir "build/ci-artifacts/verification/$abi"
             if [ -n "$FQAPP_FORK_BUILD_NUMBER" ]; then
-              grep -Fq "name='com.fqapp.fqapp.mod' versionCode='$FQAPP_FORK_BUILD_NUMBER'" \
-                "build/ci-artifacts/verification/$abi/aapt-badging.log"
+              # Flutter adds an ABI-specific offset to split APK version codes.
+              case "$abi" in
+                arm64-v8a) abi_offset=2000 ;;
+                armeabi-v7a) abi_offset=1000 ;;
+              esac
+              expected_code=$((FQAPP_FORK_BUILD_NUMBER + abi_offset))
+              report="build/ci-artifacts/verification/$abi/report.json"
+              if ! jq -e --argjson code "$expected_code" --arg version "$version_name" \
+                '.application | .package_name == "com.fqapp.fqapp.mod" and .version_code == $code and .version_name == $version' \
+                "$report" >/dev/null; then
+                echo "::error::$abi must be com.fqapp.fqapp.mod version $version_name with versionCode $expected_code"
+                jq '.application' "$report"
+                exit 1
+              fi
             fi
             cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "build/ci-artifacts/app-$abi-release.apk"
           done

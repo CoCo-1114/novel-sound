@@ -1,20 +1,18 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/home_cell.dart';
 import '../models/search_discovery.dart';
 import '../models/media_item.dart';
-import '../services/api_client.dart';
+import '../services/novel_plugins.dart';
 import '../services/app_log.dart';
 import '../services/app_style_tokens.dart';
 import '../services/app_theme_style.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/desktop_platform.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/frame_stats.dart';
 import '../services/shell_visibility.dart';
 import '../services/home_continue_preferences.dart';
@@ -30,17 +28,18 @@ import '../widgets/home/home_cell_renderers.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
 import '../widgets/home/home_masthead.dart';
-import '../widgets/home/home_theme_button.dart';
+import '../widgets/home/home_theme_toggle.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_reading_row.dart';
 import '../widgets/home/home_shelf.dart';
+import '../widgets/wenku/sliver_masonry_grid.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
 import '../widgets/home/ugc_story_feed.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'cached_book_reader.dart';
-import 'category_page.dart';
+import 'novel_plugins_page.dart';
 import 'detail_page.dart';
 import 'rank_page.dart';
 import 'search_page.dart';
@@ -194,7 +193,6 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     final store = LibraryStore.instance;
     if (store.isInitialized) {
       _historyListenable = store.historyListenable
@@ -207,19 +205,16 @@ class _HomePageState extends ConsumerState<HomePage> {
     unawaited(HomeContinuePreferences.instance.load());
     shellVisibleTab.addListener(_onShellVisibility);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(homeProvider.notifier).load();
+      if (mounted && _loadsFeed(ref.read(homeProvider).tabIndex)) {
+        ref.read(homeProvider.notifier).load();
+      }
     });
   }
 
-  void _onDramaChanged() {
-    _tabProgress.value = 0;
-    _blocksBody = null;
-    _onLocalDataChanged();
-    final index = ref.read(homeProvider).tabIndex;
-    if (index < homeCategories.length &&
-        !DramaFeaturePreferences.allowsLabel(homeCategories[index].label)) {
-      _selectTab(0);
-    }
+  bool _loadsFeed(int index) {
+    final notifier = ref.read(homeProvider.notifier);
+    return !notifier.isPluginBookstore(index) ||
+        notifier.bookstorePlugin?.hasBookstoreFeed == true;
   }
 
   void _onLocalDataChanged() {
@@ -295,21 +290,27 @@ class _HomePageState extends ConsumerState<HomePage> {
     for (final controller in _tabScrolls.values) {
       controller.dispose();
     }
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
     _tabProgress.dispose();
     super.dispose();
   }
 
   void _onScroll() {
     if (!mounted || !_visible) return;
-    if (_isUgcTab(ref.read(homeProvider).tabIndex)) return;
+    final index = ref.read(homeProvider).tabIndex;
+    if (_isUgcTab(index) || !_loadsFeed(index)) return;
+    final state = ref.read(homeProvider);
+    final noVisibleContent =
+        state.error == null &&
+        _visibleItems(state).isEmpty &&
+        _cellsOfCurrentTab(state).isEmpty;
     if (!_scroll.hasClients) {
-      final state = ref.read(homeProvider);
-      if (state.error == null && _visibleItems(state).isEmpty) _maybeLoadMore();
+      if (noVisibleContent) _maybeLoadMore();
       return;
     }
     final position = _scroll.position;
-    if (position.pixels >= position.maxScrollExtent - 600) _maybeLoadMore();
+    if (noVisibleContent || position.pixels >= position.maxScrollExtent - 600) {
+      _maybeLoadMore();
+    }
   }
 
   /// Short and empty pages must continue even without a user scroll event.
@@ -332,7 +333,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     _loadMoreTimer?.cancel();
     _loadMoreTimer = null;
     // 每个分类有自己的 ScrollController，不需要在这里回顶。
-    ref.read(homeProvider.notifier).selectTab(index);
+    ref
+        .read(homeProvider.notifier)
+        .selectTab(index, loadFeed: _loadsFeed(index));
     _scheduleExternalSync();
   }
 
@@ -388,21 +391,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     _tabStates[state.tabIndex] = state;
     _scheduleExternalSync();
     final palette = HomePalette.of(context);
-    final allCategories = _categoriesOf(state);
-    final visibleTabs = [
-      for (var i = 0; i < allCategories.length; i++)
-        if (DramaFeaturePreferences.allowsLabel(allCategories[i].label)) i,
-    ];
-    final categories = [for (final index in visibleTabs) allCategories[index]];
-    final selected = visibleTabs
-        .indexOf(state.tabIndex)
-        .clamp(0, visibleTabs.length - 1);
-    void selectVisible(int index) {
-      if (index >= 0 && index < visibleTabs.length) {
-        _selectTab(visibleTabs[index]);
-      }
-    }
-
+    final categories = _categoriesOf(state);
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     return Scaffold(
       backgroundColor: palette.canvas,
@@ -439,8 +428,8 @@ class _HomePageState extends ConsumerState<HomePage> {
                             child: ValueListenableBuilder<double>(
                               valueListenable: _tabProgress,
                               builder: (context, progress, _) => HomeTabBar(
-                                selectedIndex: selected,
-                                onSelect: selectVisible,
+                                selectedIndex: state.tabIndex,
+                                onSelect: _selectTab,
                                 categories: categories,
                                 progress: progress,
                                 showBottomBorder: false,
@@ -448,36 +437,8 @@ class _HomePageState extends ConsumerState<HomePage> {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          const HomeThemeButton(),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            key: const Key('home_category_button'),
-                            onPressed: _openCategory,
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: palette.ink,
-                              backgroundColor: palette.surface,
-                              side: BorderSide(color: palette.line),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              minimumSize: const Size(0, 32),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            icon: Icon(
-                              LucideIcons.layout_grid,
-                              size: 15,
-                              color: palette.ink,
-                            ),
-                            label: const Text(
-                              '分类',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
+                          const HomeThemeToggle(
+                            style: HomeThemeToggleStyle.desktop,
                           ),
                         ],
                       ),
@@ -487,19 +448,21 @@ class _HomePageState extends ConsumerState<HomePage> {
                   if (AppStyleTokens.of(context).isClassic)
                     HomeHero(
                       onSearch: _openSearch,
-                      onCategory: _openCategory,
+                      trailing: const HomeThemeToggle(
+                        style: HomeThemeToggleStyle.pill,
+                      ),
                       cueLoader: widget.cueLoader,
                     )
                   else
                     HomeMasthead(
                       onSearch: _openSearch,
-                      onCategory: _openCategory,
+                      trailing: const HomeThemeToggle(),
                     ),
                   ValueListenableBuilder<double>(
                     valueListenable: _tabProgress,
                     builder: (context, progress, _) => HomeTabBar(
-                      selectedIndex: selected,
-                      onSelect: selectVisible,
+                      selectedIndex: state.tabIndex,
+                      onSelect: _selectTab,
                       categories: categories,
                       progress: progress,
                     ),
@@ -518,9 +481,9 @@ class _HomePageState extends ConsumerState<HomePage> {
                       });
                       return ClipRect(
                         child: TabSwipeArea.pages(
-                          index: selected,
+                          index: state.tabIndex,
                           count: categories.length,
-                          onSelect: selectVisible,
+                          onSelect: _selectTab,
                           // The header lives outside the swipe area, so it
                           // cannot see the drag offset; this is how the
                           // underline learns to follow the finger.
@@ -529,11 +492,8 @@ class _HomePageState extends ConsumerState<HomePage> {
                               _tabProgress.value = value;
                             }
                           },
-                          pageBuilder: (context, target) => _buildTabPage(
-                            visibleTabs[target],
-                            gridWidth,
-                            textScale,
-                          ),
+                          pageBuilder: (context, target) =>
+                              _buildTabPage(target, gridWidth, textScale),
                         ),
                       );
                     },
@@ -583,6 +543,24 @@ class _HomePageState extends ConsumerState<HomePage> {
   Widget _buildTabPage(int target, double gridWidth, double textScale) {
     final palette = HomePalette.of(context);
     final kind = ref.read(homeProvider.notifier).identityOf(target).kind;
+    if (!_loadsFeed(target)) {
+      final installed = ref.read(homeProvider.notifier).bookstorePlugin != null;
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FilledButton(
+              onPressed: () => openNovelPlugins(context),
+              child: Text(installed ? '更新插件' : '导入插件'),
+            ),
+            TextButton(
+              onPressed: () => openNovelPluginSearch(context),
+              child: const Text('从书源搜索小说'),
+            ),
+          ],
+        ),
+      );
+    }
     if (kind == 'ugc') {
       return ValueListenableBuilder<int?>(
         valueListenable: shellVisibleTab,
@@ -786,9 +764,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     final entries = <MediaItem>[];
     final seen = <String>{};
     var rendered = false;
-    for (final original in cells) {
-      final cell = _visibleCell(original);
-      if (cell == null) continue;
+    for (final cell in cells) {
       // 只有真拿到 widget 才算处理过。handles() 为真但 build() 返回 null 时
       // 要落到 card 分支，否则这个块会被静默跳过。
       final custom = HomeCellRenderers.handles(cell.showType)
@@ -908,8 +884,16 @@ class _HomePageState extends ConsumerState<HomePage> {
     final radius = classic ? 12.0 : tokens.coverRadius;
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-      sliver: SliverGrid(
-        gridDelegate: homeShelfDelegate(context, gridWidth),
+      sliver: SliverMasonryGrid(
+        columns: homeShelfColumns(context, gridWidth),
+        crossAxisSpacing: homeGridGap,
+        mainAxisSpacing: 20,
+        layoutKey: (
+          classic,
+          tokens.showDecorativeCodes,
+          entries.firstOrNull?.id,
+          MediaQuery.textScalerOf(context),
+        ),
         delegate: SliverChildBuilderDelegate((context, index) {
           final item = entries[index];
           final key = '${item.kind}:${item.id}';
@@ -981,25 +965,23 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  /// 官方搜索行右上角的「分类」入口（`alx.xml` `i_y`）。官方点它走
-  /// `turnToCategoryTab` → `//category` 路由（`BookCategoryActivity` →
-  /// `KmpCategoryFragment`）；这里打开同结构的分类页。
-  void _openCategory() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const CategoryPage()),
-    );
-  }
-
   /// The rank board. Its catalogue (and the rank id the entries endpoint needs)
   /// only exist inside the novel homepage response the app already fetches.
   ///
   /// Note: 榜单目录与 rank_id 的来源 — 见
   /// .agents/notes/implemented/feature/2026-09-11-discovery-pages.md
   void _openRanks() {
+    final api = NovelPluginRegistry.instance.catalogApi;
+    if (api == null) {
+      openNovelPlugins(context);
+      return;
+    }
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const RankPage()),
+      MaterialPageRoute(
+        builder: (_) =>
+            RankPage(catalogLoader: api.rankCatalog, pageLoader: api.rankBoard),
+      ),
     );
   }
 
@@ -1009,47 +991,31 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// the same rank endpoint and swaps the preview in place, so the page stays
   /// put. Only the first page is needed — the rail scrolls the rest.
   Future<List<MediaItem>> _loadRankPreview(String rankId, int algo) async {
-    final board = await ApiClient.instance.rankBoard(
-      rankId: rankId,
-      algo: algo,
-    );
+    final api = NovelPluginRegistry.instance.catalogApi;
+    if (api == null) return const [];
+    final board = await api.rankBoard(rankId: rankId, algo: algo);
     return [
       for (final entry in board.entries)
         if (entry.id.isNotEmpty) entry.toMediaItem(),
     ];
   }
 
-  HomeCell? _visibleCell(HomeCell cell) {
-    if (DramaFeaturePreferences.visible) return cell;
-    if (!DramaFeaturePreferences.allowsLabel(cell.name)) return null;
-    final items = cell.items
-        .where((item) => DramaFeaturePreferences.allowsKind(item.kind))
-        .toList();
-    final children = [for (final child in cell.children) ?_visibleCell(child)];
-    if (cell.showType != kHomeCellRank &&
-        !cell.isEmpty &&
-        items.isEmpty &&
-        children.every((child) => child.isEmpty)) {
-      return null;
-    }
-    return HomeCell(
-      id: cell.id,
-      name: cell.name,
-      showType: cell.showType,
-      style: cell.style,
-      extra: cell.extra,
-      items: items,
-      children: children,
-      url: cell.url,
-    );
-  }
-
   void _openItem(MediaItem item) {
-    if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
     openBookDetail(context, item);
   }
 
   Future<void> _resumeItem(MediaItem item) async {
+    if (item.kind == 'book') {
+      await openBookDetail(
+        context,
+        item,
+        entry: BookOpenEntry.shelf,
+        importedResume: true,
+        cache: widget.cacheStore,
+        readerStore: widget.readerStore,
+      );
+      return;
+    }
     if (await openRecentBook(
       context,
       item,

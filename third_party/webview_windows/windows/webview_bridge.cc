@@ -634,13 +634,37 @@ void WebviewBridge::HandleMethodCall(
     return result->Error(kMethodFailed);
   }
 
-  if (method_name == "getFanqieCookies") {
+  if (method_name == "getCookiesForUrl") {
+    const auto url = std::get_if<std::string>(method_call.arguments());
+    if (!url) return result->Error(kErrorInvalidArgs);
     std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> shared_result = std::move(result);
-    webview_->GetFanqieCookies([shared_result](bool success, const std::string& json) {
+    webview_->GetCookiesForUrl(*url, [shared_result](bool success, const std::string& json) {
       if (success) shared_result->Success(json);
       else shared_result->Error(kMethodFailed, "Cannot read official session.");
     });
     return;
+  }
+
+  if (method_name == "setNavigationHosts") {
+    const auto list = std::get_if<flutter::EncodableList>(method_call.arguments());
+    if (!list || list->empty() || list->size() > 16) {
+      return result->Error(kErrorInvalidArgs);
+    }
+    std::vector<std::wstring> hosts;
+    for (const auto& item : *list) {
+      const auto host = std::get_if<std::string>(&item);
+      if (!host || host->empty() || host->size() > 255 ||
+          host->find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-",
+                                  host->starts_with("*.") ? 2 : 0) !=
+              std::string::npos) {
+        return result->Error(kErrorInvalidArgs);
+      }
+      hosts.push_back(util::Utf16FromUtf8(*host));
+    }
+    if (!webview_->SetNavigationHosts(std::move(hosts))) {
+      return result->Error(kErrorNotSupported, "Navigation policy is unavailable.");
+    }
+    return result->Success();
   }
 
   // clearCookies
@@ -657,6 +681,16 @@ void WebviewBridge::HandleMethodCall(
       return result->Success();
     }
     return result->Error(kMethodFailed);
+  }
+
+  if (method_name == "clearProfileData") {
+    std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> shared_result = std::move(result);
+    const auto complete = [shared_result](bool success) {
+      if (success) shared_result->Success();
+      else shared_result->Error(kMethodFailed, "Cannot clear profile browsing data.");
+    };
+    if (!webview_->ClearProfileData(complete)) complete(false);
+    return;
   }
 
   // setCacheDisabled: bool

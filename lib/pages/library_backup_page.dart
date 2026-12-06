@@ -7,7 +7,7 @@
 //
 // fqapp's `LibraryBackupService` / `LibraryBackup` model, the snackbar/scroll
 // feedback, the AI-compatible export options (whole backup and per-book AI
-// assets), the group counts and the 番茄 import route are shared by both.
+// assets), the group counts and the 默认书源 import route are shared by both.
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -18,9 +18,8 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../models/library_backup.dart';
 import '../services/app_theme_style.dart';
 import '../services/library_backup_service.dart';
-import '../services/linux_platform.dart';
+import '../services/novel_plugins.dart';
 import '../services/shelf_group_store.dart';
-import '../services/shelf_store.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/data_transfer_widgets.dart';
 import '../widgets/home/home_design.dart';
@@ -29,7 +28,6 @@ import '../widgets/settings/settings_archive_page.dart';
 import '../widgets/settings/settings_scroll_anchor.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'ai_reading/settings/ai_settings_widgets.dart';
-import 'fanqie_history_import_page.dart';
 import 'multi_device_sync_page.dart';
 import 'webdav_sync_page.dart';
 import '../services/sync/multi_device_sync_service.dart';
@@ -44,6 +42,7 @@ class LibraryBackupPage extends StatefulWidget {
 class _LibraryBackupPageState extends State<LibraryBackupPage> {
   final _service = LibraryBackupService();
   LibraryBackup? _preview;
+  bool _accountPreview = false;
   String? _busy;
   String? _message;
   bool _error = false;
@@ -88,7 +87,6 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
             ? '恢复未完成，部分记录可能已写入。可重试同一文件，已存在的数据会保留。'
             : switch (error) {
                 FormatException() => error.message,
-                StateError() => error.message,
                 PlatformException() => error.message ?? '文件操作失败，请重试',
                 MissingPluginException() => '当前运行环境不支持系统文件选择器',
                 _ => '无法完成操作，请确认本机数据已加载、存储空间充足后重试',
@@ -170,38 +168,18 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
   }
 
   Future<void> _exportBook() async {
-    final Set<String> ids;
-    try {
-      ids = await _service.aiBookIds();
-    } catch (error) {
-      if (mounted) aiShowSnack(context, 'AI 资产读取失败：$error');
-      return;
-    }
+    final ids = await _service.aiBookIds();
     if (!mounted) return;
     if (ids.isEmpty) {
       aiShowSnack(context, '本机还没有可导出的 AI 资产');
       return;
     }
     final sorted = ids.toList()..sort();
-    final titles = {
-      for (final record in ShelfStore.instance.records())
-        if (record.item.kind == 'book')
-          record.item.seriesId ?? record.item.id: record.item.title,
-    };
     final selected = await showAiChoiceDialog(
       context,
       title: '按书导出 AI 资产',
       message: '每本书一个备份文件；文件仍包含书架和进度，导入时按顺序恢复即可。',
-      options: [
-        for (final id in sorted)
-          (
-            key: id,
-            label: titles[id]?.trim().isNotEmpty == true
-                ? '${titles[id]}（$id）'
-                : '未在书架中的书籍（$id）',
-            selected: false,
-          ),
-      ],
+      options: [for (final id in sorted) (key: id, label: id, selected: false)],
     );
     if (selected == null || !mounted) return;
     await _run('正在按书导出…', () async {
@@ -218,7 +196,10 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
   }
 
   Future<void> _pick() => _run('请选择备份文件，读取后会显示预览…', () async {
-    setState(() => _preview = null);
+    setState(() {
+      _preview = null;
+      _accountPreview = false;
+    });
     final backup = await _service.pick();
     if (!mounted) return;
     setState(() {
@@ -227,14 +208,55 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
     });
   });
 
+  Future<void> _importAccount() => _run('正在读取书源账号…', () async {
+    final registry = NovelPluginRegistry.instance;
+    await registry.load();
+    if (!mounted) return;
+    final providers = registry.accountPlugins;
+    if (providers.isEmpty) {
+      setState(() => _message = '请先安装支持账号导入的书源插件');
+      return;
+    }
+    final id = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('选择账号书源'),
+        children: [
+          for (final provider in providers)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, provider.id),
+              child: Text(provider.name),
+            ),
+        ],
+      ),
+    );
+    if (id == null || !mounted) return;
+    final backup = await registry.readAccountLibrary(
+      id,
+      onShelfMetadataProgress: (completed, total) {
+        if (mounted) setState(() => _busy = '正在补全书名 $completed/$total…');
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _preview = backup;
+      _accountPreview = backup != null;
+      if (backup == null) _message = '已取消账号导入';
+    });
+  });
+
   Future<void> _restore() async {
     final backup = _preview;
     if (backup == null) return;
     await _run('正在恢复，请稍候…', () async {
-      final result = await _service.restore(backup);
+      final result = await _service.restore(
+        backup,
+        fillMissingShelfMetadata: _accountPreview,
+      );
       if (!mounted) return;
       setState(() {
         _preview = null;
+        _accountPreview = false;
         final groups = backup.groupsIncluded
             ? '、${result.groups} 个分组（${result.assignments} 条分类归属）'
             : '';
@@ -275,7 +297,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
         child: const SettingsHeading(
           title: '书架随你走',
           subtitle:
-              '备份本机收藏与进度，或从番茄带回书架。只补充缺失的收藏与进度，'
+              '备份本机收藏与进度，或从书源账号带回书架。只补充缺失的收藏与进度，'
               '保留本机已有记录。',
         ),
       ),
@@ -370,17 +392,12 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
       ),
       const SizedBox(height: 14),
       SettingsEntryCard(
-        key: const ValueKey('backup-fanqie'),
+        key: const ValueKey('backup-source-account'),
         icon: LucideIcons.book_open,
-        title: '导入番茄书架',
-        subtitle: isLinuxDesktop ? '仅支持已保存的番茄历史 JSON 文件' : '网页登录、最近采集和旧版历史文件',
+        title: '从书源账号导入',
+        subtitle: '通过已安装的插件读取书架和阅读历史',
         enabled: enabled,
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute<void>(
-            builder: (_) => const FanqieHistoryImportPage(),
-          ),
-        ),
+        onTap: _importAccount,
       ),
       if (preview != null) ...[
         const SizedBox(height: 28),

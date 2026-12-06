@@ -176,8 +176,16 @@ extension _ReaderPageSelection on _ReaderPageState {
   void _openSelectionBar({required Offset anchor}) {
     final selection = _selection;
     if (selection == null || !selection.isValid) return;
+    final bottom = _selectionBoundGlobal(isStart: false);
+    final top = _selectionBoundGlobal(isStart: true);
     _setState(() {
-      _selectionBarAnchor = anchor;
+      _selectionBarAnchor = Offset(
+        anchor.dx,
+        bottom == null
+            ? anchor.dy
+            : bottom.dy + _ReaderPageState._barSelectionClearance,
+      );
+      _selectionBarTopAnchor = top;
       _selectionBarOpen = true;
     });
   }
@@ -203,56 +211,32 @@ extension _ReaderPageSelection on _ReaderPageState {
   /// and the flip/clamp maths run against the overlay's own size. Using the
   /// window geometry directly shifted the bar one status-bar height down on
   /// every device whose top inset is non-zero.
-  Widget? _selectionBar(
-    ReaderThemePreset preset,
-    EdgeInsets windowPadding,
-    Size view,
-  ) {
+  Widget? _selectionBar(ReaderThemePreset preset, EdgeInsets windowPadding) {
     final selection = _selection;
     if (!_selectionBarOpen || selection == null || !selection.isValid) {
       return null;
     }
+    final media = MediaQuery.of(context);
     final underlined = _selectionUnderlined;
-    // 段评 entry: whole-paragraph long presses only, and only when the pressed
-    // paragraph actually carries comments. Naming the block from the selection
-    // start is what the other whole-paragraph actions already do.
-    final pressedPara = selection.isWholeParagraph
-        ? _chapterLayout?.blockAtOffset(selection.start)?.paraIndex
-        : null;
-    final showIdeas = pressedPara != null && _paragraphHasIdeas(pressedPara);
     var anchor = _selectionBarAnchor;
-    Offset? topAnchor;
+    var topAnchor = _selectionBarTopAnchor;
+    var view = media.size;
+    var safeArea = media.padding;
     var avoidBottom = _controlsVisible
         ? _ReaderPageState._bottomBarHeight
         : 0.0;
     final overlayBox =
         _selectionOverlayKey.currentContext?.findRenderObject() as RenderBox?;
-    if (overlayBox != null && overlayBox.attached && overlayBox.hasSize) {
+    if (overlayBox != null && overlayBox.attached) {
       anchor = overlayBox.globalToLocal(_selectionBarAnchor);
-      Offset? visibleBound(bool isStart) {
-        final global = _selectionBoundGlobal(isStart: isStart);
-        if (global == null) return null;
-        final local = overlayBox.globalToLocal(global);
-        // Paged mode can keep an adjacent column mounted outside the viewport.
-        return local.dx >= 0 &&
-                local.dx <= view.width &&
-                local.dy >= 0 &&
-                local.dy <= view.height
-            ? local
-            : null;
-      }
-
-      topAnchor = visibleBound(true);
-      final bottomAnchor = visibleBound(false);
-      if (bottomAnchor != null) {
-        anchor = Offset(
-          anchor.dx,
-          bottomAnchor.dy + _ReaderPageState._barSelectionClearance,
-        );
-      }
+      topAnchor = _selectionBarTopAnchor == null
+          ? null
+          : overlayBox.globalToLocal(_selectionBarTopAnchor!);
+      view = overlayBox.size;
       // The system insets are already consumed by the outer SafeArea, so the
       // overlay only needs a margin of its own; the reader's bottom toolbar
       // height includes the bottom inset, so subtract what SafeArea padded.
+      safeArea = EdgeInsets.zero;
       avoidBottom = (avoidBottom - windowPadding.bottom).clamp(
         0.0,
         double.infinity,
@@ -267,6 +251,11 @@ extension _ReaderPageSelection on _ReaderPageState {
             .dy;
         avoidBottom = (view.height - top).clamp(0.0, view.height);
       }
+    } else {
+      // No overlay box (loading/error fallback): the top anchor would be in a
+      // different coordinate space than the bar maths — drop the flip
+      // reference rather than flip to a wrong place.
+      topAnchor = null;
     }
     // The classic bar has its own item metrics and an arrow that takes layout
     // space; the anchor maths must use the same numbers the bar renders with.
@@ -276,12 +265,11 @@ extension _ReaderPageSelection on _ReaderPageState {
       topAnchor: topAnchor,
       paragraphScoped: selection.isWholeParagraph,
       view: view,
-      safeArea: EdgeInsets.zero,
+      safeArea: safeArea,
       underlined: underlined,
-      showListening: _supportsReaderListening,
+      showListening: true,
       showBookmark: true,
       showAi: _currentAiView?.aiEnabled == true,
-      showIdeas: showIdeas,
       avoidBottom: avoidBottom,
       classic: AppUiScope.isClassic(context),
     );
@@ -292,28 +280,17 @@ extension _ReaderPageSelection on _ReaderPageState {
       child: ReaderParagraphMenu(
         underlined: underlined,
         paragraphScoped: selection.isWholeParagraph,
-        showListening: _supportsReaderListening,
+        showListening: true,
         showBookmark: true,
         maxWidth: (view.width - 20).clamp(0.0, double.infinity),
         showAi: _currentAiView?.aiEnabled == true,
-        showIdeas: showIdeas,
         isDark: preset.isDark,
         belowAnchor: below,
         onAction: (action) {
           unawaited(() async {
-            try {
-              await _applySelectionAction(action);
-            } on Exception {
-              if (action != ReaderParagraphAction.copy) rethrow;
-              if (mounted && identical(_selection, selection)) {
-                _showMessage('复制失败，请重试');
-              }
-              return;
-            }
+            await _applySelectionAction(action);
             // Every action consumes the selection, like the official bar.
-            if (mounted && identical(_selection, selection)) {
-              _closeSelectionBar(clearSelection: true);
-            }
+            if (mounted) _closeSelectionBar(clearSelection: true);
           }());
         },
       ),
@@ -369,16 +346,6 @@ extension _ReaderPageSelection on _ReaderPageState {
         final textId = block?.textId;
         if (block == null || textId == null) return;
         await _openListening(fromMs: block.startMs, textId: textId);
-      case ReaderParagraphAction.ideas:
-        final paraIndex = layout.blockAtOffset(selection.start)?.paraIndex;
-        if (paraIndex == null) return;
-        // Hand over the finger position: the panel uses it to keep the pressed
-        // paragraph visible above the list, which is what the official
-        // `ParaCommentDialogConfig.above_comment_px` buys.
-        await _showIdeas(
-          focusParaIndex: paraIndex,
-          anchor: _selectionBarAnchor,
-        );
       case ReaderParagraphAction.bookmark:
         try {
           final bookmark = await _addBookmark(selection: selection);
@@ -525,6 +492,7 @@ extension _ReaderPageSelection on _ReaderPageState {
   }) async {
     final textId = block.textId;
     if (textId == null) return;
+    final paraIndex = textId >= 0 ? textId : null;
     final store = widget.underlineStore ?? ReaderUnderlineStore.instance;
     final blockIndex = block.index - 1;
     final chapterId = _chapter.itemId;
@@ -535,7 +503,7 @@ extension _ReaderPageSelection on _ReaderPageState {
           ReaderUnderline(
             bookId: widget.bookId,
             chapterId: chapterId,
-            paraIndex: block.paraIndex,
+            paraIndex: paraIndex,
             blockIndex: blockIndex,
             text: _chapterLayout!.sourceTextInRange(
               _chapterLayout!.sourceOffsetForDisplay(block.start),
@@ -552,7 +520,7 @@ extension _ReaderPageSelection on _ReaderPageState {
           ReaderUnderlineStore.keyFor(
             bookId: widget.bookId,
             chapterId: chapterId,
-            paraIndex: block.paraIndex,
+            paraIndex: paraIndex,
             blockIndex: blockIndex,
           ),
         );

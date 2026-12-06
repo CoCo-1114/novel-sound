@@ -151,8 +151,7 @@ class ReaderContentBlock {
   final List<ChapterBlkSpan> blkSpans;
 
   /// Identity of this paragraph for local features (划线, the long-press menu):
-  /// [paraIndex] when the markup carried one, else an ordinal-derived id. The
-  /// title block has none — it is not a paragraph the user edits.
+  /// Uses the paragraph's local id when available. The title has no text id.
   final int? textId;
 
   /// Start of this paragraph's audio in the chapter, in milliseconds, when the
@@ -491,7 +490,7 @@ class ReaderChapterLayout {
       // colliding with an upstream idx="0" on the first body paragraph.
       final textId = element is ChapterParagraph && blockIndex > 0
           ? paragraphUnderlineId(
-              paraIndex: paraIndex,
+              paraIndex: element.localParagraphId,
               blockIndex: blockIndex - 1,
             )
           : null;
@@ -658,33 +657,6 @@ class ReaderChapterLayout {
 
   int pageForOffset(int offset) =>
       _floorIndex(pages.length, (index) => pages[index].start <= offset);
-
-  ReaderChapterLayout withPageStartAt(int offset) {
-    if (offset <= 0 || offset >= textLength || pages.isEmpty) return this;
-    final block =
-        blocks[_floorIndex(
-          blocks.length,
-          (index) => blocks[index].start <= offset,
-        )];
-    if (block.lines.isEmpty) return this;
-    final line =
-        block.lines[_floorIndex(
-          block.lines.length,
-          (index) => block.start + block.lines[index].start <= offset,
-        )];
-    final start = block.start + line.start;
-    if (pages[pageForOffset(start)].start == start) return this;
-    return ReaderChapterLayout._(
-      spec,
-      blocks,
-      List.unmodifiable(_paginate(blocks, spec, pageStart: start)),
-      textLength,
-      contentHeight,
-      legacyTextLength,
-      _sourceBlocks,
-      sourceTextLength,
-    );
-  }
 
   int offsetFromLegacyText(int offset) {
     if (offset <= 0) return 0;
@@ -1152,9 +1124,8 @@ class ReaderChapterLayout {
 
   static List<ReaderTextPage> _paginate(
     List<ReaderContentBlock> blocks,
-    ReaderLayoutSpec spec, {
-    int? pageStart,
-  }) {
+    ReaderLayoutSpec spec,
+  ) {
     final pages = <ReaderTextPage>[];
     var fragments = <ReaderPageFragment>[];
     var column = 0;
@@ -1171,7 +1142,6 @@ class ReaderChapterLayout {
       if (block.lines.isEmpty) continue;
       for (var i = 0; i < block.lines.length; i++) {
         final line = block.lines[i];
-        if (block.start + line.start == pageStart) finishPage();
         if (fragments.isNotEmpty &&
             used + line.height > spec.pageHeight + .001) {
           if (column + 1 < spec.columns) {

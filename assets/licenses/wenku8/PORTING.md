@@ -22,8 +22,7 @@ The misc feature pages port the upstream archive shell and chart vocabulary:
 that fqapp's local read-time data can fill), `mine_summary.dart`,
 `mine_heatmap.dart`, `mine_top_books.dart`, the offline cache list/empty
 shells (`cached_books_page.dart`, `cached_dramas_page.dart`), the backup and
-legacy-import shells (`library_backup_page.dart`,
-`fanqie_history_import_page.dart`) and the about/licence shell
+import shell (`library_backup_page.dart`) and the about/licence shell
 (`about_page.dart`). Upstream-only statistics dimensions, account, cloud and
 update services are not synthesised.
 

@@ -19,7 +19,6 @@
 // - Windows keeps the existing two-pane `DesktopSettingsBody` inside the
 //   archive shell so the desktop settings workflow is unchanged.
 
-import '../services/tablet_preferences.dart';
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -31,32 +30,28 @@ import '../services/app_theme.dart';
 import '../services/app_theme_style.dart';
 import '../services/app_style_tokens.dart';
 import '../services/audio_preferences.dart';
-import '../services/platform_capabilities.dart';
 import '../models/audio_extra.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
+import '../services/native_player.dart';
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/book_open_preferences.dart';
+import 'novel_plugins_page.dart';
 import '../services/boss_key_preferences.dart';
-import '../services/playback_hotkey_preferences.dart';
-import '../services/drama_mute_preferences.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../widgets/desktop_settings_body.dart';
 import '../widgets/desktop_shell_scope.dart';
-import '../widgets/liquid_theme_reveal.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_archive_rows.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/settings/classic_settings_icons.dart';
+import '../widgets/theme/liquid_theme_reveal.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'about_page.dart';
-import 'core_library_page.dart';
 import 'api_service_page.dart';
 import 'boss_key_settings_page.dart';
-import 'playback_hotkey_settings_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
 import 'library_backup_page.dart';
@@ -78,20 +73,16 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  final _themeModeValueKey = GlobalKey(debugLabel: 'theme-mode-value');
+
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.enterSettings();
-  }
-
-  void _onDramaChanged() {
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.exitSettings();
     super.dispose();
   }
@@ -102,13 +93,10 @@ class _SettingsPageState extends State<SettingsPage> {
     unawaited(BookOpenPreferences.instance.load());
     if (!isMediaDesktop) return _buildContent(context);
     unawaited(BossKeyPreferences.instance.load());
-    unawaited(PlaybackHotkeyPreferences.instance.load());
     return ListenableBuilder(
       listenable: Listenable.merge([
         BossKeyPreferences.instance.enabled,
         BossKeyPreferences.instance.shortcut,
-        PlaybackHotkeyPreferences.instance.enabled,
-        PlaybackHotkeyPreferences.instance.shortcut,
       ]),
       builder: (context, _) => _buildContent(context),
     );
@@ -122,24 +110,31 @@ class _SettingsPageState extends State<SettingsPage> {
         : '已关闭';
     final categories = <SettingsCategory>[
       SettingsCategory(
+        icon: Icons.extension_outlined,
+        title: '书源插件',
+        subtitle: '导入、更新、排序和卸载书源',
+        pageBuilder: (_) => const NovelPluginsPage(),
+        items: const [],
+      ),
+      SettingsCategory(
         icon: SettingsCategoryIcons.appearance,
         title: '外观',
-        subtitle: isMediaDesktop ? '主题模式、OLED 纯黑' : '主题模式、平板模式、播放页布局',
+        subtitle: isMediaDesktop
+            ? '主题模式、OLED 纯黑'
+            : HapticPreferences.supported
+            ? '主题模式、振动反馈、播放页布局'
+            : '主题模式、OLED 纯黑、播放页布局',
         // 用 builder 而不是固定 items：切到深色 / 切回浅色后，分类页重建
         // 时会重新判定，OLED 行不必退出重进就能出现或消失。
         // 播放页布局只在手机端有效（Windows/Linux 由桌面播放器承担）。
         itemsBuilder: (context) => [
           _themeModeItem(),
-          _themeTransitionItem(),
-          if (!isMediaDesktop) _tabletModeItem(),
-          _dramaFeatureItem(),
           if (HapticPreferences.supported) _hapticsItem(),
           if (isDarkAppearance(
             systemBrightness: MediaQuery.platformBrightnessOf(context),
           ))
             _oledModeItem(),
-          if (!isMediaDesktop && DramaFeaturePreferences.visible)
-            _playerLayoutItem(),
+          if (!isMediaDesktop) _playerLayoutItem(),
         ],
       ),
       SettingsCategory(
@@ -189,33 +184,29 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsCategory(
         icon: SettingsCategoryIcons.listening,
         title: '听书',
-        subtitle: supportsSystemTts ? '默认音色、默认倍速、后台播放与系统朗读' : '默认音色、默认倍速与后台播放',
+        subtitle: '默认音色、后台播放与系统朗读',
         items: [
           _defaultVoiceItem(),
-          _defaultRateItem(),
           _backgroundAudioItem(),
           if (!isMediaDesktop) _audioRateEngineItem(),
-          if (supportsSystemTts)
-            SettingsItem(
-              icon: CupertinoIcons.mic,
-              title: '系统朗读',
-              subtitle: '选择 TTS 引擎与语速，支持本地书',
-              onTap: (context, _) => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => const SystemTtsSettingsPage(),
-                ),
-              ),
+          SettingsItem(
+            icon: CupertinoIcons.mic,
+            title: '系统朗读',
+            subtitle: '选择 TTS 引擎与语速，支持本地书',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const SystemTtsSettingsPage()),
             ),
+          ),
         ],
       ),
-      if (!isLinuxDesktop && DramaFeaturePreferences.visible)
+      if (!isLinuxDesktop)
         SettingsCategory(
           icon: SettingsCategoryIcons.drama,
           title: '短剧',
           subtitle: '播放',
           items: [
-            _muteWhenColdStartItem(),
+            if (!isMediaDesktop) _floatingWindowItem(),
             if (!isMediaDesktop) _videoDecoderItem(),
           ],
         ),
@@ -223,30 +214,20 @@ class _SettingsPageState extends State<SettingsPage> {
         SettingsCategory(
           icon: SettingsCategoryIcons.bossKey,
           title: '老板键',
-          subtitle: '全局快捷键隐藏窗口与播放行为',
+          subtitle: '全局快捷键隐藏窗口并暂停播放',
           value: bossKeyValue,
           pageBuilder: (_) => const BossKeySettingsPage(),
           items: const [],
-        ),
-      if (isMediaDesktop)
-        SettingsCategory(
-          icon: CupertinoIcons.playpause,
-          title: '全局播放快捷键',
-          subtitle: '在其他应用中切换听书或视频的播放与暂停',
-          value: PlaybackHotkeyPreferences.instance.enabled.value
-              ? PlaybackHotkeyPreferences.instance.shortcut.value.formatLabel()
-              : '已关闭',
-          pageBuilder: (_) => const PlaybackHotkeySettingsPage(),
         ),
       SettingsCategory(
         icon: SettingsCategoryIcons.data,
         title: '数据',
         subtitle: '多端同步、备份与恢复、缓存与历史',
-        itemsBuilder: (context) => [
+        items: [
           SettingsItem(
             icon: Icons.sync,
             title: '多端同步',
-            subtitle: '仅同步番茄收藏、阅读播放记录和已看剧集',
+            subtitle: '仅同步默认书源收藏、阅读播放记录和已看剧集',
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const MultiDeviceSyncPage()),
@@ -255,7 +236,7 @@ class _SettingsPageState extends State<SettingsPage> {
           SettingsItem(
             icon: CupertinoIcons.folder,
             title: '备份与导入',
-            subtitle: '本机备份、恢复与番茄书架导入',
+            subtitle: '本机备份、恢复与书源账号导入',
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const LibraryBackupPage()),
@@ -270,25 +251,17 @@ class _SettingsPageState extends State<SettingsPage> {
               MaterialPageRoute(builder: (_) => const CachedBooksPage()),
             ),
           ),
-          if (DramaFeaturePreferences.visible)
-            SettingsItem(
-              icon: CupertinoIcons.play_rectangle,
-              title: '短剧离线缓存',
-              subtitle: isLinuxDesktop ? '管理已下载文件和下载任务' : '短剧下载、离线播放和清理缓存',
-              onTap: (context, _) => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const CachedDramasPage()),
-              ),
+          SettingsItem(
+            icon: CupertinoIcons.play_rectangle,
+            title: '短剧离线缓存',
+            subtitle: isLinuxDesktop ? '管理已下载文件和下载任务' : '短剧下载、离线播放和清理缓存',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CachedDramasPage()),
             ),
+          ),
           _clearHistItem(),
         ],
-      ),
-      SettingsCategory(
-        icon: CupertinoIcons.square_stack_3d_up,
-        title: '核心库',
-        subtitle: '查看、导入或恢复本机核心库',
-        pageBuilder: (_) => const CoreLibraryPage(),
-        items: const [],
       ),
       SettingsCategory(
         icon: SettingsCategoryIcons.service,
@@ -444,10 +417,12 @@ class _SettingsPageState extends State<SettingsPage> {
         icon: CupertinoIcons.moon_stars,
         label: '主题模式',
         value: _appearance,
+        valueKey: _themeModeValueKey,
         options: {
           for (final choice in _AppearanceChoice.values) choice: choice.label,
         },
         reduceMotion: MediaQuery.disableAnimationsOf(context),
+        waitForDismissal: true,
         onChanged: (choice) => _setAppearance(context, choice),
       ),
     ),
@@ -473,113 +448,29 @@ class _SettingsPageState extends State<SettingsPage> {
     BuildContext context,
     _AppearanceChoice choice,
   ) async {
-    LiquidThemeReveal.setOrigin(context);
     final eink = choice == _AppearanceChoice.eink;
-    final mode = switch (choice) {
-      _AppearanceChoice.system => ThemeMode.system,
-      _AppearanceChoice.light => ThemeMode.light,
-      _AppearanceChoice.dark => ThemeMode.dark,
-      _AppearanceChoice.eink => themeModeNotifier.value,
+    final (mode, target) = switch (choice) {
+      _AppearanceChoice.system => (ThemeMode.system, null),
+      _AppearanceChoice.light => (ThemeMode.light, Brightness.light),
+      _AppearanceChoice.dark => (ThemeMode.dark, Brightness.dark),
+      _AppearanceChoice.eink => (themeModeNotifier.value, null),
     };
-    try {
-      await setAppAppearance(mode: mode, eink: eink);
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
-      }
+    if (target != null &&
+        !einkModeNotifier.value &&
+        Theme.of(context).brightness != target &&
+        LiquidThemeReveal.request(
+          _themeModeValueKey.currentContext ?? context,
+          target,
+        )) {
+      return;
+    }
+    applyAppAppearance(mode, eink: eink);
+    if (!await saveAppAppearance(mode, eink: eink) && context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
     }
   }
-
-  SettingsItem _themeTransitionItem() => SettingsItem(
-    icon: Icons.water_drop_outlined,
-    title: '主题切换动画',
-    rowBuilder: (context) => ListenableBuilder(
-      listenable: Listenable.merge([
-        themeTransitionEnabledNotifier,
-        einkModeNotifier,
-      ]),
-      builder: (context, _) {
-        final eink = einkModeNotifier.value;
-        return SettingsToggleRow(
-          icon: Icons.water_drop_outlined,
-          title: '主题切换动画',
-          description: eink ? '墨水屏模式下自动禁用' : '深浅色切换时以液体上涨揭示新主题',
-          value: !eink && themeTransitionEnabledNotifier.value,
-          onChanged: eink
-              ? null
-              : (value) async {
-                  themeTransitionEnabledNotifier.value = value;
-                  try {
-                    final sp = await SharedPreferences.getInstance();
-                    if (!await sp.setBool(themeTransitionEnabledKey, value)) {
-                      throw StateError('Theme animation preference not saved');
-                    }
-                  } catch (_) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('动画设置已更新，但未能保存')),
-                      );
-                    }
-                  }
-                },
-        );
-      },
-    ),
-  );
-
-  SettingsItem _tabletModeItem() => SettingsItem(
-    icon: Icons.tablet_mac_outlined,
-    title: '平板模式',
-    rowBuilder: (context) => ValueListenableBuilder<bool>(
-      valueListenable: TabletPreferences.instance.enabled,
-      builder: (context, enabled, _) => SettingsToggleRow(
-        icon: Icons.tablet_mac_outlined,
-        title: '平板模式',
-        description: '宽屏使用侧边导航和宽屏布局，窄窗口自动恢复紧凑布局',
-        optimistic: false,
-        value: enabled,
-        onChanged: (value) async {
-          try {
-            await TabletPreferences.instance.setEnabled(value);
-          } catch (_) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(const SnackBar(content: Text('平板模式保存失败，请重试')));
-            }
-          }
-        },
-      ),
-    ),
-  );
-
-  SettingsItem _dramaFeatureItem() => SettingsItem(
-    icon: LucideIcons.clapperboard,
-    title: '短剧功能',
-    rowBuilder: (context) => ValueListenableBuilder<bool>(
-      valueListenable: DramaFeaturePreferences.instance.enabled,
-      builder: (context, enabled, _) => SettingsToggleRow(
-        icon: LucideIcons.clapperboard,
-        title: '短剧功能',
-        description: '关闭后隐藏短剧和漫剧入口',
-        optimistic: false,
-        value: enabled,
-        onChanged: (value) async {
-          try {
-            await DramaFeaturePreferences.instance.setEnabled(value);
-          } catch (_) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(const SnackBar(content: Text('短剧设置保存失败，请重试')));
-            }
-          }
-        },
-      ),
-    ),
-  );
 
   SettingsItem _defaultVoiceItem() => SettingsItem(
     icon: CupertinoIcons.headphones,
@@ -602,34 +493,6 @@ class _SettingsPageState extends State<SettingsPage> {
               ScaffoldMessenger.of(
                 context,
               ).showSnackBar(const SnackBar(content: Text('默认音色保存失败，请重试')));
-            }
-          }
-        },
-      ),
-    ),
-  );
-
-  SettingsItem _defaultRateItem() => SettingsItem(
-    icon: CupertinoIcons.speedometer,
-    title: '默认倍速',
-    rowBuilder: (context) => ValueListenableBuilder<double>(
-      valueListenable: AudioPreferences.instance.defaultRate,
-      builder: (context, value, _) => GlassSettingMenu<double>(
-        icon: CupertinoIcons.speedometer,
-        label: '默认倍速',
-        value: value,
-        options: {
-          for (final rate in AudioPreferences.playbackRates) rate: '${rate}x',
-        },
-        reduceMotion: MediaQuery.disableAnimationsOf(context),
-        onChanged: (rate) async {
-          try {
-            await AudioPreferences.instance.setDefaultRate(rate);
-          } catch (_) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(const SnackBar(content: Text('默认倍速保存失败，请重试')));
             }
           }
         },
@@ -719,7 +582,7 @@ class _SettingsPageState extends State<SettingsPage> {
     PlayerLayoutMode value,
   ) async {
     final previous = PlayerLayoutPreferences.mode.value;
-    if (previous == value && PlayerLayoutPreferences.hasSavedMode.value) return;
+    if (previous == value) return;
     PlayerLayoutPreferences.mode.value = value;
     try {
       if (!await PlayerLayoutPreferences.save(value)) {
@@ -737,6 +600,44 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // ── 阅读 ──────────────────────────────────────────────────────────────
+
+  /// issue #19 第 3 条：点书跳过详情页，直接按上次进度进阅读器（小说/漫画）。
+  /// 切后台悬浮窗播放（#24，默认关）：开启且已授予悬浮窗权限时，切到
+  /// 后台或锁屏用悬浮小窗继续播；关闭则切后台暂停（现有行为）。
+  /// 开启时若无权限，先打开系统设置让用户授予，授予后回来再点一次。
+  SettingsItem _floatingWindowItem() => SettingsItem(
+    icon: CupertinoIcons.rectangle_on_rectangle,
+    title: '切后台悬浮窗播放',
+    rowBuilder: (context) => ValueListenableBuilder<bool>(
+      valueListenable: PlayerPreferences.floatingWindow,
+      builder: (context, value, _) => SettingsToggleRow(
+        icon: CupertinoIcons.rectangle_on_rectangle,
+        title: '切后台悬浮窗播放',
+        description: '切到后台或锁屏时用悬浮小窗继续播放，需要悬浮窗权限',
+        value: value,
+        // 系统授权页期间不能先把开关画成「开」；授权回来后才跟随偏好翻转。
+        optimistic: false,
+        onChanged: (enabled) => _setFloatingWindow(context, enabled),
+      ),
+    ),
+  );
+
+  Future<void> _setFloatingWindow(BuildContext context, bool enabled) async {
+    if (!enabled) {
+      await PlayerPreferences.setFloatingWindow(false);
+      return;
+    }
+    if (await NativePlayer.canDrawOverlays()) {
+      await PlayerPreferences.setFloatingWindow(true);
+      return;
+    }
+    await NativePlayer.requestOverlayPermission();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请在系统设置中允许“显示在其他应用的上层”，然后回来再开启')),
+      );
+    }
+  }
 
   /// 默认关＝现有行为（先进详情页）。听书/短剧与加载失败时仍停留在详情页。
   ///
@@ -813,23 +714,6 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   // ── 短剧 ──────────────────────────────────────────────────────────────
-
-  /// 官方设置项「开启应用时默认静音」（`GlobalMuteConfig` 标题，持久层
-  /// `open_mute_when_cold_start`，默认 false＝有声起播）。
-  SettingsItem _muteWhenColdStartItem() => SettingsItem(
-    icon: CupertinoIcons.volume_off,
-    title: '开启应用时默认静音',
-    rowBuilder: (context) => ValueListenableBuilder<bool>(
-      valueListenable: DramaMutePreferences.instance.muteWhenColdStart,
-      builder: (context, value, _) => SettingsToggleRow(
-        icon: CupertinoIcons.volume_off,
-        title: '开启应用时默认静音',
-        description: '进入短剧时静音播放，可在播放页取消',
-        value: value,
-        onChanged: DramaMutePreferences.instance.set,
-      ),
-    ),
-  );
 
   /// 视频解码器（issue #92）：硬解异常的机型可以手动切软解。
   ///

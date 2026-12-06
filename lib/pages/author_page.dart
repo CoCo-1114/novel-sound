@@ -20,6 +20,7 @@ import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
+import '../widgets/wenku/sliver_masonry_grid.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'detail_page.dart';
 
@@ -47,12 +48,14 @@ class AuthorPage extends StatefulWidget {
   final String authorId;
   final String fallbackName;
   final AuthorLoader? loader;
+  final String? sourceId;
 
   const AuthorPage({
     super.key,
     required this.authorId,
     this.fallbackName = '',
     this.loader,
+    this.sourceId,
   });
 
   @override
@@ -452,7 +455,7 @@ class _AuthorPageState extends State<AuthorPage> {
 
   void _openWork(AuthorWork work) {
     if (work.id.isEmpty) return;
-    openBookDetail(context, _asItem(work));
+    openBookDetail(context, _asItem(work).copyWith(source: widget.sourceId));
   }
 }
 

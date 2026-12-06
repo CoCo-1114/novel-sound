@@ -225,7 +225,7 @@ class UpstreamWebDavExchange {
         final key = ShelfIdentity.parseContentKey(
           row.key.substring(ShelfIdentity.storagePrefix.length),
         );
-        if (key == null || key.source != ShelfIdentity.fanqie) continue;
+        if (key == null || key.source != ShelfIdentity.defaultSource) continue;
         final id = 's|${key.kind}|${key.contentId}';
         if ((incoming[id]?['addedAt'] as int? ?? -1) <= row.value) {
           incoming.remove(id);
@@ -280,7 +280,7 @@ class UpstreamWebDavExchange {
         [
           ...desired.shelf,
           for (final record in old?.shelf ?? const <ShelfRecord>[])
-            if (record.item.source != ShelfIdentity.fanqie) record,
+            if (record.item.source != ShelfIdentity.defaultSource) record,
         ]..sort(
           (a, b) =>
               ShelfStore.keyOf(a.item).compareTo(ShelfStore.keyOf(b.item)),
@@ -297,7 +297,7 @@ class UpstreamWebDavExchange {
           ...desired.history,
           for (final record in old?.history ?? const <Map<String, dynamic>>[])
             if (record['source'] != null &&
-                record['source'] != ShelfIdentity.fanqie)
+                record['source'] != ShelfIdentity.defaultSource)
               record,
         ]..sort(
           (a, b) => LibraryBackup.historyIdentity(

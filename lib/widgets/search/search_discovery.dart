@@ -256,6 +256,7 @@ class SearchDiscoveryView extends StatelessWidget {
   final VoidCallback onClearHistory;
   final ValueChanged<String> onRemoveHistory;
   final double topInset;
+  final Widget? leading;
 
   const SearchDiscoveryView({
     super.key,
@@ -267,6 +268,7 @@ class SearchDiscoveryView extends StatelessWidget {
     required this.onClearHistory,
     required this.onRemoveHistory,
     this.topInset = 0,
+    this.leading,
   });
 
   @override
@@ -288,6 +290,7 @@ class SearchDiscoveryView extends StatelessWidget {
       ),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [
+        ?leading,
         if (!historyLoading && visible.isNotEmpty)
           _RecentSearches(
             queries: visible,

@@ -10,13 +10,13 @@
 Intel 和 Apple Silicon runner，产物为 `fqapp-macos-x64.zip` 和
 `fqapp-macos-arm64.zip`，附 SHA-256 校验文件。
 
-每次构建都会按架构嵌入 `prebuilt/core/` 中对应架构的核心成品；检查所有 Mach-O 文件
-的架构、动态库路径、图标及媒体解密入口，验证代码签名，并启动打包后的应用检查首帧。不会引用构建机器的
+每次构建都会从源码编译 Rust/C 解密核心，随应用打包；检查所有 Mach-O 文件
+的架构、动态库路径及媒体解密入口，并验证代码签名。不会引用构建机器的
 Homebrew 动态库。macOS 播放库由固定版本的 media_kit macOS 插件提供。
 
 ## 本机编译
 
-需要完整 Xcode 26.2（或更新版本）、Xcode Command Line Tools、Flutter 3.50.0、
+需要完整 Xcode 26.2（或更新版本）、Xcode Command Line Tools、Flutter 3.50.0、Rust 1.99.1、
 CocoaPods。`connectivity_plus 7.3.1` 引用了 macOS 26 SDK 的 API，
 即使运行时有 `#available` 检查，旧 SDK 仍无法编译。CI 的两个架构都明确选择
 `/Applications/Xcode_26.2.app`；本机也应通过 `DEVELOPER_DIR` 或 `xcode-select`
@@ -24,6 +24,8 @@ CocoaPods。`connectivity_plus 7.3.1` 引用了 macOS 26 SDK 的 API，
 并确认 `xcode-select -p` 指向完整 Xcode。
 
 ```bash
+rustup toolchain install 1.99.1
+rustup override set 1.99.1
 bash scripts/build_macos.sh x64
 # 或
 bash scripts/build_macos.sh arm64
@@ -33,7 +35,7 @@ bash scripts/build_macos.sh universal
 
 产物在 `dist/`。脚本先编译通用应用，再为单架构产物裁剪所有原生二进制，
 保留应用所需的框架与 Rust 核心。重复打包前需移走或删除同名的 `dist/*.app`。
-直接 `flutter run -d macos` 也会通过 Xcode 构建阶段按架构嵌入对应架构的预编译核心，不需要 Rust 工具链或私仓权限。
+直接 `flutter run -d macos` 也会通过 Xcode 构建阶段编译并嵌入对应架构的 Rust 核心。
 
 当前产物使用本机 ad-hoc 签名，未使用 Developer ID，也未做 Apple 公证。
 下载后 macOS 可能要求在系统设置中明确允许打开；正式公开分发应另行配置
@@ -42,10 +44,10 @@ Developer ID 签名和 notarization，不要关闭系统安全检查。
 ## 桌面能力
 
 支持桌面窗口、阅读器、media_kit 播放、文件导入导出、备份和 TTS。
-番茄登录使用系统 WebKit 窗口，仅读取官方域名登录 Cookie；TXT 导入支持
-UTF-8、带 BOM 的 UTF-16 和 GB18030。
+已安装的书源插件声明网页登录能力后，用户可在「设置 → 书源插件」打开对应的登录窗口。macOS 使用系统 WebKit 显示插件声明的页面，插件指定允许访问的站点和登录完成所需的会话信息。
+TXT 导入支持 UTF-8、带 BOM 的 UTF-16 和 GB18030。
 Windows SMTC 不在 macOS 初始化；macOS 锁屏媒体按键集成本次未实现。
-发布包保留 App Sandbox、网络与用户选择文件权限。CI 的 ad-hoc 包不声明 `keychain-access-groups`：跨应用共享钥匙串需要签名团队及相应的授权描述文件。
+网络客户端/服务端、用户选择文件和 Keychain 权限均配置在 App Sandbox 中。
 
 Linux 环境只能验证 Dart 逻辑和构建配置；实际 Xcode 编译、双架构运行、
 Keychain 持久化、文件授权及媒体播放仍需 macOS CI/真机验证。

@@ -13,7 +13,7 @@ extension _HistoryTrim on LibraryStore {
     var count = 0;
     for (final key in _histBox.keys) {
       final raw = _histBox.get(key);
-      if (raw is! Map || raw['fanqieImported'] != true) count++;
+      if (raw is! Map || raw['accountImported'] != true) count++;
     }
     return _localHistoryCount = count;
   }
@@ -23,8 +23,8 @@ extension _HistoryTrim on LibraryStore {
     final count = _localHistoryCount;
     if (count == null) return;
     final wasLocal =
-        before != null && (before is! Map || before['fanqieImported'] != true);
-    final isLocal = after['fanqieImported'] != true;
+        before != null && (before is! Map || before['accountImported'] != true);
+    final isLocal = after['accountImported'] != true;
     final delta = (isLocal ? 1 : 0) - (wasLocal ? 1 : 0);
     if (delta != 0) _localHistoryCount = count + delta;
   }
@@ -43,7 +43,7 @@ extension _HistoryTrim on LibraryStore {
       // Legacy backups must not make fifty books look like a hundred books.
       final retained =
           historySnapshot()
-              .where((record) => record['fanqieImported'] != true)
+              .where((record) => record['accountImported'] != true)
               .take(50)
               .map(LibraryStore._historyIdentity)
               .toSet()
@@ -56,7 +56,7 @@ extension _HistoryTrim on LibraryStore {
           id: key.toString(),
         );
         if (record == null ||
-            (record['fanqieImported'] != true &&
+            (record['accountImported'] != true &&
                 !retained.contains(LibraryStore._historyIdentity(record)))) {
           oldestKeys.add(key);
         }
@@ -74,7 +74,7 @@ extension _HistoryTrim on LibraryStore {
           _histBox.get(key),
           id: key.toString(),
         );
-        if (record != null && record['fanqieImported'] == true) {
+        if (record != null && record['accountImported'] == true) {
           imported.add(MapEntry(key, record));
         }
       }

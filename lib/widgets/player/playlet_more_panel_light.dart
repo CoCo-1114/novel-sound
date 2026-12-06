@@ -3,10 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'player_toast.dart';
 import 'quality_icon.dart';
 
-/// 短剧更多面板的**浅色分支**（官方 `ShortSeriesMorePanelDialogV2` 在
-/// `play_control_panel_style_v681.style` 未下发或为 0 时的形态，
-/// `MorePanelV681.d()==false`：内容布局 `aae.xml` 的 `#FAFAFA` 底 + 16dp
-/// 顶圆角，不被 `Q0()` 染成 `#FF1C1C1C`）。
+/// 短剧更多面板的浅色样式。
 ///
 /// 放开关、下钻入口，以及**可选的**倍速/清晰度入口行（`rateLabel` /
 /// `onOpenRate` 等）：底栏已有当前档时宿主不传，面板里就不出现这两项；
@@ -491,8 +488,6 @@ class _LightSwitch extends StatelessWidget {
   }
 }
 
-/// 浅色行的官方图标资产（jm3 行类 / 弹层级绑定的 drawable），日间染黑、
-/// 夜间翻白。
 class _PanelIconLight extends StatelessWidget {
   const _PanelIconLight({required this.name, required this.color});
 

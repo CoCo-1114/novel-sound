@@ -22,7 +22,6 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/playlet_comment.dart';
-import '../comment_emoji.dart';
 
 class PlayletHotCommentBar extends StatefulWidget {
   const PlayletHotCommentBar({
@@ -183,8 +182,8 @@ class _PlayletHotCommentBarState extends State<PlayletHotCommentBar>
             color: const Color(0x4DFFFFFF),
           ),
           Flexible(
-            child: CommentEmojiText(
-              text: _label(comment),
+            child: Text(
+              _label(comment),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 14, color: Color(0xB3FFFFFF)),

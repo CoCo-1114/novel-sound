@@ -19,6 +19,11 @@ class ChapterParagraph extends ChapterBlock {
   /// markup that carries no attribute.
   final int? paraIndex;
 
+  /// Keeps saved local marks addressable after a source switches to upstream ids.
+  final int? legacyParaIndex;
+
+  int? get localParagraphId => legacyParaIndex ?? paraIndex;
+
   /// Start of this paragraph's audio, in milliseconds from the beginning of the
   /// chapter, taken from the first `<span start_time="N">` inside it.
   ///
@@ -47,6 +52,7 @@ class ChapterParagraph extends ChapterBlock {
   const ChapterParagraph(
     this.text, {
     this.paraIndex,
+    this.legacyParaIndex,
     this.startMs,
     this.isImageCaption = false,
     this.blkSpans = const [],

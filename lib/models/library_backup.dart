@@ -5,7 +5,7 @@ import '../services/shelf_group_store.dart';
 import '../services/shelf_store.dart';
 import 'media_item.dart';
 import 'shelf_identity.dart';
-import 'shuqi_book.dart';
+import 'novel_plugin_book_id.dart';
 
 /// A portable allowlist, never a dump of Hive boxes or device preferences.
 // Note: 范围、合并规则与非事务恢复见
@@ -18,7 +18,6 @@ class LibraryBackup {
   static const _format = 'fqapp.library-backup';
   static const _kinds = {'book', 'audio', 'manga', 'video', 'manju'};
   static final _idPattern = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
-  static final _shuqiBookIdPattern = RegExp(r'^[0-9]{1,20}$');
 
   final DateTime createdAt;
   final List<ShelfRecord> shelf;
@@ -180,7 +179,7 @@ class LibraryBackup {
         badge: common['badge'] as String,
         ep: common['ep'] as String,
         source: record['source'] == null
-            ? ShelfIdentity.fanqie
+            ? ShelfIdentity.defaultSource
             : _source(record['source']),
         intro: _text(record['intro'], '简介'),
         categories: _categories(record['categories']),
@@ -210,10 +209,8 @@ class LibraryBackup {
     for (final value in _list(raw['history'])) {
       final record = _map(value);
       final source = _historySource(record);
-      if (source != ShelfIdentity.fanqie && source != shuqiSourceId) {
-        throw const FormatException('备份中的历史来源不受支持');
-      }
-      if (source != ShelfIdentity.fanqie && version != 3) {
+      final novelPlugin = record['novelPlugin'] == true;
+      if ((source != ShelfIdentity.defaultSource || novelPlugin) && version != 3) {
         throw const FormatException('旧版备份不能携带来源限定的历史进度');
       }
       final clean = _common(record);
@@ -222,13 +219,22 @@ class LibraryBackup {
           clean[key] = _id(record[key]);
         }
       }
-      if (source == shuqiSourceId) {
-        final id = clean['id'] as String;
-        final bookId = clean['bookId'] as String? ?? id;
+      if (novelPlugin) {
         if (clean['kind'] != 'book' ||
-            !_shuqiBookIdPattern.hasMatch(id) ||
+            (clean['bookId'] ?? clean['id']) != clean['id']) {
+          throw const FormatException('备份中的插件书目进度标识无效');
+        }
+        clean['novelPlugin'] = true;
+        clean['source'] = source;
+        clean['bookId'] = clean['id'];
+      } else if (source != ShelfIdentity.defaultSource) {
+        final id = clean['id'] as String;
+        final kind = clean['kind'] as String;
+        final bookId = clean['bookId'] as String? ?? id;
+        if ((kind != 'book' && !isVideoKind(kind)) ||
+            !ShelfIdentity.isValidContentId(id) ||
             bookId != id) {
-          throw const FormatException('备份中的书旗进度标识无效');
+          throw const FormatException('备份中的书源进度标识无效');
         }
         clean['source'] = source;
         clean['bookId'] = id;
@@ -274,7 +280,7 @@ class LibraryBackup {
       for (final key in [
         'autoAdvance',
         'completed',
-        'fanqieImported',
+        'accountImported',
         'automaticTone',
       ]) {
         if (record[key] == null) continue;
@@ -341,8 +347,8 @@ class LibraryBackup {
 
   /// Stable identity for one portable history record.
   ///
-  /// Fanqie keeps the historical `kind:id` spelling. Source-qualified records
-  /// include the source so equal numeric Shuqi and Fanqie book IDs cannot
+  /// Catalog keeps the historical `kind:id` spelling. Source-qualified records
+  /// include the source so equal numeric Scoped source and Catalog book IDs cannot
   /// overwrite each other during merge or cloud synchronization.
   static String historyIdentity(Map<String, dynamic> record) {
     final source = _historySource(record);
@@ -353,14 +359,16 @@ class LibraryBackup {
 
   static int _versionFor(List<Map<String, dynamic>> history, String? aiData) {
     final sourceQualified = history.any(
-      (record) => _historySource(record) != ShelfIdentity.fanqie,
+      (record) =>
+          _historySource(record) != ShelfIdentity.defaultSource ||
+          record['novelPlugin'] == true,
     );
     return sourceQualified ? 3 : (aiData == null ? 1 : 2);
   }
 
   static String _historySource(Map<String, dynamic> record) =>
       record['source'] == null
-      ? ShelfIdentity.fanqie
+      ? ShelfIdentity.defaultSource
       : _source(record['source']);
 
   static dynamic _portableHistoryContentId(Map<String, dynamic> record) {
@@ -375,14 +383,15 @@ class LibraryBackup {
     final result = <String, dynamic>{...record, 'id': contentId}
       ..remove('contentId');
     result.remove('source');
-    if (source != ShelfIdentity.fanqie) result['source'] = source;
+    if (source != ShelfIdentity.defaultSource) result['source'] = source;
     final storedBookId = record['bookId'];
     if (storedBookId is String && storedBookId.isNotEmpty) {
       final prefix = '$source:';
       result['bookId'] =
-          source != ShelfIdentity.fanqie && storedBookId.startsWith(prefix)
-          ? storedBookId.substring(prefix.length)
-          : storedBookId;
+          parseNovelPluginBookId(storedBookId)?.bookId ??
+          (source != ShelfIdentity.defaultSource && storedBookId.startsWith(prefix)
+              ? storedBookId.substring(prefix.length)
+              : storedBookId);
     }
     return result;
   }
@@ -395,7 +404,7 @@ class LibraryBackup {
     'author': record.item.author,
     'badge': record.item.badge,
     'ep': record.item.ep,
-    if (record.item.source != ShelfIdentity.fanqie)
+    if (record.item.source != ShelfIdentity.defaultSource)
       'source': record.item.source,
     if (record.item.intro.isNotEmpty) 'intro': record.item.intro,
     if (record.item.categories.isNotEmpty) 'categories': record.item.categories,

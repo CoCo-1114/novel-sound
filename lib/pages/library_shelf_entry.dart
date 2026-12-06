@@ -29,10 +29,10 @@ class _ShelfEntry implements ShelfProjectable {
   final int? latestChapterCount;
   final bool importedResume;
 
-  /// 番茄历史导入标记（fqapp 专有行为，tile meta 显示「番茄导入」）。
-  final bool fanqieImported;
+  /// 默认书源历史导入标记（fqapp 专有行为，tile meta 显示「账号导入」）。
+  final bool accountImported;
 
-  /// 离线缓存扫描命中（仅番茄小说）。
+  /// 离线缓存扫描命中（仅默认书源小说）。
   final bool cached;
 
   /// 历史条目的身份以 `LibraryStore._historyIdentity`（contentId ?? id）为准；
@@ -50,7 +50,7 @@ class _ShelfEntry implements ShelfProjectable {
     this.chapterCount,
     this.latestChapterCount,
     this.importedResume = false,
-    this.fanqieImported = false,
+    this.accountImported = false,
     this.cached = false,
     this.contentKeyOverride,
   });
@@ -71,9 +71,9 @@ class _ShelfEntry implements ShelfProjectable {
     latestChapterCount: latestChapterCount,
     importedResume:
         record.item.kind == 'book' &&
-        history?['fanqieImported'] == true &&
+        history?['accountImported'] == true &&
         history?['chapterId'] != null,
-    fanqieImported: history?['fanqieImported'] == true,
+    accountImported: history?['accountImported'] == true,
     cached: cached,
   );
 
@@ -100,9 +100,9 @@ class _ShelfEntry implements ShelfProjectable {
       chapterCount: _chapterCountOf(history),
       importedResume:
           item.kind == 'book' &&
-          history['fanqieImported'] == true &&
+          history['accountImported'] == true &&
           history['chapterId'] != null,
-      fanqieImported: history['fanqieImported'] == true,
+      accountImported: history['accountImported'] == true,
       contentKeyOverride: ShelfIdentity.contentKeyFor(
         item.kind,
         historyContentId(history),
@@ -111,7 +111,7 @@ class _ShelfEntry implements ShelfProjectable {
     );
   }
 
-  /// 源限定身份键：番茄 `book:123`，书旗 `shuqi/book:123`。
+  /// 源限定身份键：默认书源 `book:123`，其他书源 `source/book:123`。
   @override
   String get contentKey =>
       contentKeyOverride ?? ShelfIdentity.contentKeyOf(item);
@@ -218,7 +218,10 @@ class _ShelfEntry implements ShelfProjectable {
     fraction: progress,
     chapterLabel: readingText,
     totalChapters: _totalChapterCount,
-    sourceLabel: archiveSourceLabel(item, local: isLocal),
+    sourceLabel: !isLocal && item.kind == 'book'
+        ? NovelPluginRegistry.instance.plugin(item.source)?.name ??
+              archiveSourceLabel(item, local: false)
+        : archiveSourceLabel(item, local: isLocal),
     local: isLocal,
     cached: cached,
     updated: _hasUpdate,

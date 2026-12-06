@@ -6,7 +6,6 @@ import 'package:http/http.dart' as http;
 import '../src/rust/api.dart' as rust;
 import '../src/rust/frb_generated.dart';
 import 'app_log.dart';
-import 'core_library_manager.dart';
 import 'rust_bootstrap.dart';
 import 'secure_key_provider.dart';
 
@@ -238,70 +237,36 @@ class RustBackendTransport implements BackendTransport {
     if (cached != null) return cached;
     if (runtimeInitialized()) return _runtimeReady = Future<void>.value();
     late final Future<void> attempt;
-    attempt = Future<void>.sync(() async {
-      try {
-        await runtimeInitializer();
-      } catch (error, stack) {
-        if (runtimeInitialized()) {
-          try {
-            disposeRuntime();
-          } catch (resetError, resetStack) {
-            AppLog.e(
-              'backend',
-              'Flutter Rust Bridge 运行时复位失败，需要重启应用',
-              error: resetError,
-              stack: resetStack,
-            );
-          }
-        }
-        final coreLibrary = CoreLibraryManager.instance;
-        if (!coreLibrary.startupUsesImportedCore) {
-          if (identical(_runtimeReady, attempt)) _runtimeReady = null;
-          AppLog.e(
-            'backend',
-            'Flutter Rust Bridge 运行时初始化失败',
-            error: error,
-            stack: stack,
-          );
-          Error.throwWithStackTrace(error, stack);
-        }
-        AppLog.w('backend', '导入核心初始化失败，正在回退内置核心');
+    attempt = Future<void>.sync(runtimeInitializer).catchError((
+      Object error,
+      StackTrace stack,
+    ) {
+      if (identical(_runtimeReady, attempt)) _runtimeReady = null;
+      if (runtimeInitialized()) {
         try {
-          await coreLibrary.rollBackImportedCore();
-          await runtimeInitializer();
-        } catch (fallbackError, fallbackStack) {
-          if (identical(_runtimeReady, attempt)) _runtimeReady = null;
+          disposeRuntime();
+        } catch (resetError, resetStack) {
+          // FRB could not release the half-initialized state. There is no
+          // other reset entry point, so the process cannot retry cleanly;
+          // make that actionable instead of looping on the same StateError.
           AppLog.e(
             'backend',
-            '内置核心初始化也失败',
-            error: fallbackError,
-            stack: fallbackStack,
+            'Flutter Rust Bridge 运行时复位失败，需要重启应用',
+            error: resetError,
+            stack: resetStack,
           );
-          Error.throwWithStackTrace(fallbackError, fallbackStack);
         }
       }
+      AppLog.e(
+        'backend',
+        'Flutter Rust Bridge 运行时初始化失败，下次启动重试',
+        error: error,
+        stack: stack,
+      );
+      Error.throwWithStackTrace(error, stack);
     });
     _runtimeReady = attempt;
     return attempt;
-  }
-
-  /// Disposes an imported runtime that initialized but failed backend startup,
-  /// disables its file, and loads the bundled library for one same-launch
-  /// retry. Returns false when this process did not start from an import.
-  Future<bool> fallbackToBundledCore() async {
-    final coreLibrary = CoreLibraryManager.instance;
-    if (!coreLibrary.startupUsesImportedCore) return false;
-    return _serialize(() async {
-      if (!coreLibrary.startupUsesImportedCore) return false;
-      final session = _session;
-      if (session != null) await _retire(session);
-      _runtimeReady = null;
-      if (runtimeInitialized()) disposeRuntime();
-      await coreLibrary.rollBackImportedCore();
-      await runtimeInitializer();
-      _runtimeReady = Future<void>.value();
-      return true;
-    });
   }
 
   /// The loader [ensureRuntime] runs on first use; production always uses
@@ -366,8 +331,8 @@ class RustBackendTransport implements BackendTransport {
   /// [lanShare] widens the listener from loopback to every interface.
   Future<String> start({
     required String configPath,
-    required String poolPath,
-    required String filterPath,
+    String poolPath = '',
+    String filterPath = '',
     required String runtimeDir,
     int? listenPort,
     bool lanShare = false,
@@ -402,22 +367,18 @@ class RustBackendTransport implements BackendTransport {
                 _publish(shared);
                 return 'running';
               }
-              // P1-2: provision the device-pool encryption key before init, so the
-              // Rust core reads an encrypted pool file on its first load. A null
-              // key (secure storage unavailable) keeps the old plaintext behavior;
-              // a provisioning failure never blocks startup.
+              // Provision the key the core uses to protect private plugin state.
               final poolKey = await SecureKeyProvider().devicePoolKey();
               checkCurrent();
               if (poolKey == null &&
                   defaultTargetPlatform == TargetPlatform.linux) {
-                throw StateError('Linux 设备池密钥不可用');
+                throw StateError('Linux 插件存储密钥不可用');
               }
               if (poolKey != null) {
                 try {
                   await rust.setDevicePoolKey(key: poolKey);
                 } catch (_) {
                   if (defaultTargetPlatform == TargetPlatform.linux) rethrow;
-                  // Keep starting: the pool falls back to plaintext + a warning.
                 }
                 checkCurrent();
               }

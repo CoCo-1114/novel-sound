@@ -11,7 +11,7 @@ import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 
 /**
  * 把 Media3 默认链路里的 Sonic 时伸缩换成移植自 FFmpeg `af_atempo` 的 WSOLA
- * （issue #129，听感对齐番茄官方）。
+ * （issue #129）。
  *
  * 为什么不是直接 `setAudioProcessors(...)`：`DefaultAudioSink` 只从
  * [DefaultAudioSink.AudioProcessorChain] 拿处理器，而默认实现的
@@ -32,12 +32,7 @@ import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 internal class WsolaProcessorChain(private val tempoProcessor: SpeechTempoProcessor) : DefaultAudioSink.AudioProcessorChain {
 
     /**
-     * 按设备原生输出采样率建链。
-     *
-     * [nativeOutputSampleRate] 对应官方的 `AudioTrack.getNativeOutputSampleRate()`：
-     * TTPlayer 在 atempo 之前用 samplefilter 把 PCM 统一到这个速率，避免
-     * AudioTrack 再做一次隐式重采样。这里由 Media3 的 `AudioCapabilities`
-     * 提供同一个值。
+     * PCM 先转换到设备输出采样率，再进行变速处理。
      */
     constructor(nativeOutputSampleRate: Int) : this(
         SpeechTempoProcessor(targetSampleRate = nativeOutputSampleRate)

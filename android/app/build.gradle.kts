@@ -1,5 +1,7 @@
 import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -105,8 +107,6 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            // Keep the pinned core byte-for-byte identical to prebuilt/core.
-            keepDebugSymbols += "**/libfqapi_core.so"
         }
     }
 
@@ -169,6 +169,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("androidx.webkit:webkit:1.9.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("commons-net:commons-net:3.12.0")
     implementation("com.hierynomus:smbj:0.14.0")
@@ -198,37 +199,35 @@ flutter {
     source = "../.."
 }
 
-// Core binaries are pinned to the App version and copied byte-for-byte from
-// prebuilt/core. C crypto/tempo libraries are still built from native/.
-val coreDirectory = rootProject.file("../prebuilt/core")
-val coreVersion = rootProject.file("../pubspec.yaml").readLines()
-    .single { it.startsWith("version:") }.substringAfter(':').trim()
-val coreArtifacts = listOf(
-    "arm64-v8a" to "fqapi_core-$coreVersion-android-arm64.so",
-    "armeabi-v7a" to "fqapi_core-$coreVersion-android-armv7.so",
-)
-val preparePrecompiledCore = tasks.register("preparePrecompiledCore") {
-    group = "build setup"
-    description = "Stages the checked-in Android core binaries."
-    inputs.files(coreArtifacts.map { (_, artifact) -> coreDirectory.resolve(artifact) })
-    outputs.files(coreArtifacts.map { (abi, _) ->
-        layout.projectDirectory.file("src/main/jniLibs/$abi/libfqapi_core.so")
-    })
-    doLast {
-        for ((abi, artifact) in coreArtifacts) {
-            val source = coreDirectory.resolve(artifact)
-            val destination = layout.projectDirectory.file(
-                "src/main/jniLibs/$abi/libfqapi_core.so"
-            ).asFile
-            destination.parentFile.mkdirs()
-            source.copyTo(destination, overwrite = true)
-        }
+// Match Rust's build.rs so a copied .so cannot satisfy the packaging gate for newer sources.
+fun androidRustSourceDigest(workspace: File, inputs: Set<File>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val ordered = inputs
+        .map { it.relativeTo(workspace).invariantSeparatorsPath to it }
+        .sortedBy { it.first }
+    for ((relative, file) in ordered) {
+        digest.update(relative.toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update(file.readBytes())
+        digest.update(0.toByte())
     }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
 }
+
+// The Rust core library is the only external native build input. The crypto
+// library is compiled from native/ by externalNativeBuild. Keep this check at
+// packaging time so pure JVM tests can still run without the Rust artifact
+// (scripts/build_rust_backend.ps1 / .sh produce it).
 val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibraries") {
     group = "verification"
-    description = "Checks the pinned Android core libraries (ARM64 + ARMv7) before packaging."
-    dependsOn(preparePrecompiledCore)
+    description = "Checks the Android Rust core ABIs and source digest before packaging."
+    val workspace = rootProject.layout.projectDirectory.dir("..").asFile.canonicalFile
+    val rustSourceFiles = files(
+        listOf(".cargo/config.toml", "rust/Cargo.lock", "rust/Cargo.toml", "rust/build.rs")
+            .map(workspace::resolve),
+        fileTree(workspace.resolve("rust/src")) { include("**/*.rs") },
+    )
+    inputs.files(rustSourceFiles).withPropertyName("androidRustSources")
     // ABI directory -> (ELF class byte, e_machine). arm64-v8a is ELF64/AArch64
     // (class 2, machine 183); armeabi-v7a is ELF32/ARM (class 1, machine 40).
     val nativeLibraries = listOf(
@@ -256,6 +255,7 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
                 )
             }
         }
+        val sourceMarker = "FQAPP_ANDROID_RUST_SOURCE_SHA256=${androidRustSourceDigest(workspace, rustSourceFiles.files)}\u0000"
         val failures = nativeLibraries.mapIndexedNotNull { index, (abi, elfClass, machine) ->
             val library = nativeFiles[index]
             when {
@@ -272,10 +272,15 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
                             byteAt(1) == 'E'.code && byteAt(2) == 'L'.code && byteAt(3) == 'F'.code &&
                             byteAt(4) == elfClass && byteAt(5) == 1 && byteAt(6) == 1 &&
                             shortAt(16) == 3 && shortAt(18) == machine
-                        if (compatible) null else
+                        if (!compatible) {
                             "${library.name} ($abi): expected an " +
                                 (if (elfClass == 2) "ELF64 little-endian AArch64" else "ELF32 little-endian ARM") +
                                 " shared object"
+                        } else if (!library.readText(Charsets.ISO_8859_1).contains(sourceMarker)) {
+                            "${library.name} ($abi): not built from the current Rust sources"
+                        } else {
+                            null
+                        }
                     } catch (error: IOException) {
                         "${library.name} ($abi): cannot read ELF header (${error.message})"
                     }
@@ -284,19 +289,39 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
         }
         if (failures.isNotEmpty()) {
             throw GradleException(
-                "Required Android native libraries are missing or incompatible:\n" +
+                "Required Android native libraries are missing, incompatible or stale:\n" +
                     failures.joinToString("\n") +
                     "\nSee the native library setup in the repository README.md. " +
-                    "Restore the matching binaries in prebuilt/core. " +
+                    "scripts/build_rust_backend.ps1 / .sh build libfqapi_core.so. " +
                     "The crypto library is built automatically from native/."
             )
         }
     }
 }
 
+// FlutterActivity calls this generated class through reflection. Without it
+// Gradle can still produce an APK, but JNI plugins will fail on startup.
+val verifyGeneratedFlutterPluginRegistrant = tasks.register("verifyGeneratedFlutterPluginRegistrant") {
+    group = "verification"
+    val registrant = layout.projectDirectory.file(
+        "src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java"
+    ).asFile
+    inputs.file(registrant).withPropertyName("flutterPluginRegistrant").optional()
+    doLast {
+        if (!registrant.isFile || registrant.length() == 0L) {
+            throw GradleException(
+                "Flutter's Android plugin registrant is missing. Run flutter build apk with " +
+                    "pub enabled to generate the registrant for the selected build mode."
+            )
+        }
+    }
+}
+
 tasks.configureEach {
-    if (name.startsWith("merge") &&
-        (name.endsWith("JniLibFolders") || name.endsWith("NativeLibs"))) {
+    if (name.startsWith("compile") && name.endsWith("JavaWithJavac")) {
+        dependsOn(verifyGeneratedFlutterPluginRegistrant)
+    }
+    if (name.startsWith("merge") && name.endsWith("NativeLibs")) {
         dependsOn(verifyRequiredNativeLibraries)
     }
 }

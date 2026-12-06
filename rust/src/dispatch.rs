@@ -1,0 +1,516 @@
+//! The single request dispatcher shared by the FFI bridge and the loopback
+//! HTTP adapter. Port of `router.go` `Server.ServeHTTP`.
+//!
+//! Architecture decision and consequences:
+//! .agents/notes/implemented/architecture/2026-09-23-rust-native-core-migration.md
+//!
+//! There is exactly one business implementation: Flutter reaches it over
+//! flutter_rust_bridge and external HTTP clients (Legado book sources, local
+//! tooling) reach it over the loopback adapter.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use crate::endpoints::{router, Params, Server};
+
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub body: Vec<u8>,
+    /// Request headers, lower-cased by the adapter. Only the static file path
+    /// consumes them today (Range/HEAD); business endpoints are unaffected.
+    pub headers: Vec<(String, String)>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Response body: either bytes already in memory, or a byte range of a file
+/// the loopback adapter streams without reading it into memory.
+#[derive(Debug, Clone)]
+pub enum ResponseBody {
+    Bytes(Vec<u8>),
+    File {
+        path: PathBuf,
+        offset: u64,
+        length: u64,
+        total: u64,
+    },
+    /// A byte range of a CENC-encrypted cache file, to be transformed with
+    /// the file's index and content key while it is materialised/streamed
+    /// (P1-7): the bytes on disk stay encrypted, the decrypted view exists
+    /// only in the response.
+    FileDecrypted {
+        path: PathBuf,
+        offset: u64,
+        length: u64,
+        total: u64,
+        index: std::sync::Arc<crate::endpoints::video::CencIndex>,
+        key: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Response {
+    pub status: u16,
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub body: ResponseBody,
+}
+
+const JSON_CT: &str = "application/json; charset=utf-8";
+
+impl Response {
+    pub fn json(status: u16, value: &serde_json::Value) -> Self {
+        Response {
+            status,
+            content_type: JSON_CT.to_string(),
+            headers: Vec::new(),
+            body: ResponseBody::Bytes(serde_json::to_vec(value).unwrap_or_default()),
+        }
+    }
+
+    pub fn text(status: u16, content_type: impl Into<String>, body: Vec<u8>) -> Self {
+        Response {
+            status,
+            content_type: content_type.into(),
+            headers: Vec::new(),
+            body: ResponseBody::Bytes(body),
+        }
+    }
+
+    pub fn not_found(message: String) -> Self {
+        Response::json(404, &json!({ "success": false, "error": message }))
+    }
+
+    /// Materialises the body into bytes. Used by the FFI transport and by
+    /// tests; the loopback adapter streams `File` bodies instead.
+    pub async fn into_bytes(self) -> Result<Vec<u8>, String> {
+        match self.body {
+            ResponseBody::Bytes(b) => Ok(b),
+            ResponseBody::File {
+                path,
+                offset,
+                length,
+                ..
+            } => {
+                if length > crate::static_files::FFI_BODY_LIMIT {
+                    return Err(format!(
+                        "resource too large for the in-process transport: {length} bytes"
+                    ));
+                }
+                read_range(&path, offset, length).await
+            }
+            ResponseBody::FileDecrypted {
+                path,
+                offset,
+                length,
+                index,
+                key,
+                ..
+            } => {
+                if length > crate::static_files::FFI_BODY_LIMIT {
+                    return Err(format!(
+                        "resource too large for the in-process transport: {length} bytes"
+                    ));
+                }
+                let mut buf = read_range(&path, offset, length).await?;
+                crate::endpoints::video::apply_cenc_index(&mut buf, offset, &index, &key)?;
+                Ok(buf)
+            }
+        }
+    }
+}
+
+async fn read_range(path: &Path, offset: u64, length: u64) -> Result<Vec<u8>, String> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    if offset > 0 {
+        file.seek(std::io::SeekFrom::Start(offset))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    let mut out = vec![0u8; length as usize];
+    file.read_exact(&mut out).await.map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Routes whose handler reads the POST body rather than URL/query arguments.
+const ACCOUNT_HISTORY_PATH: &str = "/api/v1/account/history";
+const ACCOUNT_LIBRARY_PATH: &str = "/api/v1/account/library";
+
+/// Largest body the account routes accept. Both handlers reject anything
+/// above this, so the loopback adapter refuses it before buffering.
+pub const ACCOUNT_REQUEST_BODY_LIMIT: usize = 16 * 1024;
+
+/// Routes that read the request body. The loopback adapter retains and
+/// forwards the body for exactly these paths; every other route ignores
+/// bodies, so draining them is enough.
+pub fn request_body_limit(path: &str) -> Option<usize> {
+    match path.trim_end_matches('/') {
+        ACCOUNT_HISTORY_PATH | ACCOUNT_LIBRARY_PATH => Some(ACCOUNT_REQUEST_BODY_LIMIT),
+        _ => None,
+    }
+}
+
+/// APIs that submit user actions under the device identity (comments add /
+/// digg / reply; the danmaku add route reuses `playlet_comment_add`). The
+/// loopback adapter is callable by other local HTTP clients, so a GET must
+/// never turn into an upstream POST just because the path matched one of
+/// these. New device-bound write routes must be added here and to the
+/// contract test; the list lives apart from router.rs's route table on
+/// purpose — see
+/// .agents/notes/implemented/bug-fix/2026-09-28-loopback-write-methods.md.
+const DEVICE_BOUND_WRITE_APIS: &[&str] = &[
+    "playlet_comment_add",
+    "playlet_comment_digg",
+    "playlet_comment_reply",
+];
+
+/// Whether `path` addresses a device-bound write route.
+///
+/// Read routes answer any local client without the capability, so that external
+/// readers (Legado book sources, local tooling) can consume them. These routes
+/// stay behind the capability: they submit actions as this installation's
+/// device identity, and a sibling app on the same phone must not be able to
+/// post comments or danmaku on the user's behalf.
+pub fn requires_capability(path: &str) -> bool {
+    if matches!(
+        path.trim_end_matches('/'),
+        ACCOUNT_HISTORY_PATH | ACCOUNT_LIBRARY_PATH
+    ) {
+        return true;
+    }
+    let params = Params::parse("");
+    match router::match_rest_path(path, &params) {
+        Some(m) => DEVICE_BOUND_WRITE_APIS.contains(&m.api),
+        None => false,
+    }
+}
+
+#[cfg(feature = "app")]
+async fn dispatch_novel_zip(server: &Server, req: &Request, in_process: bool) -> Option<Response> {
+    let root = server.novel_root.clone();
+    let query = Params::parse(&req.query);
+    let path = req.path.trim_end_matches('/');
+    let read_route = router::match_rest_path(path, &query);
+    let api = read_route.as_ref().map(|route| route.api);
+    if let Some(route) = read_route.as_ref() {
+        let provider_route = match route.api {
+            "audio_book_detail" | "audio_chapter_info" | "audio_play" | "audio_timeline"
+            | "audio_timepoint" | "wkcontent" | "tones" => Some(("audioProvider", path)),
+            "search"
+                if route.params.get("tab_type") == Some("2")
+                    && route.params.get("search_type") != Some("catalog") =>
+            {
+                Some(("audioProvider", "/api/v1/search/media"))
+            }
+            "homepage_recommend" if route.params.get("tab_type") == Some("5") => {
+                Some(("audioProvider", "/api/v1/recommend/media-home"))
+            }
+            "book_detail_legacy" | "directory"
+                if in_process
+                    && route.params.get("tab") == Some("听书")
+                    && route.params.get("api_type") != Some("novel") =>
+            {
+                Some(("audioProvider", path))
+            }
+            "search"
+                if matches!(route.params.get("tab_type"), Some("8" | "11"))
+                    && route.params.get("search_type") != Some("catalog") =>
+            {
+                Some(("mediaCatalog", "/api/v1/search/media"))
+            }
+            "homepage_recommend"
+                if matches!(route.params.get("tab_type"), Some("8" | "16" | "24")) =>
+            {
+                Some(("mediaCatalog", "/api/v1/recommend/media-home"))
+            }
+            "book_detail_legacy" | "directory"
+                if in_process
+                    && matches!(route.params.get("tab"), Some("短剧" | "漫剧" | "漫画"))
+                    && route.params.get("api_type") != Some("novel") =>
+            {
+                Some(("mediaCatalog", path))
+            }
+            "series_feed"
+            | "channel_tabs"
+            | "series_related"
+            | "video_detail"
+            | "pseries"
+            | "playlet_comments"
+            | "playlet_comment_replies"
+            | "playlet_danmaku"
+            | "playlet_hot_comments"
+            | "playlet_share"
+            | "share_short_url"
+            | "playlet_comment_add"
+            | "playlet_comment_digg"
+            | "playlet_comment_reply" => Some(("mediaCatalog", path)),
+            "manga" | "video" => Some(("mediaCatalog", path)),
+            _ => None,
+        };
+        if let Some((capability, path)) = provider_route {
+            if DEVICE_BOUND_WRITE_APIS.contains(&route.api)
+                && !req.method.eq_ignore_ascii_case("POST")
+            {
+                return Some(method_not_allowed());
+            }
+            let path = path.to_owned();
+            let query = req.query.clone();
+            let method = req.method.to_ascii_uppercase();
+            let asset_cache = (route.api == "manga" && !server.ctx.src_dir.is_empty())
+                .then(|| std::path::PathBuf::from(&server.ctx.src_dir));
+            let result = tokio::task::spawn_blocking(move || {
+                crate::novel_wasm::request_for_capability(
+                    &root,
+                    capability,
+                    &path,
+                    &query,
+                    &method,
+                    &[],
+                    asset_cache.as_deref(),
+                )
+            })
+            .await;
+            return Some(match result {
+                Ok(Ok((status, bytes))) => Response::text(status, JSON_CT, bytes),
+                Ok(Err(message)) => {
+                    Response::json(503, &json!({"success": false, "error": message}))
+                }
+                Err(_) => Response::json(
+                    503,
+                    &json!({"success": false, "error": "书源运行环境不可用"}),
+                ),
+            });
+        }
+    }
+    // Existing media pages share these metadata routes. The in-app caller can
+    // identify the kind explicitly; a loopback query is not that context.
+    let media_tab =
+        in_process && matches!(query.get("tab"), Some("短剧" | "漫剧" | "漫画" | "听书"));
+    let (capability, plugin_path) = match path {
+        ACCOUNT_HISTORY_PATH => ("accountImport", "/v1/account/history"),
+        ACCOUNT_LIBRARY_PATH => ("accountImport", "/v1/account/library"),
+        _ if read_route.as_ref().is_some_and(|route| {
+            route.api == "search" && route.params.get("search_type") == Some("catalog")
+        }) =>
+        {
+            ("bookstoreFeed", "/api/v1/search")
+        }
+        _ if api == Some("search") => ("bookstoreFeed", "/api/v1/search"),
+        _ if api == Some("homepage_recommend") => ("bookstoreFeed", "/api/v1/recommend/homepage"),
+        _ if api == Some("ugc_stories") => ("bookstoreFeed", "/api/v1/recommend/ugc-stories"),
+        _ if read_route.as_ref().is_some_and(|route| {
+            matches!(route.api, "book_detail_legacy" | "directory")
+                && (!media_tab || route.params.get("api_type") == Some("novel"))
+        }) =>
+        {
+            ("bookstoreFeed", path)
+        }
+        _ if matches!(
+            api,
+            Some(
+                "search_predict"
+                    | "hot_search"
+                    | "search_cue"
+                    | "category_front"
+                    | "rank_data"
+                    | "book"
+                    | "novel_detail"
+                    | "book_share"
+                    | "item_info"
+                    | "book_reviews"
+                    | "book_comments_legacy"
+                    | "chapter_summary"
+                    | "comment_replies"
+                    | "reader_video_match"
+                    | "idea_list"
+                    | "author_info"
+                    | "author_bookshelf"
+                    | "related"
+                    | "content"
+                    | "full"
+                    | "toutiao"
+                    | "forum_id"
+            )
+        ) =>
+        {
+            ("bookstoreFeed", path)
+        }
+        _ => return None,
+    };
+    let is_account = matches!(path, ACCOUNT_HISTORY_PATH | ACCOUNT_LIBRARY_PATH);
+    if is_account && req.method != "POST" {
+        let mut response = Response::json(
+            405,
+            &json!({"success": false, "error": "请使用 POST 导入书源账号"}),
+        );
+        response.headers.push(("allow".into(), "POST".into()));
+        response
+            .headers
+            .push(("cache-control".into(), "no-store".into()));
+        return Some(response);
+    }
+    if is_account && (!req.query.is_empty() || req.body.len() > ACCOUNT_REQUEST_BODY_LIMIT) {
+        let mut response = Response::json(
+            400,
+            &json!({"success": false, "error": "账号导入参数无效或过长"}),
+        );
+        response
+            .headers
+            .push(("cache-control".into(), "no-store".into()));
+        return Some(response);
+    }
+    let query = req.query.clone();
+    let method = req.method.clone();
+    let body = req.body.clone();
+    let plugin_path = match read_route.as_ref().map(|route| route.api) {
+        Some("book_detail_legacy") if !path.ends_with("/detail") => format!("{path}/detail"),
+        Some("toutiao") => format!("{}/novel", path.trim_end_matches("/toutiao")),
+        _ => plugin_path.to_owned(),
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        crate::novel_wasm::request_for_capability(
+            &root,
+            capability,
+            &plugin_path,
+            &query,
+            &method,
+            &body,
+            None,
+        )
+    })
+    .await;
+    let mut response = match result {
+        Ok(Ok((404, bytes)))
+            if serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|value| value["error"].as_str().map(str::to_owned))
+                .as_deref()
+                == Some("不支持此书源请求") =>
+        {
+            Response::json(
+                503,
+                &json!({"success":false,"error":"当前书源插件不支持此接口，请更新对应的 ZIP"}),
+            )
+        }
+        Ok(Ok((status, bytes))) => Response::text(status, JSON_CT, bytes),
+        Ok(Err(message)) => Response::json(503, &json!({"success": false, "error":message})),
+        Err(_) => Response::json(
+            503,
+            &json!({"success": false, "error":"书源运行环境不可用"}),
+        ),
+    };
+    if is_account {
+        response
+            .headers
+            .push(("cache-control".into(), "no-store".into()));
+    }
+    Some(response)
+}
+
+pub async fn dispatch(server: &Server, req: &Request) -> Response {
+    dispatch_request(server, req, false).await
+}
+
+#[cfg(feature = "app")]
+pub(crate) async fn dispatch_in_process(server: &Server, req: &Request) -> Response {
+    dispatch_request(server, req, true).await
+}
+
+async fn dispatch_request(server: &Server, req: &Request, _in_process: bool) -> Response {
+    let path = req.path.as_str();
+    let ctx = &server.ctx;
+
+    #[cfg(feature = "app")]
+    if let Some(response) = dispatch_novel_zip(server, req, _in_process).await {
+        return response;
+    }
+
+    if path == "/health" {
+        return Response::json(200, &json!({ "status": "ok", "devices": 0 }));
+    }
+
+    // static file server for the runtime cache directory (manga images,
+    // clear media, and — via the video hook — CENC-encrypted videos whose
+    // ranges are decrypted on demand, P1-7)
+    if !ctx.src_dir.is_empty() && (path == "/src" || path.starts_with("/src/")) {
+        let rest = path.strip_prefix("/src/").unwrap_or("");
+        #[cfg(feature = "app")]
+        if let Some(token) = rest.strip_prefix("manga-page/") {
+            if req.method != "GET" && req.method != "HEAD" {
+                return method_not_allowed();
+            }
+            let cache = Path::new(&ctx.src_dir);
+            return match crate::novel_wasm::resolve_strip_page(cache, token).await {
+                Ok(name) => crate::static_files::serve(cache, &name, req).await,
+                Err(crate::novel_wasm::StripPageError::Invalid) => {
+                    Response::not_found("漫画图片链接无效".into())
+                }
+                Err(crate::novel_wasm::StripPageError::Unavailable) => {
+                    Response::json(502, &json!({"success": false, "error": "漫画图片暂时无法加载"}))
+                }
+            };
+        }
+        if let Some(resp) = crate::endpoints::video::serve_src_file(&ctx.src_dir, rest, req).await {
+            return resp;
+        }
+        return crate::static_files::serve(Path::new(&ctx.src_dir), rest, req).await;
+    }
+
+    Response::json(404, &json!({"success":false,"error":"书源接口不存在"}))
+}
+
+#[cfg(feature = "app")]
+fn method_not_allowed() -> Response {
+    let mut response = Response::json(
+        405,
+        &json!({ "success": false, "error": "method not allowed" }),
+    );
+    response.headers.push(("allow".into(), "POST".into()));
+    response
+}
+
+/// Minimal extension table for the bundled Web UI assets.
+pub fn mime_for(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "ico" => "image/x-icon",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "eot" => "application/vnd.ms-fontobject",
+        "mp4" => "video/mp4",
+        "m4s" => "video/iso.segment",
+        "mp3" => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
+}

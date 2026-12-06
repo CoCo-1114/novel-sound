@@ -1,4 +1,5 @@
 import '../models/media_item.dart';
+import '../models/shelf_identity.dart';
 import 'library_store.dart';
 
 /// Shares pending playback writes across page instances and the detail page's
@@ -6,17 +7,34 @@ import 'library_store.dart';
 class PlayerHistory {
   static final _writes = Expando<Future<void>>('playback history writes');
   final ReaderStore store;
+  final String source;
 
-  PlayerHistory(this.store);
+  PlayerHistory(this.store, {this.source = ShelfIdentity.defaultSource});
 
   Future<Map<String, dynamic>?> load(String bookId) async {
     await _writes[store];
-    return store.historyEntry(bookId);
+    final key = historyStorageKeyFor(bookId, 'video', source: source);
+    final saved = await store.historyEntry(key);
+    if (saved != null || key == bookId) return saved;
+    final legacy = await store.historyEntry(bookId);
+    // Older playback records did not store a source.
+    return legacy != null &&
+            legacy['source'] == null &&
+            isVideoKind(legacy['kind']?.toString() ?? '')
+        ? legacy
+        : null;
   }
 
   Future<void> save(Map<String, dynamic> entry, {double watchedSeconds = 0}) {
     final guard = ReadingDataWriteGuard(store);
     final snapshot = Map<String, dynamic>.from(entry);
+    final bookId = snapshot['id'] as String;
+    final key = historyStorageKeyFor(bookId, 'video', source: source);
+    if (key != bookId) {
+      snapshot['id'] = key;
+      snapshot['contentId'] = bookId;
+      snapshot['source'] = source;
+    }
     final previous = _writes[store] ?? Future<void>.value();
     final write = previous
         .then((_) async {

@@ -136,8 +136,11 @@ extension _AuthorPageClassic on _AuthorPageState {
                   homeGutter,
                   28,
                 ),
-                sliver: SliverGrid(
-                  gridDelegate: homeShelfDelegate(context, width),
+                sliver: SliverMasonryGrid(
+                  columns: homeShelfColumns(context, width),
+                  crossAxisSpacing: homeGridGap,
+                  mainAxisSpacing: 20,
+                  layoutKey: (works, MediaQuery.textScalerOf(context)),
                   delegate: SliverChildBuilderDelegate((context, index) {
                     final work = works[index];
                     return KeyedSubtree(

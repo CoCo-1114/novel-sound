@@ -162,14 +162,14 @@ class WebviewController extends ValueNotifier<WebviewValue> {
   WebviewController() : super(WebviewValue.uninitialized());
 
   /// Initializes the underlying platform view.
-  Future<void> initialize() async {
+  Future<void> initialize({String? profile}) async {
     if (_isDisposed) {
       return Future<void>.value();
     }
     _creatingCompleter = Completer<void>();
     try {
       final reply =
-          await _pluginChannel.invokeMapMethod<String, dynamic>('initialize');
+          await _pluginChannel.invokeMapMethod<String, dynamic>('initialize', profile);
 
       _textureId = reply!['textureId'];
       _methodChannel = MethodChannel('$_pluginChannelPrefix/$_textureId');
@@ -390,9 +390,13 @@ class WebviewController extends ValueNotifier<WebviewValue> {
 
   /// Read cookies for the official import origin, including HttpOnly cookies.
   /// Kept in memory and never exposed to the loaded document.
-  Future<Map<String, dynamic>> getFanqieCookies() async {
-    final raw = await _methodChannel.invokeMethod<String>('getFanqieCookies');
+  Future<Map<String, dynamic>> getCookiesForUrl(String url) async {
+    final raw = await _methodChannel.invokeMethod<String>('getCookiesForUrl', url);
     return jsonDecode(raw ?? '{}') as Map<String, dynamic>;
+  }
+
+  Future<void> setNavigationHosts(List<String> hosts) async {
+    await _methodChannel.invokeMethod<void>('setNavigationHosts', hosts);
   }
 
   /// Clears browser cookies.
@@ -412,6 +416,10 @@ class WebviewController extends ValueNotifier<WebviewValue> {
     assert(value.isInitialized);
     return _methodChannel.invokeMethod('clearCache');
   }
+
+  /// Waits for WebView2 to clear all browsing data for this browser's profile.
+  Future<void> clearProfileData() =>
+      _methodChannel.invokeMethod<void>('clearProfileData');
 
   /// Toggles ignoring cache for each request. If true, cache will not be used.
   Future<void> setCacheDisabled(bool disabled) async {

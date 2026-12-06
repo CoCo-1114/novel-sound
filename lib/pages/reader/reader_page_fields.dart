@@ -56,7 +56,12 @@ mixin _ReaderPageFields on State<ReaderPage> {
   double _lastMaxScroll = 0;
   String? _error;
   ReaderPreferences _preferences = const ReaderPreferences();
-  ReaderThemePreset _dayTheme = ReaderThemePreset.light;
+  final _appAppearance = Listenable.merge([
+    themeModeNotifier,
+    einkModeNotifier,
+    oledModeNotifier,
+  ]);
+  Brightness? _systemAppearanceBrightness;
   final ValueNotifier<bool> _controlsVisibility = ValueNotifier(false);
   bool get _controlsVisible => _controlsVisibility.value;
   late final AnimationController _chrome;
@@ -240,8 +245,14 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// while it shows, and a tap outside it cancels the selection.
   bool _selectionBarOpen = false;
 
-  /// The long-press point or the handle position at drag end.
+  /// The anchor (window coordinates) the bar was opened with: the long-press
+  /// point or the handle position at drag end, with y re-based onto the
+  /// selection's bottom so the bar can never cover the selected lines.
   Offset _selectionBarAnchor = Offset.zero;
+
+  /// The selection's top edge (window coordinates) — the flip reference when
+  /// the bar has to move above the selection instead of below it.
+  Offset? _selectionBarTopAnchor;
 
   /// True while a long-press drag is reshaping the selection without the
   /// finger ever having grabbed a handle (官方不抬手拖动).

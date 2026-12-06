@@ -4,22 +4,6 @@
 `libavfilter/af_atempo.c`（Copyright (c) 2012 Pavel Koshevoy，
 **LGPL-2.1-or-later**，原文保留在仓库的 `COPYING.LGPL-2.1`）。
 
-## 为什么是这一份
-
-番茄免费小说 7.0.9.32 的听书倍速就是这条路（反编译取证）：
-
-```
-com.xs.fm.player.sdk.play.player.audio.engine.g.setPlaySpeed
-  -> PlaybackParams().setPitch(1.0f).setSpeed(speed/100f)
-  -> TTPlayerClient.setPlaybackParams -> mPlayer.setFloatOption(60, speed)
-  -> native: avfilter_get_by_name("atempo"), "tempo=%1.2f"
-             aformat -> atempo -> abuffersink
-```
-
-`libttmplayer.so` 里能读到 `atempo`、`avfilter_graph_create_filter`、
-`build ppl: in-sampleRate: %d, out-sampleRate: %d, ..., speed: %f`。
-要用同样的听感，就得用同样的算法与同样的窗口参数。
-
 ## 与上游的差异
 
 | 上游 | 这里 |
@@ -39,15 +23,10 @@ Hann 窗、归一化互相关（`drifti * (i-i0) * (i1-i)`）与上游逐行一�
 
 ## 变速前置重采样（sp_resample.c）
 
-官方在 atempo 之前把 PCM 统一到采样率——`libttmplayer.so` 里能看到
-`FFSampleFilter`（`start samplefilter %p, src samplerate:%d ... dst samplerate:%d`）
-与它内部的 `aformat` 节点（`sample_rates=%d:channel_layouts=0x%lx:sample_fmts=%s`）。
-目标速率来自 `getNativeOutputSampleRate`，也就是**设备原生输出采样率**，
-不是写死的 48 kHz——否则 AudioTrack 会再隐式重采样一次。
-
-本仓库对应 `NativePlayerPlugin.nativeOutputSampleRate()`
-（`AudioTrack.getNativeOutputSampleRate(STREAM_MUSIC)`，失败退回 48 kHz），
-经 `WsolaProcessorChain` 传进 `SpeechTempoProcessor` 作为 targetRate。
+变速前将 PCM 重采样到设备原生输出采样率。
+Android 使用 `AudioTrack.getNativeOutputSampleRate(STREAM_MUSIC)`，
+读取失败时使用 48 kHz。采样率经 `WsolaProcessorChain` 传给
+`SpeechTempoProcessor`。
 
 没有这一级时，WSOLA 的窗口（`sample_rate / 24`）在 24 kHz 的音源上只有
 1024 点，比 48 kHz 的 2048 点少一半，周期估计更粗。实测本项目的 TTS 与
@@ -57,21 +36,6 @@ Hann 窗、归一化互相关（`drifti * (i-i0) * (i1-i)`）与上游逐行一�
 `sp_resampler` 是线性插值，相位用 **Q16 定点、64 位累加**：32 位在
 48k→48k（step = 65536）时单块超过约 6.5 万帧就会回绕，表现为多吐 2 个
 样本并读到缓冲区外（爆音）。这一点有专门的回归用例。
-
-## 响度压缩（未做）
-
-官方还有一层 `LoudnessAudioProcessor`（`libaudioprocessor.so` →
-SAMICore → `mammon::LoudnessProcess`，参数在
-`assets/boost_sound_compressor_opt.json`）。没有移植，原因：
-
-1. 它的 `Threshold dB = 0` 假定信号已由**服务端下发的**
-   `volumeBalanceSrcLoudness` 提到目标电平，我们没有那个参数；
-2. 增益决策在 stripped 的 SAMICore 里，官方目标 LUFS 无法取得；
-3. 直接打包官方 `.so` 不可行：`p_align=0x1000`（不满足 Android 15+
-   的 16 KiB 页要求）、私有许可、连带 17 个依赖库约 +15 MB/ABI。
-
-如果以后要响度拉平，应按 BS.1770 / EBU R128 标准实现单遍流式归一，
-目标取 -16 LUFS，而不是照抄上述 JSON 参数。
 
 ## 回归
 

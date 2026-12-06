@@ -10,6 +10,7 @@ import '../services/frame_stats.dart';
 import '../services/backend_transport.dart';
 import '../services/home_feed_cache.dart';
 import '../services/home_page_affinity.dart';
+import '../services/novel_plugins.dart';
 import '../services/user_facing_error.dart';
 
 typedef HomepageLoader =
@@ -137,17 +138,6 @@ class _TabFeed {
   /// 快照在 await 之前就铺了 items，取消时 `loaded` 仍是假但 items 非空。
   bool stale = false;
 
-  /// The video card the user is currently on, reported by the video page as it
-  /// renders. Persisted so the next cold start can resume from it (officially
-  /// the landing cache keeps one video plus its position,
-  /// `recordNextVideoData`, and consumes it once on the first response).
-  String? lastVid;
-
-  /// Set when a video load seeded its list from the snapshot's resume point;
-  /// the first network response then appends instead of replacing (official
-  /// `onMoreDataLoaded` path, `Te` → `uf`), and is cleared right after.
-  String? resumedVid;
-
   void reset() {
     items = [];
     cells = [];
@@ -166,9 +156,6 @@ class _TabFeed {
     hasMore = true;
     loaded = false;
     stale = false;
-    // A cancelled load must not leave its resume intent behind; lastVid is
-    // deliberately kept — it tracks the card on screen across refreshes.
-    resumedVid = null;
   }
 
   /// 发布给 UI 的区块：追加页作为唯一的尾部卡片流。
@@ -330,9 +317,7 @@ class HomeNotifier extends Notifier<HomeState> {
   /// 这类性别入口），只能走搜索兜底。
   ///
   /// 索引口径由 [usesLocalTabs] 决定，**不能靠 state.tabs 是否为空来猜**：
-  /// 短剧页（`dramaProvider`）用本地表下标驱动自己的频道条，它的 state.tabs
-  /// 同样会被服务端那 11 项填满，若跟着服务端下标解析，它的「短剧」（本地 2）
-  /// 就会变成服务端的「经典」。
+  /// 本地分类与服务端的列表顺序不同。
   ({String name, String kind, int? tabType}) identityOf(int tabIndex) {
     final server = state.tabs;
     if (!usesLocalTabs && tabIndex >= 0 && tabIndex < server.length) {
@@ -355,13 +340,6 @@ class HomeNotifier extends Notifier<HomeState> {
     );
   }
 
-  bool _supportsVideoResume(int tabIndex) {
-    final identity = identityOf(tabIndex);
-    return resumeVideoFeed &&
-        identity.kind == 'video' &&
-        identity.tabType == 16;
-  }
-
   final HomepageLoaderWithIndex _indexedHomepageLoader;
   final SearchTabsLoader _searchLoader;
   final CategorySearchLoader _audioSearchLoader;
@@ -379,13 +357,17 @@ class HomeNotifier extends Notifier<HomeState> {
     int? tabIndex,
     int offset = 0,
     String? sessionId,
-  }) => _indexedHomepageLoader(
-    tabType: tabType,
-    offset: offset,
-    sessionId: sessionId,
-    tabIndex: tabIndex ?? state.tabIndex,
-    lastTabIndex: _lastTabIndex,
-  );
+  }) {
+    final index = tabIndex ?? state.tabIndex;
+    final api = isPluginBookstore(index) ? novelPlugins?.catalogApi : null;
+    return (api?.homepagePage ?? _indexedHomepageLoader)(
+      tabType: tabType,
+      offset: offset,
+      sessionId: sessionId,
+      tabIndex: index,
+      lastTabIndex: _lastTabIndex,
+    );
+  }
 
   /// 这一页能不能当成本分类的载荷（判定与日志都在 [homePageAffinity]）。
   ///
@@ -397,27 +379,16 @@ class HomeNotifier extends Notifier<HomeState> {
       HomePageAffinity.ours;
 
   final HomeFeedCache? _feedCache;
+  final NovelPluginRegistry? novelPlugins;
+  NovelPlugin? _bookstorePlugin;
+  NovelPlugin? get bookstorePlugin => _bookstorePlugin;
+  bool isPluginBookstore(int tabIndex) =>
+      novelPlugins != null && identityOf(tabIndex).kind == 'book';
   final int initialTabIndex;
 
   /// 顶栏下标的口径：`true` 表示这一页的分类条由本地 [tabs] 表驱动。
   ///
-  /// 短剧页（[dramaProvider]）的频道条是本地表下标拼的
-  /// （`drama_page.dart` 的 `dramaChannels` 全用 `HomeNotifier.tabs.indexOf`），
-  /// 而它的 `state.tabs` 同样会被服务端那 11 项填满。若跟着服务端下标解析，
-  /// 它的「短剧」（本地下标 2）就会变成服务端的「经典」——所以这一页必须
-  /// 固定走本地表，不能靠 `state.tabs` 空不空来猜。
   final bool usesLocalTabs;
-
-  /// Whether this feed has a playable video surface that reports the visible
-  /// card through [noteCurrentVid]. A `video` kind alone is not enough: only
-  /// `tab_type=16` plays inline; the 8/4 video categories render grids.
-  final bool resumeVideoFeed;
-
-  /// Keep mixed-feed manju cards typed as manju so a caller can route them to
-  /// the matching directory/player flow. The standard short-drama feed keeps
-  /// its existing normalization by default.
-  final bool keepManjuInVideoFeed;
-
   HomeNotifier({
     /// 只关心 `tabType` 的加载器（测试注入点）。给了它就不再看下标，所以
     /// 这里在构造期直接把它适配成带下标的形状。
@@ -430,10 +401,9 @@ class HomeNotifier extends Notifier<HomeState> {
     CategorySearchLoader? mangaSearchLoader,
     CategorySearchLoader? manjuSearchLoader,
     HomeFeedCache? feedCache,
+    this.novelPlugins,
     this.initialTabIndex = 0,
     this.usesLocalTabs = false,
-    this.resumeVideoFeed = false,
-    this.keepManjuInVideoFeed = false,
   }) : _feedCache = feedCache ?? HomeFeedCache.instance,
        // 注入的 loader 只认 `tabType`；生产路径要额外带上顶栏下标，所以
        // 缺省时直接用带下标的那个（见 [HomepageLoaderWithIndex]）；注入的
@@ -491,12 +461,18 @@ class HomeNotifier extends Notifier<HomeState> {
     String name, {
     int page = 1,
     int offset = 0,
-  }) => switch (name) {
-    '听书' => _requestAudioSearch(offset: offset),
-    '漫画' => _mangaSearchLoader(offset: offset),
-    '漫剧' => _manjuSearchLoader(offset: offset),
-    _ => _searchLoader(name, page: page),
-  };
+  }) {
+    final api = novelPlugins?.catalogApi;
+    if (name == '小说' && api != null) {
+      return api.searchTabs(name, tabType: 3, offset: offset);
+    }
+    return switch (name) {
+      '听书' => _requestAudioSearch(offset: offset),
+      '漫画' => _mangaSearchLoader(offset: offset),
+      '漫剧' => _manjuSearchLoader(offset: offset),
+      _ => _searchLoader(name, page: page),
+    };
+  }
 
   final Map<int, _TabFeed> _feeds = {};
   int _generation = 0;
@@ -526,7 +502,10 @@ class HomeNotifier extends Notifier<HomeState> {
     // Leaving the page (or rebuilding the provider) stops whatever is in
     // flight instead of only ignoring its result. The pending snapshot write
     // dies with it: _feeds is cleared below, so there is nothing left to save.
+    _bookstorePlugin = novelPlugins?.catalogPlugin;
+    novelPlugins?.addListener(_bookstoreChanged);
     ref.onDispose(() {
+      novelPlugins?.removeListener(_bookstoreChanged);
       _activeRequest?.cancel();
       _saveDebounce?.cancel();
     });
@@ -535,61 +514,47 @@ class HomeNotifier extends Notifier<HomeState> {
     return HomeState(tabIndex: initialTabIndex);
   }
 
+  void _bookstoreChanged() {
+    final plugin = novelPlugins?.catalogPlugin;
+    if (identical(plugin, _bookstorePlugin)) return;
+    _bookstorePlugin = plugin;
+    _feeds.removeWhere((tab, _) => isPluginBookstore(tab));
+    if (!isPluginBookstore(state.tabIndex)) return;
+
+    ++_generation;
+    _activeRequest?.cancel();
+    state = state.copyWith(
+      items: const [],
+      cells: const [],
+      clearCellsTabIndex: true,
+      isLoading: false,
+      isLoadMore: false,
+      hasMore: false,
+      clearError: true,
+    );
+    if (plugin?.hasBookstoreFeed == true) unawaited(load());
+  }
+
   _TabFeed _feedFor(int tabIndex) => _feeds.putIfAbsent(tabIndex, _TabFeed.new);
 
   /// Reloads the selected tab from page one.
-  ///
-  /// A manual refresh (pull-to-refresh, error retry) always replaces the list
-  /// (official `SaasClientReqType.Refresh` path). A background first load of a
-  /// playback video feed may resume from the snapshot's last viewed card: the
-  /// list is trimmed to start there and the network response is appended, so
-  /// the video on screen never flips (official landing-cache flow, `Se` →
-  /// `sf(listOf(cache))` + `Te` → `uf` append). Any other feed replaces.
   Future<void> load({bool manualRefresh = false}) async {
     final tabIndex = state.tabIndex;
     // The independent UGC provider owns short-story data and pagination.
-    if (identityOf(tabIndex).kind == 'ugc') return;
+    if (identityOf(tabIndex).kind == 'ugc' ||
+        (isPluginBookstore(tabIndex) &&
+            _bookstorePlugin?.hasBookstoreFeed != true)) {
+      return;
+    }
     FrameStats.mark('load start tab=$tabIndex');
     final generation = ++_generation;
     final feed = _feedFor(tabIndex)..reset();
-    // Only a feed with an actual playable surface reports the card the user was
-    // watching. Other feeds, including video-kind grids, replace page one.
-    final canResume = _supportsVideoResume(tabIndex);
-    // Stale-while-revalidate: show the last rendered cards while the network
-    // refresh runs. Cursors stay reset; grids replace page one, while videos
-    // may append it after the resumed card.
-    final snapshot = manualRefresh ? null : _feedCache?.load(tabIndex);
+    // Display the cached cards while the first page loads.
+    final snapshot = manualRefresh || isPluginBookstore(tabIndex)
+        ? null
+        : _feedCache?.load(tabIndex);
     if (snapshot != null) {
-      final resumeIndex = !canResume || snapshot.lastVid == null
-          ? -1
-          : snapshot.items.indexWhere((item) => item.id == snapshot.lastVid);
-      if (resumeIndex > 0) {
-        // Resume from the card the user was last on: earlier cards are
-        // dropped, matching the official single-video landing cache.
-        feed.items = snapshot.items.sublist(resumeIndex);
-        feed.resumedVid = snapshot.lastVid;
-        // Seed the reported position too: if the user never swipes this
-        // session, the next save keeps the same resume point.
-        feed.lastVid = snapshot.lastVid;
-      } else if (resumeIndex == 0) {
-        // Resume point is already the first card; nothing to trim, but the
-        // response must still append instead of replacing the visible card.
-        feed.resumedVid = snapshot.lastVid;
-        feed.lastVid = snapshot.lastVid;
-        feed.items = snapshot.items;
-      } else {
-        // No resume point (or it fell out of the snapshot): show the full
-        // snapshot and let the response replace it wholesale, as before.
-        feed.items = snapshot.items;
-      }
-      if (feed.resumedVid != null) {
-        // Every snapshot card counts as seen (the client-side equivalent of
-        // the official `filterIds` request parameter): a fresh response that
-        // still contains them is deduplicated away on append.
-        for (final item in snapshot.items) {
-          if (item.id.isNotEmpty) feed.seen.add('${item.kind}:${item.id}');
-        }
-      }
+      feed.items = snapshot.items;
       if (snapshot.cells.isNotEmpty) {
         // Seed the block structure too, so the first frame renders the
         // shelf (rank block + book grid). Without it the page can only draw
@@ -624,11 +589,9 @@ class HomeNotifier extends Notifier<HomeState> {
         feed.stale = true;
         return;
       }
-      final resume = feed.resumedVid != null;
       feed.stale = false;
       FrameStats.mark('load apply tab=$tabIndex');
-      _applyFetched(feed, fetched, replace: !resume);
-      feed.resumedVid = null;
+      _applyFetched(feed, fetched, replace: true);
       state = state.copyWith(
         items: feed.items,
         cells: feed.cellsForView(),
@@ -638,8 +601,6 @@ class HomeNotifier extends Notifier<HomeState> {
         isLoadMore: false,
         hasMore: feed.hasMore,
       );
-      // 播放视频页在滑动前可能还没有上报 lastVid，保存时用首卡兜底；其他
-      // 网格不写续播点。当前页立即落盘，但不能取消其他 tab 的待保存位置。
       _dirtySaveTabs.remove(tabIndex);
       if (_dirtySaveTabs.isEmpty) {
         _saveDebounce?.cancel();
@@ -648,7 +609,7 @@ class HomeNotifier extends Notifier<HomeState> {
       _writeSnapshot(tabIndex);
       AppLog.d(
         'home',
-        '整页落地 tab=$tabIndex resume=$resume items=${feed.items.length} '
+        '整页落地 tab=$tabIndex items=${feed.items.length} '
             'cells=${describeHomeCells(feed.cells)} '
             'kinds=${_kindCounts(feed.items)}',
       );
@@ -675,7 +636,7 @@ class HomeNotifier extends Notifier<HomeState> {
 
   /// Restores a cached tab immediately. Incrementing the generation happens
   /// even on a cache hit, which invalidates requests started by the old tab.
-  void selectTab(int index) {
+  void selectTab(int index, {bool loadFeed = true}) {
     // 上限跟着下标口径走：走服务端表时是它下发的分类数（首页 11 个），走本地
     // 表时是本地表的长度。用错口径会把短剧页的「短剧」（本地下标 2）拦掉或
     // 放进越界下标。
@@ -707,7 +668,7 @@ class HomeNotifier extends Notifier<HomeState> {
           : cached?.hasMore ?? true,
       clearError: true,
     );
-    if (identityOf(index).kind == 'ugc') {
+    if (!loadFeed || identityOf(index).kind == 'ugc') {
       return;
     }
     // 只有「还什么都没有、且没成功落地过」才在进入时重拉。
@@ -732,7 +693,11 @@ class HomeNotifier extends Notifier<HomeState> {
 
   /// Appends the next page to the selected feed.
   Future<void> loadMore() async {
-    if (identityOf(state.tabIndex).kind == 'ugc') return;
+    if (identityOf(state.tabIndex).kind == 'ugc' ||
+        (isPluginBookstore(state.tabIndex) &&
+            _bookstorePlugin?.hasBookstoreFeed != true)) {
+      return;
+    }
     if (state.isLoading || state.isLoadMore || !state.hasMore) return;
     final tabIndex = state.tabIndex;
     final generation = _generation;
@@ -800,33 +765,23 @@ class HomeNotifier extends Notifier<HomeState> {
   }
 
   /// Writes one tab's current feed to the snapshot store, fire-and-forget.
-  ///
-  /// 有播放 surface 的视频页滑动前可能还没有上报 lastVid，因此保存时用当前
-  /// 列表首卡兜底；上报值已不在列表中时也回退到首卡。其他页面不写续播点。
   void _writeSnapshot(int tabIndex) {
+    if (isPluginBookstore(tabIndex)) return;
     final feed = _feeds[tabIndex];
     final cache = _feedCache;
     if (feed == null || cache == null || feed.items.isEmpty) return;
-    String? savedVid;
-    if (_supportsVideoResume(tabIndex)) {
-      final lastVid = feed.lastVid;
-      savedVid = lastVid != null && feed.items.any((item) => item.id == lastVid)
-          ? lastVid
-          : feed.items.first.id;
-    }
     FrameStats.mark('snapshot tab=$tabIndex items=${feed.items.length}');
     unawaited(
       cache.save(
         tabIndex,
         feed.items,
         hasMore: feed.hasMore,
-        lastVid: savedVid,
         cells: feed.cellsForView(),
       ),
     );
   }
 
-  /// Debounced [_writeSnapshot] for pagination and reported resume positions.
+  /// Debounced [_writeSnapshot] for pagination.
   ///
   /// A snapshot write encodes up to [HomeFeedCache.maxItems] cards plus the
   /// whole block tree on the UI isolate; firing one per appended page lands
@@ -848,18 +803,10 @@ class HomeNotifier extends Notifier<HomeState> {
     });
   }
 
-  /// Records the card currently on screen. The page reports this as the user
-  /// swipes, so a changed position is persisted without another page load.
-  void noteCurrentVid(String vid) {
-    final tabIndex = state.tabIndex;
-    if (vid.isEmpty || !_supportsVideoResume(tabIndex)) return;
-    final feed = _feedFor(tabIndex);
-    if (feed.lastVid == vid) return;
-    feed.lastVid = vid;
-    _scheduleSave(tabIndex);
-  }
-
   Future<_FetchedFeed> _loadInitial(int tabIndex) async {
+    if (isPluginBookstore(tabIndex) && novelPlugins?.catalogApi == null) {
+      return _loadPluginBooks(tabIndex);
+    }
     final identity = identityOf(tabIndex);
     final name = identity.name;
     if (name == '全部') return _loadAllInitial();
@@ -1203,6 +1150,13 @@ class HomeNotifier extends Notifier<HomeState> {
   }
 
   Future<_FetchedFeed> _loadNext(int tabIndex, _TabFeed feed) async {
+    if (isPluginBookstore(tabIndex) && novelPlugins?.catalogApi == null) {
+      return _loadPluginBooks(
+        tabIndex,
+        offset: feed.offset,
+        sessionId: feed.sessionId,
+      );
+    }
     final identity = identityOf(tabIndex);
     final name = identity.name;
     if (name == '全部') return _loadAllNext(feed);
@@ -1315,6 +1269,28 @@ class HomeNotifier extends Notifier<HomeState> {
     );
   }
 
+  Future<_FetchedFeed> _loadPluginBooks(
+    int tabIndex, {
+    int offset = 0,
+    String? sessionId,
+  }) async {
+    final page = await novelPlugins!.bookstorePage(
+      tabIndex == 0
+          ? NovelBookstoreChannel.recommended
+          : NovelBookstoreChannel.novels,
+      offset: offset,
+      sessionId: sessionId,
+    );
+    return _FetchedFeed(
+      items: page.items,
+      nextOffset: page.nextOffset,
+      sessionId: page.sessionId,
+      searchPage: 0,
+      recommendExhausted: page.nextOffset == null,
+      hasMore: page.nextOffset != null,
+    );
+  }
+
   Future<_FetchedFeed> _loadAllNext(_TabFeed feed) {
     // Novel recommendations and search have their own cursor. In particular,
     // the first fallback search must start at page one even if the other
@@ -1359,22 +1335,14 @@ class HomeNotifier extends Notifier<HomeState> {
       ..items = replace ? fresh : [...feed.items, ...fresh]
       // 区块只在整页替换时跟着换：追加一页时上游给的是同一批块的续页，
       // 把新块接在后面会让标题重复出现。
-      //
-      // 但「续播」路径（replace=false）不一样：它保的是 items 不清空，区块
-      // 本来就没有旧值可保——从落地缓存恢复时 feed.cells 是空的，若也跳过
-      // 赋值，首页就永远拿不到区块，只能退回旧网格。真机冷启动必命中落地
-      // 缓存，所以这条路径就是「真机上区块一个都不出现」的根因。
       ..cells = (replace || feed.cells.isEmpty) ? fetched.cells : feed.cells
-      // 追加页由 cellsForView 放到所有原始区块之后。视频续播的第一页
-      // 例外：resumedVid 在本方法返回后才清空，因此不会把首页书重复拼一遍。
       ..appendedStreamItems.addAll(
         (!replace &&
                 feed.cells.any(
                   (cell) =>
                       cell.showType == kHomeCellMixedFeedShowType ||
                       cell.showType == kHomeCellDoubleRowFeedShowType,
-                ) &&
-                feed.resumedVid == null)
+                ))
             ? fresh
             : const <MediaItem>[],
       )
@@ -1513,13 +1481,7 @@ class HomeNotifier extends Notifier<HomeState> {
     if (kind == 'video' && usesLocalTabs) {
       return items
           .where((item) => item.kind == 'video' || item.kind == 'manju')
-          .map(
-            (item) => item.copyWith(
-              kind: keepManjuInVideoFeed && item.kind == 'manju'
-                  ? 'manju'
-                  : 'video',
-            ),
-          )
+          .map((item) => item.copyWith(kind: 'video'))
           .toList(growable: false);
     }
     // 书类分类（推荐/小说/经典…）只看书：上游的小说流里混着短剧、漫画和
@@ -1552,25 +1514,8 @@ class HomeNotifier extends Notifier<HomeState> {
 
 final homeProvider = NotifierProvider<HomeNotifier, HomeState>(
   // 首页使用本地分类，包含独立短篇流；服务端分类表没有对应的短剧/漫剧组合。
-  () => HomeNotifier(usesLocalTabs: true),
-);
-
-// Note: 底部导航的短剧目的地用第二个 HomeNotifier 实例而不是复用 homeProvider，
-// 理由与被否掉的方案见
-// .agents/notes/implemented/feature/2026-09-20-bottom-short-drama-tab.md
-
-/// Index of 短剧 inside [HomeNotifier.tabs].
-final dramaTabIndex = HomeNotifier.tabs.indexOf('短剧');
-
-/// The bottom navigation's 短剧 destination.
-///
-/// It is a second instance of the same notifier rather than a category of
-/// [homeProvider]: two tabs watching one provider would move together, so
-/// switching the home page to 听书 would replace the 短剧 tab's feed as well.
-final dramaProvider = NotifierProvider<HomeNotifier, HomeState>(
   () => HomeNotifier(
-    initialTabIndex: dramaTabIndex,
     usesLocalTabs: true,
-    resumeVideoFeed: true,
+    novelPlugins: NovelPluginRegistry.instance,
   ),
 );

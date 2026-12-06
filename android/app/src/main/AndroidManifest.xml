@@ -32,13 +32,12 @@
         <activity android:name=".CloudLoginActivity" android:exported="false"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode|density|fontScale"
             android:theme="@style/NormalTheme" android:windowSoftInputMode="adjustResize"/>
-        <activity
-            android:name=".CoreRestartActivity"
-            android:exported="false"
-            android:process=":core_restart"
-            android:taskAffinity="${applicationId}.core_restart"
-            android:excludeFromRecents="true"
-            android:theme="@style/LaunchTheme"/>
+        <activity android:name=".SourceLoginWorkerActivity" android:exported="false"
+            android:process=":source_login"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|uiMode|density|fontScale"
+            android:theme="@style/NormalTheme" android:windowSoftInputMode="adjustResize"/>
+        <service android:name=".SourceLoginWorkerService" android:exported="false"
+            android:process=":source_login"/>
         <service
             android:name=".ListenKeepAliveService"
             android:exported="false"
@@ -54,11 +53,10 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTask"
+            android:launchMode="singleTop"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:resizeableActivity="true"
-            android:supportsPictureInPicture="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">

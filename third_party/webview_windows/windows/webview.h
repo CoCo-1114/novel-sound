@@ -7,6 +7,7 @@
 #include <winrt/base.h>
 
 #include <functional>
+#include <vector>
 
 class WebviewHost;
 
@@ -144,9 +145,11 @@ class Webview {
   void ExecuteScript(const std::string& script,
                      ScriptExecutedCallback callback);
   bool PostWebMessage(const std::string& json);
-  void GetFanqieCookies(ScriptExecutedCallback callback);
+  void GetCookiesForUrl(const std::string& url, ScriptExecutedCallback callback);
+  bool SetNavigationHosts(std::vector<std::wstring> hosts);
   bool ClearCookies();
   bool ClearCache();
+  bool ClearProfileData(std::function<void(bool)> callback);
   bool SetCacheDisabled(bool disabled);
   void SetPopupWindowPolicy(WebviewPopupWindowPolicy policy);
   bool SetUserAgent(const std::string& user_agent);
@@ -232,6 +235,10 @@ class Webview {
 
   WebviewHost* host_;
   EventRegistrations event_registrations_{};
+  EventRegistrationToken navigation_starting_token_{};
+  std::vector<std::wstring> navigation_hosts_;
+  bool navigation_policy_available_ = false;
+  bool IsAllowedNavigation(const std::wstring& url) const;
 
   UrlChangedCallback url_changed_callback_;
   LoadingStateChangedCallback loading_state_changed_callback_;

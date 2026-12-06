@@ -275,7 +275,7 @@ class _ApiServicePageState extends State<ApiServicePage> {
 
   /// Endpoint reference: name, relative path, one-line purpose.
   static const _endpoints = <(String, String, String)>[
-    ('搜索', '/api/v1/search/fanqie?query=', '替换为关键词'),
+    ('搜索', '/api/v1/search/catalog?query=', '替换为关键词'),
     ('详情', '/api/v1/books/{book_id}', '书名、作者、简介、封面'),
     ('目录', '/api/v1/books/{book_id}/directory', '章节列表'),
     ('正文', '/api/v1/chapters/{item_id}', '章节正文与插图'),

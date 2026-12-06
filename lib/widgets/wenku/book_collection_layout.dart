@@ -36,6 +36,8 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 
+import 'sliver_masonry_grid.dart';
+
 /// A collection's presentation is independent from its current device budget.
 /// Keep the requested mode when the runtime temporarily suppresses 3D effects.
 enum BookCollectionMode {
@@ -294,6 +296,8 @@ class BookCollectionSliver extends StatefulWidget {
     required this.itemBuilder,
     this.shareRowGlass = false,
     this.grid = false,
+    this.masonry = false,
+    this.masonryLayoutKey,
     this.gridDensity = const BookGridDensity.auto(),
     this.gridBottomInset = 0,
     this.onGridViewport,
@@ -301,6 +305,8 @@ class BookCollectionSliver extends StatefulWidget {
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
   final bool grid;
+  final bool masonry;
+  final Object? masonryLayoutKey;
   final BookGridDensity gridDensity;
   final double gridBottomInset;
   final ValueChanged<BookGridViewport>? onGridViewport;
@@ -357,6 +363,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
 
   Widget _buildRows() => SliverLayoutBuilder(
     builder: (context, constraints) {
+      final textScaler = widget.grid ? MediaQuery.textScalerOf(context) : null;
       if (widget.grid) {
         final viewport = BookGridViewport(
           width: constraints.crossAxisExtent,
@@ -365,7 +372,7 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
                       constraints.precedingScrollExtent -
                       widget.gridBottomInset)
                   .clamp(0.0, double.infinity),
-          textScaler: MediaQuery.textScalerOf(context),
+          textScaler: textScaler!,
         );
         _geometry = viewport.resolve(widget.gridDensity);
         if (_viewportKey != viewport.layoutKey) {
@@ -388,7 +395,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
       // every fling frame. Replacing the delegate here rebuilds all mounted
       // book rows, including covers and glass. Only a new data builder or a
       // column-count or density-geometry change needs a new delegate.
-      final gridLayoutKey = _geometry?.layoutKey;
+      final gridLayoutKey = widget.masonry
+          ? (_geometry?.layoutKey, textScaler)
+          : _geometry?.layoutKey;
       if (_rows != null &&
           _columns == columns &&
           _gridLayoutKey == gridLayoutKey) {
@@ -401,6 +410,20 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
         rows = SliverList.builder(
           itemCount: widget.itemCount,
           itemBuilder: _item,
+        );
+      } else if (widget.grid && widget.masonry) {
+        rows = SliverPadding(
+          padding: EdgeInsets.only(bottom: gap),
+          sliver: SliverMasonryGrid(
+            columns: columns,
+            mainAxisSpacing: gap,
+            crossAxisSpacing: gap,
+            layoutKey: (widget.masonryLayoutKey, textScaler),
+            delegate: SliverChildBuilderDelegate(
+              widget.itemBuilder,
+              childCount: widget.itemCount,
+            ),
+          ),
         );
       } else {
         rows = SliverList.builder(
@@ -420,7 +443,9 @@ class _BookCollectionSliverState extends State<BookCollectionSliver> {
           ),
         );
       }
-      if (widget.grid && !widget.gridDensity.automatic) {
+      if (widget.grid &&
+          !widget.gridDensity.automatic &&
+          (!widget.masonry || widget.gridDensity.size == null)) {
         return _rows = BookGridScope(
           geometry: _geometry!,
           child: widget.gridDensity.size != null
@@ -467,6 +492,8 @@ class BookCollectionView extends StatelessWidget {
     this.controller,
     this.shareRowGlass = false,
     this.grid = false,
+    this.masonry = false,
+    this.masonryLayoutKey,
     this.gridDensity = const BookGridDensity.auto(),
     this.onGridViewport,
   }) : assert(itemCount >= leadingCount + trailingCount);
@@ -478,6 +505,8 @@ class BookCollectionView extends StatelessWidget {
   /// fqapp addition: lets a host fill a short viewport with further pages.
   final ScrollController? controller;
   final bool grid;
+  final bool masonry;
+  final Object? masonryLayoutKey;
   final BookGridDensity gridDensity;
   final ValueChanged<BookGridViewport>? onGridViewport;
 
@@ -512,6 +541,8 @@ class BookCollectionView extends StatelessWidget {
               BookCollectionSliver(
                 shareRowGlass: shareRowGlass,
                 grid: grid,
+                masonry: masonry,
+                masonryLayoutKey: masonryLayoutKey,
                 gridDensity: gridDensity,
                 gridBottomInset: padding.bottom,
                 onGridViewport: onGridViewport,

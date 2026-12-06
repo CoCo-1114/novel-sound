@@ -12,11 +12,14 @@ extension _ReaderPageProgress on _ReaderPageState {
           ? 'Home Serif'
           : _fontFamily ?? Theme.of(context).textTheme.bodyLarge?.fontFamily,
     );
+    final bubblesVisible =
+        _preferences.showParagraphBubbles &&
+        !_needsSourceParagraphIds(_chapterContent);
     if (_chapterLayout?.spec == spec &&
         _layoutMode == _preferences.pageMode &&
         _layoutIdeasRevision == _ideasRevision &&
         _layoutUnderlineRevision == _underlineRevision &&
-        _layoutBubblesVisible == _preferences.showParagraphBubbles &&
+        _layoutBubblesVisible == bubblesVisible &&
         _layoutDisplayRevision == _aiRevision) {
       return _chapterLayout!;
     }
@@ -26,7 +29,6 @@ extension _ReaderPageProgress on _ReaderPageState {
     // The bubble switch gates the data itself (not just the builder):
     // the layout reserves placeholder space from bubbleCount, so a null
     // builder alone would leave an empty gap at the paragraph end.
-    final bubblesVisible = _preferences.showParagraphBubbles;
     final reusable =
         _chapterLayout?.spec == spec &&
         _layoutIdeasRevision == _ideasRevision &&
@@ -35,7 +37,7 @@ extension _ReaderPageProgress on _ReaderPageState {
         _layoutDisplayRevision == _aiRevision;
     final layoutChapter = _chapter;
     final layoutIdeas = _ideas;
-    var layout = reusable
+    final layout = reusable
         ? _chapterLayout!
         : ReaderChapterLayout(
             title: _chapter.title,
@@ -90,6 +92,7 @@ extension _ReaderPageProgress on _ReaderPageState {
                 layout.scrollForTextOffset(_textOffset) +
                 _joinedScrollRemainder(spec),
           );
+    _chapterLayout = layout;
     // 阅读页可能在起播之后才打开：会话的结构性通知早于这份排版到达，若只等
     // 下一次通知，高亮（以及「高亮在屏」这条判据）会晚一拍。排版一就位就
     // 直接算一次，构建阶段不能 setState，所以只赋值。
@@ -103,10 +106,6 @@ extension _ReaderPageProgress on _ReaderPageState {
             (_keepChapterEndAnchor && _paged)
         ? layout.textLength
         : restored.textOffset;
-    if (_paged && _textOffset < layout.textLength) {
-      layout = layout.withPageStartAt(_textOffset);
-    }
-    _chapterLayout = layout;
     _pageIndex = layout.pageForOffset(_textOffset);
     _needsRestore = false;
     _progressReady = false;
@@ -165,7 +164,7 @@ extension _ReaderPageProgress on _ReaderPageState {
   void _settleReadTime() {
     if (!_sessionActive ||
         _content.isEmpty ||
-        shuqiBookIdFromReaderId(widget.bookId) != null) {
+        parseScopedBookId(widget.bookId) != null) {
       return;
     }
     final now = DateTime.now();
@@ -383,13 +382,22 @@ extension _ReaderPageProgress on _ReaderPageState {
       maxScroll: max,
       index: index,
     );
-    final shuqiId = shuqiBookIdFromReaderId(widget.bookId);
+    final scopedBook = parseScopedBookId(widget.bookId);
+    final pluginBook = parseNovelPluginBookId(widget.bookId);
     final entry = {
       'id': widget.bookId,
       'kind': 'book',
       'title': widget.title,
       'bookId': widget.bookId,
-      if (shuqiId != null) ...{'contentId': shuqiId, 'source': shuqiSourceId},
+      if (scopedBook != null) ...{
+        'contentId': scopedBook.bookId,
+        'source': scopedBook.source,
+      },
+      if (pluginBook != null) ...{
+        'contentId': pluginBook.bookId,
+        'source': pluginBook.source,
+        'novelPlugin': true,
+      },
       'chapterId': chapterId,
       'episode': index,
       // 总章数：书架靠「第 N/M 章」区分「读到末尾」与「全书读完」
@@ -417,10 +425,8 @@ extension _ReaderPageProgress on _ReaderPageState {
       maxScroll ??= _chapterLayout?.maxScroll ?? 0;
     }
     if (_paged) {
-      final layout = _chapterLayout;
-      final fraction = layout != null && layout.sourceTextLength > 0
-          ? layout.sourceOffsetForDisplay(_textOffset) / layout.sourceTextLength
-          : 0.0;
+      final pageCount = _chapterLayout?.pages.length ?? 1;
+      final fraction = pageCount > 1 ? _pageIndex / (pageCount - 1) : 0.0;
       return ((index ?? _index) + fraction) / widget.chapters.length;
     }
     final fraction =

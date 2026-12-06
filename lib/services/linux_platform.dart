@@ -1,13 +1,11 @@
-import 'dart:async';
-import 'dart:ui' show AppExitResponse, AppExitType;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
-import 'app_log.dart';
 import 'desktop_platform.dart';
 import 'platform_channel.dart';
+import 'dart:async';
+import 'app_log.dart';
 
 bool get isLinuxDesktop =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
@@ -17,16 +15,7 @@ class LinuxPlatform with WindowListener {
   static final _instance = LinuxPlatform();
   static Future<void> Function()? beforeClose;
   static Future<void>? localDataInitialization;
-
-  /// How long an accepted exit request is trusted before a later close attempt
-  /// retries it. A request the engine reports as accepted must not be able to
-  /// leave the window permanently unclosable when the process keeps running.
-  @visibleForTesting
-  static Duration exitRetryDelay = const Duration(seconds: 2);
-
   bool _closing = false;
-  bool _cleanedUp = false;
-  DateTime? _exitRequestedAt;
   StreamSubscription<dynamic>? _sessionEvents;
 
   static Future<void> install() async {
@@ -78,6 +67,7 @@ class LinuxPlatform with WindowListener {
     }
     PlatformChannels.invoke = (channel, method, arguments) async {
       if (channel == 'fqapp/system_tts' ||
+          channel == 'fqapp/source_login' ||
           (channel == 'fqapp/native_player' &&
               (method == 'startListenForeground' ||
                   method == 'stopListenForeground'))) {
@@ -104,90 +94,37 @@ class LinuxPlatform with WindowListener {
   }
 
   @override
-  Future<void> onWindowClose() async {
-    _retryStaleExitRequest();
+  void onWindowClose() async {
     if (_closing) return;
     _closing = true;
-
     try {
       try {
-        // A stuck bootstrap (for example an unanswered keyring prompt) must not
-        // leave the window unclosable.
-        await localDataInitialization?.timeout(const Duration(seconds: 5));
+        await localDataInitialization;
       } catch (_) {
-        // A failed or stuck bootstrap still permits closing.
+        // A failed bootstrap still permits closing the error screen.
       }
-      await _cleanUpOnce();
-    } finally {
-      await _requestExit();
-    }
-  }
-
-  /// Falls back out of a close that reported success but did not end the
-  /// process: cleanup already ran, so the retry only repeats the exit request.
-  void _retryStaleExitRequest() {
-    if (!_closing) return;
-    final requestedAt = _exitRequestedAt;
-    if (requestedAt == null) return;
-    if (DateTime.now().difference(requestedAt) < exitRetryDelay) return;
-    AppLog.w('exit', '上次应用退出请求未生效，重试退出');
-    _closing = false;
-    _exitRequestedAt = null;
-  }
-
-  /// Storage is closed by the last step here, so a retried close must not run
-  /// the whole sequence again while the process is still alive.
-  Future<void> _cleanUpOnce() async {
-    if (_cleanedUp) return;
-
-    Future<void> cleanUp(Future<void> Function() action) async {
-      try {
-        await action();
-      } catch (error, stack) {
-        AppLog.w('exit', 'Linux 关窗清理失败', error: error, stack: stack);
-      }
-    }
-
-    final flushLocalData = beforeClose;
-    if (flushLocalData != null) await cleanUp(flushLocalData);
-    await cleanUp(DesktopPlatform.instance.disposeMedia);
-    await cleanUp(
-      () => const MethodChannel(
+      await beforeClose?.call();
+      await DesktopPlatform.instance.disposeMedia();
+      await const MethodChannel(
         'fqapp/system_tts',
-      ).invokeMethod<void>('shutdown'),
-    );
-    await cleanUp(
-      () => const MethodChannel(
+      ).invokeMethod<void>('shutdown');
+      await const MethodChannel(
         'fqapp/native_player',
-      ).invokeMethod<void>('stopListenForeground'),
-    );
-    await cleanUp(
-      () => const MethodChannel(
+      ).invokeMethod<void>('stopListenForeground');
+      await const MethodChannel(
         'fqapp/desktop_session',
-      ).invokeMethod<void>('setKeepScreenOn', {'on': false}),
-    );
-    await cleanUp(() async {
+      ).invokeMethod<void>('setKeepScreenOn', {'on': false});
       await _sessionEvents?.cancel();
       _sessionEvents = null;
-    });
-    await cleanUp(AppLog.instance.flush);
-    _cleanedUp = true;
-  }
-
-  Future<void> _requestExit() async {
-    try {
-      // Re-closing the GTK window can abort during Flutter view disposal.
-      final response = await ServicesBinding.instance.exitApplication(
-        AppExitType.required,
-      );
-      if (response == AppExitResponse.cancel) {
-        throw StateError('Engine did not accept the required exit request');
-      }
-      _exitRequestedAt = DateTime.now();
     } catch (error, stack) {
-      _closing = false;
-      _exitRequestedAt = null;
-      AppLog.w('exit', 'Linux 应用退出失败', error: error, stack: stack);
+      AppLog.w('exit', 'Linux 关窗清理失败', error: error, stack: stack);
+    } finally {
+      try {
+        await windowManager.destroy();
+      } catch (error, stack) {
+        _closing = false;
+        AppLog.w('exit', 'Linux 窗口销毁失败', error: error, stack: stack);
+      }
     }
   }
 }

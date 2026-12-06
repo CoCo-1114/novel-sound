@@ -1,8 +1,6 @@
 part of '../reader_page.dart';
 
 extension _ReaderPageMenuPlayers on _ReaderPageState {
-  bool get _supportsReaderListening => !widget.localOnly || supportsSystemTts;
-
   Widget _buildReaderMenuPlayers(
     ReaderThemePreset preset,
   ) => ReaderAudioBridge.buildMenuForBook(
@@ -13,7 +11,6 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
       // iOS 首版没有原生播放器（见 platform_capabilities.dart），观影入口点了
       // 只会推出一个起不来的播放页，所以与短剧 tab 一致整体不展示。
       final video =
-          DramaFeaturePreferences.instance.enabled.value &&
           supportsVideoPlayback &&
           _preferences.showVideoButton &&
           match != null &&
@@ -63,7 +60,7 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
                 duration: reducedMotion
                     ? Duration.zero
                     : const Duration(milliseconds: 250),
-                child: currentBook || !_supportsReaderListening
+                child: currentBook
                     ? const SizedBox.shrink()
                     : Padding(
                         key: const ValueKey('reader-listen-entry'),
@@ -109,6 +106,9 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
 
   Future<void> _loadReaderTones() async {
     if (widget.localOnly ||
+        (widget.novelCapabilities != null &&
+            widget.novelCapabilities?.supports(NovelCapability.audio) ==
+                false) ||
         widget.chapters.isEmpty ||
         _readerTones != null ||
         _readerTonesRequest != null) {
@@ -122,9 +122,14 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
     _readerTonesAttempt = now;
     final request = _readerTonesRequest = BackendRequest();
     try {
-      final tones = await ApiClient.instance.withCancellation(
+      final session = widget.novelCapabilities?.audioSession(
+        widget.sourceBookId ?? widget.bookId,
+        const [],
+      );
+      final api = session?.api ?? widget.novelApi ?? ApiClient.instance;
+      final tones = await api.withCancellation(
         request,
-        () => ApiClient.instance.bookTones(widget.bookId),
+        () => api.bookTones(session?.bookId ?? widget.bookId),
       );
       if (mounted && !request.isCancelled) {
         _setState(() => _readerTones = tones);

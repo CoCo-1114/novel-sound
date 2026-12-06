@@ -1,19 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'backend_transport.dart';
-import 'core_library_manager.dart';
 import 'lan_share_preferences.dart';
 import 'network_proxy_preferences.dart';
 
 /// Manages the local backend core.
 ///
-/// The backend is the precompiled native core (`prebuilt/core/`, packaged as
+/// The backend is the Rust native core (`rust/`, packaged as
 /// `libfqapi_core.so`). Flutter calls it over flutter_rust_bridge; the same
 /// Rust core also serves `/api/v1/*` and `/src/*` resources over a loopback
 /// HTTP adapter for external readers, which is why [baseUrl] still exists for
@@ -26,23 +24,19 @@ class BackendService {
     AssetBundle? assets,
     Future<Directory> Function()? supportDirectory,
     BackendTransport? transport,
-    Stopwatch Function()? createStopwatch,
     this.fallbackBaseUrl =
         'http://127.0.0.1:${RustBackendTransport.defaultPort}',
     this.startupTimeout = const Duration(seconds: 15),
     this.shutdownTimeout = const Duration(seconds: 3),
   }) : _assets = assets ?? rootBundle,
        _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
-       _transport = transport ?? RustBackendTransport(),
-       _createStopwatch = createStopwatch ?? Stopwatch.new;
+       _transport = transport ?? RustBackendTransport();
 
   static final BackendService instance = BackendService();
 
   final AssetBundle _assets;
   final Future<Directory> Function() _supportDirectory;
   final BackendTransport _transport;
-  // Tests pair elapsed-time budgets with their controlled deadline timers.
-  final Stopwatch Function() _createStopwatch;
 
   /// Used for resource URLs only when the core has not reported a port yet.
   final String fallbackBaseUrl;
@@ -90,7 +84,7 @@ class BackendService {
   }
 
   /// Rust 核心日志文件（`core_log` 的落盘副本）。与传给核心的 `runtimeDir` 是
-  /// 同一个目录；文件名遵循核心的日志落盘契约。
+  /// 同一个目录；文件名对应 `rust/src/core_log.rs` 的 `LOG_FILE_NAME`。
   Future<File> rustLogFile() async =>
       File('${(await _backendDir()).path}/rust.log');
 
@@ -105,37 +99,7 @@ class BackendService {
     }
   }
 
-  /// Copies an asset bundle entry to [dest] if missing or stale.
-  Future<void> _copyAsset(String assetPath, File dest) async {
-    final data = await _assets.load(assetPath);
-    final bytes = data.buffer.asUint8List(
-      data.offsetInBytes,
-      data.lengthInBytes,
-    );
-    if (await _hasSameBytes(dest, bytes)) return;
-
-    await dest.parent.create(recursive: true);
-    final temporary = File('${dest.path}.asset-tmp');
-    if (await temporary.exists()) await temporary.delete();
-    await temporary.writeAsBytes(bytes, flush: true);
-    try {
-      await temporary.rename(dest.path);
-    } on FileSystemException {
-      if (await dest.exists()) await dest.delete();
-      await temporary.rename(dest.path);
-    }
-  }
-
-  Future<bool> _hasSameBytes(File file, Uint8List bundled) async {
-    if (!await file.exists() || await file.length() != bundled.length) {
-      return false;
-    }
-    final existing = await file.readAsBytes();
-    if (bundled.length < 256 * 1024) return _bytesEqual(existing, bundled);
-    return Isolate.run(() => _bytesEqual(existing, bundled));
-  }
-
-  /// Deploys the runtime files the Rust core reads (config + filters).
+  /// Writes the local runtime configuration.
   Future<void> _deploy() async {
     final dir = await _backendDir();
 
@@ -160,29 +124,6 @@ class BackendService {
     await File(
       '${dir.path}/config/config.json',
     ).writeAsString(jsonEncode(config), flush: true);
-    await _copyAsset(
-      'assets/config/device_pool.example.json',
-      File('${dir.path}/config/device_pool.example.json'),
-    );
-    await _copyAsset(
-      'assets/config/filter.json',
-      File('${dir.path}/config/filter.json'),
-    );
-    // Seed the device pool from the example on first launch (the core
-    // registers a real device on demand and persists it here).
-    final poolFile = File('${dir.path}/config/device_pool.json');
-    if (!await poolFile.exists()) {
-      await _copyAsset('assets/config/device_pool.example.json', poolFile);
-    }
-
-    // Enumerate the manifest so filters in nested directories deploy as well.
-    final manifest = await AssetManifest.loadFromAssetBundle(_assets);
-    for (final asset in manifest.listAssets()) {
-      if (asset.startsWith('assets/filters/')) {
-        final relative = asset.substring('assets/'.length);
-        await _copyAsset(asset, File('${dir.path}/$relative'));
-      }
-    }
   }
 
   void _log(String line) {
@@ -209,7 +150,7 @@ class BackendService {
     if (active != null) return active;
     if (_running) return Future<void>.value();
     final generation = ++_generation;
-    final clock = _createStopwatch()..start();
+    final clock = Stopwatch()..start();
     _startupTimer?.cancel();
     final timeout = Completer<void>();
     late final Timer timer;
@@ -308,8 +249,6 @@ class BackendService {
         _log('initializing Rust core...');
         final result = await rustTransport.start(
           configPath: '${dir.path}/config/config.json',
-          poolPath: '${dir.path}/config/device_pool.json',
-          filterPath: '${dir.path}/config/filter.json',
           runtimeDir: dir.path,
           listenPort: listenPort,
           lanShare: LanSharePreferences.instance.enabled.value,
@@ -325,11 +264,8 @@ class BackendService {
         }
       }
 
-      final importedStartup =
-          rustTransport is RustBackendTransport &&
-          CoreLibraryManager.instance.startupUsesImportedCore;
       final ok = await _waitHealthy(
-        _healthCheckBudget(clock, importedStartup: importedStartup),
+        _startupRemaining(clock),
         generation,
         clock,
       );
@@ -344,43 +280,18 @@ class BackendService {
         );
       }
       _running = true;
-      final coreLibrary = CoreLibraryManager.instance;
-      if (_transport is RustBackendTransport &&
-          coreLibrary.startupUsesImportedCore) {
-        await coreLibrary.markStartupHealthy();
-      }
       _log('backend healthy');
-    } catch (e, stack) {
+    } catch (e) {
       final ownsGeneration = _generation == generation;
       if (ownsGeneration) {
+        ++_generation;
         _running = false;
         _log('start error: $e');
       }
       if (_coreStarted && _coreGeneration == generation) {
         await _stopRunningBackend();
       }
-      Object failure = e;
-      StackTrace failureStack = stack;
-      final transport = _transport;
-      if (ownsGeneration &&
-          clock.elapsed < startupTimeout &&
-          transport is RustBackendTransport) {
-        try {
-          if (await transport.fallbackToBundledCore() &&
-              _generation == generation &&
-              clock.elapsed < startupTimeout) {
-            _log('imported core failed startup; retrying bundled core');
-            await _startInternal(generation, clock, null);
-            return;
-          }
-        } catch (fallbackError, fallbackStack) {
-          failure = fallbackError;
-          failureStack = fallbackStack;
-          _log('bundled core fallback failed: $fallbackError');
-        }
-      }
-      if (ownsGeneration && _generation == generation) ++_generation;
-      Error.throwWithStackTrace(failure, failureStack);
+      rethrow;
     }
   }
 
@@ -424,24 +335,13 @@ class BackendService {
     return remaining > Duration.zero ? remaining : Duration.zero;
   }
 
-  Duration _healthCheckBudget(
-    Stopwatch clock, {
-    required bool importedStartup,
-  }) {
-    final remaining = _startupRemaining(clock);
-    if (!importedStartup || remaining <= Duration.zero) return remaining;
-    final half = Duration(microseconds: remaining.inMicroseconds ~/ 2);
-    const retryReserve = Duration(seconds: 5);
-    return half < retryReserve ? half : retryReserve;
-  }
-
   /// Polls `/health` until the backend responds or [timeout] elapses.
   Future<bool> _waitHealthy(
     Duration timeout,
     int generation,
     Stopwatch clock,
   ) async {
-    final elapsed = _createStopwatch()..start();
+    final elapsed = Stopwatch()..start();
     var attempted = false;
     while (!attempted || elapsed.elapsed < timeout) {
       attempted = true;
@@ -526,12 +426,4 @@ class BackendService {
       _log('shutdown failed or physical cleanup still pending: $e');
     }
   }
-}
-
-bool _bytesEqual(List<int> left, List<int> right) {
-  if (left.length != right.length) return false;
-  for (var index = 0; index < left.length; index++) {
-    if (left[index] != right[index]) return false;
-  }
-  return true;
 }

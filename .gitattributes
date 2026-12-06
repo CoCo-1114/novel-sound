@@ -41,5 +41,3 @@ windows/flutter/generated_* text eol=lf
 *.woff2 binary
 *.jar binary
 *.so binary
-*.dll binary
-*.dylib binary

@@ -7,8 +7,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * 系统分享桥（官方用 `Intent.ACTION_SEND` + `text/plain`，
- * 见 com.dragon.read.base.share2.utils.m0 的系统分享分支）。
+ * 系统分享桥，使用 `Intent.ACTION_SEND` 分享纯文本。
  *
  * 只做一件事：把标题+正文交给系统选择器。没有可分享的应用时返回 false，
  * Dart 侧会降级为「复制链接」并提示，而不是假装分享成功。

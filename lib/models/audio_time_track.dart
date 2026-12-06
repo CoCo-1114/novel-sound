@@ -1,11 +1,6 @@
 /// The 听书 → 正文 mapping that makes listen-along highlighting possible.
 ///
-/// Mirrors the official client (`AudioSyncReaderModel` /
-/// `ChapterAudioSyncReaderModel` in `com.dragon.read.component.audio.data
-/// .audiosync`). The backend answers `/reading/reader/audio/timepoint/` with
-/// paragraph ranges that are already aligned to the audio.
-///
-/// Shape measured on the live upstream (2026-10, `req_type=3`):
+/// The source plugin supplies paragraph ranges aligned to audio timestamps.
 ///
 /// ```json
 /// { "code": 0, "para_match_data": {

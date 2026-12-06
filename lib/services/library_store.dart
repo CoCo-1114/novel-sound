@@ -5,35 +5,34 @@ import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/shelf_identity.dart';
-import '../models/shuqi_book.dart';
+import '../models/novel_plugin_book_id.dart';
 import 'encrypted_hive.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_underline_store.dart';
-import 'startup_failure.dart';
 
 part 'history_trim.dart';
 
 /// Source is part of a history identity. Existing records without one are
-/// Fanqie records, so defaulting here keeps old data compatible.
+/// Catalog records, so defaulting here keeps old data compatible.
 String historySource(Map<String, dynamic> entry) =>
     ShelfIdentity.normalizeSource(
-      entry['source']?.toString() ?? ShelfIdentity.fanqie,
+      entry['source']?.toString() ?? ShelfIdentity.defaultSource,
     );
 
 /// Rebuilds the physical Hive key from a portable content ID.
 ///
-/// Fanqie books keep their historical bare key. Audio and manga retain their
-/// kind scope, while Shuqi books use a source prefix to avoid colliding with a
-/// Fanqie book that has the same numeric ID.
+/// Catalog entries keep their historical keys. Plugin novels and series
+/// include the source so equal IDs from different plugins stay distinct.
 String historyStorageKeyFor(
   String contentId,
   String kind, {
-  String source = ShelfIdentity.fanqie,
+  String source = ShelfIdentity.defaultSource,
 }) {
   if (kind == 'audio' || kind == 'manga') return '$kind:$contentId';
-  if (ShelfIdentity.normalizeSource(source) == shuqiSourceId &&
-      kind == 'book') {
-    return 'shuqi:$contentId';
+  final sourceId = ShelfIdentity.normalizeSource(source);
+  if (sourceId != ShelfIdentity.defaultSource) {
+    if (kind == 'book') return '$sourceId:$contentId';
+    if (kind == 'video' || kind == 'manju') return '$sourceId:video:$contentId';
   }
   return contentId;
 }
@@ -114,10 +113,7 @@ class LibraryStore implements ReaderStore {
   static const _histBoxName = 'history';
   static const _readTimeBoxName = 'read_time';
 
-  /// 已看集（按剧集/视频 id）。官方把「这一集看过」存在
-  /// `video_progress` 一族 SP 里、以 vid 为键（`com/dragon/read/video/d.java:18-20`
-  /// 的 `video_progress` / `video_progress_time` / `video_newly_update_vids`），
-  /// 本地同样**按 id 存**、与续播位置分开，避免列表重排后用下标串集。
+  /// 已看集按视频 ID 存储，独立于续播位置，避免重排列表影响记录。
   static const _watchedBoxName = 'watched_episodes';
   static const _legacyTimeKey = '_legacy_media_time_v1';
   static const _allocatedTimeKey = '_allocated_media_time_v1';
@@ -181,18 +177,9 @@ class LibraryStore implements ReaderStore {
   Future<void> init() async {
     _writes = Future<void>.value();
     _localHistoryCount = null;
-    _histBox = await StartupFailure.run(
-      StartupStage.history,
-      () => EncryptedHive.openBox(Hive, _histBoxName),
-    );
-    _readTimeBox = await StartupFailure.run(
-      StartupStage.readingStatistics,
-      () => EncryptedHive.openBox(Hive, _readTimeBoxName),
-    );
-    _watchedBox = await StartupFailure.run(
-      StartupStage.watchedEpisodes,
-      () => EncryptedHive.openBox(Hive, _watchedBoxName),
-    );
+    _histBox = await EncryptedHive.openBox(Hive, _histBoxName);
+    _readTimeBox = await EncryptedHive.openBox(Hive, _readTimeBoxName);
+    _watchedBox = await EncryptedHive.openBox(Hive, _watchedBoxName);
     // Hive has a directory now, so optional boxes may be opened too.
     ReaderUnderlineStore.hiveReady = true;
     ReaderBookmarkStore.hiveReady = true;
@@ -210,7 +197,7 @@ class LibraryStore implements ReaderStore {
     }
     // Upgrade path: bound records written before retention existed, and enforce
     // the identity cap on an already oversized box.
-    await StartupFailure.run(StartupStage.readingStatistics, _sweepReadTime);
+    await _sweepReadTime();
   }
 
   /// Prunes every over-limit read-time record at startup and enforces the
@@ -278,10 +265,7 @@ class LibraryStore implements ReaderStore {
   }
 
   Future<void> _migrateFromSp() async {
-    final sp = await StartupFailure.run(
-      StartupStage.sharedPreferences,
-      SharedPreferences.getInstance,
-    );
+    final sp = await SharedPreferences.getInstance();
 
     // Retry incomplete migrations without overwriting newer Hive records.
     final history = sp.get('hist');
@@ -389,7 +373,8 @@ class LibraryStore implements ReaderStore {
       final record = _historyRecord(_histBox.get(key), id: key.toString());
       if (record != null) {
         final (source, _, contentId) = _historyIdentity(record);
-        if (source == ShelfIdentity.fanqie && !contentId.startsWith('local_')) {
+        if (source == ShelfIdentity.defaultSource &&
+            !contentId.startsWith('local_')) {
           oldKeys.add(key);
         }
       }
@@ -403,7 +388,7 @@ class LibraryStore implements ReaderStore {
         ),
       );
     for (final entry in ordered) {
-      if (historySource(entry) != ShelfIdentity.fanqie) continue;
+      if (historySource(entry) != ShelfIdentity.defaultSource) continue;
       final kind = entry['kind'] as String, id = entry['id'] as String;
       var key = kind == 'audio' || kind == 'manga' ? '$kind:$id' : id;
       if (writes.containsKey(key)) key = '$kind:$id';
@@ -461,7 +446,10 @@ class LibraryStore implements ReaderStore {
         final contentId = (entry['contentId'] ?? entry['id']).toString();
         final source = historySource(entry);
         final identity = (source, kind, contentId);
-        final key = historyStorageKeyFor(contentId, kind, source: source);
+        final plugin = entry['novelPlugin'] == true;
+        final key = plugin
+            ? novelPluginBookId(source, contentId)
+            : historyStorageKeyFor(contentId, kind, source: source);
         // Bare video/book keys may also be occupied by another kind. Do not
         // overwrite it or invoke legacy statistics migration during restore.
         if (identities.contains(identity) || _histBox.containsKey(key)) {
@@ -472,7 +460,8 @@ class LibraryStore implements ReaderStore {
           'id': key,
           'source': source,
           if (key != contentId) 'contentId': contentId,
-          if (source == shuqiSourceId && kind == 'book')
+          if (plugin ||
+              (source != ShelfIdentity.defaultSource && kind == 'book'))
             if (entry['bookId'] != null) 'bookId': key,
         });
         identities.add(identity);
@@ -513,7 +502,7 @@ class LibraryStore implements ReaderStore {
 
   /// Import only novels. Older history-only imports receive missing metadata
   /// and chapter IDs; a newer local reading position always wins.
-  Future<int> mergeFanqie(List<Map<String, dynamic>> records) {
+  Future<int> mergeImportedHistory(List<Map<String, dynamic>> records) {
     final guard = ReadingDataWriteGuard(this);
     return _serializeResult(() async {
       if (!guard.canWriteHistory) throw StateError('历史已清理，请重新导入');
@@ -541,7 +530,7 @@ class LibraryStore implements ReaderStore {
                 'id',
                 'bookId',
                 'kind',
-                'fanqieImported',
+                'accountImported',
               ].contains(entry.key)) {
             next[entry.key] = entry.value;
           }
@@ -601,8 +590,8 @@ class LibraryStore implements ReaderStore {
     }
 
     final existing = _histBox.get(id);
-    if (existing is Map && existing['fanqieImported'] == true) {
-      record['fanqieImported'] = true;
+    if (existing is Map && existing['accountImported'] == true) {
+      record['accountImported'] = true;
     }
     await _histBox.put(id, record);
     _noteHistoryWrite(existing, record);
@@ -632,10 +621,7 @@ class LibraryStore implements ReaderStore {
     }
   });
 
-  /// 已看集：键是剧集 id，值是 `{vid: 毫秒时间戳}`（时间戳让「回看」也能
-  /// 保留记录，并可用于按时间清理）。官方把观看记录放在 SP
-  /// `video_progress` 一族（`com/dragon/read/video/d.java:18-20`），
-  /// 语义一致：**按 id 存、与进度分开**。
+  /// 按剧集 ID 读取已看集。每集保留时间戳，供按时间清理。
   @override
   Future<Set<String>> watchedEpisodeIds(String id) async {
     if (id.isEmpty) return <String>{};
@@ -681,7 +667,7 @@ class LibraryStore implements ReaderStore {
   Future<bool> removeHistoryEntry(
     String contentId,
     String kind, {
-    String source = ShelfIdentity.fanqie,
+    String source = ShelfIdentity.defaultSource,
   }) async {
     if (contentId.isEmpty) return false;
     final normalizedSource = ShelfIdentity.normalizeSource(source);

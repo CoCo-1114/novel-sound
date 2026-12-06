@@ -1,18 +1,8 @@
 import '../models/media_item.dart';
 import 'library_store.dart';
 
-/// 已看集（F07）。
-///
-/// 官方规则：**按 vid 逐集记录**，不是「续播点之前的都算看过」——
-/// 选集格子的判据是 `VideoGlobalManager.b(seriesId).c(vid)` 返回非空
-/// （`hj3/r0.java:445` 的 `bf3.b.b.q(seriesId, vid, ctx)`），
-/// 存储落在 `video_progress` 一族 SP 上（`com/dragon/read/video/d.java:18-20`）。
-///
-/// 本类的三条纪律：
-/// 1. **以剧集/视频 id 为键**，列表重排不会串集；
-/// 2. **与续播位置分开持久化**（续播仍在历史记录里）；
-/// 3. **迁移不补造中间集**：旧数据只有「最后一个集下标」，只能把那一集
-///    本身算已看，绝不把前面的集补进来。
+/// 按视频 ID 记录已看集并独立保存续播位置。
+/// 迁移旧数据时仅将其中记录的那一集标记为已看。
 class WatchedEpisodes {
   WatchedEpisodes(this.store);
 

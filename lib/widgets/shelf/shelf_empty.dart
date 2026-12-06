@@ -5,7 +5,7 @@
 // fqapp additions:
 // - The three existing empty-state classes keep their names, copy and action
 //   keys (`shelf-browse-button`, `shelf-cached-books-button`,
-//   `collection-find-drama-button`); only the visual grammar changes from the
+//   other empty-state action keys); only the visual grammar changes from the
 //   old HomePalette icon brick to the archive notice.
 // - `ShelfFilteredEmptyState` is new: a filtered-to-nothing state with a
 //   `shelf-clear-filters` action.
@@ -62,7 +62,7 @@ Widget _archiveNotice(
 
 /// 空书架（官方文案延续）：书架暂无书籍 + 去书城找书。
 ///
-/// [onCachedBooks] 非空时多给一条「查看已缓存」：书架空、又断网时
+/// [onCachedBooks] 非空时多给一条「查看离线缓存」：书架空、又断网时
 /// 「去书城找书」是条死路，而用户手里可能正好有下载好的内容。
 class ShelfEmptyState extends StatelessWidget {
   final VoidCallback? onBrowse;
@@ -87,60 +87,20 @@ class ShelfEmptyState extends StatelessWidget {
         GlassTextButton(
           key: const Key('shelf-cached-books-button'),
           onPressed: onCachedBooks,
-          child: const AppText('查看已缓存'),
+          child: const AppText('查看离线缓存'),
         ),
     ],
   );
 }
 
-/// 收藏 tab 空态（官方收藏页形态）：文案随筛选变化（暂无短剧 / 暂无
-/// 漫剧 / 暂无收藏内容），下方给「找短剧」入口切到短剧 tab。
 class ShelfCollectionEmptyState extends StatelessWidget {
   final String text;
-  final VoidCallback? onFindDrama;
 
-  const ShelfCollectionEmptyState({
-    super.key,
-    required this.text,
-    this.onFindDrama,
-  });
+  const ShelfCollectionEmptyState({super.key, required this.text});
 
   @override
-  Widget build(BuildContext context) => _archiveNotice(
-    context,
-    icon: LucideIcons.clapperboard,
-    title: text,
-    actions: [
-      if (onFindDrama != null)
-        GlassPillButton(
-          key: const Key('collection-find-drama-button'),
-          icon: LucideIcons.clapperboard,
-          label: '找短剧',
-          onPressed: onFindDrama,
-        ),
-    ],
-  );
-}
-
-class ShelfCachedEmptyState extends StatelessWidget {
-  const ShelfCachedEmptyState({super.key, this.onBrowse});
-  final VoidCallback? onBrowse;
-
-  @override
-  Widget build(BuildContext context) => _archiveNotice(
-    context,
-    icon: LucideIcons.book_open,
-    title: '暂无已缓存内容',
-    message: '去书城发现故事，缓存后可离线阅读或收听',
-    actions: [
-      GlassPillButton(
-        key: const Key('cached-browse-button'),
-        icon: LucideIcons.compass,
-        label: '去书城找书',
-        onPressed: onBrowse,
-      ),
-    ],
-  );
+  Widget build(BuildContext context) =>
+      _archiveNotice(context, icon: LucideIcons.clapperboard, title: text);
 }
 
 /// 官方通用空态文案（RecyclerBookLayoutV2）：空历史 / 筛选无结果。

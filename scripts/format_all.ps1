@@ -2,7 +2,7 @@
 param(
     [switch]$Check,
     [string]$Since,
-    [ValidateSet('all', 'dart', 'javascript')]
+    [ValidateSet('all', 'dart', 'rust', 'javascript')]
     [string]$Language = 'all',
     [switch]$Help
 )

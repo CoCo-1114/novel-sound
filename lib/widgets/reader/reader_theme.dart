@@ -14,13 +14,21 @@ const double kReaderActionSize = 42;
 extension ReaderThemeColors on ReaderThemePreset {
   bool get isDark => this == ReaderThemePreset.dark;
 
+  ReaderThemePreset forAppAppearance({
+    required bool night,
+    required bool eink,
+  }) {
+    if (eink) return ReaderThemePreset.eink;
+    if (night) return ReaderThemePreset.dark;
+    return isDark ? ReaderThemePreset.light : this;
+  }
+
   /// #15/#9 墨水屏：纯黑白，不走任何色调推导，墨水屏量化时不产生灰阶。
   bool get isEink => this == ReaderThemePreset.eink;
 
   /// 全局 OLED 纯黑：只给夜间底色降为 #000000 省电，面板 / 字段仍用近黑
   /// + 描边，避免纯黑把正文、弹层边界一起吞掉。只在深色外观下生效；
-  /// 生效时阅读页被强制到夜间预设（见 reader_page 的 _effectivePreset），
-  /// 与墨水屏一致。
+  /// 阅读页跟随深色外观使用夜间预设时，OLED 用纯黑代替默认夜间底色。
   bool get isOled => isDark && oledActive();
 
   String get label => switch (this) {
@@ -138,12 +146,6 @@ extension ReaderThemeColors on ReaderThemePreset {
   /// OLED 例外：页面是 #000000 时面板也铺黑就分不清边界了，改取近黑档，
   /// 与 theme() 的 bottomSheetTheme 保持一致。
   Color get sheetColor => isOled ? panelColor : backgroundColor;
-
-  /// @ 提及高亮（段评正文）。
-  Color get paraCommentMentionColor => accentColor;
-
-  /// 段评评论正文色，评论行与回复共用。
-  Color get paraCommentTextColor => textColor;
 
   /// Built themes per preset, keyed by the base theme's identity. `fromSeed`
   /// runs a full HCT palette build and `textTheme.apply` copies ~90 text
@@ -300,18 +302,22 @@ extension ReaderThemeColors on ReaderThemePreset {
 }
 
 extension ReaderPreferencesThemeColors on ReaderPreferences {
-  Color get effectiveBackgroundColor => useCustomImage
-      ? Colors.transparent
-      : customBackgroundColor == null ||
-            themePreset.isEink ||
-            themePreset.isOled
+  ReaderPreferences forAppAppearance({
+    required bool night,
+    required bool eink,
+  }) {
+    final preset = themePreset.forAppAppearance(night: night, eink: eink);
+    return preset == themePreset
+        ? this
+        : copyWith(themePreset: preset, clearCustomBackground: true);
+  }
+
+  Color get effectiveBackgroundColor =>
+      customBackgroundColor == null || themePreset.isEink || themePreset.isOled
       ? themePreset.backgroundColor
       : Color(customBackgroundColor!);
 
   Color get effectiveTextColor {
-    if (useCustomImage) {
-      return customImageLightText ? Colors.white : Colors.black;
-    }
     if (customBackgroundColor == null ||
         themePreset.isEink ||
         themePreset.isOled) {

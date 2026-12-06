@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/book_comment.dart' show formatCount;
 import '../../models/media_item.dart';
+import '../../services/api_client.dart';
 import '../home/home_design.dart';
 import 'playlet_comment_panel.dart';
 import 'playlet_reply_panel.dart' show PlayletReplyPageLoader;
@@ -64,6 +65,7 @@ class PlayerSplitPanel extends StatefulWidget {
     this.onOpenRelateBook,
     this.onOpenListenMode,
     this.onOpenDownload,
+    this.mediaApi,
     this.commentLoader,
     this.replyLoader,
     this.initialTab = 0,
@@ -89,6 +91,7 @@ class PlayerSplitPanel extends StatefulWidget {
   final VoidCallback? onOpenRelateBook;
   final VoidCallback? onOpenListenMode;
   final VoidCallback? onOpenDownload;
+  final ApiClient? mediaApi;
   final PlayletCommentPageLoader? commentLoader;
   final PlayletReplyPageLoader? replyLoader;
 
@@ -465,6 +468,7 @@ class _PlayerSplitPanelState extends State<PlayerSplitPanel> {
             key: ValueKey('player-split-comments-${widget.seriesId}'),
             embedded: true,
             seriesId: widget.seriesId,
+            mediaApi: widget.mediaApi,
             initialTotal: _shownCommentTotal,
             loader: widget.commentLoader,
             replyLoader: widget.replyLoader,

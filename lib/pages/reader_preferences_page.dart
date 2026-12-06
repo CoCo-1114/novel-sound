@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../services/app_theme.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/reader_device.dart';
 import '../services/reader_preferences.dart';
@@ -160,7 +161,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
   Future<void> _pickFont() async {
     final selection = await showReaderFontPicker(
       context: context,
-      preset: _value.themePreset,
+      preset: _selectedPreset,
       currentPath: _value.fontPath,
       currentName: _value.fontName,
       onPickFont: _device.pickFont,
@@ -204,7 +205,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
     final zones = await showReaderTapZoneEditor(
       context: context,
       initialZones: _value.tapZones,
-      preset: _value.themePreset,
+      preset: _selectedPreset,
     );
     if (zones != null && mounted) {
       _apply((value) => value.copyWith(tapZones: zones));
@@ -258,15 +259,34 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
       ),
     );
     if (result != null && mounted) {
+      _selectPaper(
+        Color(result).computeLuminance() <= 0.179
+            ? ReaderThemePreset.dark
+            : ReaderThemePreset.light,
+        customColor: result,
+      );
+    }
+  }
+
+  void _selectPaper(ReaderThemePreset preset, {int? customColor}) {
+    if (_backgroundLocked) return;
+    if (!preset.isDark || customColor != null || _value.themePreset.isDark) {
       _apply(
-        (preferences) => preferences.copyWith(
-          customBackgroundColor: result,
-          themePreset: Color(result).computeLuminance() <= 0.179
-              ? ReaderThemePreset.dark
-              : ReaderThemePreset.light,
+        (value) => value.copyWith(
+          themePreset: preset,
+          customBackgroundColor: customColor,
+          clearCustomBackground: customColor == null,
         ),
       );
     }
+    if (preset.isDark == _nightAppearance) return;
+    final mode = preset.isDark ? ThemeMode.dark : ThemeMode.light;
+    applyAppAppearance(mode, eink: false);
+    unawaited(
+      saveAppAppearance(mode, eink: false).then((saved) {
+        if (!saved) _showMessage('外观已更新，但未能保存');
+      }),
+    );
   }
 
   @override
@@ -328,7 +348,8 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
               _readingPreview(),
               if (_backgroundLocked)
                 const ReaderSettingsSectionHeader(title: '全局显示模式已接管阅读纸色'),
-              if (_value.customBackgroundColor != null)
+              if (!_backgroundLocked &&
+                  _displayPreferences.customBackgroundColor != null)
                 _navRow(
                   label: '恢复预设纸色',
                   onTap: () => _apply(
@@ -708,10 +729,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
   }
 
   String get _paperHex {
-    final color = _backgroundLocked
-        ? _selectedPreset.backgroundColor.toARGB32()
-        : _value.customBackgroundColor ??
-              _value.themePreset.backgroundColor.toARGB32();
+    final color = _displayPreferences.effectiveBackgroundColor.toARGB32();
     return '#${color.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
   }
 
@@ -719,9 +737,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
     width: 20,
     height: 20,
     decoration: BoxDecoration(
-      color: _backgroundLocked
-          ? _selectedPreset.backgroundColor
-          : _value.effectiveBackgroundColor,
+      color: _displayPreferences.effectiveBackgroundColor,
       borderRadius: BorderRadius.circular(4),
       border: Border.all(color: _settingsPreset.borderColor),
     ),
@@ -738,8 +754,16 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
     return palette.eink || (palette.dark && palette.oled);
   }
 
-  ReaderThemePreset get _selectedPreset =>
-      _backgroundLocked ? _settingsPreset : _value.themePreset;
+  bool get _nightAppearance => isDarkAppearance(
+    systemBrightness: MediaQuery.platformBrightnessOf(context),
+  );
+
+  ReaderPreferences get _displayPreferences => _value.forAppAppearance(
+    night: _nightAppearance,
+    eink: einkModeNotifier.value,
+  );
+
+  ReaderThemePreset get _selectedPreset => _displayPreferences.themePreset;
 
   Widget _card(List<Widget> children) => SurfacePanel(
     ink: true,
@@ -793,6 +817,9 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
         final columns = (6 / scale).floor().clamp(2, 6);
         final width =
             (constraints.maxWidth - spacing * (columns - 1)) / columns;
+        final hasCustomPaper =
+            !_backgroundLocked &&
+            _displayPreferences.customBackgroundColor != null;
         return Wrap(
           spacing: spacing,
           runSpacing: spacing,
@@ -801,20 +828,10 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
               Semantics(
                 button: !_backgroundLocked,
                 enabled: !_backgroundLocked,
-                selected:
-                    (_backgroundLocked ||
-                        _value.customBackgroundColor == null) &&
-                    _selectedPreset == preset,
+                selected: !hasCustomPaper && _selectedPreset == preset,
                 label: '${preset.label}阅读背景',
                 child: InkWell(
-                  onTap: _backgroundLocked
-                      ? null
-                      : () => _apply(
-                          (value) => value.copyWith(
-                            themePreset: preset,
-                            clearCustomBackground: true,
-                          ),
-                        ),
+                  onTap: _backgroundLocked ? null : () => _selectPaper(preset),
                   borderRadius: BorderRadius.circular(10),
                   child: SizedBox(
                     width: width,
@@ -824,16 +841,10 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                         color: preset.backgroundColor,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color:
-                              (_backgroundLocked ||
-                                      _value.customBackgroundColor == null) &&
-                                  _selectedPreset == preset
+                          color: !hasCustomPaper && _selectedPreset == preset
                               ? preset.accentColor
                               : preset.borderColor,
-                          width:
-                              (_backgroundLocked ||
-                                      _value.customBackgroundColor == null) &&
-                                  _selectedPreset == preset
+                          width: !hasCustomPaper && _selectedPreset == preset
                               ? 1.5
                               : 0.8,
                         ),
@@ -860,13 +871,10 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
   );
 
   Widget _readingPreview() {
-    final preset = _backgroundLocked ? _settingsPreset : _value.themePreset;
-    final background = _backgroundLocked
-        ? preset.backgroundColor
-        : _value.effectiveBackgroundColor;
-    final text = _backgroundLocked
-        ? preset.textColor
-        : _value.effectiveTextColor;
+    final display = _displayPreferences;
+    final preset = display.themePreset;
+    final background = display.effectiveBackgroundColor;
+    final text = display.effectiveTextColor;
     final fontFamily = _value.builtinSerifFont ? 'Home Serif' : _fontFamily;
     final fontName = _value.builtinSerifFont
         ? '宋体'
@@ -880,7 +888,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
     final indent = _value.firstLineIndent ? '\u3000\u3000' : '';
     final fontWeight = FontWeight.values[_value.fontWeight ~/ 100 - 1];
     final backgroundName =
-        _value.customBackgroundColor != null &&
+        display.customBackgroundColor != null &&
             !_backgroundLocked &&
             !preset.isEink &&
             !preset.isOled

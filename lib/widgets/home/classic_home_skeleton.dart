@@ -7,7 +7,7 @@ import 'home_shelf.dart';
 ///
 /// 首页改成「继续阅读一行字 / 榜单 / 书籍网格」之后，旧版照 `cmc.xml` 画的
 /// 「白色区块 + 四行榜单」已经对不上真实版式：骨架屏价值在于让真卡片落位
-/// 时不跳，形状错了反而更跳。这里只留一行字条、一个分区头、两行三列的书封。
+/// 时不跳，形状错了反而更跳。这里只留一行字条、一个分区头、两行两列的书封。
 class ClassicHomeSkeleton extends StatefulWidget {
   const ClassicHomeSkeleton({super.key});
 
@@ -88,7 +88,7 @@ class _ContinueSkeleton extends StatelessWidget {
   }
 }
 
-/// 两行三列的书封，与真网格的 5:7 比例、12dp 列距一致。
+/// 两行两列的书封，与真网格的 5:7 比例、12dp 列距一致。
 class _GridSkeleton extends StatelessWidget {
   const _GridSkeleton();
 
@@ -103,7 +103,7 @@ class _GridSkeleton extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (var column = 0; column < 3; column++) ...[
+                for (var column = 0; column < 2; column++) ...[
                   if (column > 0) const SizedBox(width: homeGridGap),
                   const Expanded(child: _CardSkeleton()),
                 ],

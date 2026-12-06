@@ -77,7 +77,6 @@ extension _PlayerPagePreload on _PlayerPageState {
       await _downloader.enqueue(
         drama: CachedDrama(
           id: widget.bookId,
-          kind: widget.kind,
           title: _seriesTitle,
           cover: widget.cover,
           episodes: widget.eps,

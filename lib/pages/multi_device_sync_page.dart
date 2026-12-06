@@ -183,7 +183,7 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
                   title: '启用自动同步',
                   icon: LucideIcons.refresh_cw,
                   iconTile: true,
-                  subtitle: '自动同步范围仅含番茄收藏、阅读播放记录和已看剧集',
+                  subtitle: '自动同步范围仅含默认书源收藏、阅读播放记录和已看剧集',
                   trailing: SettingsSwitch(
                     value: expanded || store.enabled,
                     semanticLabel: '启用自动同步',

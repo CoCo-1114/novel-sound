@@ -1,4 +1,3 @@
-import '../widgets/tablet_layout.dart';
 import 'package:flutter/gestures.dart';
 
 import '../services/desktop_platform.dart';
@@ -9,7 +8,6 @@ import '../widgets/desktop_shell_scope.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
-import 'dart:ui' show ColorFilter, ImageFilter;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
@@ -24,18 +22,18 @@ import '../models/comment_reply.dart';
 import '../models/media_item.dart';
 import '../models/book_detail.dart';
 import 'author_page.dart';
-import '../models/shuqi_book.dart';
-import 'shuqi_detail_page.dart';
+import '../models/novel_plugin_book_id.dart';
 import '../models/reader_video_match.dart';
 import '../models/media_id.dart';
 import '../services/backend_transport.dart' show BackendRequest;
 import '../services/platform_capabilities.dart';
 import '../services/player_history.dart';
-import '../services/video_catalogue.dart';
 import '../widgets/reader/reader_video_button.dart';
 import '../widgets/reader/reader_listen_button.dart';
 import 'player_page.dart';
 import '../services/api_client.dart';
+import '../services/novel_plugins.dart';
+import '../models/shelf_identity.dart';
 import '../services/app_theme.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_request_tracker.dart';
@@ -49,7 +47,6 @@ import '../services/imported_book_store.dart';
 import '../services/library_store.dart';
 import '../services/listening_session.dart';
 import '../services/reader_device.dart';
-import '../services/reader_background_store.dart';
 import '../services/reader_follow_poll.dart';
 import '../widgets/reader/eink_reading.dart';
 import '../widgets/reader/reader_player_pill.dart';
@@ -65,12 +62,10 @@ import '../services/playlet_share.dart';
 import '../services/reader_full_search.dart';
 import '../services/reader_history.dart';
 import '../services/audio_preferences.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/reader_preferences.dart';
 import '../services/reader_tap_zones.dart';
 import '../services/reader_underline_store.dart';
 import '../services/shelf_store.dart';
-import '../services/shuqi_reader_source.dart';
 import '../services/shelf_toggle.dart';
 import '../services/system_tts.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
@@ -95,7 +90,6 @@ import '../widgets/reader/reader_controls.dart';
 import '../widgets/reader/reader_cutout_insets.dart';
 import '../widgets/reader/reader_directory_sheet.dart';
 import '../widgets/reader/reader_illustration.dart';
-import '../widgets/reader/reader_ideas_panel.dart';
 import '../widgets/reader/reader_ideas_sheet.dart';
 import '../widgets/reader/reader_paged_view.dart';
 import '../widgets/reader/reader_paragraph_menu.dart';
@@ -106,7 +100,6 @@ import '../widgets/ai_reading/ai_ui.dart';
 import '../widgets/reader/reader_status_bar.dart';
 import '../widgets/reader/reader_text_selection.dart';
 import '../widgets/reader/reader_theme.dart';
-import '../widgets/reader/reader_custom_background.dart';
 import '../widgets/reader/settings/reader_settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'audio_page.dart';
@@ -160,11 +153,16 @@ class ReaderPage extends StatefulWidget {
   final List<Chapter> chapters;
   final int startIndex;
 
-  /// Disable Fanqie-specific online reader actions (comments, listening/video,
+  /// Disable Catalog-specific online reader actions (comments, listening/video,
   /// manual downloads and share). This is not a source identifier or a blanket
-  /// disk-cache switch: imported files stay local, while Shuqi uses its own
+  /// disk-cache switch: imported files stay local, while Scoped source uses its own
   /// loader and source-scoped encrypted automatic cache.
   final bool localOnly;
+  final bool readOfflineCache;
+  final ApiClient? novelApi;
+  final NovelSourceCapabilities? novelCapabilities;
+  final NovelPluginRegistry? novelRegistry;
+  final String? sourceBookId;
   final ChapterTextLoader? chapterLoader;
   final ReaderStore? readerStore;
   final ReaderBookmarkStore? bookmarkStore;
@@ -200,6 +198,11 @@ class ReaderPage extends StatefulWidget {
     required this.chapters,
     required this.startIndex,
     this.localOnly = false,
+    this.readOfflineCache = false,
+    this.novelApi,
+    this.novelCapabilities,
+    this.novelRegistry,
+    this.sourceBookId,
     this.chapterLoader,
     this.readerStore,
     this.bookmarkStore,
@@ -233,15 +236,6 @@ class _ReaderPageState extends State<ReaderPage>
   /// does not model that and rejects `setState` inside them as a protected
   /// member use, so they call through here instead.
   void _setState(VoidCallback fn) => setState(fn);
-
-  @visibleForTesting
-  ReaderPreferences get debugPreferences => _preferences;
-
-  @visibleForTesting
-  ReaderPreferences get debugDisplayPreferences => _displayPreferences;
-
-  @visibleForTesting
-  Color get debugEffectiveBackgroundColor => _effectiveBackgroundColor;
 
   Future<void> _onReplacementChanged() async {
     if (!mounted || _loading || _error != null) return;
@@ -382,12 +376,12 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     _chrome = AnimationController(
       vsync: this,
       duration: WenkuMotion.enter,
       reverseDuration: WenkuMotion.exit,
     );
+    _appAppearance.addListener(_onAppAppearanceChanged);
     VolumeKeyService.instance.setOnVolumeKey(_onVolumeKey);
     _syncVolumeKeyEnabled();
     // 官方默认跟随：起播时（d.java:143-151）页面会自动同步到朗读处。阅读页
@@ -462,12 +456,8 @@ class _ReaderPageState extends State<ReaderPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
-    _reduceReaderMotion =
-        _effectivePreset.isEink ||
-        MediaQuery.disableAnimationsOf(context) ||
-        MediaQuery.accessibleNavigationOf(context) ||
-        !PerformanceScope.of(context).motion;
-    if (_reduceReaderMotion) _chrome.value = _controlsVisible ? 1 : 0;
+    _systemAppearanceBrightness = MediaQuery.platformBrightnessOf(context);
+    _syncReaderMotion();
     final classic = AppUiScope.isClassic(context);
     if (_readerNoticeClassic != null && _readerNoticeClassic != classic) {
       _dismissReaderNotice();
@@ -494,6 +484,21 @@ class _ReaderPageState extends State<ReaderPage>
     _syncDesktopShell();
   }
 
+  void _onAppAppearanceChanged() {
+    _syncReaderMotion();
+    _syncDesktopShell();
+    setState(() {});
+  }
+
+  void _syncReaderMotion() {
+    _reduceReaderMotion =
+        _effectivePreset.isEink ||
+        MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context) ||
+        !PerformanceScope.of(context).motion;
+    if (_reduceReaderMotion) _chrome.value = _controlsVisible ? 1 : 0;
+  }
+
   /// 迷你听书栏的「跳到播放位置」：按键不受任何闸门限制。
   void _jumpToPlaybackPosition() {
     // 按键本身就是「回到朗读处」，回来之后要继续跟。不清闩锁的话轮询还要
@@ -502,21 +507,9 @@ class _ReaderPageState extends State<ReaderPage>
     _addressToPlayback();
   }
 
-  void _onDramaChanged() {
-    if (!DramaFeaturePreferences.visible) {
-      _videoMatchRequest?.cancel();
-      _videoMatchRequest = null;
-      _videoMatchAttempt = null;
-      _cancelVideoOpen();
-    } else if (_controlsVisible) {
-      unawaited(_loadVideoMatch());
-    }
-    _setState(() {});
-  }
-
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
+    _appAppearance.removeListener(_onAppAppearanceChanged);
     if (isWindowsDesktop) {
       DesktopShellState.clearReaderChrome(_desktopShellOwner);
     }
@@ -603,7 +596,7 @@ class _ReaderPageState extends State<ReaderPage>
       if (!_loading && _content.isNotEmpty) {
         _readStart = DateTime.now();
         _sessionActive = true;
-        if (_chapterContent.needsRefresh()) {
+        if (_needsChapterRefresh(_chapterContent)) {
           unawaited(_refreshCachedChapter(_chapter));
         }
       }

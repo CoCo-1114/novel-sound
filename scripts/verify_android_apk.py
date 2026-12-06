@@ -6,8 +6,8 @@ Usage:
         --build-tools /opt/android-sdk/build-tools/36.0.0 \
         --report-dir build/ci-artifacts/verification
 
-Only the APK's own native libraries are inspected. This does not run Gradle,
-sign or modify the APK, or read a signing keystore. Node.js and Java must be
+Inspects the APK's native libraries and Flutter plugin registration. This does
+not run Gradle, sign or modify the APK, or read a signing keystore. Node.js and Java must be
 available; all Python dependencies are from the standard library.
 """
 
@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,8 @@ REQUIRED_LIBRARIES_BY_ABI = {
 REQUIRED_LIBRARIES = REQUIRED_LIBRARIES_BY_ABI["arm64-v8a"]
 MAX_ZIP_ENTRIES = 100_000
 MAX_NATIVE_LIBRARIES = 256
+MAX_DEX_BYTES = 64 * 1024 * 1024
+FLUTTER_PLUGIN_REGISTRANT = b"Lio/flutter/plugins/GeneratedPluginRegistrant;"
 MAX_LIBRARY_BYTES = 256 * 1024 * 1024
 MAX_TOTAL_LIBRARY_BYTES = 512 * 1024 * 1024
 COPY_CHUNK_BYTES = 1024 * 1024
@@ -164,6 +167,47 @@ def inspect_archive(archive: zipfile.ZipFile, abi: str) -> list[zipfile.ZipInfo]
     if missing:
         raise VerificationError(f"APK is missing required {abi} libraries: " + ", ".join(sorted(missing)))
     return sorted(native_entries, key=lambda entry: entry.filename)
+
+
+def dex_defines_plugin_registrant(dex: bytes) -> bool:
+    """Read DEX class definitions to distinguish a class from a reference."""
+    if len(dex) < 112 or not dex.startswith(b"dex\n"):
+        raise VerificationError("APK contains a malformed DEX file")
+    if struct.unpack_from("<I", dex, 40)[0] != 0x12345678:
+        raise VerificationError("APK contains a DEX file with unsupported endianness")
+
+    # DEX header fields and their element sizes from the DEX format.
+    string_count, strings, type_count, types = struct.unpack_from("<4I", dex, 56)
+    class_count, classes = struct.unpack_from("<2I", dex, 96)
+    for count, offset, size in ((string_count, strings, 4), (type_count, types, 4),
+                                (class_count, classes, 32)):
+        if offset + count * size > len(dex):
+            raise VerificationError("APK contains a malformed DEX table")
+
+    # The ASCII descriptor is short enough to have a one-byte ULEB128 length.
+    encoded = bytes((len(FLUTTER_PLUGIN_REGISTRANT),)) + FLUTTER_PLUGIN_REGISTRANT + b"\0"
+    for index in range(class_count):
+        type_index = struct.unpack_from("<I", dex, classes + 32 * index)[0]
+        if type_index >= type_count:
+            raise VerificationError("APK contains an invalid DEX class index")
+        string_index = struct.unpack_from("<I", dex, types + 4 * type_index)[0]
+        if string_index >= string_count:
+            raise VerificationError("APK contains an invalid DEX type index")
+        descriptor = struct.unpack_from("<I", dex, strings + 4 * string_index)[0]
+        if dex.startswith(encoded, descriptor):
+            return True
+    return False
+
+
+def verify_flutter_plugin_registrant(archive: zipfile.ZipFile) -> None:
+    for entry in archive.infolist():
+        if not re.fullmatch(r"classes(?:[0-9]+)?\.dex", entry.filename):
+            continue
+        if entry.file_size > MAX_DEX_BYTES:
+            raise VerificationError(f"APK DEX file is too large: {entry.filename}")
+        if dex_defines_plugin_registrant(archive.read(entry)):
+            return
+    raise VerificationError("APK does not define Flutter's GeneratedPluginRegistrant")
 
 
 def extract_library(archive: zipfile.ZipFile, entry: zipfile.ZipInfo,
@@ -343,6 +387,8 @@ def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
     with zipfile.ZipFile(apk, "r") as archive:
         entries = inspect_archive(archive, abi)
         report["checks"]["zip_entries"] = "passed"
+        verify_flutter_plugin_registrant(archive)
+        report["checks"]["flutter_plugin_registrant"] = "passed"
         for entry in entries:
             path, details = extract_library(archive, entry, report_dir)
             libraries.append(path)

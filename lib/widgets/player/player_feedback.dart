@@ -33,14 +33,8 @@ class PlayerErrorFeedback extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _FeedbackCard(
-    title: issue.titleFor(
-      errorCode: report?.errorCode,
-      duringPlayback: report?.duringPlayback ?? false,
-    ),
-    message: issue.messageFor(
-      errorCode: report?.errorCode,
-      duringPlayback: report?.duringPlayback ?? false,
-    ),
+    title: issue.title,
+    message: issue.message,
     leading: const Icon(Icons.error_outline, color: Colors.white70, size: 24),
     onRetry: onRetry,
     detail: report == null

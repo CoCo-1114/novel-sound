@@ -1,6 +1,4 @@
-import '../widgets/tablet_layout.dart';
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -8,7 +6,6 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../models/rank.dart';
 import '../services/api_client.dart';
 import '../services/desktop_platform.dart';
-import '../services/drama_feature_preferences.dart';
 import '../services/rank_cache.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -20,6 +17,7 @@ import '../widgets/home/home_shelf.dart' show homeGutter;
 import '../widgets/home/home_stream_footer.dart';
 import '../widgets/rank/rank_state_view.dart';
 import '../widgets/rank/rank_tabs.dart';
+import '../widgets/wenku/sliver_masonry_grid.dart';
 import 'detail_page.dart';
 
 /// Loads the rank catalogue.
@@ -43,12 +41,14 @@ class RankPage extends StatefulWidget {
   final RankCatalogLoader? catalogLoader;
   final RankPageLoader? pageLoader;
   final RankCache? rankCache;
+  final String? sourceId;
 
   const RankPage({
     super.key,
     this.catalogLoader,
     this.pageLoader,
     this.rankCache,
+    this.sourceId,
   });
 
   @override
@@ -70,11 +70,11 @@ class _RankPageState extends State<RankPage> {
   int _categoryIndex = 0;
   int _generation = 0;
 
-  RankCache get _cache => widget.rankCache ?? RankCache.instance;
+  RankCache? get _cache =>
+      widget.rankCache ?? (widget.sourceId == null ? RankCache.instance : null);
 
-  RankTab? get _rank => _rankIndex >= 0 && _rankIndex < _catalog.tabs.length
-      ? _catalog.tabs[_rankIndex]
-      : null;
+  RankTab? get _rank =>
+      _rankIndex < _catalog.tabs.length ? _catalog.tabs[_rankIndex] : null;
 
   RankCategory? get _category => _categoryIndex < _catalog.categories.length
       ? _catalog.categories[_categoryIndex]
@@ -83,27 +83,7 @@ class _RankPageState extends State<RankPage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     unawaited(_bootstrap());
-  }
-
-  @override
-  void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
-    super.dispose();
-  }
-
-  bool _showsRank(RankTab tab) =>
-      DramaFeaturePreferences.visible || !tab.isDrama;
-
-  void _onDramaChanged() {
-    final rank = _rank;
-    if ((rank != null && !_showsRank(rank)) ||
-        (_rankIndex < 0 && DramaFeaturePreferences.visible)) {
-      _selectRank(_catalog.tabs.indexWhere(_showsRank));
-    } else {
-      setState(() {});
-    }
   }
 
   Future<void> _bootstrap() async {
@@ -122,7 +102,7 @@ class _RankPageState extends State<RankPage> {
     if (catalog.isEmpty) {
       // A failed refresh falls back to the stored catalogue instead of an
       // error page; the board below keeps its own cached content too.
-      final snapshot = _cache.loadCatalog();
+      final snapshot = _cache?.loadCatalog();
       if (snapshot == null) {
         setState(() {
           _loading = false;
@@ -132,15 +112,9 @@ class _RankPageState extends State<RankPage> {
       }
       catalog = snapshot.catalog;
     } else {
-      unawaited(_cache.saveCatalog(catalog));
+      unawaited(_cache?.saveCatalog(catalog));
     }
-    setState(() {
-      _catalog = catalog;
-      final rank = _rank;
-      if (rank == null || !_showsRank(rank)) {
-        _rankIndex = catalog.tabs.indexWhere(_showsRank);
-      }
-    });
+    setState(() => _catalog = catalog);
     await _loadFirst(generation);
   }
 
@@ -178,7 +152,7 @@ class _RankPageState extends State<RankPage> {
     // (fresh ones skip the network entirely), the refresh replaces it.
     final snapshot = rank == null
         ? null
-        : _cache.loadBoard(
+        : _cache?.loadBoard(
             rankId: _catalog.rankId,
             algo: rank.algo,
             categoryId: _category?.id ?? 0,
@@ -215,7 +189,7 @@ class _RankPageState extends State<RankPage> {
         _error = null;
       });
       unawaited(
-        _cache.saveBoard(
+        _cache?.saveBoard(
           rankId: _catalog.rankId,
           algo: rank?.algo ?? 0,
           categoryId: _category?.id ?? 0,
@@ -278,10 +252,6 @@ class _RankPageState extends State<RankPage> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final visibleRanks = [
-      for (final (index, tab) in _catalog.tabs.indexed)
-        if (_showsRank(tab)) index,
-    ];
     final inDesktopFrame =
         isWindowsDesktop && DesktopShellScope.hasFrameOf(context);
     return Scaffold(
@@ -305,22 +275,16 @@ class _RankPageState extends State<RankPage> {
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
-                ? 1240
-                : 840,
-          ),
+          constraints: BoxConstraints(maxWidth: isWindowsDesktop ? 1240 : 840),
           child: Column(
             children: [
-              if (visibleRanks.isNotEmpty)
+              if (_catalog.tabs.isNotEmpty)
                 RankBoardTabs(
-                  tabs: [
-                    for (final index in visibleRanks) _catalog.tabs[index],
-                  ],
-                  selectedIndex: visibleRanks.indexOf(_rankIndex),
-                  onSelect: (index) => _selectRank(visibleRanks[index]),
+                  tabs: _catalog.tabs,
+                  selectedIndex: _rankIndex,
+                  onSelect: _selectRank,
                 ),
-              if (_rank?.isDrama == false && _catalog.categories.isNotEmpty)
+              if (_catalog.categories.isNotEmpty && !(_rank?.isDrama ?? false))
                 _categoryChips(palette),
               Expanded(child: _body()),
             ],
@@ -370,12 +334,7 @@ class _RankPageState extends State<RankPage> {
         onAction: () => unawaited(_bootstrap()),
       );
     }
-    final entries = DramaFeaturePreferences.visible
-        ? _page.entries
-        : _page.entries
-              .where((entry) => DramaFeaturePreferences.allowsKind(entry.kind))
-              .toList();
-    if (_empty || (entries.isEmpty && !_page.hasMore)) {
+    if (_empty) {
       return RankStateView(
         key: const Key('rank_empty'),
         icon: LucideIcons.trophy,
@@ -398,16 +357,7 @@ class _RankPageState extends State<RankPage> {
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if ((isWindowsDesktop || TabletLayout.activeOf(context)) &&
-              constraints.maxWidth >= 880) {
-            final scaler = MediaQuery.textScalerOf(context);
-            final rowExtent = math.max(
-              108.0,
-              scaler.scale(15) * 2.7 +
-                  scaler.scale(11.5) * 1.4 +
-                  scaler.scale(12) * 3.2 +
-                  40.0,
-            );
+          if (isWindowsDesktop && constraints.maxWidth >= 880) {
             return CustomScrollView(
               key: const Key('rank_list'),
               slivers: [
@@ -418,15 +368,13 @@ class _RankPageState extends State<RankPage> {
                     homeGutter,
                     hasFooter ? 0 : 24 + MediaQuery.paddingOf(context).bottom,
                   ),
-                  sliver: SliverGrid(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 2,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 12,
-                      mainAxisExtent: rowExtent,
-                    ),
+                  sliver: SliverMasonryGrid(
+                    columns: 2,
+                    crossAxisSpacing: 14,
+                    mainAxisSpacing: 12,
+                    layoutKey: (_generation, MediaQuery.textScalerOf(context)),
                     delegate: SliverChildBuilderDelegate((context, index) {
-                      final entry = entries[index];
+                      final entry = _page.entries[index];
                       return DecoratedBox(
                         decoration: BoxDecoration(
                           color: palette.surface,
@@ -441,7 +389,7 @@ class _RankPageState extends State<RankPage> {
                           ),
                         ),
                       );
-                    }, childCount: entries.length),
+                    }, childCount: _page.entries.length),
                   ),
                 ),
                 if (hasFooter) SliverToBoxAdapter(child: _footer()),
@@ -457,14 +405,14 @@ class _RankPageState extends State<RankPage> {
               // 没有流尾时由列表自己吃掉底部安全区；有流尾时交给流尾。
               hasFooter ? 0 : 24 + MediaQuery.paddingOf(context).bottom,
             ),
-            itemCount: entries.length + (hasFooter ? 1 : 0),
+            itemCount: _page.entries.length + (hasFooter ? 1 : 0),
             itemBuilder: (context, index) {
-              if (index >= entries.length) {
+              if (index >= _page.entries.length) {
                 return _footer();
               }
               return _RankRow(
-                entry: entries[index],
-                onTap: () => _openEntry(entries[index]),
+                entry: _page.entries[index],
+                onTap: () => _openEntry(_page.entries[index]),
               );
             },
           );
@@ -490,7 +438,10 @@ class _RankPageState extends State<RankPage> {
 
   void _openEntry(RankEntry entry) {
     if (entry.id.isEmpty) return;
-    openBookDetail(context, entry.toMediaItem());
+    openBookDetail(
+      context,
+      entry.toMediaItem().copyWith(source: widget.sourceId),
+    );
   }
 }
 

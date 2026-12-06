@@ -219,13 +219,7 @@ void _onChapterFinished(
     return;
   }
   if (shouldAdvance && c._index + 1 < c._chapters.length) {
-    unawaited(
-      c._switchChapter(
-        c._index + 1,
-        expectedGeneration: generation,
-        automatic: true,
-      ),
-    );
+    unawaited(c._switchChapter(c._index + 1, expectedGeneration: generation));
     return;
   }
   unawaited(c._pause(player, generation));
@@ -327,7 +321,7 @@ Future<SubtitleTrack?> _synthesizeSubtitles(
   if (duration <= Duration.zero) return null;
   final String text;
   try {
-    text = await ApiClient.instance.contentText(itemId);
+    text = await c._api.contentText(itemId);
   } catch (_) {
     return null;
   }

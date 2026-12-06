@@ -8,9 +8,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   /// 同步胶囊的「从本页听」、设置面板里的「听书方式」。本地书没有服务端
   /// 音频，无论偏好如何都固定系统朗读。
   bool get _defaultListenEngineIsSystem =>
-      supportsSystemTts &&
-      (widget.localOnly ||
-          AudioPreferences.instance.listenEngine.value == ListenEngine.system);
+      widget.localOnly ||
+      (widget.novelCapabilities != null &&
+          widget.novelCapabilities?.supports(NovelCapability.audio) == false) ||
+      AudioPreferences.instance.listenEngine.value == ListenEngine.system;
 
   /// [fromPage] 从当前页第一段起播、不弹引擎面板：圆钮听书与同步胶囊
   /// 「从本页听」共用。
@@ -23,10 +24,6 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     bool fromPage = false,
   }) async {
     if (_openingListening || _loading || _error != null) return;
-    if (widget.localOnly && !supportsSystemTts) {
-      _showMessage(windowsSystemTtsUnavailableMessage);
-      return;
-    }
     if (fromPage) {
       final anchor = _currentPageAnchor();
       fromMs ??= anchor.startMs;
@@ -102,7 +99,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         for (var i = 0; i < body.length; i++) {
           final block = body[i];
           if (block is! ChapterParagraph) continue;
-          if (paragraphUnderlineId(paraIndex: block.paraIndex, blockIndex: i) ==
+          if (paragraphUnderlineId(
+                paraIndex: block.localParagraphId,
+                blockIndex: i,
+              ) ==
               textId) {
             found = true;
             break;
@@ -136,7 +136,14 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         },
         startOffset: offset,
         localOnly: widget.localOnly,
-        textLoader: widget.chapterLoader,
+        useChapterCache:
+            widget.readOfflineCache ||
+            parseNovelPluginBookId(widget.bookId) != null,
+        textLoader:
+            widget.chapterLoader ??
+            (widget.novelApi == null
+                ? null
+                : (chapter) => widget.novelApi!.contentText(chapter.itemId)),
         cache: widget.chapterCache,
       );
       await _persistProgress();
@@ -191,11 +198,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     final paragraphAnchored = textId != null;
     if (_openingListening) return;
     if (_readerAudioUnavailable) {
-      _showMessage(
-        supportsSystemTts
-            ? '本书暂无可用听书资源，可在更多阅读操作 → 阅读设置 → 听书 → 听书方式中选择系统朗读'
-            : '本书暂无可用智能朗读资源',
-      );
+      _showMessage('本书暂无可用听书资源，可在更多阅读操作 → 阅读设置 → 听书 → 听书方式中选择系统朗读');
       return;
     }
     _setState(() => _openingListening = true);
@@ -267,13 +270,18 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         reuseLive = true;
       }
       if (!keepControls) _setControlsVisible(false);
+      final audio = widget.novelCapabilities?.audioSession(
+        widget.sourceBookId ?? widget.bookId,
+        widget.chapters,
+      );
       final request = AudioPage(
+        novelApi: audio?.api ?? widget.novelApi,
         // 复用别名会话时用音频书 id：页面只是会话的视图，按会话自己的 id
         // 记账，评论/封面等读取才落对书。
-        bookId: reuseLive ? listening.bookId! : widget.bookId,
+        bookId: reuseLive ? listening.bookId! : audio?.bookId ?? widget.bookId,
         title: widget.title,
         cover: widget.cover,
-        chapters: widget.chapters,
+        chapters: audio?.chapters ?? widget.chapters,
         startIndex: chapterIndex,
         resumeSession: reuseLive,
         // 沿用正在听的那个音色：不传的话播放页只能挑默认音色，
@@ -388,7 +396,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     for (final element in body.blocks) {
       if (element is ChapterParagraph) {
         if (paragraphUnderlineId(
-              paraIndex: element.paraIndex,
+              paraIndex: element.localParagraphId,
               blockIndex: layoutIndex - 1,
             ) ==
             textId) {
@@ -457,14 +465,13 @@ class _ListeningSourceSheet extends StatelessWidget {
         subtitle: '从当前页第一段开始听',
         value: 1,
       ),
-      if (supportsSystemTts)
-        _row(
-          context,
-          icon: LucideIcons.mic,
-          title: '系统朗读',
-          subtitle: '手机已装的 TTS 引擎，离线可用，音色由系统决定',
-          value: 2,
-        ),
+      _row(
+        context,
+        icon: LucideIcons.mic,
+        title: '系统朗读',
+        subtitle: '手机已装的 TTS 引擎，离线可用，音色由系统决定',
+        value: 2,
+      ),
     ],
   );
 

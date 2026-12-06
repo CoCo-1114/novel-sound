@@ -196,10 +196,11 @@ extension _ReaderPageNavigation on _ReaderPageState {
 
   Future<void> _shareBook() async {
     if (widget.localOnly || _readerBookIsImported) return;
+    final link = NovelPluginRegistry.instance.plugin(_shelfEntry.source)
+        ?.shareUrl(widget.sourceBookId ?? widget.bookId);
     final outcome = await SharePlusLite.share(
       title: widget.title,
-      text:
-          '${widget.title}\nhttps://fanqienovel.com/page/${Uri.encodeComponent(widget.bookId)}',
+      text: [widget.title, ?link].join('\n'),
     );
     if (mounted && outcome == ShareLaunchOutcome.unavailable) {
       _showMessage('暂时无法打开系统分享面板');

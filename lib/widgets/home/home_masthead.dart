@@ -5,11 +5,10 @@ import '../../services/app_style_tokens.dart';
 
 import 'home_archive.dart';
 import 'home_design.dart';
-import 'home_theme_button.dart';
 
-/// 书城顶栏：店名、档案编号、搜索 / 分类 / 主题模式入口。
+/// 书城顶栏：店名、档案编号、搜索与主题切换。
 ///
-/// 2026-11 首页重做后不再有搜索胶囊和热搜轮换：顶栏只留身份和快捷动作，
+/// 2026-11 首页重做后不再有搜索胶囊和热搜轮换：顶栏只留身份和两个动作，
 /// 热搜词仍在搜索页里。高度固定，不随内容滚动。
 class HomeMasthead extends StatelessWidget {
   /// 应用名（`android:label` 同值）。
@@ -21,11 +20,16 @@ class HomeMasthead extends StatelessWidget {
   static const double actionSize = 36;
 
   final VoidCallback onSearch;
+  final Widget? leading;
 
-  /// 分类入口。null 时不占位。
-  final VoidCallback? onCategory;
+  final Widget? trailing;
 
-  const HomeMasthead({super.key, required this.onSearch, this.onCategory});
+  const HomeMasthead({
+    super.key,
+    required this.onSearch,
+    this.trailing,
+    this.leading,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -58,6 +62,10 @@ class HomeMasthead extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
+          if (leading case final selector?) ...[
+            selector,
+            const SizedBox(width: 8),
+          ],
           _HeaderAction(
             key: const Key('home_search_button'),
             icon: LucideIcons.search,
@@ -65,18 +73,10 @@ class HomeMasthead extends StatelessWidget {
             palette: palette,
             onTap: onSearch,
           ),
-          const SizedBox(width: 8),
-          if (onCategory != null) ...[
-            _HeaderAction(
-              key: const Key('home_category_button'),
-              icon: LucideIcons.layout_grid,
-              label: '分类',
-              palette: palette,
-              onTap: onCategory!,
-            ),
+          if (trailing case final action?) ...[
             const SizedBox(width: 8),
+            action,
           ],
-          const HomeThemeButton(),
         ],
       ),
     );

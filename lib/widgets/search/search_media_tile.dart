@@ -4,7 +4,6 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
-import '../../models/shuqi_book.dart';
 import '../../services/app_style_tokens.dart';
 import '../home/home_media_card.dart';
 import '../media_card.dart';
@@ -13,7 +12,7 @@ import '../wenku/wenku_glass.dart';
 import '../wenku/wenku_icons.dart';
 
 String _fileCode(MediaItem item) {
-  final prefix = isShuqiItem(item) ? 'SQ' : 'FQ';
+  final prefix = item.source.toUpperCase();
   final numeric = int.tryParse(item.id);
   if (numeric != null) {
     return '$prefix-${numeric.toString().padLeft(5, '0')}';
@@ -26,10 +25,7 @@ String searchMediaMeta(MediaItem item) => joinMetaSegments([
   if (item.author.isNotEmpty) item.author,
   kindLabels[item.kind] ?? item.kind,
   mediaLengthLabel(item),
-  if (item.score != null)
-    '${item.score!.toStringAsFixed(1)}分'
-  else if (!isShuqiItem(item))
-    '暂无评分',
+  if (item.score != null) '${item.score!.toStringAsFixed(1)}分' else '暂无评分',
 ]);
 
 /// MediaItem adapter for the upstream `NovelRow` result grammar.
@@ -93,7 +89,7 @@ class SearchNovelRow extends StatelessWidget {
                     const SizedBox(height: 7),
                     Text(
                       joinMetaSegments([
-                        shuqiMarker(item, isClassic: style.isClassic) ?? '',
+                        sourceMarker(item, isClassic: style.isClassic) ?? '',
                         searchMediaMeta(item),
                       ]),
                       maxLines: 1,
@@ -156,6 +152,10 @@ class SearchBookGridTile extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
+                if (style.showDecorativeCodes) ...[
+                  ArchiveCode(_fileCode(item)),
+                  const SizedBox(height: 4),
+                ],
                 Text(
                   item.title,
                   maxLines: 2,
@@ -169,7 +169,7 @@ class SearchBookGridTile extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                   joinMetaSegments([
-                    shuqiMarker(item, isClassic: style.isClassic) ?? '',
+                    sourceMarker(item, isClassic: style.isClassic) ?? '',
                     searchMediaMeta(item),
                   ]),
                   maxLines: 1,

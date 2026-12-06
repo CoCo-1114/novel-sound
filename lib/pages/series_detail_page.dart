@@ -3,16 +3,15 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/media_item.dart';
-import '../services/desktop_platform.dart';
-import '../widgets/windows_hongguo_detail.dart';
-import 'search_page.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart' show SeriesDetail, SeriesRelateBook;
 import '../models/related_series.dart';
+import '../models/shelf_identity.dart';
 import '../widgets/player/related_series_sheet.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
 import '../services/library_store.dart';
+import '../services/novel_plugins.dart';
 import '../services/player_history.dart';
 import '../services/platform_capabilities.dart';
 import '../services/video_catalogue.dart';
@@ -28,7 +27,7 @@ import '../widgets/series_detail/series_detail_info.dart';
 import '../widgets/series_detail/series_detail_reviews.dart';
 import '../widgets/series_detail/series_detail_theme.dart';
 import '../widgets/series_detail/series_detail_top_bar.dart';
-import 'detail_page.dart' show openBookDetail;
+import 'detail_page.dart' show openSeriesOriginalBook;
 import 'player_page.dart' show PlayerPage;
 
 /// 短剧详情：版式照 PR #200（`feat/series-detail-redesign`，提交 `2c3a3e3`）
@@ -45,6 +44,7 @@ class SeriesDetailPage extends StatefulWidget {
     super.key,
     required this.seriesId,
     this.kind = 'video',
+    this.source = ShelfIdentity.defaultSource,
     this.title = '',
     this.cover = '',
     this.episodes = const [],
@@ -55,6 +55,8 @@ class SeriesDetailPage extends StatefulWidget {
     this.onPlaySelection,
     this.watchedIds = const <String>{},
     this.seriesLoader,
+    this.mediaApi,
+    this.novelRegistry,
     this.commentLoader,
     this.directoryLoader,
     this.onPlayEpisode,
@@ -62,7 +64,10 @@ class SeriesDetailPage extends StatefulWidget {
   });
 
   final String seriesId;
+  final ApiClient? mediaApi;
+  final NovelPluginRegistry? novelRegistry;
   final String kind;
+  final String source;
   final ValueChanged<RelatedSeries>? onOpenRelatedSeries;
 
   /// 详情接口回来前的兜底标题/封面（宿主播放页已拉过一次 seriesDetail）。
@@ -105,8 +110,10 @@ class SeriesDetailPage extends StatefulWidget {
 }
 
 class _SeriesDetailPageState extends State<SeriesDetailPage> {
+  ApiClient get _mediaApi => widget.mediaApi ?? ApiClient.instance;
+
   /// 选集一段 50 集（1–50 / 51–80 …）。
-  int get _pageSize => isWindowsDesktop ? 30 : 50;
+  static const _pageSize = 50;
 
   SeriesDetail _detail = SeriesDetail.empty;
   bool _detailDone = false;
@@ -157,13 +164,13 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   }
 
   Future<T> _request<T>(Future<T> Function() body) =>
-      ApiClient.instance.withCancellation(_requests, body);
+      _mediaApi.withCancellation(_requests, body);
 
   Future<void> _loadHistory() async {
     try {
       final store = widget.historyStore ?? LibraryStore.instance;
       final values = await Future.wait<Object?>([
-        PlayerHistory(store).load(widget.seriesId),
+        PlayerHistory(store, source: widget.source).load(widget.seriesId),
         WatchedEpisodes(store).ids(widget.seriesId),
       ]);
       if (!mounted) return;
@@ -200,7 +207,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       final detail = await _request(
         () =>
             widget.seriesLoader?.call(widget.seriesId) ??
-            ApiClient.instance.seriesDetail(widget.seriesId, strict: true),
+            _mediaApi.seriesDetail(widget.seriesId, strict: true),
       );
       if (!mounted) return;
       setState(() {
@@ -227,7 +234,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       final page = await _request(
         () =>
             widget.commentLoader?.call(widget.seriesId) ??
-            ApiClient.instance.playletComments(widget.seriesId, count: 10),
+            _mediaApi.playletComments(widget.seriesId, count: 10),
       );
       if (!mounted) return;
       setState(() {
@@ -256,6 +263,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       final episodes = await _request(
         () => loadVideoCatalogue(
           seriesId: widget.seriesId,
+          api: widget.mediaApi,
           tab: widget.kind == 'manju' ? '漫剧' : '短剧',
           loader: widget.directoryLoader == null
               ? null
@@ -363,6 +371,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         context,
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage(
+            mediaApi: widget.mediaApi,
+            source: widget.source,
+            novelRegistry: widget.novelRegistry,
             bookId: widget.seriesId,
             kind: widget.kind,
             title: _titleText.isEmpty ? '当前视频' : _titleText,
@@ -380,17 +391,13 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
 
   void _openOriginalBook(SeriesRelateBook book) {
     unawaited(
-      openBookDetail(
+      openSeriesOriginalBook(
         context,
-        MediaItem(
-          id: book.id,
-          title: book.title,
-          cover: book.cover,
-          author: '',
-          badge: '原著小说',
-          ep: '',
-          kind: 'book',
-        ),
+        id: book.id,
+        title: book.title,
+        cover: book.cover,
+        source: widget.source,
+        novelRegistry: widget.novelRegistry,
       ),
     );
   }
@@ -400,13 +407,18 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       PlayletCommentPanel.show(
         context,
         seriesId: widget.seriesId,
+        mediaApi: widget.mediaApi,
         total: _comments?.totalCount ?? _detail.commentCount,
       ),
     );
   }
 
   Future<void> _openRelatedSeries() async {
-    final entry = await RelatedSeriesSheet.show(context, widget.seriesId);
+    final entry = await RelatedSeriesSheet.show(
+      context,
+      widget.seriesId,
+      loader: _mediaApi.relatedSeries,
+    );
     if (!mounted || entry == null) return;
     final open = widget.onOpenRelatedSeries;
     if (open != null) {
@@ -417,6 +429,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       Navigator.of(context).push<void>(
         MaterialPageRoute<void>(
           builder: (_) => SeriesDetailPage(
+            mediaApi: widget.mediaApi,
+            source: widget.source,
+            novelRegistry: widget.novelRegistry,
             seriesId: entry.id,
             kind: entry.kind,
             title: entry.title,
@@ -433,53 +448,6 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (isWindowsDesktop) {
-      return Theme(
-        data: ThemeData.dark(useMaterial3: true).copyWith(
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xffff4b3e),
-            brightness: Brightness.dark,
-          ),
-        ),
-        child: ValueListenableBuilder<int>(
-          valueListenable: ShelfStore.instance.listenable,
-          builder: (context, _, _) => WindowsHongguoDetail(
-            title: _titleText,
-            coverUrl: ApiClient.instance.absoluteUrl(_coverText),
-            detail: _detail,
-            status: _statusLine(),
-            playEnabled: _playable,
-            onPlay: () => _play(_currentIndex),
-            saved: ShelfStore.instance.contains(widget.kind, widget.seriesId),
-            shelfEnabled: widget.seriesId.isNotEmpty && !_shelfBusy,
-            onToggleShelf: _toggleShelf,
-            onBack: () => Navigator.of(context).maybePop(),
-            onSearch: () => Navigator.of(context).push(
-              SearchRoute.open<void>(
-                context,
-                builder: (_) =>
-                    SearchPage(initialCategory: SearchCategory.general),
-              ),
-            ),
-            episodes: _episodeSection(),
-            reviews: _reviewsSection(),
-            scrollController: _scroll,
-            retry: _detailFailed
-                ? TextButton(
-                    onPressed: _loadDetail,
-                    child: const Text('详情加载失败 · 重试'),
-                  )
-                : null,
-            originalBook: _detail.originalBook == null
-                ? null
-                : SeriesDetailBookSection(
-                    book: _detail.originalBook!,
-                    onOpen: () => _openOriginalBook(_detail.originalBook!),
-                  ),
-          ),
-        ),
-      );
-    }
     final palette = HomePalette.of(context);
     return Scaffold(
       key: const ValueKey('series-detail-page'),
@@ -560,7 +528,11 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       playLabel: _playLabel,
       playEnabled: _playable,
       onPlay: () => _play(_currentIndex),
-      saved: ShelfStore.instance.contains('video', widget.seriesId),
+      saved: ShelfStore.instance.contains(
+        'video',
+        widget.seriesId,
+        source: widget.source,
+      ),
       shelfEnabled: widget.seriesId.isNotEmpty,
       shelfBusy: _shelfBusy,
       onToggleShelf: _toggleShelf,
@@ -615,13 +587,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       final added = await shelf.toggle(
         MediaItem(
           id: widget.seriesId,
+          source: widget.source,
           seriesId: widget.seriesId,
           title: _titleText,
           cover: _coverText,
           author: '',
-          badge: isWindowsDesktop && widget.kind == 'manju' ? '漫剧' : '短剧',
+          badge: '短剧',
           ep: _detail.episodeLabel,
-          kind: isWindowsDesktop ? widget.kind : 'video',
+          kind: 'video',
         ),
       );
       if (!mounted) return;

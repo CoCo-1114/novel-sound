@@ -1,13 +1,11 @@
 import 'package:screen_retriever/screen_retriever.dart';
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' hide Size;
 import 'dart:io';
-import 'dart:math';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
 import 'package:ffi/ffi.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -21,11 +19,11 @@ import 'package:smtc_windows/smtc_windows.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
 
-import '../widgets/desktop_login.dart';
+import '../widgets/desktop_source_login.dart';
+import 'source_login.dart';
 import 'desktop_media.dart';
 import 'app_log.dart';
 import 'platform_channel.dart';
-import 'platform_capabilities.dart';
 import 'linux_platform.dart';
 
 bool get isMediaDesktop =>
@@ -36,9 +34,6 @@ bool get isMediaDesktop =>
 
 bool get isMacOSDesktop =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
-
-bool get isAndroidPlatform =>
-    !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
 bool get isWindowsDesktop =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -71,11 +66,7 @@ bool playbackAppIsActive(AppLifecycleState? state) =>
     !(isLinuxDesktop && DesktopSystemSession.instance.blocked) &&
     (state == null ||
         state == AppLifecycleState.resumed ||
-        (isMediaDesktop &&
-            (state == AppLifecycleState.inactive ||
-                (DesktopPlatform.bossKeyKeepsPlayback &&
-                    (state == AppLifecycleState.hidden ||
-                        state == AppLifecycleState.paused)))));
+        (isMediaDesktop && state == AppLifecycleState.inactive));
 
 /// 桌面窗口只是失焦时，是否仍算「在前台」。
 ///
@@ -128,17 +119,13 @@ class DesktopSystemSession extends ChangeNotifier {
 class DesktopPlatform with WindowListener {
   DesktopPlatform._();
   static final instance = DesktopPlatform._();
-
-  /// Set by the boss key before hiding, cleared after restoring. Explicit
-  /// "continue playback" applies even when ordinary background audio is off.
-  static bool bossKeyKeepsPlayback = false;
   static final navigatorKey = GlobalKey<NavigatorState>();
   static final readerBrightness = ValueNotifier<double>(1);
   static final fullscreen = ValueNotifier<bool>(false);
   static final maximized = ValueNotifier<bool>(false);
   final _events = <String, StreamController<dynamic>>{};
   final _players = <int, _DesktopPlayer>{};
-  late final _tts = FlutterTts();
+  final _tts = FlutterTts();
   SMTCWindows? _smtc;
   String? _utterance;
   int _nextId = 1000000;
@@ -157,25 +144,9 @@ class DesktopPlatform with WindowListener {
   Future<void> initialize() async {
     if (!isWindowsDesktop && !isMacOSDesktop) return;
     MediaKit.ensureInitialized();
+    await windowManager.ensureInitialized();
     PlatformChannels.invoke = invoke;
     PlatformChannels.events = events;
-    if (supportsSystemTts) initializeSpeech();
-    if (isMacOSDesktop) {
-      // The native runner shows its window even if a window-management plugin
-      // call stalls. Keep that optional setup off the first-frame path.
-      unawaited(
-        _initializeWindow().catchError((Object error, StackTrace stack) {
-          AppLog.w('startup', 'macOS 窗口设置失败', error: error, stack: stack);
-        }),
-      );
-      return;
-    }
-    await _initializeWindow();
-    await _initializeWindowsMediaControls();
-  }
-
-  Future<void> _initializeWindow() async {
-    await windowManager.ensureInitialized();
     windowManager.addListener(this);
     await windowManager.setPreventClose(true);
     final display = await screenRetriever.getPrimaryDisplay();
@@ -201,9 +172,8 @@ class DesktopPlatform with WindowListener {
         } catch (_) {}
       },
     );
-  }
-
-  Future<void> _initializeWindowsMediaControls() async {
+    initializeSpeech();
+    if (isMacOSDesktop) return;
     // Optional system media integration must not prevent reading or startup.
     try {
       await SMTCWindows.initialize();
@@ -246,7 +216,6 @@ class DesktopPlatform with WindowListener {
   /// 回调把 flutter_tts 的完成/失败翻成 `fqapp/system_tts_events` 的 `done` /
   /// `error`,与 Android 原生实现是同一份契约。
   void initializeSpeech() {
-    if (!supportsSystemTts) return;
     _tts.setCompletionHandler(() {
       final id = _utterance;
       if (id != null) {
@@ -352,7 +321,7 @@ class DesktopPlatform with WindowListener {
       }
       _players.clear();
       _utterance = null;
-      if (supportsSystemTts) await _tts.stop();
+      await _tts.stop();
       await _smtc?.disableSmtc();
       _readerTimer?.cancel();
       _readerAwake = _playerAwake = false;
@@ -500,24 +469,36 @@ class DesktopPlatform with WindowListener {
         return _reader(method, args);
       case 'fqapp/system_tts':
         return _speech(method, args);
-      case 'fqapp/fanqie_account':
-        if (isMacOSDesktop &&
-            const {'login', 'cancelLogin', 'clearSession'}.contains(method)) {
-          return const MethodChannel('fqapp/macos').invokeMethod(method);
+      case 'fqapp/source_login':
+        if (!isWindowsDesktop) {
+          return MethodChannel(channel).invokeMethod<dynamic>(method, arguments);
+        }
+        final profile = args['profile'];
+        if (profile is! String ||
+            !RegExp(r'^source_[0-9a-f]{48}$').hasMatch(profile)) {
+          throw const FormatException('登录配置无效或平台不支持');
         }
         if (method == 'login') {
+          final cookieUrl = args['cookieUrl'];
+          final cookieHost =
+              cookieUrl is String ? Uri.tryParse(cookieUrl)?.host : null;
+          final login = SourceLogin.parse(args, {?cookieHost});
+          final title = args['title'];
+          if (login == null || title is! String || title.isEmpty) {
+            throw const FormatException('登录配置无效');
+          }
           final context = navigatorKey.currentContext;
           if (context == null) {
             throw PlatformException(code: 'not_ready', message: '窗口尚未就绪');
           }
-          return DesktopLogin.open(context);
+          return DesktopSourceLogin.open(context, profile, title, login);
         }
         if (method == 'cancelLogin') {
-          DesktopLogin.cancel();
+          DesktopSourceLogin.cancel(profile);
           return null;
         }
         if (method == 'clearSession') {
-          await DesktopLogin.clearSession();
+          await DesktopSourceLogin.clearSession(profile);
           return null;
         }
       case 'fqapp/eink-refresh':
@@ -531,7 +512,6 @@ class DesktopPlatform with WindowListener {
   }
 
   Future<dynamic> _speech(String method, Map args) async {
-    requireSystemTtsSupport();
     switch (method) {
       case 'engines':
         final voices = await _tts.getVoices;
@@ -666,18 +646,6 @@ class DesktopPlatform with WindowListener {
         );
         await File(file.path).copy(target.path);
         return {'path': target.path, 'name': file.name};
-      case 'pickImage':
-        final file = await openFile(
-          acceptedTypeGroups: [
-            _openTypeGroup(
-              label: '阅读背景图片',
-              extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'],
-              iosTypes: ['public.image'],
-            ),
-          ],
-        );
-        if (file == null) return null;
-        return {'path': file.path, 'name': file.name};
     }
     if (isLinuxDesktop) {
       throw PlatformException(code: 'unsupported_platform', message: method);
@@ -859,13 +827,6 @@ class DesktopPlatform with WindowListener {
     }
   }
 
-  Future<Directory> _captureDirectory() async {
-    final root = await getApplicationSupportDirectory();
-    return Directory('${root.path}/fanqie_capture').create(recursive: true);
-  }
-
-  bool _validPart(String name) =>
-      RegExp(r'^part-[0-9]+-[a-fA-F0-9-]+\.json$').hasMatch(name);
   Future<dynamic> _backup(String method, Map args) async {
     switch (method) {
       case 'saveBackup':
@@ -888,53 +849,6 @@ class DesktopPlatform with WindowListener {
           throw PlatformException(code: 'file_size', message: '备份文件过大');
         }
         return selected.readAsBytes();
-      case 'storeFanqieCapture':
-        final root = await _captureDirectory();
-        final temp = File('${root.path}/latest.tmp');
-        await temp.writeAsBytes(args['bytes'] as Uint8List, flush: true);
-        await temp.rename('${root.path}/latest.json');
-        return true;
-      case 'latestFanqieCapture':
-        final root = await _captureDirectory();
-        final file = File('${root.path}/latest.json');
-        return await file.exists() ? file.readAsBytes() : null;
-      case 'storeFanqieCapturePart':
-        final root = await _captureDirectory();
-        final random = Random.secure();
-        final suffix = List.generate(
-          12,
-          (_) => random.nextInt(16).toRadixString(16),
-        ).join();
-        final name =
-            'part-${DateTime.now().microsecondsSinceEpoch}-$suffix.json';
-        await File(
-          '${root.path}/$name',
-        ).writeAsBytes(args['bytes'] as Uint8List, flush: true);
-        return name;
-      case 'readFanqieCapturePart':
-        final name = args['name'] as String;
-        if (!_validPart(name)) {
-          throw PlatformException(code: 'invalid_part', message: '分卷名称无效');
-        }
-        final root = await _captureDirectory();
-        final file = File('${root.path}/$name');
-        return await file.exists() ? file.readAsBytes() : null;
-      case 'exportFanqieCapture':
-        final root = await _captureDirectory();
-        final archive = Archive();
-        final bytes = args['bytes'] as Uint8List;
-        archive.addFile(ArchiveFile('capture.json', bytes.length, bytes));
-        for (final name in (args['parts'] as List).cast<String>().toSet()) {
-          if (!_validPart(name)) throw PlatformException(code: 'invalid_part');
-          final bytes = await File('${root.path}/$name').readAsBytes();
-          archive.addFile(ArchiveFile(name, bytes.length, bytes));
-        }
-        return await _save(
-              args['name'] as String,
-              Uint8List.fromList(ZipEncoder().encode(archive)),
-              ['zip'],
-            ) !=
-            null;
     }
     throw MissingPluginException(method);
   }

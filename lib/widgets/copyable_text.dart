@@ -29,7 +29,7 @@ class CopyableText extends StatefulWidget {
 
   final String text;
 
-  /// 可选中区里的实际渲染体，用于内容带表情等段落（如 `CommentEmojiText`）。
+  /// 选中区域里的正文。
   /// 为空时按 [text] 建一个普通 `Text`；非空时 [text] 只作选区文案来源，
   /// [textKey]/[style]/[maxLines]/[overflow]/[textAlign] 都不再生效。
   final Widget? child;

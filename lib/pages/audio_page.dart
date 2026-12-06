@@ -1,4 +1,3 @@
-import '../widgets/tablet_layout.dart';
 import '../services/desktop_platform.dart';
 import '../services/linux_platform.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
@@ -28,7 +27,6 @@ import '../services/audio_playback_choice.dart';
 import '../services/audio_subtitle_synth.dart';
 import '../services/audio_time_point_lookup.dart';
 import '../services/audio_preferences.dart';
-import '../services/platform_capabilities.dart';
 import '../services/backend_transport.dart';
 import '../services/book_updates.dart';
 import '../services/boss_key_service.dart';
@@ -56,7 +54,6 @@ import '../widgets/audio/audio_subtitle_scroller.dart';
 import '../widgets/audio/voice_settings_sheet.dart';
 import '../widgets/reader/reader_listen_capsule.dart';
 import '../widgets/chapter_cache_sheet.dart';
-import '../widgets/comment_emoji.dart';
 import '../widgets/comment_images.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_sheet.dart';
@@ -138,8 +135,11 @@ class AudioPage extends StatefulWidget {
   /// 内存实现后，离线命中判断不依赖真实 Hive 箱。
   final AudioDownloadStore? downloadStore;
 
+  final ApiClient? novelApi;
+
   const AudioPage({
     super.key,
+    this.novelApi,
     required this.bookId,
     required this.title,
     required this.chapters,
@@ -233,21 +233,30 @@ typedef _RoutePlayback = ({
 Future<AudioExtras> _defaultAudioExtras(
   String bookId, {
   ValueChanged<AudioToneSet>? onTones,
+  ApiClient? novelApi,
 }) async {
-  final tones = await ApiClient.instance
+  final api = novelApi ?? ApiClient.instance;
+  final tones = await api
       .bookTones(bookId)
       .catchError((Object _) => const AudioToneSet());
   onTones?.call(tones);
-  final related = await ApiClient.instance
+  final related = await api
       .relatedWorks(bookId)
       .catchError((Object _) => const <RelatedWork>[]);
-  final detail = await ApiClient.instance
+  final detail = await api
       .bookDetail(bookId)
       .catchError((Object _) => const BookDetail());
   return AudioExtras(tones: tones, related: related, detail: detail);
 }
 
 class _AudioPageState extends State<AudioPage> {
+  Future<List<Chapter>> _loadReadingDirectory(String bookId) async {
+    final api = widget.novelApi;
+    if (api == null) return loadBookDirectory(bookId);
+    final volumes = await api.directoryChapters(bookId, tab: '小说');
+    return volumes.expand((volume) => volume).toList();
+  }
+
   _AudioPlaybackController? _session;
   _AudioPlaybackScopeState? _owner;
   bool _attaching = false;
@@ -436,7 +445,8 @@ class _AudioPageState extends State<AudioPage> {
       return null;
     }
     try {
-      final content = await ApiClient.instance.chapterContent(itemId);
+      final content = await (widget.novelApi ?? ApiClient.instance)
+          .chapterContent(itemId);
       return content.isEmpty ? null : content;
     } catch (_) {
       return null;
@@ -715,7 +725,6 @@ class _AudioPageState extends State<AudioPage> {
     final related = c._extras.related.isEmpty ? null : c._extras.related.first;
     // Windows 桌面端用独立版式；它只需要 tones，上面这些局部变量先算好并不吃亏。
     if (isWindowsDesktop ||
-        TabletLayout.activeOf(context, minWidth: 900) ||
         (isLinuxDesktop && MediaQuery.sizeOf(context).width >= 700)) {
       return _desktopAudio(palette, chapter, tones);
     }
@@ -757,172 +766,165 @@ class _AudioPageState extends State<AudioPage> {
     List<AudioTone> tones,
   ) => Scaffold(
     backgroundColor: palette.canvas,
-    body: SafeArea(
-      child: Column(
-        children: [
-          AudioTopBar(
-            onCollapse: () => Navigator.maybePop(context),
-            onMore: _showMore,
-          ),
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 600),
-                        child: Column(
-                          children: [
-                            AudioBookCard(
-                              cover: c._cover,
-                              bookTitle: c._title,
-                              chapterTitle: chapter.title,
-                              onSwitch: _showVoices,
-                              onOpenBook: _showCatalog,
-                            ),
-                            const SizedBox(height: 20),
-                            _statusLine(palette),
-                            if (c._excerpt.isNotEmpty)
-                              AudioExcerpt(
-                                text: c._excerpt,
-                                onTap: _showExcerpt,
-                              ),
-                            const SizedBox(height: 12),
-                            AudioIconRow(actions: _iconActions()),
-                            const SizedBox(height: 24),
-                            AudioToneSection(
-                              title: c._mode == 'narrator' ? '真人讲书' : '智能朗读',
-                              tones: tones,
-                              selectedId: c._hasFixedTone
-                                  ? c._bookId
-                                  : c._toneId,
-                              currentChapterTitle: chapter.title,
-                              onSelect: _onToneSelected,
-                              onReadAlong: _showReadAlong,
-                              onShowVoices: c._switchingVersion
-                                  ? null
-                                  : _showVoices,
-                            ),
-                            if (c._extras.related.isNotEmpty)
-                              AudioRelatedRow(
-                                works: c._extras.related,
-                                onTap: _openRelated,
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                SizedBox(
-                  width: MediaQuery.sizeOf(context).width >= 1200 ? 360 : 280,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: palette.surface,
-                      border: Border(left: BorderSide(color: palette.line)),
-                    ),
-                    child: DefaultTabController(
-                      length: 2,
+    body: Column(
+      children: [
+        AudioTopBar(
+          onCollapse: () => Navigator.maybePop(context),
+          onMore: _showMore,
+        ),
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 600),
                       child: Column(
                         children: [
-                          TabBar(
-                            labelColor: palette.ink,
-                            unselectedLabelColor: palette.muted,
-                            indicatorColor: palette.eink
-                                ? palette.ink
-                                : HomePalette.accent,
-                            dividerColor: palette.line,
-                            tabs: const [
-                              Tab(text: '章节目录'),
-                              Tab(text: '同步字幕'),
-                            ],
+                          AudioBookCard(
+                            cover: c._cover,
+                            bookTitle: c._title,
+                            chapterTitle: chapter.title,
+                            onSwitch: _showVoices,
+                            onOpenBook: _showCatalog,
                           ),
-                          Expanded(
-                            child: TabBarView(
-                              children: [
-                                DesktopChapterSidebar(
-                                  width: double.infinity,
-                                  showBorder: false,
-                                  backgroundColor: palette.surface,
-                                  chapters: c._chapters,
-                                  currentIndex: c._index,
-                                  onSelected: (index) =>
-                                      unawaited(c._openChapter(index)),
-                                ),
-                                ValueListenableBuilder<Duration>(
-                                  valueListenable: c._position,
-                                  builder: (context, position, _) {
-                                    final track = c._subtitles;
-                                    if (track.isEmpty) {
-                                      // 官方两种空态都走 `setStatusText`，文案统一。
-                                      return const Center(
-                                        child: Text(
-                                          '本章暂无同步字幕',
-                                          key: Key('audio-subtitle-page-empty'),
-                                        ),
-                                      );
-                                    }
-                                    // 高亮与自动滚动都在 `AudioSubtitleList`
-                                    // 里：跟着朗读进度滚到当前句并标出它。
-                                    return AudioSubtitleList(
-                                      track: track,
-                                      active: track.indexAt(position),
-                                      onSeek: c._ready
-                                          ? (startMs) => c._seekTo(
-                                              Duration(milliseconds: startMs),
-                                            )
-                                          : null,
-                                    );
-                                  },
-                                ),
-                              ],
+                          const SizedBox(height: 20),
+                          _statusLine(palette),
+                          if (c._excerpt.isNotEmpty)
+                            AudioExcerpt(text: c._excerpt, onTap: _showExcerpt),
+                          const SizedBox(height: 12),
+                          AudioIconRow(actions: _iconActions()),
+                          const SizedBox(height: 24),
+                          AudioToneSection(
+                            title: c._mode == 'narrator' ? '真人讲书' : '智能朗读',
+                            tones: tones,
+                            selectedId: c._hasFixedTone ? c._bookId : c._toneId,
+                            currentChapterTitle: chapter.title,
+                            onSelect: _onToneSelected,
+                            onReadAlong: _showReadAlong,
+                            onShowVoices: c._switchingVersion
+                                ? null
+                                : _showVoices,
+                          ),
+                          if (c._extras.related.isNotEmpty)
+                            AudioRelatedRow(
+                              works: c._extras.related,
+                              onTap: _openRelated,
                             ),
-                          ),
                         ],
                       ),
                     ),
                   ),
                 ),
+              ),
+              SizedBox(
+                width: MediaQuery.sizeOf(context).width >= 1200 ? 360 : 280,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    border: Border(left: BorderSide(color: palette.line)),
+                  ),
+                  child: DefaultTabController(
+                    length: 2,
+                    child: Column(
+                      children: [
+                        TabBar(
+                          labelColor: palette.ink,
+                          unselectedLabelColor: palette.muted,
+                          indicatorColor: palette.eink
+                              ? palette.ink
+                              : HomePalette.accent,
+                          dividerColor: palette.line,
+                          tabs: const [
+                            Tab(text: '章节目录'),
+                            Tab(text: '同步字幕'),
+                          ],
+                        ),
+                        Expanded(
+                          child: TabBarView(
+                            children: [
+                              DesktopChapterSidebar(
+                                width: double.infinity,
+                                showBorder: false,
+                                backgroundColor: palette.surface,
+                                chapters: c._chapters,
+                                currentIndex: c._index,
+                                onSelected: (index) =>
+                                    unawaited(c._openChapter(index)),
+                              ),
+                              ValueListenableBuilder<Duration>(
+                                valueListenable: c._position,
+                                builder: (context, position, _) {
+                                  final track = c._subtitles;
+                                  if (track.isEmpty) {
+                                    // 官方两种空态都走 `setStatusText`，文案统一。
+                                    return const Center(
+                                      child: Text(
+                                        '本章暂无同步字幕',
+                                        key: Key('audio-subtitle-page-empty'),
+                                      ),
+                                    );
+                                  }
+                                  // 高亮与自动滚动都在 `AudioSubtitleList`
+                                  // 里：跟着朗读进度滚到当前句并标出它。
+                                  return AudioSubtitleList(
+                                    track: track,
+                                    active: track.indexAt(position),
+                                    onSeek: c._ready
+                                        ? (startMs) => c._seekTo(
+                                            Duration(milliseconds: startMs),
+                                          )
+                                        : null,
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Material(
+          color: palette.surface,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(32, 8, 32, 12),
+            child: Column(
+              children: [
+                ValueListenableBuilder<Duration>(
+                  valueListenable: c._position,
+                  builder: (context, position, _) => AudioProgressRow(
+                    position: position,
+                    duration: c._duration,
+                    preview: c._seekPreview.value,
+                    enabled: c._ready,
+                    onChanged: c._previewSeek,
+                    onChangeEnd: (value) =>
+                        c._seekTo(Duration(milliseconds: value.round())),
+                    onBack15: c._ready
+                        ? () => c._seekTo(
+                            c._position.value - const Duration(seconds: 15),
+                          )
+                        : null,
+                    onForward15: c._ready
+                        ? () => c._seekTo(
+                            c._position.value + const Duration(seconds: 15),
+                          )
+                        : null,
+                  ),
+                ),
+                _transport(),
               ],
             ),
           ),
-          Material(
-            color: palette.surface,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(32, 8, 32, 12),
-              child: Column(
-                children: [
-                  ValueListenableBuilder<Duration>(
-                    valueListenable: c._position,
-                    builder: (context, position, _) => AudioProgressRow(
-                      position: position,
-                      duration: c._duration,
-                      preview: c._seekPreview.value,
-                      enabled: c._ready,
-                      onChanged: c._previewSeek,
-                      onChangeEnd: (value) =>
-                          c._seekTo(Duration(milliseconds: value.round())),
-                      onBack15: c._ready
-                          ? () => c._seekTo(
-                              c._position.value - const Duration(seconds: 15),
-                            )
-                          : null,
-                      onForward15: c._ready
-                          ? () => c._seekTo(
-                              c._position.value + const Duration(seconds: 15),
-                            )
-                          : null,
-                    ),
-                  ),
-                  _transport(),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     ),
   );
 
@@ -958,6 +960,7 @@ class _AudioPageState extends State<AudioPage> {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ReaderPage(
+            novelApi: widget.novelApi,
             bookId: c._bookId,
             title: c._title,
             cover: c._cover,
@@ -1054,7 +1057,7 @@ class _AudioPageState extends State<AudioPage> {
     }
     _openingReadAlong = true;
     try {
-      final chapters = await (widget.directoryLoader ?? loadBookDirectory)(
+      final chapters = await (widget.directoryLoader ?? _loadReadingDirectory)(
         bookId,
       );
       if (!mounted || c._closed) return;
@@ -1068,6 +1071,7 @@ class _AudioPageState extends State<AudioPage> {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ReaderPage(
+            novelApi: widget.novelApi,
             bookId: bookId,
             title: novel!.title.isEmpty ? c._title : novel.title,
             cover: novel.cover.isEmpty ? c._cover : novel.cover,
@@ -1341,8 +1345,16 @@ class _AudioPageState extends State<AudioPage> {
         book: book,
         currentIndex: c._index,
         cache: cache,
-        loader: (chapter) => ApiClient.instance.contentText(chapter.itemId),
+        loader: (chapter) =>
+            (widget.novelApi ?? ApiClient.instance).contentText(chapter.itemId),
         extraSection: AudioOfflineSection(
+          source: widget.novelApi == null
+              ? null
+              : (bookId, itemId, toneId) => widget.novelApi!.audioSource(
+                  itemId,
+                  bookId: bookId,
+                  toneId: toneId,
+                ),
           bookId: c._bookId,
           title: c._title,
           cover: c._cover,
@@ -1353,17 +1365,13 @@ class _AudioPageState extends State<AudioPage> {
     );
   }
 
-  /// Book reviews for the work being listened to.
-  ///
-  /// Named for what it shows rather than the official page's 章评 label: the
-  /// backend has no chapter-comment endpoint (see the 书评 action above).
   Future<void> _showBookReviews() async {
     await _showHomeStyleSheet<void>(
       (context) => _AudioCommentsSheet(
         bookId: c._bookId,
         loader: widget.sourceLoader != null || widget.playerFactory != null
             ? null
-            : ApiClient.instance.bookComments,
+            : (widget.novelApi ?? ApiClient.instance).bookComments,
       ),
     );
   }
@@ -1934,8 +1942,8 @@ class _AudioCommentsSheetState extends State<_AudioCommentsSheet> {
         ),
         const SizedBox(height: 6),
         if (comment.text.isNotEmpty)
-          CommentEmojiText(
-            text: comment.text,
+          Text(
+            comment.text,
             style: TextStyle(color: palette.ink, fontSize: 13, height: 1.65),
           ),
         if (comment.imageUrls.isNotEmpty) ...[

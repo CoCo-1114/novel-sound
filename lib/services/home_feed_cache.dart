@@ -6,6 +6,7 @@ import 'encrypted_hive.dart';
 
 import '../models/home_cell.dart';
 import '../models/media_item.dart';
+import '../models/novel_filter.dart';
 
 /// The last rendered page set of one home tab, as previously stored.
 class HomeFeedSnapshot {
@@ -17,22 +18,17 @@ class HomeFeedSnapshot {
   /// the network answers. Empty for older records written before cells were
   /// cached.
   final List<HomeCell> cells;
+  final List<NovelSearchFilter> filters;
 
   final bool hasMore;
   final DateTime savedAt;
 
-  /// The card the user was last on, if the page reported it. Officially the
-  /// short-drama landing cache stores a single video plus its position
-  /// (`recordNextVideoData` → `dm3.f.a.i(video, position)`), consumed once on
-  /// the first network response; restoring from this vid keeps that intent.
-  final String? lastVid;
-
   const HomeFeedSnapshot({
     required this.items,
     this.cells = const [],
+    this.filters = const [],
     required this.hasMore,
     required this.savedAt,
-    this.lastVid,
   });
 }
 
@@ -41,9 +37,7 @@ class HomeFeedSnapshot {
 /// Cold start and first visits of a tab render the stored snapshot immediately
 /// while the network refresh runs; a failed refresh keeps the snapshot visible
 /// instead of an empty error page. This is display state only — pagination
-/// cursors are never restored, so every refresh starts at page one. Grids then
-/// replace the snapshot; playback video feeds may append that page after their
-/// reported current card.
+/// cursors are never restored, so every refresh replaces the snapshot from page one.
 class HomeFeedCache {
   HomeFeedCache({HiveInterface? hive}) : _hive = hive ?? Hive;
 
@@ -106,12 +100,27 @@ class HomeFeedCache {
     }
   }
 
-  HomeFeedSnapshot? load(int tabIndex) {
+  HomeFeedSnapshot? load(int tabIndex) => _load('$tabIndex');
+
+  HomeFeedSnapshot? loadPlugin(
+    String source,
+    String publisher,
+    String channel, {
+    String? pluginVersion,
+  }) => _load(
+    _pluginKey(source, publisher, channel),
+    pluginVersion: pluginVersion,
+  );
+
+  static String _pluginKey(String source, String publisher, String channel) =>
+      'plugin:$source:$publisher:$channel';
+
+  HomeFeedSnapshot? _load(String key, {String? pluginVersion}) {
     final box = _box;
     if (box == null || !box.isOpen) return null;
     final Object? raw;
     try {
-      raw = box.get('$tabIndex');
+      raw = box.get(key);
     } catch (_) {
       return null;
     }
@@ -134,8 +143,13 @@ class HomeFeedCache {
         }
       }
     }
-    if (items.isEmpty) return null;
-    final lastVid = raw['lastVid'];
+    // Filter IDs are supplied by the plugin and can change on update. Older
+    // snapshots still restore their cards while the new version is loading.
+    final filters =
+        pluginVersion != null && raw['filterVersion'] == pluginVersion
+        ? parseNovelFilters(raw['filters'], native: false)
+        : const <NovelSearchFilter>[];
+    if (items.isEmpty && filters.isEmpty) return null;
     // Records written before cells were cached have no `cells` key; they
     // restore with an empty list and the feed falls back to the flat items,
     // exactly as it did before cells were stored.
@@ -159,9 +173,9 @@ class HomeFeedCache {
     return HomeFeedSnapshot(
       items: items,
       cells: cells,
+      filters: filters,
       hasMore: raw['hasMore'] != false,
       savedAt: DateTime.fromMillisecondsSinceEpoch(savedAt),
-      lastVid: lastVid is String && lastVid.isNotEmpty ? lastVid : null,
     );
   }
 
@@ -170,18 +184,48 @@ class HomeFeedCache {
     int tabIndex,
     List<MediaItem> items, {
     required bool hasMore,
-    String? lastVid,
     List<HomeCell> cells = const [],
+  }) => _save('$tabIndex', items, hasMore: hasMore, cells: cells);
+
+  Future<void> savePlugin(
+    String source,
+    String publisher,
+    String channel,
+    List<MediaItem> items, {
+    List<HomeCell> cells = const [],
+    String? pluginVersion,
+    List<NovelSearchFilter> filters = const [],
+  }) => _save(
+    _pluginKey(source, publisher, channel),
+    items,
+    hasMore: false,
+    cells: cells,
+    pluginVersion: pluginVersion,
+    filters: filters,
+  );
+
+  Future<void> _save(
+    String key,
+    List<MediaItem> items, {
+    required bool hasMore,
+    required List<HomeCell> cells,
+    String? pluginVersion,
+    List<NovelSearchFilter> filters = const [],
   }) async {
-    if (!hiveReady || items.isEmpty) return;
+    if (!hiveReady) return;
+    final canStoreFilters = pluginVersion != null && filters.isNotEmpty;
+    if (items.isEmpty && pluginVersion == null) return;
     try {
       final box = await _ensureBox();
-      await box.put('$tabIndex', {
+      await box.put(key, {
         'v': _recordVersion,
         'savedAt': DateTime.now().millisecondsSinceEpoch,
         'hasMore': hasMore,
-        if (lastVid != null && lastVid.isNotEmpty) 'lastVid': lastVid,
         'items': items.take(maxItems).map((item) => item.toJson()).toList(),
+        if (canStoreFilters) ...{
+          'filterVersion': pluginVersion,
+          'filters': [for (final filter in filters) filter.toJson()],
+        },
         // The block structure rides along so a cold start renders the block
         // layout on the first frame instead of the legacy flat grid. Written
         // only when present: a record without blocks stays readable by the

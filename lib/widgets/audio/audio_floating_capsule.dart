@@ -128,6 +128,7 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
           .push<void>(
             MaterialPageRoute<void>(
               builder: (_) => AudioPage(
+                novelApi: request.novelApi,
                 bookId: session._bookId,
                 title: session._title,
                 cover: session._cover,
@@ -242,9 +243,7 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
       context: context,
       title: '选择播放引擎',
       children: [
-        for (final engine in ListenEngine.values.where(
-          (engine) => supportsSystemTts || engine == ListenEngine.smart,
-        ))
+        for (final engine in ListenEngine.values)
           Builder(
             builder: (tileContext) {
               final palette = HomePalette.of(tileContext);
@@ -294,10 +293,6 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
   }
 
   void _openTtsSettings(BuildContext context) {
-    if (!supportsSystemTts) {
-      _toast(windowsSystemTtsUnavailableMessage);
-      return;
-    }
     Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => const SystemTtsSettingsPage()),
     );

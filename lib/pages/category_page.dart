@@ -4,13 +4,148 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../models/category_front.dart';
 import '../services/api_client.dart';
 import '../services/desktop_platform.dart';
-import '../services/drama_feature_preferences.dart';
+import '../services/novel_plugins.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/category/category_dim_rail.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
+import '../widgets/home/novel_source_selector.dart';
+import '../widgets/search/novel_filter_strip.dart';
+import 'category_results_page.dart';
+import 'novel_plugins_page.dart';
 import 'search_page.dart';
+
+/// The category destination in the app shell.
+class CategoryDestination extends StatefulWidget {
+  const CategoryDestination({super.key, this.registry});
+
+  final NovelPluginRegistry? registry;
+
+  @override
+  State<CategoryDestination> createState() => _CategoryDestinationState();
+}
+
+class _CategoryDestinationState extends State<CategoryDestination> {
+  late final _registry = widget.registry ?? NovelPluginRegistry.instance;
+  String? _error;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSources();
+  }
+
+  Future<void> _loadSources() async {
+    setState(() {
+      _error = null;
+      _loading = true;
+    });
+    try {
+      await _registry.loadHomeSourcePreference();
+      await _registry.load();
+    } catch (error) {
+      if (mounted) _error = userFacingError(error);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_registry.supportsZipPackages) {
+      return const CategoryPage(showBackButton: false);
+    }
+    return ListenableBuilder(
+      listenable: _registry,
+      builder: (context, _) {
+        final sources = _registry.plugins;
+        final source = _registry.homeSource;
+        if (_loading || sources.isEmpty || source == null) {
+          final error = _error;
+          return Scaffold(
+            backgroundColor: HomePalette.of(context).canvas,
+            body: SafeArea(
+              child: Center(
+                child: _loading
+                    ? const CircularProgressIndicator()
+                    : HomeStateView(
+                        icon: error == null
+                            ? LucideIcons.layout_grid
+                            : LucideIcons.cloud_off,
+                        title: error ?? '导入书源后浏览分类',
+                        actionLabel: error == null ? '导入插件' : '重试',
+                        onAction: error == null
+                            ? () =>
+                                  openNovelPlugins(context, registry: _registry)
+                            : _loadSources,
+                      ),
+              ),
+            ),
+          );
+        }
+        final capabilities = _registry.source(source.id).optional;
+        final hasCategories = capabilities.supports(NovelCapability.categories);
+        return CategoryPage(
+          key: ObjectKey(source),
+          sourceId: source.id,
+          registry: _registry,
+          showBackButton: false,
+          firstSectionTitle: hasCategories ? '热门标签' : '按题材搜索',
+          loader: hasCategories ? capabilities.categories : _genreSearch,
+          onOpenSelection: hasCategories
+              ? (name, selection, filters) => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => CategoryResultsPage(
+                      title: name,
+                      initialFilters: filters,
+                      loader: ({cursor, filters = const {}}) =>
+                          capabilities.categoryResults(
+                            selection,
+                            cursor: cursor,
+                            filters: filters,
+                          ),
+                      registry: _registry,
+                    ),
+                  ),
+                )
+              : null,
+          sourceSelector: NovelSourceSelector(
+            triggerKey: const Key('category_plugin_source'),
+            showBackground: false,
+            registry: _registry,
+            plugin: source,
+            palette: HomePalette.of(context),
+            tooltip: '切换书源',
+            onSelected: _registry.selectHomeSource,
+            onImport: () => openNovelPlugins(context, registry: _registry),
+          ),
+        );
+      },
+    );
+  }
+
+  static Future<CategoryFront> _genreSearch({int tab = 1}) async =>
+      const CategoryFront(
+        tabs: [],
+        dims: [],
+        tiles: [
+          CategoryTile(name: '都市'),
+          CategoryTile(name: '玄幻'),
+          CategoryTile(name: '仙侠'),
+          CategoryTile(name: '历史'),
+          CategoryTile(name: '悬疑'),
+          CategoryTile(name: '科幻'),
+          CategoryTile(name: '武侠'),
+          CategoryTile(name: '奇幻'),
+          CategoryTile(name: '现代言情'),
+          CategoryTile(name: '古代言情'),
+          CategoryTile(name: '青春校园'),
+          CategoryTile(name: '穿越'),
+        ],
+      );
+}
 
 /// 官方分类页（`BookCategoryActivity`，7.0.9.32 实测形态）：
 ///
@@ -31,7 +166,29 @@ import 'search_page.dart';
 ///
 /// 数据一次 GET 一个频道（`category_tab` 不同瓦片不同）。
 class CategoryPage extends StatefulWidget {
-  const CategoryPage({super.key, this.loader});
+  const CategoryPage({
+    super.key,
+    this.loader,
+    this.sourceId,
+    this.registry,
+    this.showBackButton = true,
+    this.firstSectionTitle = '热门标签',
+    this.sourceSelector,
+    this.onOpenSelection,
+  });
+
+  final bool showBackButton;
+  final String firstSectionTitle;
+  final Widget? sourceSelector;
+  final NovelPluginRegistry? registry;
+  final void Function(
+    String name,
+    String selection,
+    List<NovelSearchFilter> filters,
+  )?
+  onOpenSelection;
+
+  final String? sourceId;
 
   /// 数据源注入（生产默认 [ApiClient.categoryFront]；测试替换，同
   /// [SearchPage] 的 loader 规矩——页测不落网络）。
@@ -96,14 +253,12 @@ class _CategoryPageState extends State<CategoryPage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     _scroll.addListener(_onScroll);
     _load();
   }
 
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
     _scroll.dispose();
     super.dispose();
   }
@@ -111,29 +266,6 @@ class _CategoryPageState extends State<CategoryPage> {
   Future<CategoryFront> _fetch({required int tab}) =>
       widget.loader?.call(tab: tab) ??
       ApiClient.instance.categoryFront(tab: tab);
-
-  void _onDramaChanged() {
-    final tabs = _front?.tabs ?? const <CategoryTab>[];
-    final fallback = _visibleChannel(tabs, _tabValue);
-    if (fallback != null && fallback != _tabValue) {
-      _load(tab: fallback);
-    } else {
-      setState(() {});
-    }
-  }
-
-  int? _visibleChannel(List<CategoryTab> tabs, int target) {
-    final selected = tabs.where((tab) => int.tryParse(tab.value) == target);
-    if (selected.isEmpty ||
-        DramaFeaturePreferences.allowsLabel(selected.first.name)) {
-      return target;
-    }
-    return tabs
-        .where((tab) => DramaFeaturePreferences.allowsLabel(tab.name))
-        .map((tab) => int.tryParse(tab.value))
-        .nonNulls
-        .firstOrNull;
-  }
 
   Future<void> _load({int? tab}) async {
     final target = tab ?? _tabValue;
@@ -145,18 +277,11 @@ class _CategoryPageState extends State<CategoryPage> {
     try {
       final front = await _fetch(tab: target);
       if (!mounted || generation != _loadGeneration) return;
-      final visibleChannel = _visibleChannel(front.tabs, target);
-      if (visibleChannel != null && visibleChannel != target) {
-        await _load(tab: visibleChannel);
-        return;
-      }
       setState(() {
         _tabValue = target;
         _front = front;
         _error = front.isEmpty ? '分类暂时没有内容，稍后再试' : null;
-        _sections = front.isEmpty || visibleChannel == null
-            ? const <_Section>[]
-            : _sectionsFor(front);
+        _sections = front.isEmpty ? const <_Section>[] : _sectionsFor(front);
         _selected = 0;
         _expanded.clear();
       });
@@ -178,8 +303,14 @@ class _CategoryPageState extends State<CategoryPage> {
   /// 分组重建：首组「热门标签」= 全量瓦片（老 schema 的 dim=0 不下瓦片，
   /// 官方该组是跨 dim 精选，数据不可得，用全量保内容），其余 dim 各一组，
   /// 空组跳过。游离 dim 的瓦片只出现在首组。
-  static List<_Section> _sectionsFor(CategoryFront front) {
-    final out = <_Section>[_Section('热门标签', front.tiles)];
+  List<_Section> _sectionsFor(CategoryFront front) {
+    if (front.groups case final groups?) {
+      return [
+        for (final group in groups)
+          if (group.tiles.isNotEmpty) _Section(group.name, group.tiles),
+      ];
+    }
+    final out = <_Section>[_Section(widget.firstSectionTitle, front.tiles)];
     for (final dim in front.dims) {
       if (dim.value == '0') continue;
       final tiles = front.tiles.where((t) => t.dim == dim.value).toList();
@@ -247,6 +378,15 @@ class _CategoryPageState extends State<CategoryPage> {
   }
 
   void _openSearch({String? query, String? tag}) {
+    if (widget.sourceId case final source?) {
+      openNovelPluginSearch(
+        context,
+        query: query ?? tag ?? '',
+        sourceId: source,
+        registry: widget.registry,
+      );
+      return;
+    }
     final category = switch (_tabValue) {
       3 => SearchCategory.audio,
       5 => SearchCategory.manga,
@@ -265,6 +405,16 @@ class _CategoryPageState extends State<CategoryPage> {
     );
   }
 
+  void _openTile(CategoryTile tile) {
+    final openSelection = widget.onOpenSelection;
+    final selection = tile.selection;
+    if (openSelection != null && selection != null) {
+      openSelection(tile.name, selection, _front?.filters ?? const []);
+      return;
+    }
+    _openSearch(tag: tile.name);
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -276,13 +426,12 @@ class _CategoryPageState extends State<CategoryPage> {
         child: Column(
           children: [
             _TopBar(
-              tabs: [
-                for (final tab in front?.tabs ?? const <CategoryTab>[])
-                  if (DramaFeaturePreferences.allowsLabel(tab.name)) tab,
-              ],
+              tabs: front?.tabs ?? const [],
               selected: _tabValue,
               onSelect: (v) => _load(tab: int.tryParse(v) ?? 1),
               onSearch: _openSearch,
+              showBackButton: widget.showBackButton,
+              sourceSelector: widget.sourceSelector,
             ),
             if (_loading)
               Padding(
@@ -325,7 +474,7 @@ class _CategoryPageState extends State<CategoryPage> {
                           child: _SectionList(
                             state: this,
                             columns: columns,
-                            onSearch: (name) => _openSearch(tag: name),
+                            onTile: _openTile,
                           ),
                         ),
                       ],
@@ -347,12 +496,16 @@ class _TopBar extends StatelessWidget {
     required this.selected,
     required this.onSelect,
     required this.onSearch,
+    required this.showBackButton,
+    this.sourceSelector,
   });
 
   final List<CategoryTab> tabs;
   final int selected;
   final ValueChanged<String> onSelect;
   final VoidCallback onSearch;
+  final bool showBackButton;
+  final Widget? sourceSelector;
 
   @override
   Widget build(BuildContext context) {
@@ -369,9 +522,19 @@ class _TopBar extends StatelessWidget {
           : null,
       child: Row(
         children: [
-          // 桌面壳层顶栏已经有「← 什锦铺」，这里再放一个返回键就是两个
-          // 箭头上下叠着。手机上保留官方形态。
-          if (isWindowsDesktop)
+          if (!showBackButton)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(
+                '分类',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: palette.ink,
+                ),
+              ),
+            )
+          else if (isWindowsDesktop)
             const SizedBox(width: 16)
           else
             IconButton(
@@ -386,39 +549,16 @@ class _TopBar extends StatelessWidget {
           Expanded(
             child: tabs.isEmpty
                 ? const SizedBox.shrink()
-                : ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.only(right: 8),
-                    itemCount: tabs.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 24),
-                    itemBuilder: (context, index) {
-                      final tab = tabs[index];
-                      final isSelected = int.tryParse(tab.value) == selected;
-                      return GestureDetector(
-                        key: ValueKey('category_tab_${tab.value}'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => onSelect(tab.value),
-                        child: Center(
-                          child: Text(
-                            tab.name,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: isSelected
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                              color: isSelected
-                                  ? palette.ink
-                                  : (palette.eink
-                                        ? palette.ink
-                                        : const Color(0xFF8C8C8C)),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
+                : NovelFilterStrip(
+                    scrollKey: const Key('category_channel_tabs'),
+                    endFadeKey: const Key('category_channel_end_fade'),
+                    fadeLeading: false,
+                    spacing: 24,
+                    pills: [for (final tab in tabs) _tab(tab, palette)],
                   ),
           ),
-          if (!inDesktopFrame)
+          ?sourceSelector,
+          if (!inDesktopFrame || !showBackButton)
             IconButton(
               key: const Key('category_search'),
               icon: Icon(LucideIcons.search, size: 20, color: palette.ink),
@@ -426,6 +566,30 @@ class _TopBar extends StatelessWidget {
               onPressed: onSearch,
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _tab(CategoryTab tab, HomePalette palette) {
+    final isSelected = int.tryParse(tab.value) == selected;
+    return GestureDetector(
+      key: ValueKey('category_tab_${tab.value}'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => onSelect(tab.value),
+      child: SizedBox(
+        height: 48,
+        child: Center(
+          child: Text(
+            tab.name,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w400,
+              color: isSelected || palette.eink
+                  ? palette.ink
+                  : const Color(0xFF8C8C8C),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -438,12 +602,12 @@ class _SectionList extends StatelessWidget {
   const _SectionList({
     required this.state,
     required this.columns,
-    required this.onSearch,
+    required this.onTile,
   });
 
   final _CategoryPageState state;
   final int columns;
-  final ValueChanged<String> onSearch;
+  final ValueChanged<CategoryTile> onTile;
 
   @override
   Widget build(BuildContext context) {
@@ -469,7 +633,7 @@ class _SectionList extends StatelessWidget {
           index: index,
           section: state._sections[index],
           columns: columns,
-          onSearch: onSearch,
+          onTile: onTile,
         ),
       ),
     );
@@ -482,14 +646,14 @@ class _SectionView extends StatelessWidget {
     required this.index,
     required this.section,
     required this.columns,
-    required this.onSearch,
+    required this.onTile,
   });
 
   final _CategoryPageState state;
   final int index;
   final _Section section;
   final int columns;
-  final ValueChanged<String> onSearch;
+  final ValueChanged<CategoryTile> onTile;
 
   @override
   Widget build(BuildContext context) {
@@ -511,7 +675,7 @@ class _SectionView extends StatelessWidget {
           _ChipRow(
             tiles: visible.sublist(i, (i + columns).clamp(0, visible.length)),
             columns: columns,
-            onSearch: onSearch,
+            onTile: onTile,
           ),
       ],
     );
@@ -585,12 +749,12 @@ class _ChipRow extends StatelessWidget {
   const _ChipRow({
     required this.tiles,
     required this.columns,
-    required this.onSearch,
+    required this.onTile,
   });
 
   final List<CategoryTile> tiles;
   final int columns;
-  final ValueChanged<String> onSearch;
+  final ValueChanged<CategoryTile> onTile;
 
   @override
   Widget build(BuildContext context) {
@@ -600,10 +764,7 @@ class _ChipRow extends StatelessWidget {
       cells.add(
         Expanded(
           child: i < tiles.length
-              ? _CategoryChip(
-                  tile: tiles[i],
-                  onTap: () => onSearch(tiles[i].name),
-                )
+              ? _CategoryChip(tile: tiles[i], onTap: () => onTile(tiles[i]))
               : const SizedBox(),
         ),
       );
@@ -629,7 +790,9 @@ class _CategoryChip extends StatelessWidget {
       child: HomePressable(
         onTap: onTap,
         borderRadius: BorderRadius.circular(6),
-        semanticLabel: '搜索${tile.name}分类',
+        semanticLabel: tile.selection == null
+            ? '搜索${tile.name}分类'
+            : '筛选${tile.name}作品',
         child: Container(
           key: ValueKey('category_tile_${tile.id}_${tile.name}'),
           height: 30,

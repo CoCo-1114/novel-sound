@@ -57,9 +57,10 @@ WebviewHost::WebviewHost(WebviewPlatform* platform,
 
 void WebviewHost::CreateWebview(HWND hwnd, bool offscreen_only,
                                 bool owns_window,
+                                std::optional<std::wstring> profile,
                                 WebviewCreationCallback callback) {
   CreateWebViewCompositionController(
-      hwnd, [=, self = this](
+      hwnd, profile, [=, self = this](
                 wil::com_ptr<ICoreWebView2CompositionController> controller,
                 std::unique_ptr<WebviewCreationError> error) {
         if (controller) {
@@ -85,10 +86,9 @@ void WebviewHost::CreateWebViewPointerInfo(PointerInfoCreationCallback callback)
 }
 
 void WebviewHost::CreateWebViewCompositionController(
-    HWND hwnd, CompositionControllerCreationCallback callback) {
-  auto hr = webview_env_->CreateCoreWebView2CompositionController(
-      hwnd,
-      Callback<
+    HWND hwnd, std::optional<std::wstring> profile,
+    CompositionControllerCreationCallback callback) {
+  auto handler = Callback<
           ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
           [callback](HRESULT hr,
                      ICoreWebView2CompositionController* compositionController)
@@ -106,8 +106,21 @@ void WebviewHost::CreateWebViewCompositionController(
             }
 
             return S_OK;
-          })
-          .Get());
+          });
+  HRESULT hr;
+  if (profile) {
+    const auto environment = webview_env_.try_query<ICoreWebView2Environment10>();
+    wil::com_ptr<ICoreWebView2ControllerOptions> options;
+    hr = environment ? environment->CreateCoreWebView2ControllerOptions(options.put())
+                     : E_NOINTERFACE;
+    if (SUCCEEDED(hr)) hr = options->put_ProfileName(profile->c_str());
+    if (SUCCEEDED(hr)) {
+      hr = environment->CreateCoreWebView2CompositionControllerWithOptions(
+          hwnd, options.get(), handler.Get());
+    }
+  } else {
+    hr = webview_env_->CreateCoreWebView2CompositionController(hwnd, handler.Get());
+  }
 
   if (FAILED(hr)) {
     callback(nullptr,

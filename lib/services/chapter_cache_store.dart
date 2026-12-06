@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
 import '../models/media_item.dart';
+import '../models/novel_plugin_book_id.dart';
+
 import 'chapter_cache_bytes.dart';
 import 'encrypted_hive.dart';
 import 'secure_key_provider.dart';
@@ -293,6 +295,63 @@ class ChapterCacheStore implements ChapterCache {
     byteCount: (record['cachedByteCount'] as num?)?.toInt() ?? 0,
   );
 
+  /// Fold the cache produced by older Catalog plugins into the original book.
+  /// Serialized with chapter writes so downloads cannot interleave with the merge.
+  Future<void> mergeCatalogPluginCache(String sourceId, String bookId) => _enqueue(() async {
+    final alias = novelPluginBookId(sourceId, bookId);
+    final catalog = await _catalogBox();
+    final from = catalog.get('book:$alias');
+    if (from is! Map) return;
+
+    final data = await _box();
+    final target = catalog.get('book:$bookId');
+    final chapters = <String, Map>{};
+    for (final record in [from, target]) {
+      if (record is! Map || record['chapters'] is! List) continue;
+      for (final chapter in record['chapters'] as List) {
+        if (chapter is Map && chapter['itemId'] is String) {
+          chapters[chapter['itemId'] as String] = chapter;
+        }
+      }
+    }
+    final previousKeys = <String>[];
+    for (final chapterId in _cachedIds(from)) {
+      final oldKey = _key(alias, chapterId);
+      final incoming = data.get(oldKey);
+      if (!_isChapter(incoming)) continue;
+      final old = _map(incoming as Map);
+      final key = _key(bookId, chapterId);
+      final existing = data.get(key);
+      final preferExisting =
+          _isChapter(existing) &&
+          _accessedAt(existing as Map) >= _accessedAt(old);
+      final merged = {
+        ...(preferExisting ? _map(existing) : old),
+        'bookId': bookId,
+      };
+      if (_isPinned(old) ||
+          (_isChapter(existing) && _isPinned(existing as Map))) {
+        merged['pinned'] = true;
+      }
+      await data.put(key, merged);
+      previousKeys.add(oldKey);
+    }
+    final result = <String, dynamic>{
+      ..._map(from),
+      if (target is Map) ..._map(target),
+      'id': bookId,
+      'chapters': chapters.values.toList(),
+    };
+    if (previousKeys.isNotEmpty) await data.flush();
+    await catalog.put('book:$bookId', result);
+    // Index the combined data before removing any alias rows.
+    await _rebuildCatalogueFromData(catalog, data);
+    await catalog.flush();
+    if (previousKeys.isNotEmpty) await data.deleteAll(previousKeys);
+    await catalog.delete('book:$alias');
+    changes.value++;
+  });
+
   @override
   Future<String?> read({required String bookId, required String chapterId}) =>
       _serialize((box) async {
@@ -462,91 +521,6 @@ class ChapterCacheStore implements ChapterCache {
       ).compareTo(_bookSortKey(box, 'book:${a.book.id}')),
     );
     return books;
-  });
-
-  /// Reconcile the catalogue against stored bodies without loading the whole
-  /// chapter box into memory. Only the aggregate tab pays for this scan.
-  Future<List<CachedBookSummary>> verifiedBooks() => _serializeCatalog((
-    catalog,
-  ) async {
-    final name = EncryptedHive.encryptedBoxName(_boxName);
-    final openName = _hive.isBoxOpen(name)
-        ? name
-        : _hive.isBoxOpen(_boxName)
-        ? _boxName
-        : null;
-    LazyBox<dynamic>? lazy;
-    final Box<dynamic>? data = openName == null
-        ? null
-        : _hive.box<dynamic>(openName);
-    if (data == null) {
-      lazy = await EncryptedHive.openLazyBox<dynamic>(
-        _hive,
-        _boxName,
-        keys: _keys,
-        requireEncryption: true,
-      );
-    }
-    try {
-      final chapters = <String, List<Chapter>>{};
-      final sizes = <String, int>{};
-      for (final key in (data?.keys ?? lazy!.keys).toList()) {
-        final parts = _chapterKeyParts(key);
-        if (parts == null) continue;
-        final raw = data != null ? data.get(key) : await lazy!.get(key);
-        if (!_isChapter(raw) ||
-            raw['bookId'] != parts[0] ||
-            raw['chapterId'] != parts[1]) {
-          continue;
-        }
-        (chapters[parts[0]] ??= []).add(
-          Chapter(
-            itemId: parts[1],
-            title: raw['title']?.toString() ?? '',
-            volumeName: '',
-          ),
-        );
-        sizes[parts[0]] =
-            (sizes[parts[0]] ?? 0) + utf8.encode(raw['text'] as String).length;
-      }
-      final ids = {
-        ...chapters.keys,
-        for (final key in catalog.keys)
-          if (key is String && key.startsWith('book:'))
-            key.substring('book:'.length),
-      };
-      final result = <CachedBookSummary>[];
-      for (final id in ids) {
-        final raw = catalog.get('book:$id');
-        final record = raw is Map ? _map(raw) : <String, dynamic>{};
-        final bodies = chapters[id] ?? const <Chapter>[];
-        final saved = CachedBook.fromMap(record);
-        final known =
-            saved?.chapters.map((c) => c.itemId).toSet() ?? <String>{};
-        final book = CachedBook(
-          id: id,
-          title: saved?.title ?? id,
-          cover: saved?.cover ?? '',
-          chapters: [
-            ...?saved?.chapters,
-            ...bodies.where((c) => !known.contains(c.itemId)),
-          ],
-        );
-        record.addAll(book.toMap());
-        record['cachedChapterIds'] = [for (final c in bodies) c.itemId];
-        record['cachedChapterCount'] = bodies.length;
-        record['cachedByteCount'] = sizes[id] ?? 0;
-        // Keep catalogue-only records: manga navigation also owns them.
-        await catalog.put('book:$id', record);
-        if (bodies.isNotEmpty) {
-          result.add(CachedBookSummary(book, _statsOf(record)));
-        }
-      }
-      await catalog.flush();
-      return result;
-    } finally {
-      await lazy?.close();
-    }
   });
 
   int _bookSortKey(Box<dynamic> box, String key) {

@@ -1,5 +1,5 @@
 /*
- * 变速前置重采样（issue #129，对齐番茄官方 atempo 之前的 samplefilter）。
+ * 将 PCM 转换至变速处理所需的输出采样率。
  *
  * 见 sp_resample.c 的实现说明。
  */

@@ -15,18 +15,21 @@ import '../reader/eink_image_provider.dart';
 /// [ResizeImage] with [ResizeImagePolicy.fit] keeps the old 2048×8192
 /// decode bound as an aspect-preserving max box (the old
 /// `CachedNetworkImageProvider` maxWidth/maxHeight semantics; the
-/// `exact` default would stretch to 2048×8192).
+/// `exact` default would stretch to 2048×8192). The reader can request a
+/// smaller physical width for its viewport, while the zoom viewer uses the cap.
 @visibleForTesting
-ImageProvider<Object> defaultComicImageProvider(ComicImage image) =>
-    ResizeImage(
-      NetworkImage(
-        image.url,
-        headers: image.headers.isEmpty ? null : image.headers,
-      ),
-      width: 2048,
-      height: 8192,
-      policy: ResizeImagePolicy.fit,
-    );
+ImageProvider<Object> defaultComicImageProvider(
+  ComicImage image, {
+  int? decodeWidth,
+}) => ResizeImage(
+  NetworkImage(
+    image.url,
+    headers: image.headers.isEmpty ? null : image.headers,
+  ),
+  width: decodeWidth?.clamp(1, 2048) ?? 2048,
+  height: 8192,
+  policy: ResizeImagePolicy.fit,
+);
 
 /// One comic page with loading / error placeholders in the home palette.
 ///
@@ -36,6 +39,7 @@ ImageProvider<Object> defaultComicImageProvider(ComicImage image) =>
 class ComicImageTile extends StatefulWidget {
   final ComicImage image;
   final int pageNumber;
+  final int? decodeWidth;
   final ImageProvider<Object> Function(ComicImage image)? providerFactory;
   final void Function(int width, int height)? onReady;
   final VoidCallback? onFailure;
@@ -45,6 +49,7 @@ class ComicImageTile extends StatefulWidget {
     super.key,
     required this.image,
     required this.pageNumber,
+    this.decodeWidth,
     this.providerFactory,
     this.onReady,
     this.onFailure,
@@ -78,7 +83,9 @@ class _ComicImageTileState extends State<ComicImageTile> {
   void didUpdateWidget(covariant ComicImageTile oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.image.url != widget.image.url ||
-        oldWidget.providerFactory != widget.providerFactory) {
+        oldWidget.providerFactory != widget.providerFactory ||
+        (widget.providerFactory == null &&
+            oldWidget.decodeWidth != widget.decodeWidth)) {
       _resolve();
     }
   }
@@ -93,7 +100,10 @@ class _ComicImageTileState extends State<ComicImageTile> {
   ImageProvider<Object> _createProvider() {
     final base =
         widget.providerFactory?.call(widget.image) ??
-        defaultComicImageProvider(widget.image);
+        defaultComicImageProvider(
+          widget.image,
+          decodeWidth: widget.decodeWidth,
+        );
     // 墨水屏：先转灰度抖动再交给屏幕，避免面板自己量化出彩色噪点。
     return einkModeNotifier.value ? EinkImageProvider(base) : base;
   }

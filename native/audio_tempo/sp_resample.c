@@ -1,19 +1,8 @@
 /*
- * 变速前置重采样，对齐番茄官方听书链路（issue #129）。
+ * 将 PCM 重采样到设备输出采样率，再进行 WSOLA 时伸缩。
  *
- * 官方在 atempo 之前先把 PCM 统一到输出采样率——`libttmplayer.so` 的日志
- * 就是这一句：
- *
- *   build ppl: in-sampleRate: %d, out-sampleRate: %d, in-Format: %d,
- *              out-Format: %d, in-Channels: %d, out-Channels: %d, speed: %f
- *
- * 为什么必须做：WSOLA 的窗口是 `sample_rate / 24`（见 sp_atempo.c），24 kHz
- * 的 TTS 只有 1024 点窗口，48 kHz 有 2048 点。窗口越小，互相关的周期估计
- * 越粗，高倍速下越容易选错拼接点——这正是「电音」的来源之一。
- *
- * 算法：线性插值。官方那段是 swresample，听书语音带宽有限，24k→48k 的
- * 混叠落在 12 kHz 以上，智能朗读的语谱基本吃不到。将来接音乐内容时应换成
- * 带抗混叠 FIR 的实现。
+ * WSOLA 的分析窗随采样率变化。24 kHz 对应 1024 点，48 kHz
+ * 对应 2048 点。重采样采用线性插值，供语音播放链使用。
  */
 #include "sp_resample.h"
 

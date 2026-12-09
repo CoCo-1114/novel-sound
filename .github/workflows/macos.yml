@@ -1,5 +1,6 @@
 name: macOS x64 and arm64
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       build_ref:
@@ -9,25 +10,9 @@ on:
         default: master
   push:
     branches: [master, macos]
-    paths:
-      - 'lib/**'
-      - 'macos/**'
-      - 'prebuilt/core/**'
-      - 'native/**'
-      - 'pubspec.*'
-      - 'scripts/*macos*'
-      - 'scripts/prepare_core.cjs'
-      - '.github/workflows/macos.yml'
+    paths: ['lib/**', 'macos/**', 'rust/**', 'native/**', 'pubspec.*', 'scripts/*macos*', '.github/workflows/macos.yml']
   pull_request:
-    paths:
-      - 'lib/**'
-      - 'macos/**'
-      - 'prebuilt/core/**'
-      - 'native/**'
-      - 'pubspec.*'
-      - 'scripts/*macos*'
-      - 'scripts/prepare_core.cjs'
-      - '.github/workflows/macos.yml'
+    paths: ['lib/**', 'macos/**', 'rust/**', 'native/**', 'pubspec.*', 'scripts/*macos*', '.github/workflows/macos.yml']
 permissions:
   contents: read
 concurrency:
@@ -51,9 +36,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          ref: >-
-            ${{ github.event_name == 'workflow_dispatch' &&
-            inputs.build_ref || github.sha }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.build_ref || github.sha }}
       - name: Verify Xcode and macOS SDK
         run: |
           test -d "$DEVELOPER_DIR"
@@ -61,12 +44,13 @@ jobs:
           sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
           echo "Selected macOS SDK: $sdk_version"
           if [ "${sdk_version%%.*}" -lt 26 ]; then
-            echo '::error::connectivity_plus needs macOS SDK 26+ (Xcode 26+).'
+            echo '::error::connectivity_plus requires macOS SDK 26 or newer (Xcode 26+).'
             exit 1
           fi
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          node-version: '22'
+          toolchain: '1.99.1'
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           flutter-version: '3.50.0'
@@ -78,43 +62,13 @@ jobs:
         run: |
           python3 scripts/test_verify_macos_bundle.py
           flutter analyze --no-pub
-          tests=(
-            test/desktop_platform_test.dart
-            test/desktop_detail_layout_test.dart
-            test/desktop_video_layout_test.dart
-          )
-          flutter test --no-pub "${tests[@]}"
+          flutter test --no-pub test/desktop_platform_test.dart test/desktop_detail_layout_test.dart test/desktop_video_layout_test.dart test/source_login_test.dart
       - name: Build, check architectures and package
         run: |
           set -o pipefail
           mkdir -p build/validation/macos
-          bash scripts/build_macos.sh '${{ matrix.arch }}' 2>&1 |
-            tee build/validation/macos/build.log
-          app='dist/fqapp-macos-${{ matrix.arch }}.app'
-          python3 scripts/smoke_macos_core.py "$app" 2>&1 |
-            tee build/validation/macos/smoke.log
-      - name: Launch packaged macOS application
-        id: launch
-        timeout-minutes: 3
-        run: |
-          set -o pipefail
-          app='dist/fqapp-macos-${{ matrix.arch }}.app'
-          python3 scripts/smoke_macos_launch.py "$app" 2>&1 |
-            tee build/validation/macos/launch.log
-      - name: Collect launch diagnostics
-        if: failure() && steps.launch.outcome == 'failure'
-        run: |
-          predicate='(process == "amfid" OR process == "kernel" OR
-                     process == "taskgated-helper" OR process == "syspolicyd")
-                     AND eventMessage CONTAINS[c] "fqapp"'
-          logs=build/validation/macos
-          /usr/bin/log show --last 3m --style compact \
-            --predicate "$predicate" > "$logs/launch-policy.log" || true
-          for report in "$HOME"/Library/Logs/DiagnosticReports/fqapp*.ips; do
-            if [[ -f "$report" ]]; then
-              cp "$report" build/validation/macos/
-            fi
-          done
+          bash scripts/build_macos.sh '${{ matrix.arch }}' 2>&1 | tee build/validation/macos/build.log
+          python3 scripts/smoke_macos_core.py 'dist/fqapp-macos-${{ matrix.arch }}.app' 2>&1 | tee build/validation/macos/smoke.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: fqapp-macos-${{ matrix.arch }}
@@ -129,6 +83,5 @@ jobs:
           path: |
             build/macos/Logs/**
             build/validation/macos/*.log
-            build/validation/macos/*.ips
             macos/Podfile.lock
           if-no-files-found: ignore

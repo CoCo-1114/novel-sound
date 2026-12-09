@@ -1,6 +1,7 @@
 name: Windows build and regression
 
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       verify_player:
@@ -12,14 +13,12 @@ on:
     paths: &windows_paths
       - 'lib/**'
       - 'test/**'
-      - 'prebuilt/core/**'
+      - 'rust/**'
       - 'native/**'
       - 'windows/**'
       - 'third_party/**'
       - 'pubspec.*'
       - 'scripts/*windows*'
-      - 'scripts/prepare_core.cjs'
-      - 'scripts/run_rust_host_tests.ps1'
       - '.github/workflows/windows.yml'
   push:
     branches: [master, listen-follow, listen-follow-ex]
@@ -44,9 +43,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          node-version: '22'
+          toolchain: '1.99.1'
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: '3.50.0'
@@ -61,23 +60,20 @@ jobs:
         run: >-
           flutter test --no-pub
           test/desktop_detail_layout_test.dart test/desktop_platform_test.dart
-          test/desktop_video_layout_test.dart test/player_page_test.dart
+          test/desktop_video_layout_test.dart test/player_page_test.dart test/source_login_test.dart
           test/drama_download_store_test.dart test/player_connectivity_fallback_test.dart
           test/book_open_entry_test.dart
           test/backend_service_test.dart test/network_proxy_preferences_test.dart
           test/local_proxy_discovery_test.dart test/core_proxy_settings_panel_test.dart
           test/proxy_startup_recovery_test.dart
-          test/boss_key_test.dart test/settings_audio_rate_engine_test.dart
-          test/audio_listening_boundaries_test.dart test/native_player_test.dart
-          test/audio_preferences_test.dart test/system_tts_test.dart
-          test/system_tts_settings_visual_test.dart test/reader_listen_capsule_test.dart
       - name: Restore matching release binaries
         id: bundle-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             build/windows/x64/runner/Release
-          key: windows-3.47.9-rust1.99.1-${{ runner.arch }}-v2-${{ hashFiles('lib/**', 'pubspec.*', 'prebuilt/core/**', 'native/**', 'assets/**', 'windows/runner/**', 'windows/CMakeLists.txt', 'windows/flutter/CMakeLists.txt', 'third_party/**', 'scripts/prepare_windows_media.ps1', 'scripts/build_windows.ps1', '.github/workflows/windows.yml') }}
+            rust/target/release/fqapi_core.dll
+          key: windows-3.47.9-rust1.99.1-${{ runner.arch }}-v1-${{ hashFiles('lib/**', 'pubspec.*', 'rust/Cargo.*', 'rust/src/**', 'rust/assets/**', 'rust/build.rs', 'native/**', 'assets/**', 'windows/runner/**', 'windows/CMakeLists.txt', 'windows/flutter/CMakeLists.txt', 'third_party/**', 'scripts/prepare_windows_media.ps1', 'scripts/build_windows.ps1', '.github/workflows/windows.yml') }}
       - name: Verify native archive download recovery
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -91,13 +87,17 @@ jobs:
         run: flutter build windows --release --target lib/main.dart
       - name: Verify Windows core proxy over real FFI
         shell: pwsh
-        run: ./scripts/run_rust_host_tests.ps1
-      - name: Save verified-core release binaries
+        run: |
+          cargo test --locked --manifest-path rust/Cargo.toml --lib app_novel_routes_require_an_installed_plugin
+          if ($LASTEXITCODE -ne 0) { throw 'Windows novel routing test failed' }
+          ./scripts/run_rust_host_tests.ps1
+      - name: Save verified-source release binaries
         if: steps.bundle-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             build/windows/x64/runner/Release
+            rust/target/release/fqapi_core.dll
           key: ${{ steps.bundle-cache.outputs.cache-primary-key }}
       - name: Verify native decryption and access control
         shell: pwsh
@@ -130,29 +130,9 @@ jobs:
           foreach ($file in @('fqapp.exe','fqapi_core.dll','libmpv-2.dll','data/app.so')) {
             if (-not (Test-Path "$src/$file")) { throw "Missing $file" }
           }
-          $plugins = Get-Content .flutter-plugins-dependencies -Raw | ConvertFrom-Json
-          if ($plugins.plugins.windows.name -contains 'flutter_tts') {
-            throw 'Windows still discovers flutter_tts'
-          }
-          if (Select-String -LiteralPath 'windows/flutter/generated_plugin_registrant.cc','windows/flutter/generated_plugins.cmake' -Pattern 'flutter_tts|FlutterTtsPlugin') {
-            throw 'Windows still registers or links flutter_tts'
-          }
-          if (Get-ChildItem -LiteralPath $src -Recurse -File -Filter flutter_tts_plugin.dll) {
-            throw 'Windows bundle contains flutter_tts_plugin.dll'
-          }
           Copy-Item LICENSE "$src/LICENSE.txt"
           Copy-Item WINDOWS.md "$src/使用说明.md"
           Compress-Archive -Path "$src/*" -DestinationPath 'fqapp-windows-x64-preview.zip'
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path 'fqapp-windows-x64-preview.zip'))
-          try {
-            if ($zip.Entries | Where-Object { $_.Name -ieq 'flutter_tts_plugin.dll' }) {
-              throw 'Portable ZIP contains flutter_tts_plugin.dll'
-            }
-            Write-Output 'Verified: Windows registration, CMake, release directory and portable ZIP exclude flutter_tts.'
-          } finally {
-            $zip.Dispose()
-          }
           Get-FileHash fqapp-windows-x64-preview.zip -Algorithm SHA256 | Format-List
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

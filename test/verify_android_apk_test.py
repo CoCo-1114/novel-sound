@@ -16,6 +16,34 @@ SPEC.loader.exec_module(verifier)
 MISSING_MANIFEST = "DOES NOT VERIFY\nERROR: Missing META-INF/MANIFEST.MF\n"
 
 
+def registrant_dex(*, define_class):
+    descriptor = verifier.FLUTTER_PLUGIN_REGISTRANT
+    encoded = bytes((len(descriptor),)) + descriptor + b"\0"
+    strings, types, classes, string_data = 112, 116, 120, 152
+    dex = bytearray(string_data + len(encoded))
+    dex[:8] = b"dex\n035\0"
+    struct.pack_into("<I", dex, 40, 0x12345678)
+    struct.pack_into("<4I", dex, 56, 1, strings, 1, types)
+    struct.pack_into("<2I", dex, 96, int(define_class), classes)
+    struct.pack_into("<I", dex, strings, string_data)
+    dex[string_data:] = encoded
+    return dex
+
+
+class PluginRegistrationTest(unittest.TestCase):
+    def test_rejects_a_type_reference_without_a_class_definition(self):
+        with self.assertRaisesRegex(verifier.VerificationError, "GeneratedPluginRegistrant"):
+            with tempfile.TemporaryFile() as data, zipfile.ZipFile(data, "w") as archive:
+                archive.writestr("classes.dex", registrant_dex(define_class=False))
+                verifier.verify_flutter_plugin_registrant(archive)
+
+    def test_accepts_the_class_in_a_secondary_dex(self):
+        with tempfile.TemporaryFile() as data, zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("classes.dex", registrant_dex(define_class=False))
+            archive.writestr("classes2.dex", registrant_dex(define_class=True))
+            verifier.verify_flutter_plugin_registrant(archive)
+
+
 class SignatureClassificationTest(unittest.TestCase):
     def run_verifier(self, output=MISSING_MANIFEST, material=None, abi=None,
                      fixture_abi=None):
@@ -25,6 +53,7 @@ class SignatureClassificationTest(unittest.TestCase):
             verify_abi = abi or "arm64-v8a"
             required = verifier.REQUIRED_LIBRARIES_BY_ABI[fixture_abi or verify_abi]
             with zipfile.ZipFile(apk, "w") as archive:
+                archive.writestr("classes.dex", registrant_dex(define_class=True))
                 for name in required:
                     archive.writestr(name, b"native fixture; ELF checker is isolated")
                 if material == "v1":

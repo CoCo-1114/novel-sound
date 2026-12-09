@@ -23,7 +23,7 @@
 
 ## 构建番茄插件
 
-从番茄插件源码包的根目录执行下列命令。该目录包含 `Cargo.toml`、`Cargo.lock`、`manifest-template.json` 和 `package.py`。示例采用 1.0.34 源码包的工具链和文件名。准备 Rust、Python 3 和支持 Ed25519 的 OpenSSL。
+番茄插件源码位于 [`Plugin/fanqie-category`](Plugin/fanqie-category/README.md)。进入该目录后执行下列命令。目录包含 `Cargo.toml`、`Cargo.lock`、`manifest-template.json` 和 `package.py`。示例采用 1.0.34 源码包的工具链和文件名。准备 Rust、Python 3 和支持 Ed25519 的 OpenSSL。
 
 首次创建开发用签名时，在版本库外运行：
 

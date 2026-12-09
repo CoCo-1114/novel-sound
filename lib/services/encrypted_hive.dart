@@ -131,25 +131,19 @@ class EncryptedHive {
     }
 
     final cipher = HiveAesCipher(key);
+    Box<E>? box;
     if (await hive.boxExists(encName)) {
       try {
-        final box = await hive.openBox<E>(
+        box = await hive.openBox<E>(
           encName,
           encryptionCipher: cipher,
           compactionStrategy: strategy,
         );
-        await _reconcileLegacy(hive, name, box);
-        return box;
       } on HiveError catch (e) {
         if (defaultTargetPlatform == TargetPlatform.linux ||
             !_looksLikeDecryptionFailure(e)) {
           rethrow;
         }
-        // Key lost or encrypted file corrupt. Secure storage can transiently
-        // answer with a key that no longer matches (entry wiped or replaced);
-        // deleting the box would turn that hiccup into permanent data loss.
-        // Move the unreadable files out of Hive's lookup names instead, keep
-        // them for recovery, then continue with a fresh empty box.
         final preserved = _quarantineUnreadableBox(encName);
         if (preserved.isEmpty) {
           AppLog.w('hive', '加密箱 $encName 无法解密，且未找到可保留的箱文件');
@@ -162,30 +156,18 @@ class EncryptedHive {
       }
     }
 
-    if (await hive.boxExists(name)) {
-      final legacy = await hive.openBox<E>(name);
-      final entries = <dynamic, dynamic>{};
-      for (final legacyKey in legacy.keys) {
-        entries[legacyKey] = legacy.get(legacyKey);
-      }
-      await legacy.close();
-      final box = await hive.openBox<E>(
-        encName,
-        encryptionCipher: cipher,
-        compactionStrategy: strategy,
-      );
-      if (entries.isNotEmpty) {
-        await box.putAll(Map<dynamic, E>.from(entries));
-      }
-      await _reconcileLegacy(hive, name, box);
-      return box;
-    }
-
-    return hive.openBox<E>(
+    box ??= await hive.openBox<E>(
       encName,
       encryptionCipher: cipher,
       compactionStrategy: strategy,
     );
+    try {
+      await _reconcileLegacy(hive, name, box);
+      return box;
+    } catch (_) {
+      await box.close();
+      rethrow;
+    }
   }
 
   /// Lazy variant of [openBox] for large chapter bodies.
@@ -309,6 +291,7 @@ class EncryptedHive {
       if (missing.isNotEmpty) {
         await encrypted.putAll(Map<dynamic, E>.from(missing));
       }
+      await encrypted.flush();
     } finally {
       await legacy.close();
     }

@@ -13,7 +13,7 @@ extension _HistoryTrim on LibraryStore {
     var count = 0;
     for (final key in _histBox.keys) {
       final raw = _histBox.get(key);
-      if (raw is! Map || raw['accountImported'] != true) count++;
+      if (!LibraryStore._isAccountImported(raw)) count++;
     }
     return _localHistoryCount = count;
   }
@@ -22,8 +22,7 @@ extension _HistoryTrim on LibraryStore {
   void _noteHistoryWrite(Object? before, Map<String, dynamic> after) {
     final count = _localHistoryCount;
     if (count == null) return;
-    final wasLocal =
-        before != null && (before is! Map || before['accountImported'] != true);
+    final wasLocal = before != null && !LibraryStore._isAccountImported(before);
     final isLocal = after['accountImported'] != true;
     final delta = (isLocal ? 1 : 0) - (wasLocal ? 1 : 0);
     if (delta != 0) _localHistoryCount = count + delta;

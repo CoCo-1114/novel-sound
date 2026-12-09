@@ -590,7 +590,7 @@ class LibraryStore implements ReaderStore {
     }
 
     final existing = _histBox.get(id);
-    if (existing is Map && existing['accountImported'] == true) {
+    if (_isAccountImported(existing)) {
       record['accountImported'] = true;
     }
     await _histBox.put(id, record);
@@ -1198,6 +1198,10 @@ class LibraryStore implements ReaderStore {
     return number != null && number.isFinite ? number : null;
   }
 
+  static bool _isAccountImported(Object? raw) =>
+      raw is Map &&
+      (raw['accountImported'] == true || raw['fanqieImported'] == true);
+
   static Map<String, dynamic>? _historyRecord(dynamic raw, {String? id}) {
     if (raw is! Map) return null;
     final record = <String, dynamic>{
@@ -1207,6 +1211,7 @@ class LibraryStore implements ReaderStore {
     final recordId = id ?? record['id']?.toString();
     if (recordId == null || recordId.isEmpty) return null;
     record['id'] = recordId;
+    if (_isAccountImported(raw)) record['accountImported'] = true;
     for (final key in [
       'time',
       'episode',

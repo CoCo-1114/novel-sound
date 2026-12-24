@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'reader_background_store.dart';
 import 'reader_config_values.dart';
 import 'reader_preferences.dart';
 
@@ -213,12 +214,28 @@ class ReaderStyleStore extends ChangeNotifier {
     _loaded = true;
   }
 
-  ReaderPreferences _apply(ReaderPreferences base, ReaderPreferences style) =>
-      ReaderPreferences.fromJson({
-        ...base.toJson(),
-        for (final entry in style.toJson().entries)
-          if (_layoutKeys.contains(entry.key)) entry.key: entry.value,
+  Future<ReaderPreferences> _apply(
+    ReaderPreferences fallback,
+    ReaderPreferences style,
+  ) async {
+    final resolved = ReaderPreferences.fromJson({
+      ...fallback.toJson(),
+      for (final entry in style.toJson().entries)
+        if (_layoutKeys.contains(entry.key)) entry.key: entry.value,
+    });
+    // Register old copies before editing a layout can remove its last reference.
+    try {
+      await ReaderBackgroundStore.instance.registerLegacy({
+        fallback.customImagePath,
+        ...fallback.backgroundPaths,
+        resolved.customImagePath,
+        ...resolved.backgroundPaths,
       });
+    } catch (error) {
+      debugPrint('旧阅读背景登记失败: $error');
+    }
+    return resolved;
+  }
 
   Future<ReaderPreferences> resolve(
     String bookId,
@@ -229,20 +246,17 @@ class ReaderStyleStore extends ChangeNotifier {
     if (independent is Map) {
       return _apply(fallback, ReaderPreferences.fromJson(independent));
     }
-    return _apply(
-      fallback,
-      _presets.firstWhere((p) => p.id == readStyleSelect).preferences,
-    );
+    return _apply(fallback, _activePreferences);
   }
+
+  ReaderPreferences get _activePreferences =>
+      _presets.firstWhere((p) => p.id == readStyleSelect).preferences;
 
   Future<ReaderPreferences> resolveActivePreset(
     ReaderPreferences fallback,
   ) async {
     await load();
-    return _apply(
-      fallback,
-      _presets.firstWhere((p) => p.id == readStyleSelect).preferences,
-    );
+    return _apply(fallback, _activePreferences);
   }
 
   Future<void> updateActivePreset(ReaderPreferences preferences) async {

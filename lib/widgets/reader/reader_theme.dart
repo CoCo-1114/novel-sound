@@ -450,18 +450,23 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
     final savedStyle = useCustomImage && !themePreset.isEink
         ? style.update({
             'customImageLightText$styleModeSuffix': customImageLightText,
+            'customImageOwned$styleModeSuffix': true,
             if (activeBackgroundType < 1) ...{
               'bgType$styleModeSuffix': 2,
               'bgStr$styleModeSuffix': customImagePath,
             },
           })
         : style;
+    final custom =
+        path.isNotEmpty &&
+        savedStyle.flag('customImageOwned$next', path == customImagePath);
     return copyWith(
       themePreset: target,
       clearCustomBackground: true,
-      useCustomImage: path.isNotEmpty,
-      customImagePath: path.isNotEmpty ? path : null,
-      customImageLightText: path.isEmpty
+      useCustomImage: custom,
+      customImagePath: custom ? path : null,
+      clearCustomImagePath: !custom,
+      customImageLightText: !custom
           ? null
           : savedStyle.flag('customImageLightText$next', target.isDark),
       style: savedStyle,
@@ -518,6 +523,15 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
     if (_bypassesReaderBackground) return themePreset.textColor;
     if (useCustomImage) {
       return customImageLightText ? Colors.white : Colors.black;
+    }
+    if (activeBackgroundType == 1) {
+      final texture = ReaderBackgroundTextures.find(activeBackgroundPath);
+      if (texture != null && texture.isDark != themePreset.isDark) {
+        return (texture.isDark
+                ? ReaderThemePreset.dark
+                : ReaderThemePreset.parchment)
+            .textColor;
+      }
     }
     if (customBackgroundColor == null) {
       return themePreset.textColor;

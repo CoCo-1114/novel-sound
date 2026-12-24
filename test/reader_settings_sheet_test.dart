@@ -1263,6 +1263,51 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    test('外部背景切换日夜和重新加载后保持原有遮罩状态', () {
+      const external = '/external/reader.png';
+      const initial = ReaderPreferences(
+        themePreset: ReaderThemePreset.light,
+        style: ReaderConfigValues({'bgType': 2, 'bgStr': external}),
+      );
+      final restored = ReaderPreferences.fromJson(
+        initial.switchReaderMode(ReaderThemePreset.dark).toJson(),
+      ).switchReaderMode(ReaderThemePreset.light);
+      expect(restored.activeBackgroundPath, external);
+      expect(restored.useCustomImage, isFalse);
+      expect(restored.customImagePath, isEmpty);
+      expect(restored.effectiveTextColor, initial.effectiveTextColor);
+    });
+
+    testWidgets('日间选择深色纹理自动使用浅色正文并尊重手动文字色', (tester) async {
+      final changed = await _openSheet(
+        tester,
+        initial: const ReaderPreferences(themePreset: ReaderThemePreset.light),
+        backgroundLibrary: TestBackgroundLibrary('/unused'),
+      );
+      await openReaderSettingsCategory(tester, 'theme');
+      await tester.tap(find.byKey(const ValueKey('reader-theme-customImage')));
+      await tester.pumpAndSettle();
+      final tile = find.byKey(const ValueKey('reader-gallery-宁静夜色.jpg'));
+      await tester.scrollUntilVisible(
+        tile,
+        200,
+        scrollable: find.descendant(
+          of: find.byKey(const ValueKey('reader-gallery-scroll')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      final value = changed.last;
+      expect(value.activeBackgroundPath, '宁静夜色.jpg');
+      expect(value.effectiveTextColor, ReaderThemePreset.dark.textColor);
+      final manual = value.copyWith(
+        style: value.style.update({'textColor': '#ffabcdef'}),
+      );
+      expect(manual.effectiveTextColor, const Color(0xffabcdef));
+    });
+
     testWidgets('自定义图片日夜分开保存，连续试图后能切回日间', (tester) async {
       const day = '/private/day.png';
       const night = '/private/night.png';
@@ -1307,6 +1352,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(changed.last.activeBackgroundType, 1);
       expect(changed.last.activeBackgroundPath, '羊皮纸1.jpg');
+      expect(
+        changed.last.effectiveTextColor,
+        ReaderThemePreset.parchment.textColor,
+      );
       expect(changed.last.style.text('bgStr'), day);
       expect(gallery, findsOneWidget);
       expect(tester.takeException(), isNull);

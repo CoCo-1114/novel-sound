@@ -19,6 +19,8 @@ import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_config_values.dart';
 import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/services/reader_background_store.dart';
+import 'package:fqapp/services/reader_characters.dart';
+import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/theme_package.dart';
@@ -1157,6 +1159,92 @@ void main() {
   });
 
   testWidgets(
+    'background gallery migrates before disabling and protects character files',
+    (tester) async {
+      await prepareReaderPortTestConfiguration(tester);
+      await completeReaderIo(tester, () async {
+        final root = await Directory.systemTemp.createTemp('reader-legacy-');
+        const library = ReaderBackgroundLibrary();
+        final store = ReaderBackgroundStore.debugInstance =
+            ReaderBackgroundStore(rootDirectoryProvider: () async => root);
+        const book = 'legacy-background-book';
+        final styles = ReaderStyleStore.instance;
+        final characters = ReaderCharacterStore.instance;
+        final profile = await characters.ensureProfile(
+          bookName: '另一部作品',
+          bookAuthor: '作者',
+        );
+        try {
+          final bytes = await File(
+            'test/fixtures/reader_custom_background.png',
+          ).readAsBytes();
+          final old = await store.importBytes(bytes, 'old.png');
+          final avatar = await store.importBytes(bytes, 'avatar.png');
+          final portrait = await store.importBytes(bytes, 'portrait.png');
+          final album = await store.importBytes(bytes, 'album.png');
+          final previous = ReaderPreferences(
+            useCustomImage: true,
+            customImagePath: old,
+            style: ReaderConfigValues({'bgType': 2, 'bgStr': old}),
+          );
+          await styles.updateBook(book, {
+            'independentReadStyle': previous.toJson(),
+          });
+          await styles.resolve(book, const ReaderPreferences());
+          await styles.saveForBook(book, const ReaderPreferences());
+          expect((await store.backgrounds([])).keys, [old]);
+
+          final global = await store.importBytes(bytes, 'global.png');
+          await styles.updateActivePreset(
+            ReaderPreferences(customImagePath: global, useCustomImage: true),
+          );
+          await styles.resolveActivePreset(const ReaderPreferences());
+          await styles.updateActivePreset(const ReaderPreferences());
+          expect(
+            (await store.backgrounds([])).keys,
+            unorderedEquals([old, global]),
+          );
+
+          await store.registerLegacy([avatar, portrait, album]);
+          await characters.importCharacters(profile.workKey, [
+            {
+              'name': '角色',
+              'enabled': false,
+              'avatarUri': Uri.file(avatar).toString(),
+              'portraitUri': portrait,
+              'portraitAlbumJson': jsonEncode({
+                'images': [
+                  {'imageUri': album},
+                ],
+              }),
+            },
+          ]);
+          expect(
+            await library.delete({
+              old,
+              avatar,
+              portrait,
+              album,
+            }, const ReaderPreferences()),
+            {old},
+          );
+          for (final path in [avatar, portrait, album]) {
+            expect(await File(path).exists(), isTrue);
+          }
+        } finally {
+          ReaderBackgroundStore.debugInstance = null;
+          await characters.deleteProfile(profile.workKey);
+          await styles.updateBook(book, {
+            'independentReadStyle': null,
+            'savedIndependentReadStyle': null,
+          });
+          await root.delete(recursive: true);
+        }
+      });
+    },
+  );
+
+  testWidgets(
     'background gallery persists imported files and protects references',
     (tester) async {
       final root = (await tester.runAsync(
@@ -1185,6 +1273,23 @@ void main() {
         expect(imported.failed, 1);
         final selected = imported.selected!;
         expect(await File(selected).readAsBytes(), bytes);
+        final corrupted = bytes.toList();
+        corrupted[0] ^= 1;
+        await File(selected).writeAsBytes(corrupted);
+        final staged = await File(source).copy('${root.path}/image.tmp');
+        final invalid = await File(
+          'pubspec.yaml',
+        ).copy('${root.path}/invalid.tmp');
+        final repaired = await library.importStaged([
+          null,
+          ReaderBackgroundImage(path: invalid.path, name: 'invalid.png'),
+          ReaderBackgroundImage(path: staged.path, name: 'local.png'),
+        ]);
+        expect(repaired.failed, 2);
+        expect(repaired.selected, selected);
+        expect(await File(selected).readAsBytes(), bytes);
+        expect(await staged.exists(), isFalse);
+        expect(await invalid.exists(), isFalse);
         final images = await store.backgrounds([legacy]);
         expect(images, hasLength(3));
         expect(images.containsKey(avatar), isFalse);

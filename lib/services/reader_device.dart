@@ -252,6 +252,21 @@ class ReaderDevice {
     return ReaderFont(path: path, name: name);
   }
 
+  /// The caller owns the temporary files. A null entry is a failed URI.
+  static Future<List<ReaderBackgroundImage?>> pickBackgroundImages() async {
+    final results = await _channel.invokeMethod<List<dynamic>>('pickImages');
+    return [
+      for (final entry in results ?? const [])
+        if (entry is Map)
+          ReaderBackgroundImage(
+            path: entry['path'] as String,
+            name: entry['name'] as String,
+          )
+        else
+          null,
+    ];
+  }
+
   Future<ReaderBackgroundImage?> pickBackgroundImage() async {
     final value = await _channel.invokeMapMethod<String, dynamic>('pickImage');
     if (value == null || _closed) return null;

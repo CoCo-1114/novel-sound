@@ -89,29 +89,38 @@ class ReaderBackgroundStore {
   static final _legacyName = RegExp(r'^\d+-[a-f0-9]{12}-');
   static final _galleryName = RegExp(r'^bg-[a-f0-9]{64}\.img$');
 
-  Future<Map<String, String>> backgrounds(Iterable<String> references) =>
-      _edit((dir, names) async {
-        for (final path in references) {
-          final key = p.basename(path);
-          if (!names.containsKey(key) &&
-              _legacyName.hasMatch(key) &&
-              await exists(path)) {
-            names[key] = key.replaceFirst(_legacyName, '');
-          }
+  Future<void> registerLegacy(Iterable<String> references) async {
+    final legacy = references.where(
+      (path) => _legacyName.hasMatch(p.basename(path)),
+    );
+    if (legacy.isEmpty) return;
+    await _edit((_, names) async {
+      for (final path in legacy) {
+        final key = p.basename(path);
+        if (!names.containsKey(key) && await exists(path)) {
+          names[key] = key.replaceFirst(_legacyName, '');
         }
-        final entries = <String, String>{};
-        for (final key in names.keys.toList().reversed) {
-          final path = p.join(dir.path, key);
-          if (key != p.basename(key) ||
-              !(_legacyName.hasMatch(key) || _galleryName.hasMatch(key)) ||
-              !await exists(path)) {
-            names.remove(key);
-          } else {
-            entries[path] = names[key]!;
-          }
+      }
+    });
+  }
+
+  Future<Map<String, String>> backgrounds(Iterable<String> references) async {
+    await registerLegacy(references);
+    return _edit((dir, names) async {
+      final entries = <String, String>{};
+      for (final key in names.keys.toList().reversed) {
+        final path = p.join(dir.path, key);
+        if (key != p.basename(key) ||
+            !(_legacyName.hasMatch(key) || _galleryName.hasMatch(key)) ||
+            !await exists(path)) {
+          names.remove(key);
+        } else {
+          entries[path] = names[key]!;
         }
-        return entries;
-      });
+      }
+      return entries;
+    });
+  }
 
   Future<String> importBackground(Uint8List bytes, String name) async {
     final codec = await ui.instantiateImageCodec(
@@ -124,10 +133,15 @@ class ReaderBackgroundStore {
     } finally {
       codec.dispose();
     }
-    final key = 'bg-${await compute(_digest, bytes)}.img';
+    final digest = await compute(_digest, bytes);
+    final key = 'bg-$digest.img';
     return _edit((dir, names) async {
       final target = File(p.join(dir.path, key));
-      if (!await exists(target.path)) {
+      final intact =
+          await exists(target.path) &&
+          await target.length() == bytes.length &&
+          (await sha256.bind(target.openRead()).first).toString() == digest;
+      if (!intact) {
         final temp = File('${target.path}.tmp');
         try {
           await temp.writeAsBytes(bytes, flush: true);

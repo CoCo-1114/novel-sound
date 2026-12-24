@@ -30,6 +30,30 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 
+// Keep only a bounded buffer in memory. Cloud providers need not expose SIZE.
+internal fun stageReaderImage(file: File, limit: Long, open: () -> java.io.InputStream?) {
+    try {
+        val input = open() ?: error("无法读取所选图片")
+        input.use {
+            file.outputStream().use { output ->
+                val buffer = ByteArray(32 * 1024)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= limit) { "图片超过允许大小" }
+                    output.write(buffer, 0, count)
+                }
+                require(total > 0) { "图片文件为空" }
+            }
+        }
+    } catch (e: Exception) {
+        file.delete()
+        throw e
+    }
+}
+
 // Note: Window-only brightness and system status broadcasts; see
 // .agents/notes/implemented/feature/2026-09-10-reader-interface.md
 class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
@@ -53,6 +77,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     private var pendingFontToken: Int? = null
     private var pendingImage: MethodChannel.Result? = null
     private var pendingImageToken: Int? = null
+    private var pendingMultipleImages = false
     private var pendingImageMaxBytes = 64L * 1024 * 1024
     private val mainHandler = Handler(Looper.getMainLooper())
     private val filesExecutor = Executors.newSingleThreadExecutor()
@@ -203,7 +228,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             pickFont(result)
             return
         }
-        if (call.method == "pickImage") {
+        if (call.method == "pickImage" || call.method == "pickImages") {
             pickImage(call, result)
             return
         }
@@ -375,12 +400,13 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             return
         }
         pendingImage = result
+        pendingMultipleImages = call.method == "pickImages"
         pendingImageMaxBytes = (call.argument<Number>("maxBytes")?.toLong()
             ?: (64L * 1024 * 1024)).coerceIn(1L, 64L * 1024 * 1024)
         try {
             pendingImageToken = DocumentPickerBridge.launch(
                 activity = activity,
-                intents = DocumentPickerBridge.buildImagePickerIntents(),
+                intents = DocumentPickerBridge.buildImagePickerIntents(pendingMultipleImages),
                 chooserTitle = "选择图片",
                 grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION,
             ) { outcome ->
@@ -460,8 +486,13 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             result.error("IMAGE_PICKER_UNAVAILABLE", "无法打开文件选择器", null)
             return
         }
-        val uri = DocumentPickerBridge.extractSingleUri(outcome.data)
-        if (outcome.resultCode != Activity.RESULT_OK || uri == null) {
+        val multiple = pendingMultipleImages
+        val uris = if (multiple) {
+            DocumentPickerBridge.extractMultipleUris(outcome.data)
+        } else {
+            listOfNotNull(DocumentPickerBridge.extractSingleUri(outcome.data))
+        }
+        if (outcome.resultCode != Activity.RESULT_OK || uris.isEmpty()) {
             pendingImage = null
             outcome.release()
             result.success(null)
@@ -469,12 +500,32 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         }
         val maxBytes = pendingImageMaxBytes
         filesExecutor.execute {
+            val staged = mutableListOf<File>()
             val imported = try {
-                runCatching { importImage(uri, maxBytes) }
+                runCatching {
+                    if (multiple) {
+                        uris.map { uri ->
+                            try {
+                                val file = File.createTempFile("reader-image-", ".tmp", context.cacheDir)
+                                staged.add(file)
+                                val name = queryDisplayName(uri, "背景图片")
+                                stageReaderImage(file, maxBytes) { openUriInputStream(uri) }
+                                mapOf("name" to name, "path" to file.path)
+                            } catch (_: Exception) {
+                                null // Report this item without discarding the rest of the batch.
+                            }
+                        }
+                    } else {
+                        importImage(uris.single(), maxBytes)
+                    }
+                }
             } finally {
                 outcome.release()
             }
             mainHandler.post {
+                if (pendingImage !== result || imported.isFailure) {
+                    staged.forEach { it.delete() }
+                }
                 if (pendingImage === result) {
                     pendingImage = null
                     imported.fold(

@@ -170,7 +170,7 @@ internal object DocumentPickerBridge {
             runCatching { data.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()
         }
 
-    fun buildImagePickerIntents(): List<Intent> {
+    fun buildImagePickerIntents(multiple: Boolean = false): List<Intent> {
         val imageMimes = arrayOf(
             "image/*",
             "image/jpeg",
@@ -205,7 +205,9 @@ internal object DocumentPickerBridge {
             type = "image/*"
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return listOf(getContent, openDocument, legacyPick)
+        return listOf(getContent, openDocument, legacyPick).onEach {
+            if (multiple) it.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
     }
 
     fun buildFontPickerIntents(): List<Intent> {

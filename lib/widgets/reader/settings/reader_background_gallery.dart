@@ -98,6 +98,7 @@ class _ReaderBackgroundGalleryState extends State<ReaderBackgroundGallery> {
     final changes = <String, dynamic>{
       'bgType$_mode': type,
       'bgStr$_mode': path,
+      'customImageOwned$_mode': custom,
     };
     if (_mode != _value.styleModeSuffix && widget.modeSuffix == null) {
       _value = _value.switchReaderMode(preset);

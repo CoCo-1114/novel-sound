@@ -4,23 +4,13 @@ import 'package:file_selector/file_selector.dart';
 import 'package:path/path.dart' as p;
 
 import 'reader_background_store.dart';
+import 'reader_characters.dart';
+import 'reader_device.dart';
 import 'reader_highlight_rules.dart';
 import 'reader_preferences.dart';
 import 'reader_style_store.dart';
 
 typedef ReaderGalleryImage = ({String path, String name, bool owned});
-
-extension ReaderBackgroundReferences on ReaderPreferences {
-  Iterable<String> get backgroundPaths sync* {
-    if (useCustomImage && customImagePath.isNotEmpty) yield customImagePath;
-    for (final suffix in const ['', 'Night', 'EInk']) {
-      if (style.integer('bgType$suffix') == 2) {
-        final path = style.text('bgStr$suffix');
-        if (path.isNotEmpty) yield path;
-      }
-    }
-  }
-}
 
 class ReaderBackgroundLibrary {
   const ReaderBackgroundLibrary();
@@ -63,7 +53,10 @@ class ReaderBackgroundLibrary {
     ];
     final rules = ReaderHighlightRuleStore.instance;
     await rules.load();
-    return {
+    final characters = ReaderCharacterStore.instance;
+    await characters.load();
+    final paths = {
+      ...characters.imagePaths,
       for (final layout in layouts) ...[
         ...layout.backgroundPaths,
         layout.style.text('headerImage'),
@@ -71,6 +64,13 @@ class ReaderBackgroundLibrary {
       ],
       for (final rule in rules.rules) rule.config.text('bgImage'),
     }..remove('');
+    return {
+      for (final path in paths)
+        if (path.startsWith('file:'))
+          p.normalize(Uri.parse(path).toFilePath())
+        else
+          p.normalize(path),
+    };
   }
 
   Future<Set<String>> delete(Set<String> paths, ReaderPreferences current) =>
@@ -80,6 +80,9 @@ class ReaderBackgroundLibrary {
       );
 
   Future<({String? selected, int failed})> pick() async {
+    if (Platform.isAndroid) {
+      return importStaged(await ReaderDevice.pickBackgroundImages());
+    }
     final files = await openFiles(
       acceptedTypeGroups: const [
         XTypeGroup(
@@ -100,6 +103,36 @@ class ReaderBackgroundLibrary {
       ],
     );
     return importFiles(files);
+  }
+
+  Future<({String? selected, int failed})> importStaged(
+    List<ReaderBackgroundImage?> images,
+  ) async {
+    String? selected;
+    var failed = 0;
+    for (final image in images) {
+      if (image == null) {
+        failed++;
+        continue;
+      }
+      final file = File(image.path);
+      try {
+        final path = await ReaderBackgroundStore.instance.importBackground(
+          await file.readAsBytes(),
+          image.name,
+        );
+        selected ??= path;
+      } catch (_) {
+        failed++;
+      } finally {
+        try {
+          await file.delete();
+        } on FileSystemException {
+          // Android may have already evicted this cache file.
+        }
+      }
+    }
+    return (selected: selected, failed: failed);
   }
 
   Future<({String? selected, int failed})> importFiles(

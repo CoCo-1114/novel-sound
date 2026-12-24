@@ -9,7 +9,6 @@ import 'package:flutter/widgets.dart';
 
 import 'reader_background_store.dart';
 import 'reader_menu_settings.dart';
-import 'reader_style_store.dart';
 
 class ReaderDeviceStatus {
   final DateTime time;
@@ -278,11 +277,6 @@ class ReaderDevice {
       name,
     );
     return ReaderBackgroundImage(path: privatePath, name: name);
-  }
-
-  Future<void> deleteBackgroundImage(String path) async {
-    if (await ReaderStyleStore.instance.referencesBackgroundImage(path)) return;
-    await ReaderBackgroundStore.instance.delete(path);
   }
 }
 

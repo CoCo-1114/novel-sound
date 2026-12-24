@@ -366,11 +366,6 @@ extension _ReaderPagePreferences on _ReaderPageState {
     return image;
   }
 
-  Future<void> _deleteBackgroundImage(String path) async {
-    await _savePreferences();
-    await _device.deleteBackgroundImage(path);
-  }
-
   Future<void> _savePreferences({bool applyKeepScreenOn = true}) async {
     if (applyKeepScreenOn) {
       _syncKeepLight();
@@ -712,8 +707,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         initialValue: _preferences,
         onChanged: _previewPreferences,
         onPickFont: _pickFont,
-        onPickBackgroundImage: _pickBackgroundImage,
-        onDeleteBackgroundImage: _deleteBackgroundImage,
+        onSaveBackground: () => _savePreferences(applyKeepScreenOn: false),
         deviceAvailable: _deviceAvailable,
         systemBrightness: _deviceStatus.systemBrightness,
         onBrightness: _changeBrightness,
@@ -824,12 +818,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     final nextPreset = _preferences.themePreset == ReaderThemePreset.dark
         ? _dayTheme
         : ReaderThemePreset.dark;
-    _previewPreferences(
-      _preferences.copyWith(
-        themePreset: nextPreset,
-        clearCustomBackground: true,
-      ),
-    );
+    _previewPreferences(_preferences.switchReaderMode(nextPreset));
     unawaited(_savePreferences());
   }
 

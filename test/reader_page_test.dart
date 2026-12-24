@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:fqapp/services/reader_background_library.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1153,6 +1155,75 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'background gallery persists imported files and protects references',
+    (tester) async {
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('reader-gallery-'),
+      ))!;
+      addTearDown(() async {
+        ReaderBackgroundStore.debugInstance = null;
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+      ReaderBackgroundStore reopen() =>
+          ReaderBackgroundStore(rootDirectoryProvider: () async => root);
+      final path = (await tester.runAsync(() async {
+        final store = ReaderBackgroundStore.debugInstance = reopen();
+        const library = ReaderBackgroundLibrary();
+        const source = 'test/fixtures/reader_custom_background.png';
+        const other = 'assets/reader/backgrounds/山水画.jpg';
+        final bytes = await File(source).readAsBytes();
+        final legacy = await store.importBytes(bytes, 'legacy.png');
+        final avatar = await store.importBytes(bytes, 'avatar.png');
+        final imported = await library.importFiles([
+          XFile(source),
+          XFile('pubspec.yaml'),
+          XFile(other),
+          XFile(source),
+        ]);
+        expect(imported.failed, 1);
+        final selected = imported.selected!;
+        expect(await File(selected).readAsBytes(), bytes);
+        final images = await store.backgrounds([legacy]);
+        expect(images, hasLength(3));
+        expect(images.containsKey(avatar), isFalse);
+        final second = images.keys.singleWhere(
+          (key) => images[key] == '山水画.jpg',
+        );
+        final reopened = ReaderBackgroundStore.debugInstance = reopen();
+        expect(await reopened.backgrounds([]), images);
+        expect(
+          await reopened.deleteBackgrounds({
+            legacy,
+            second,
+            avatar,
+            selected,
+            source,
+          }, () async => {legacy, selected}),
+          {second},
+        );
+        expect(
+          (await reopened.backgrounds([])).keys,
+          unorderedEquals([legacy, selected]),
+        );
+        expect(await File(avatar).exists(), isTrue);
+        expect(await File(source).exists(), isTrue);
+        return selected;
+      }))!;
+      await ReaderPreferences(
+        customImagePath: path,
+        useCustomImage: true,
+        style: ReaderConfigValues({'bgType': 2, 'bgStr': path}),
+      ).save();
+      await _pumpReaderWithBackground(tester, imagePath: path);
+      expect(
+        find.byKey(ValueKey('reader-custom-background-$path')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('custom background persists after reopening the novel reader', (
     tester,

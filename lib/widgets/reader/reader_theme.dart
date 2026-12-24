@@ -437,6 +437,37 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
       ? 'Night'
       : '';
 
+  /// Keep the legacy active-image fields in sync with the two mode slots.
+  ReaderPreferences switchReaderMode(ReaderThemePreset target) {
+    final next = target.isEink
+        ? 'EInk'
+        : target.isDark
+        ? 'Night'
+        : '';
+    final path = !target.isEink && style.integer('bgType$next') == 2
+        ? style.text('bgStr$next')
+        : '';
+    final savedStyle = useCustomImage && !themePreset.isEink
+        ? style.update({
+            'customImageLightText$styleModeSuffix': customImageLightText,
+            if (activeBackgroundType < 1) ...{
+              'bgType$styleModeSuffix': 2,
+              'bgStr$styleModeSuffix': customImagePath,
+            },
+          })
+        : style;
+    return copyWith(
+      themePreset: target,
+      clearCustomBackground: true,
+      useCustomImage: path.isNotEmpty,
+      customImagePath: path.isNotEmpty ? path : null,
+      customImageLightText: path.isEmpty
+          ? null
+          : savedStyle.flag('customImageLightText$next', target.isDark),
+      style: savedStyle,
+    );
+  }
+
   /// Mode suffix that accounts for global e-ink override as well as the saved
   /// [themePreset].
   String get effectiveColorModeSuffix =>

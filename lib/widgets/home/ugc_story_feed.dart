@@ -144,7 +144,8 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
   }
 
   Future<void> _refresh() async {
-    if (!widget.active) return;
+    final current = ref.read(ugcStoriesProvider);
+    if (!widget.active || current.isLoading || current.isLoadMore) return;
     _loadMoreRevision++;
     _automaticEmptyLoads = 0;
     await _stories.refresh();
@@ -376,7 +377,7 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
     return ColoredBox(
       color: palette.canvas,
       child: AppRefreshIndicator(
-        loading: state.isLoading,
+        loading: state.isLoading || state.isLoadMore,
         onRefresh: _refresh,
         child: LayoutBuilder(
           builder: (context, constraints) {

@@ -880,6 +880,56 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('下拉请求未完成时点击旧错误页重试不会重复请求', (tester) async {
+    final offsets = <int>[];
+    final pending = Completer<HomepagePage>();
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          homeProvider.overrideWith(
+            () => HomeNotifier(
+              homepageLoader:
+                  ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                    // Manju has its own stream (24) in the combined feed; keep
+                    // it out of this test's cursor tracking.
+                    if (tabType != 2) {
+                      return const HomepagePage(
+                        items: [],
+                        nextOffset: null,
+                        sessionId: null,
+                      );
+                    }
+                    offsets.add(offset);
+                    if (offsets.length >= 2) return pending.future;
+                    throw const ApiException('服务异常');
+                  },
+              searchLoader: (query, {int page = 1}) async =>
+                  throw const ApiException('服务异常'),
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: HomePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('重试').hitTestable(), findsOneWidget);
+    await tester.fling(
+      find.byKey(const Key('home_feed')),
+      const Offset(0, 420),
+      1000,
+    );
+    for (var i = 0; i < 16; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+    expect(offsets, [0, 0]);
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    expect(offsets, [0, 0]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('two initial empty pages continue loading until items appear', (
     tester,
   ) async {
@@ -937,6 +987,13 @@ void main() {
     expect(find.text('正在加载首页推荐…'), findsOneWidget);
     expect(find.text('暂无内容'), findsNothing);
 
+    // 首屏为空时正在自动补页，不能再叠加下拉刷新圆环。
+    await tester.drag(find.byKey(const Key('home_feed')), const Offset(0, 420));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
+    expect(offsets, [0, 1]);
     secondPage.complete(
       HomepagePage(items: [], nextOffset: 2, sessionId: 'session'),
     );

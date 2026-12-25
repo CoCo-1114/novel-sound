@@ -391,7 +391,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 下拉与冷启动错误里的「重试」都走手动刷新：手动刷新会跳过续接快照，
   /// 用服务端的第一页整体替换列表（官方 `SaasClientReqType.Refresh`）。
   Future<void> _refresh({int? target}) async {
-    final tab = ref.read(homeProvider).tabIndex;
+    final current = ref.read(homeProvider);
+    if (current.isLoading || current.isLoadMore) return;
+    final tab = current.tabIndex;
     // 松手后的吸附动画期间，用户可能已经切到了其他分类。
     if (target != null && (!_visible || target != tab)) return;
     await ref.read(homeProvider.notifier).load(manualRefresh: true);
@@ -738,7 +740,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           ? Colors.transparent
           : palette.canvas,
       child: AppRefreshIndicator(
-        loading: saved?.isLoading ?? true,
+        loading: saved == null || saved.isLoading || saved.isLoadMore,
         onRefresh: () => _refresh(target: target),
         child: CustomScrollView(
           key: const Key('home_feed'),

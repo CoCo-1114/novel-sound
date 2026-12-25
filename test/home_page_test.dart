@@ -1001,6 +1001,11 @@ void main() {
     await tester.pump();
     expect(offsets, [0, 1]);
     expect(find.byType(HomeSkeleton), findsOneWidget);
+    // 第二页已返回，第三页仍在等待 500ms 的补页定时器。
+    await tester.drag(find.byKey(const Key('home_feed')), const Offset(0, 420));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
+    expect(offsets, [0, 1]);
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
     expect(offsets, [0, 1, 2]);

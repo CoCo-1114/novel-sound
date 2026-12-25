@@ -1220,13 +1220,13 @@ class HomeNotifier extends Notifier<HomeState> {
     final groups = <List<MediaItem>>[...nonAudioGroups, audioItems];
     final recommendationPage = recommendation.value;
     final items = _interleave(groups);
-    // 翻页时推荐源失败、其余兜底源也没产出，不能当成一页空「成功」——否则
-    // loadMore 的成功状态会让流尾把加载失败谎报成「已显示全部内容」。
-    if (!initial &&
-        items.isEmpty &&
-        recommendationPage == null &&
-        !audioProgress.hasCursor) {
-      throw recommendation.error ?? StateError('翻页失败');
+    final searchCanAdvance =
+        (manjuGroup?.searchCanAdvance ?? false) ||
+        mangaProgress.hasCursor ||
+        audioProgress.hasCursor;
+    // 推荐请求失败且兜底也没有内容或后续游标时，保留已有列表。
+    if (items.isEmpty && recommendation.error != null && !searchCanAdvance) {
+      throw recommendation.error!;
     }
     final novelPage = recommendationPage?.searchPage ?? (initial ? 0 : null);
     return _FetchedFeed(
@@ -1245,10 +1245,7 @@ class HomeNotifier extends Notifier<HomeState> {
         if (mangaProgress.nextOffset != null) '漫画': mangaProgress.nextOffset!,
         if (audioProgress.nextOffset != null) '听书': audioProgress.nextOffset!,
       },
-      searchCanAdvance:
-          (manjuGroup?.searchCanAdvance ?? false) ||
-          mangaProgress.hasCursor ||
-          audioProgress.hasCursor,
+      searchCanAdvance: searchCanAdvance,
       manjuSearchExhausted:
           (previous?.manjuSearchExhausted ?? false) ||
           (manjuGroup?.searchExhausted ?? false),

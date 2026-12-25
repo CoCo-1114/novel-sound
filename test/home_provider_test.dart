@@ -947,6 +947,37 @@ void main() {
     expect(offsets, [0, 10, 10, 20]);
   });
 
+  test('推荐刷新失败而兜底全空时保留旧书，合法空响应仍可清空', () async {
+    var calls = 0;
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        usesLocalTabs: true,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              if (tabType == 2 && ++calls == 2) {
+                throw const ApiException('offline');
+              }
+              return HomepagePage(
+                items: [if (tabType == 2 && calls == 1) _item('old')],
+                nextOffset: null,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    await notifier.load(manualRefresh: true);
+    expect(container.read(provider).error, isNotNull);
+    expect(container.read(provider).items.single.id, 'old');
+    await notifier.retryLoadMore();
+    expect(container.read(provider).error, isNull);
+    expect(container.read(provider).items, isEmpty);
+  });
+
   test('下拉失败保留当前列表，重试成功用新首页整体替换', () async {
     final gate = Completer<HomepagePage>();
     var calls = 0;

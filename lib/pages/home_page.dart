@@ -388,11 +388,21 @@ class _HomePageState extends ConsumerState<HomePage> {
     _scheduleExternalSync();
   }
 
+  // 自动补页的节流间隔内请求已经结束，但列表仍显示首屏加载提示。
+  bool _refreshBlocked(HomeState state) =>
+      state.isLoading ||
+      state.isLoadMore ||
+      (state.hasMore &&
+          _cellsOfCurrentTab(state).isEmpty &&
+          !state.items.any(
+            (item) => item.kind == _kindOf(state) && _allowsCard(item),
+          ));
+
   /// 下拉与冷启动错误里的「重试」都走手动刷新：手动刷新会跳过续接快照，
   /// 用服务端的第一页整体替换列表（官方 `SaasClientReqType.Refresh`）。
   Future<void> _refresh({int? target}) async {
     final current = ref.read(homeProvider);
-    if (current.isLoading || current.isLoadMore) return;
+    if (_refreshBlocked(current)) return;
     if (target != null && (!_visible || target != current.tabIndex)) return;
     await ref.read(homeProvider.notifier).load(manualRefresh: true);
   }
@@ -731,7 +741,7 @@ class _HomePageState extends ConsumerState<HomePage> {
           ? Colors.transparent
           : palette.canvas,
       child: HomeRefreshIndicator(
-        loading: saved == null || saved.isLoading || saved.isLoadMore,
+        loading: saved == null || _refreshBlocked(saved),
         onRefresh: () => _refresh(target: target),
         child: CustomScrollView(
           key: const Key('home_feed'),

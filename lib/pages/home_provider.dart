@@ -700,7 +700,13 @@ class HomeNotifier extends Notifier<HomeState> {
     try {
       final fetched = await ApiClient.instance.withCancellation(
         request,
-        () => _loadInitial(tabIndex),
+        () => _loadInitial(
+          tabIndex,
+          keepBooks:
+              manualRefresh &&
+              (feed.cells.isNotEmpty ||
+                  feed.items.any((item) => item.kind == 'book')),
+        ),
       );
       if (!ref.mounted ||
           generation != _generation ||
@@ -947,10 +953,13 @@ class HomeNotifier extends Notifier<HomeState> {
     _scheduleSave(tabIndex);
   }
 
-  Future<_FetchedFeed> _loadInitial(int tabIndex) async {
+  Future<_FetchedFeed> _loadInitial(
+    int tabIndex, {
+    bool keepBooks = false,
+  }) async {
     final identity = identityOf(tabIndex);
     final name = identity.name;
-    if (name == '全部') return _loadAllInitial();
+    if (name == '全部') return _loadAllInitial(keepBooks: keepBooks);
 
     final kind = identity.kind;
     if (kind == 'audio') return _loadAudioInitial(identity.tabType);
@@ -1109,8 +1118,12 @@ class HomeNotifier extends Notifier<HomeState> {
   /// The interleave survives as a degraded path only: when the recommendation
   /// stream fails outright, mixing the other sources keeps the tab usable
   /// instead of blanking it.
-  Future<_FetchedFeed> _loadAllInitial() async {
+  Future<_FetchedFeed> _loadAllInitial({required bool keepBooks}) async {
     final recommendation = await _attempt(_loadInitial(1));
+    // 推荐页只展示书籍。已有书时，不能用不可见的其他媒介替换失败的结果。
+    if (keepBooks && recommendation.error != null) {
+      throw recommendation.error!;
+    }
     final page = recommendation.value;
     if (page != null && (page.items.isNotEmpty || page.cells.isNotEmpty)) {
       return _FetchedFeed(

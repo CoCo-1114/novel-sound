@@ -930,9 +930,10 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('two initial empty pages continue loading until items appear', (
-    tester,
-  ) async {
+  Future<void> checkEmptyPages(
+    WidgetTester tester, {
+    required bool unknownCell,
+  }) async {
     final offsets = <int>[];
     final secondPage = Completer<HomepagePage>();
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
@@ -955,6 +956,17 @@ void main() {
                     offsets.add(offset);
                     if (offset == 1) return secondPage.future;
                     return HomepagePage(
+                      cells: [
+                        if (unknownCell && offset == 0)
+                          HomeCell(
+                            showType: 999999,
+                            name: '未知',
+                            id: 'unknown',
+                            style: const {},
+                            items: const [],
+                            children: const [],
+                          ),
+                      ],
                       items: [
                         if (offset == 2)
                           MediaItem(
@@ -1012,7 +1024,14 @@ void main() {
     expect(find.text('后续小说'), findsOneWidget);
     expect(find.text('暂无内容'), findsNothing);
     expect(tester.takeException(), isNull);
-  });
+  }
+
+  for (final unknownCell in [false, true]) {
+    testWidgets(
+      '空页补页间隔阻止下拉，随后正常展示内容（未知区块=$unknownCell）',
+      (tester) => checkEmptyPages(tester, unknownCell: unknownCell),
+    );
+  }
 
   testWidgets('short fast pages continue loading without a scroll event', (
     tester,

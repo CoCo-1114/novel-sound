@@ -23,8 +23,8 @@ class _HomeRefreshIndicatorState extends State<HomeRefreshIndicator> {
   Widget? _previous;
 
   Future<void> _refresh() async {
-    // 请求首页时会先清空列表。仅在下拉期间保留当前分类的滚动视图，
-    // 避免空列表的加载提示和下拉圆环同时出现。
+    if (widget.loading || _previous != null) return;
+    // 下拉期间保留空态或错误页，避免同时出现页内加载提示。
     _previous = widget.child;
     try {
       await widget.onRefresh();
@@ -39,7 +39,9 @@ class _HomeRefreshIndicatorState extends State<HomeRefreshIndicator> {
     return RefreshIndicator(
       color: palette.eink ? palette.ink : HomePalette.accentOf(context),
       backgroundColor: palette.surface,
-      notificationPredicate: (event) => !widget.loading && event.depth == 0,
+      notificationPredicate: (event) =>
+          event.depth == 0 &&
+          (event is! ScrollStartNotification || !widget.loading),
       onRefresh: _refresh,
       child: widget.loading ? _previous ?? widget.child : widget.child,
     );

@@ -390,8 +390,12 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 下拉与冷启动错误里的「重试」都走手动刷新：手动刷新会跳过续接快照，
   /// 用服务端的第一页整体替换列表（官方 `SaasClientReqType.Refresh`）。
-  Future<void> _refresh() =>
-      ref.read(homeProvider.notifier).load(manualRefresh: true);
+  Future<void> _refresh({int? target}) async {
+    final current = ref.read(homeProvider);
+    if (current.isLoading || current.isLoadMore) return;
+    if (target != null && (!_visible || target != current.tabIndex)) return;
+    await ref.read(homeProvider.notifier).load(manualRefresh: true);
+  }
 
   /// 追加失败后 footer 的重试：`loadMore` 失败会把 `hasMore` 置 false，必须
   /// 让 notifier 先把游标恢复，否则重试会被「已经没有下一页」挡住。
@@ -727,8 +731,8 @@ class _HomePageState extends ConsumerState<HomePage> {
           ? Colors.transparent
           : palette.canvas,
       child: HomeRefreshIndicator(
-        loading: saved?.isLoading ?? true,
-        onRefresh: _refresh,
+        loading: saved == null || saved.isLoading || saved.isLoadMore,
+        onRefresh: () => _refresh(target: target),
         child: CustomScrollView(
           key: const Key('home_feed'),
           controller: _scrollFor(target),

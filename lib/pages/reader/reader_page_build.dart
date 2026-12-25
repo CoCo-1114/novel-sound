@@ -1897,17 +1897,26 @@ extension _ReaderPageBuild on _ReaderPageState {
             const SizedBox(height: 8),
           ],
           Text(
-            _error ?? '正文加载失败',
+            _canSkipEmpty
+                ? '本章暂无可显示正文\n每次最多向后查找 $_emptyChapterScanLimit 章'
+                : _error ?? '正文加载失败',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: textColor ?? Theme.of(context).colorScheme.error,
             ),
           ),
           const SizedBox(height: 12),
-          OutlinedButton(
-            onPressed: () => _load(startAtEnd: _requestedStartAtEnd),
-            child: const Text('重试'),
-          ),
+          if (_canSkipEmpty)
+            FilledButton.icon(
+              onPressed: () => _next(skipEmpty: true),
+              icon: const Icon(Icons.skip_next_rounded),
+              label: const Text('跳过空章节'),
+            )
+          else
+            OutlinedButton(
+              onPressed: () => _load(startAtEnd: _requestedStartAtEnd),
+              child: const Text('重试'),
+            ),
           // 空版权页和暂不可用章节不应把整本书困在重试页。
           Wrap(
             alignment: WrapAlignment.center,
@@ -1915,6 +1924,11 @@ extension _ReaderPageBuild on _ReaderPageState {
             children: [
               if (_index > 0)
                 TextButton(onPressed: _prev, child: const Text('上一章')),
+              if (_canSkipEmpty)
+                TextButton(
+                  onPressed: () => _load(startAtEnd: _requestedStartAtEnd),
+                  child: const Text('重试'),
+                ),
               TextButton(onPressed: _showDirectory, child: const Text('目录')),
               if (_index < _chapters.length - 1)
                 TextButton(onPressed: _next, child: const Text('下一章')),

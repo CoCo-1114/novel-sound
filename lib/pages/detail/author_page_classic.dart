@@ -79,7 +79,7 @@ extension _AuthorPageClassic on _AuthorPageState {
           Center(
             child: OutlinedButton.icon(
               key: const Key('author_retry'),
-              onPressed: _load,
+              onPressed: _retry,
               style: OutlinedButton.styleFrom(
                 foregroundColor: palette.accentText,
                 side: BorderSide(color: palette.line),

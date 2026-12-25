@@ -238,7 +238,10 @@ extension _DetailPageClassic on _DetailPageState {
           const DetailSectionHeader(title: '简介'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-            child: DetailInlineError(message: _detailError!, onRetry: _load),
+            child: DetailInlineError(
+              message: _detailError!,
+              onRetry: _retryLoad,
+            ),
           ),
         ] else
           DetailDescription(
@@ -290,7 +293,7 @@ extension _DetailPageClassic on _DetailPageState {
       readTimeLabel: _resumeTimeLabel(),
       error: _directoryError,
       onOpenAll: () => unawaited(_openDirectory()),
-      onRetry: () => unawaited(_load()),
+      onRetry: _retryLoad,
       onOpenChapter: (chapter) => unawaited(_openChapter(chapter)),
     );
   }

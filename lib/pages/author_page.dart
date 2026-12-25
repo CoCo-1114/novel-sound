@@ -113,6 +113,10 @@ class _AuthorPageState extends State<AuthorPage> {
     super.dispose();
   }
 
+  void _retry() {
+    if (!_loading && _error != null) unawaited(_load());
+  }
+
   Future<void> _pullRefresh() => _load(refresh: !_profile.isEmpty);
 
   Future<void> _load({bool refresh = false}) async {
@@ -212,7 +216,7 @@ class _AuthorPageState extends State<AuthorPage> {
           message: error,
           secondaryAction: GlassTextButton(
             key: const Key('author_retry'),
-            onPressed: _load,
+            onPressed: _retry,
             child: const AppText('重试'),
           ),
         ),

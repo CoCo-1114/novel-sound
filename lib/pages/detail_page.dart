@@ -182,6 +182,7 @@ class _DetailPageState extends State<DetailPage> {
   List<Chapter> _allChapters = [];
   final _scroll = ScrollController();
   bool _loading = true;
+  bool _pulling = false;
   String? _detailError;
   String? _directoryError;
   bool _directoryRetrying = false;
@@ -453,8 +454,20 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _pullRefresh() =>
-      _load(refresh: _detail != null || _allChapters.isNotEmpty);
+  Future<void> _pullRefresh() async {
+    if (_pulling || _loading) return;
+    _pulling = true;
+    try {
+      await _load(refresh: _detail != null || _allChapters.isNotEmpty);
+    } finally {
+      _pulling = false;
+    }
+  }
+
+  // 下拉期间仍可看到上一轮的错误卡，重试不能覆盖正在返回的新数据。
+  void _retryLoad() {
+    if (!_pulling && !_loading) unawaited(_load());
+  }
 
   Future<void> _load({bool refresh = false}) async {
     final generation = ++_loadGeneration;
@@ -671,6 +684,7 @@ class _DetailPageState extends State<DetailPage> {
 
   /// Retries only the review section; the rest of the page keeps its data.
   Future<void> _retryReviews() async {
+    if (_pulling || _loading) return;
     final generation = _loadGeneration;
     setState(() => _reviewsError = null);
     await _applyExtras(_capture(_loadExtras(_contentId)), generation);
@@ -679,7 +693,7 @@ class _DetailPageState extends State<DetailPage> {
   /// Retries the novel/comic catalogue without restarting unrelated detail and
   /// review requests.
   Future<void> _retryDirectory() async {
-    if (_directoryRetrying) return;
+    if (_pulling || _loading || _directoryRetrying) return;
     final pageGeneration = _loadGeneration;
     final retryGeneration = ++_directoryRetryGeneration;
     setState(() => _directoryRetrying = true);
@@ -1183,7 +1197,7 @@ class _DetailPageState extends State<DetailPage> {
           ],
           if (_detailError != null) ...[
             const SizedBox(height: 24),
-            DetailInlineError(message: _detailError!, onRetry: _load),
+            DetailInlineError(message: _detailError!, onRetry: _retryLoad),
           ],
           if (_series.cast.isNotEmpty) ...[
             const SizedBox(height: 18),
@@ -1223,7 +1237,7 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
           if (_directoryError != null)
-            DetailInlineError(message: _directoryError!, onRetry: _load)
+            DetailInlineError(message: _directoryError!, onRetry: _retryLoad)
           else if (_allChapters.isEmpty)
             AppText('暂无章节', style: TextStyle(color: scheme.onSurfaceVariant)),
         ],
@@ -1725,7 +1739,7 @@ class _DetailPageState extends State<DetailPage> {
                     padding: const EdgeInsets.symmetric(horizontal: homeGutter),
                     child: DetailInlineError(
                       message: _detailError!,
-                      onRetry: _load,
+                      onRetry: _retryLoad,
                     ),
                   ),
           ),
@@ -2150,7 +2164,10 @@ class _DetailPageState extends State<DetailPage> {
           const DetailSectionHeader(title: '简介'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-            child: DetailInlineError(message: _detailError!, onRetry: _load),
+            child: DetailInlineError(
+              message: _detailError!,
+              onRetry: _retryLoad,
+            ),
           ),
         ] else ...[
           DetailDescription(

@@ -137,6 +137,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   bool _hadContent = false;
+  final _loadingBodies = <int>{};
   final Map<int, List<Widget>> _tabBodies = {};
 
   /// 每个分类的 body 是按哪份状态建出来的。
@@ -278,6 +279,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       _presentationKey = presentationKey;
       _gridSliver = null;
       _blocksBody = null;
+      _loadingBodies.clear();
       _tabBodies.clear();
       _tabBodyKeys.clear();
     }
@@ -388,15 +390,11 @@ class _HomePageState extends ConsumerState<HomePage> {
     _scheduleExternalSync();
   }
 
-  // 自动补页的节流间隔内请求已经结束，但列表仍显示首屏加载提示。
+  // 补页间隔中请求已结束，但无法渲染的区块仍会回退到加载视图。
   bool _refreshBlocked(HomeState state) =>
       state.isLoading ||
       state.isLoadMore ||
-      (state.hasMore &&
-          _cellsOfCurrentTab(state).isEmpty &&
-          !state.items.any(
-            (item) => item.kind == _kindOf(state) && _allowsCard(item),
-          ));
+      _loadingBodies.contains(state.tabIndex);
 
   /// 下拉与冷启动错误里的「重试」都走手动刷新：手动刷新会跳过续接快照，
   /// 用服务端的第一页整体替换列表（官方 `SaasClientReqType.Refresh`）。
@@ -702,6 +700,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     final cached = _tabBodies[tab];
     if (cached != null && _tabBodyKeys[tab] == key) return cached;
     FrameStats.mark('body build tab=$tab items=${state.items.length}');
+    _loadingBodies.remove(tab);
     final body = _contentSlivers(state, gridWidth);
     _tabBodies[tab] = body;
     _tabBodyKeys[tab] = key;
@@ -819,6 +818,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       ];
     }
     if (state.isLoading || state.hasMore) {
+      _loadingBodies.add(state.tabIndex);
       if (!state.isLoading &&
           state.tabIndex == ref.read(homeProvider).tabIndex) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _maybeLoadMore());

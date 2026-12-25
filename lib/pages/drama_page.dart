@@ -549,6 +549,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 值先置空列表占位防止重复请求。
   final Map<String, List<PlayletComment>> _feedHotComments = {};
 
+  DramaChannel? _refreshingChannel;
+
   /// Downward overscroll on the first card, in logical pixels. Official
   /// `aq0.xml` shows 「下拉刷新内容」 (`@string/dhk`) while this is in flight.
   /// A notifier, because the hint follows the drag every frame: a page-wide
@@ -1335,7 +1337,12 @@ class _DramaPageState extends ConsumerState<DramaPage>
     final channel = _current;
     final before = _readChannelState(channel);
     if (before.isLoading || before.isLoadMore) return;
-    await _reloadFeed();
+    _refreshingChannel = channel;
+    try {
+      await _reloadFeed();
+    } finally {
+      if (_refreshingChannel == channel) _refreshingChannel = null;
+    }
     if (!mounted || channel != _current) return;
     final next = _readChannelState(channel);
     if (next.error != null && next.items.isNotEmpty) {
@@ -1352,6 +1359,21 @@ class _DramaPageState extends ConsumerState<DramaPage>
       return _loadPluginFeed(_current, refresh: true);
     }
     return ref.read(dramaProvider.notifier).load(manualRefresh: true);
+  }
+
+  Future<void> _retryPage(DramaChannel channel) async {
+    if (channel != _current) return;
+    final state = _readChannelState(channel);
+    if (state.pagination is! HomePaginationFailed) return;
+    if (!_isPluginMode) {
+      await ref.read(dramaProvider.notifier).retryLoadMore();
+      return;
+    }
+    // 插件分页失败时保留了原游标，只有用户明确重试才重新开放分页。
+    _pluginStates[channel.tabIndex] = state.copyWith(
+      pagination: const HomePaginationReady(),
+    );
+    await _loadPluginFeed(channel, loadMore: true);
   }
 
   Future<void> _loadMoreCurrent() {
@@ -2068,7 +2090,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
                 child: DramaPullRefreshHint(
                   distance: _pullDistance,
                   refreshing:
-                      channel.isFeed &&
+                      channel == _refreshingChannel &&
                       state.tabIndex == channel.tabIndex &&
                       state.isLoading &&
                       state.items.isNotEmpty,
@@ -2102,6 +2124,25 @@ class _DramaPageState extends ConsumerState<DramaPage>
                         ),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            if (state.pagination
+                case HomePaginationFailed(stage: HomeLoadStage.append)
+                when channel.isFeed &&
+                    state.tabIndex == channel.tabIndex &&
+                    state.items.any(
+                      (item) => _matchesChannelKind(channel, item),
+                    ))
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + _topChromeHeight + 8,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: FilledButton.tonal(
+                    key: const Key('drama_retry_page'),
+                    onPressed: () => _retryPage(channel),
+                    child: const Text('加载失败，点击重试'),
                   ),
                 ),
               ),
@@ -2443,7 +2484,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     required DramaChannel channel,
     required bool active,
   }) {
-    if (isWindowsDesktop && state.error == null && items.isNotEmpty) {
+    if (isWindowsDesktop && items.isNotEmpty) {
       return active
           ? _desktopFeed(items)
           : _previewFeedPoster(

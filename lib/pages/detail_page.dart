@@ -555,7 +555,15 @@ class _DetailPageState extends State<DetailPage> {
     final directoryFailed =
         volumes.every((volume) => volume.isEmpty) &&
         directoryResult.error != null;
-    final keepDirectory = refresh && directoryFailed && _allChapters.isNotEmpty;
+    // 视频请求失败可能返回只有当前集、序号未知的离线兜底。
+    final incoming = volumes.expand((volume) => volume).toList(growable: false);
+    final keepDirectory =
+        refresh &&
+        _allChapters.isNotEmpty &&
+        (directoryFailed ||
+            (_isVideo &&
+                hasCompleteEpisodeCatalogue(_allChapters) &&
+                !hasCompleteEpisodeCatalogue(incoming)));
     CachedBook? cached;
     if (directoryFailed && !keepDirectory && _isBook) {
       // 联网取目录失败：先看本地有没有整本缓存。有就把「从缓存阅读」的入口
@@ -580,9 +588,7 @@ class _DetailPageState extends State<DetailPage> {
         _synopsisExpanded = false;
       }
       if (!keepDirectory) {
-        _allChapters = directoryFailed
-            ? const []
-            : volumes.expand((volume) => volume).toList(growable: false);
+        _allChapters = incoming;
         _volumes = detailArchiveVolumes(_allChapters);
         _expandResumeVolume();
         _cachedBook = cached;
@@ -3083,8 +3089,15 @@ class _DetailPageState extends State<DetailPage> {
       ).showSnackBar(const SnackBar(content: Text('当前平台暂不支持视频播放')));
       return;
     }
-    final index = _allChapters.indexWhere((c) => c.itemId == chapter.itemId);
-    final startIndex = index < 0 ? 0 : index;
+    final startIndex = _allChapters.indexWhere(
+      (c) => c.itemId == chapter.itemId,
+    );
+    if (startIndex < 0) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('目录已更新，请重新选择章节')));
+      return;
+    }
     final page = switch (widget.item.kind) {
       'video' || 'manju' => PlayerPage(
         bookId: _contentId,

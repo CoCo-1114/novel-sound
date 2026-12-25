@@ -38,6 +38,44 @@ void main() {
     });
   });
 
+  testWidgets('短剧刷新失败返回单集兜底时仍可打开原有完整目录', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var calls = 0;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: DetailPage(
+          item: _item('video').copyWith(episodeId: 'first'),
+          readerStore: MemoryReaderStore(),
+          detailLoader: (id, {String tab = '短剧'}) async => {},
+          directoryLoader: (id, {String tab = '短剧'}) async {
+            if (++calls == 1) return [_chapters];
+            throw StateError('offline');
+          },
+          seriesLoader: (_) async => SeriesDetail.empty,
+          extrasLoader: (_) async => const DetailExtras(),
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await pumpReaderAndSettle(tester);
+    await refresh;
+    expect(calls, 2);
+    final button = find.byKey(const Key('detail_directory_button'));
+    await tester.ensureVisible(button);
+    await tester.pump();
+    await tester.tap(button);
+    await pumpReaderAndSettle(tester);
+    expect(
+      find.byKey(const Key('detail_directory_chapter_second')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('recent audio restores both the chapter ID and position', (
     tester,
   ) async {

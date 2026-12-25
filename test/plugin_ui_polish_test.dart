@@ -47,6 +47,93 @@ void main() {
     'title': '清晨的书店',
   });
 
+  testWidgets('插件空频道下拉时保留空态与刷新指示器', (tester) async {
+    final pending = Completer<List<PluginDiscoverItem>>();
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PluginSourceHomeBody(
+            plugin: officialPlugin,
+            initialChannelId: 'comic',
+            loader: (_, _) async {
+              if (++calls == 1) return [];
+              return pending.future;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(calls, 2);
+    expect(find.text('当前频道暂无内容'), findsOneWidget);
+    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+    pending.complete([example]);
+    await tester.pumpAndSettle();
+    await refresh;
+    expect(find.text(example.title), findsOneWidget);
+  });
+
+  testWidgets('插件刷新期间打开旧目录，已删除的章节不能按旧下标打开', (tester) async {
+    final pending = Completer<List<PluginChapterItem>>();
+    var calls = 0;
+    const first = PluginChapterItem(
+      chapterId: 'one',
+      title: '第一章',
+      index: 0,
+      volume: '',
+    );
+    const second = PluginChapterItem(
+      chapterId: 'two',
+      title: '第二章',
+      index: 1,
+      volume: '',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginNovelDetailPage(
+          plugin: officialPlugin,
+          bookId: example.bookId,
+          initialTitle: example.title,
+          detailLoader: (_, id) async =>
+              PluginBookDetail.fromJson({'bookId': id, 'title': example.title}),
+          chaptersLoader: (_, _) async {
+            if (++calls == 1) return [first, second];
+            return pending.future;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    final button = find.byKey(const Key('detail_directory_button'));
+    await tester.ensureVisible(button);
+    await tester.pump();
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    pending.complete([first]);
+    await tester.pumpAndSettle();
+    await refresh;
+    await tester.tap(find.byKey(const Key('detail_directory_chapter_two')));
+    await tester.pumpAndSettle();
+    expect(find.text('目录已更新，请重新选择章节'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('墨水屏切换插件频道时过滤混合推荐，忽略旧短剧请求', (tester) async {
     addTearDown(() => einkModeNotifier.value = false);
     final delayed = Completer<List<PluginDiscoverItem>>();

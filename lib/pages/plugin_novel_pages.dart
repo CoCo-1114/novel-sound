@@ -785,12 +785,13 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
       );
       return;
     }
+    final chapters = _readerChapters;
     final route = MaterialPageRoute<void>(
       builder: (_) => ReaderPage(
         bookId: _scopedBookId,
         title: _detail?.title ?? widget.initialTitle,
         cover: _coverUrl,
-        chapters: _readerChapters,
+        chapters: chapters,
         startIndex: index,
         localOnly: true,
         canRefreshChapter: true,
@@ -823,10 +824,19 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
       currentIndex: _resumeIndex,
     );
     if (picked == null || !mounted) return;
-    final idx = chapters.indexWhere((c) => c.itemId == picked.itemId);
-    if (idx >= 0) {
-      unawaited(_openChapterAt(idx));
+    _openSelectedChapter(picked);
+  }
+
+  void _openSelectedChapter(Chapter chapter) {
+    // 目录弹窗打开期间下拉请求可能完成。以最新目录中的 ID 定位。
+    final index = _chapters.indexWhere((c) => c.chapterId == chapter.itemId);
+    if (index < 0) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('目录已更新，请重新选择章节')));
+      return;
     }
+    unawaited(_openChapterAt(index));
   }
 
   Future<void> _openChapterAt(int index, {bool resume = false}) async {
@@ -1162,14 +1172,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
                                       : '当前书源不提供章节目录',
                                   onOpenAll: () => unawaited(_openDirectory()),
                                   onRetry: () => unawaited(_load()),
-                                  onOpenChapter: (chapter) {
-                                    final idx = chapters.indexWhere(
-                                      (c) => c.itemId == chapter.itemId,
-                                    );
-                                    if (idx >= 0) {
-                                      unawaited(_openChapterAt(idx));
-                                    }
-                                  },
+                                  onOpenChapter: _openSelectedChapter,
                                 ),
                               ),
                             SliverToBoxAdapter(

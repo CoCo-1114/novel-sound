@@ -26,7 +26,17 @@ import 'shuqi_detail_page.dart';
 /// first-class book source. Shows explore channels (`exploreUrl`), quick search,
 /// and explicit degradation when explore is unsupported or the source fails.
 class LegadoSourceHomeBody extends StatefulWidget {
-  const LegadoSourceHomeBody({super.key, required this.source});
+  const LegadoSourceHomeBody({
+    super.key,
+    required this.source,
+    this.exploreLoader,
+  });
+
+  final Future<List<LegadoBookItem>> Function(
+    LegadoBookSource source,
+    String url,
+  )?
+  exploreLoader;
 
   final LegadoBookSource source;
 
@@ -100,15 +110,17 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
     final request = ++_request;
     final refreshing = _selectedChannel == index && _books.isNotEmpty;
     setState(() {
+      if (index != _selectedChannel) _books = const [];
       _selectedChannel = index;
       _loading = true;
       _error = null;
     });
     try {
-      final list = await LegadoBookService.instance.explore(
-        widget.source,
-        _channels[index].url,
-      );
+      final list =
+          await (widget.exploreLoader ?? LegadoBookService.instance.explore)(
+            widget.source,
+            _channels[index].url,
+          );
       if (!mounted || request != _request) return;
       setState(() {
         _books = list;

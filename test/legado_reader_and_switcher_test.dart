@@ -87,6 +87,35 @@ void main() {
     },
   );
 
+  testWidgets('切换 Legado 频道失败后不展示上个频道的书', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LegadoSourceHomeBody(
+            source: searchOnlyLegado.copyWith(exploreUrl: '甲频道::/a&&乙频道::/b'),
+            exploreLoader: (source, url) async {
+              if (url == '/b') throw StateError('offline');
+              return [
+                LegadoBookItem(
+                  sourceUrl: source.bookSourceUrl,
+                  sourceName: source.bookSourceName,
+                  bookUrl: '/book',
+                  name: '甲作品',
+                ),
+              ];
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('甲作品'), findsOneWidget);
+    await tester.tap(find.text('乙频道'));
+    await tester.pumpAndSettle();
+    expect(find.text('甲作品'), findsNothing);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
   testWidgets(
     'LegadoSourceHomeBody shows explicit degradation when source has no exploreUrl',
     (tester) async {

@@ -1198,6 +1198,79 @@ void main() {
     },
   );
 
+  testWidgets(
+    '短剧分页失败保留播放页，点击重试沿用原游标',
+    (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      final windows = defaultTargetPlatform == TargetPlatform.windows;
+      if (windows) {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+      }
+      final offsets = <int>[];
+      final channels = Completer<ChannelTable>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            homeProvider.overrideWith(() => _notifier()),
+            dramaProvider.overrideWith(
+              () => HomeNotifier(
+                initialTabIndex: dramaTabIndex,
+                homepageLoader:
+                    ({
+                      int tabType = 2,
+                      int offset = 0,
+                      String? sessionId,
+                    }) async {
+                      offsets.add(offset);
+                      if (offsets.length == 2) {
+                        throw const ApiException('offline');
+                      }
+                      return HomepagePage(
+                        items: [_item('card-$offset')],
+                        nextOffset: offset == 0 ? 10 : null,
+                        sessionId: 'first',
+                      );
+                    },
+                searchLoader: (query, {int page = 1}) async =>
+                    throw const ApiException('offline'),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            home: _Seams().page(channelLoader: () => channels.future),
+          ),
+        ),
+      );
+      await _flush(tester);
+      if (windows) await _leaveWindowsOrbit(tester, channel: '推荐');
+      final feed = find.byKey(
+        windows
+            ? const ValueKey('desktop-feed-player')
+            : const Key('drama_feed'),
+      );
+      final container = ProviderScope.containerOf(
+        tester.element(feed),
+        listen: false,
+      );
+      await container.read(dramaProvider.notifier).loadMore();
+      await _flush(tester);
+      expect(feed, findsOneWidget);
+      await tester.tap(find.byKey(const Key('drama_retry_page')));
+      await _flush(tester);
+      expect(offsets, [0, 10, 10]);
+      expect(container.read(dramaProvider).items.map((item) => item.id), [
+        'card-0',
+        'card-10',
+      ]);
+      expect(find.byKey(const Key('drama_retry_page')), findsNothing);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
+
   testWidgets('a failed feed shows the official error copy and retries', (
     tester,
   ) async {

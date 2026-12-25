@@ -411,7 +411,8 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
     final activeSeq = seq ?? ++_loadSeq;
     final plugin = widget.plugin;
     final channelId = _channel.id;
-    if (!silentIfNonEmpty || _items.isEmpty) {
+    // 空频道也有可下拉的列表，只有首载和错误页重试才切换到骨架屏。
+    if (!silentIfNonEmpty || (_items.isEmpty && (!pull || _error != null))) {
       setState(() {
         _loading = true;
         _error = null;

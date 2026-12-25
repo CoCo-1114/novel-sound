@@ -1198,64 +1198,80 @@ void main() {
     },
   );
 
+  Future<({ProviderContainer container, Finder feed, bool windows})>
+  pumpFailedDramaPage(
+    WidgetTester tester,
+    List<int> offsets,
+    Completer<ChannelTable> channels, {
+    Completer<HomepagePage>? pending,
+  }) async {
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
+    if (windows) {
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+    }
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          homeProvider.overrideWith(() => _notifier()),
+          dramaProvider.overrideWith(
+            () => HomeNotifier(
+              initialTabIndex: dramaTabIndex,
+              homepageLoader:
+                  ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                    offsets.add(offset);
+                    if (offsets.length == 2) {
+                      throw const ApiException('offline');
+                    }
+                    if (offsets.length == 3 && pending != null) {
+                      return pending.future;
+                    }
+                    return HomepagePage(
+                      items: [
+                        _item('card-$offset'),
+                        if (pending != null && offsets.length == 1)
+                          _item('second-card'),
+                      ],
+                      nextOffset: offset == 0 ? 10 : null,
+                      sessionId: 'first',
+                    );
+                  },
+              searchLoader: (query, {int page = 1}) async =>
+                  throw const ApiException('offline'),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: _Seams().page(channelLoader: () => channels.future),
+        ),
+      ),
+    );
+    await _flush(tester);
+    if (windows) await _leaveWindowsOrbit(tester, channel: '推荐');
+    final feed = find.byKey(
+      windows ? const ValueKey('desktop-feed-player') : const Key('drama_feed'),
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(feed),
+      listen: false,
+    );
+    await container.read(dramaProvider.notifier).loadMore();
+    await _flush(tester);
+    expect(feed, findsOneWidget);
+    return (container: container, feed: feed, windows: windows);
+  }
+
   testWidgets(
     '短剧分页失败保留播放页，点击重试沿用原游标',
     (tester) async {
-      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-      final windows = defaultTargetPlatform == TargetPlatform.windows;
-      if (windows) {
-        await tester.binding.setSurfaceSize(const Size(1280, 800));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-      }
       final offsets = <int>[];
-      final channels = Completer<ChannelTable>();
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            homeProvider.overrideWith(() => _notifier()),
-            dramaProvider.overrideWith(
-              () => HomeNotifier(
-                initialTabIndex: dramaTabIndex,
-                homepageLoader:
-                    ({
-                      int tabType = 2,
-                      int offset = 0,
-                      String? sessionId,
-                    }) async {
-                      offsets.add(offset);
-                      if (offsets.length == 2) {
-                        throw const ApiException('offline');
-                      }
-                      return HomepagePage(
-                        items: [_item('card-$offset')],
-                        nextOffset: offset == 0 ? 10 : null,
-                        sessionId: 'first',
-                      );
-                    },
-                searchLoader: (query, {int page = 1}) async =>
-                    throw const ApiException('offline'),
-              ),
-            ),
-          ],
-          child: MaterialApp(
-            home: _Seams().page(channelLoader: () => channels.future),
-          ),
-        ),
+      final (:container, feed: _, windows: _) = await pumpFailedDramaPage(
+        tester,
+        offsets,
+        Completer<ChannelTable>(),
       );
-      await _flush(tester);
-      if (windows) await _leaveWindowsOrbit(tester, channel: '推荐');
-      final feed = find.byKey(
-        windows
-            ? const ValueKey('desktop-feed-player')
-            : const Key('drama_feed'),
-      );
-      final container = ProviderScope.containerOf(
-        tester.element(feed),
-        listen: false,
-      );
-      await container.read(dramaProvider.notifier).loadMore();
-      await _flush(tester);
-      expect(feed, findsOneWidget);
       await tester.tap(find.byKey(const Key('drama_retry_page')));
       await _flush(tester);
       expect(offsets, [0, 10, 10]);
@@ -1264,6 +1280,87 @@ void main() {
         'card-10',
       ]);
       expect(find.byKey(const Key('drama_retry_page')), findsNothing);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
+
+  testWidgets(
+    '短剧下拉与分页重试互斥，频道表迟到不影响刷新，首屏失败从头重试',
+    (tester) async {
+      final offsets = <int>[];
+      final pending = Completer<HomepagePage>();
+      final channels = Completer<ChannelTable>();
+      final (:container, :feed, :windows) = await pumpFailedDramaPage(
+        tester,
+        offsets,
+        channels,
+        pending: pending,
+      );
+      final retry = find.byKey(const Key('drama_retry_page'));
+      expect(retry, findsOneWidget);
+      if (windows) {
+        // 桌面播放器没有下拉手势，模拟保留旧列表时首屏回源失败。
+        unawaited(
+          container.read(dramaProvider.notifier).load(manualRefresh: true),
+        );
+      } else {
+        final drag = await tester.startGesture(tester.getCenter(feed));
+        for (var i = 0; i < 4; i++) {
+          await drag.moveBy(const Offset(0, 40));
+          await tester.pump();
+        }
+        expect(find.text('正在刷新内容'), findsOneWidget);
+        expect(retry, findsNothing);
+        await drag.up();
+        await _flush(tester);
+        expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+        channels.complete(
+          const ChannelTable(
+            tabs: [
+              ChannelTab(type: kChannelVideoFeed, title: '推荐'),
+              ChannelTab(type: kChannelRecent, title: '看过'),
+            ],
+          ),
+        );
+        await _flush(tester);
+        expect(find.text('看过'), findsOneWidget);
+        expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+      }
+      expect(offsets, [0, 10, 0]);
+      pending.completeError(const ApiException('offline'));
+      await _flush(tester);
+      expect(feed, findsOneWidget);
+      expect(find.byType(RefreshProgressIndicator), findsNothing);
+      if (!windows) expect(find.text('刷新失败，已保留原有内容'), findsOneWidget);
+      expect(retry, findsOneWidget);
+      // 失败后可继续切剧，重试首屏只返回一条时播放层和页码都须回到首卡。
+      if (windows) {
+        await tester.tap(find.text('下一条（Page Down）'));
+        await _flush(tester);
+        expect(find.text('2 / 2'), findsOneWidget);
+      } else {
+        await _swipeUp(tester);
+        expect(
+          find.byKey(const ValueKey('drama_inline_cover_video_second-card')),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(retry);
+      await _flush(tester);
+      expect(offsets, [0, 10, 0, 0]);
+      if (windows) {
+        expect(find.text('1 / 1'), findsOneWidget);
+      } else {
+        expect(
+          find.byKey(const ValueKey('drama_inline_cover_video_card-0')),
+          findsOneWidget,
+        );
+      }
+      expect(retry, findsNothing);
+      expect(container.read(dramaProvider).hasMore, isTrue);
     },
     variant: TargetPlatformVariant({
       TargetPlatform.android,

@@ -148,10 +148,9 @@ extension _DetailPageClassic on _DetailPageState {
       // carry 0.25, which reflows CJK paragraphs by a character per line.
       child: DefaultTextStyle.merge(
         style: const TextStyle(letterSpacing: 0),
-        child: RefreshIndicator(
-          onRefresh: _load,
-          color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-          backgroundColor: palette.surface,
+        child: AppRefreshIndicator(
+          loading: _loading,
+          onRefresh: _pullRefresh,
           child: CustomScrollView(
             key: const Key('detail_scroll'),
             controller: _scroll,

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/media_item.dart';
@@ -452,25 +453,29 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _pullRefresh() =>
+      _load(refresh: _detail != null || _allChapters.isNotEmpty);
+
+  Future<void> _load({bool refresh = false}) async {
     final generation = ++_loadGeneration;
     ++_directoryRetryGeneration;
     ++_openGeneration;
     ++_historyGeneration;
     if (mounted) {
       setState(() {
+        _directoryRetrying = false;
+        _opening = false;
+        _commentsLoadingMore = false;
+        if (refresh) return;
         _loading = true;
         _detailError = null;
         _directoryError = null;
-        _directoryRetrying = false;
         _reviewsError = null;
         _detail = null;
         _bookDetail = null;
         _series = SeriesDetail.empty;
         _comments = const BookCommentPage();
-        _commentsLoadingMore = false;
         _allChapters = const [];
-        _opening = false;
         _resumeIndex = null;
         _resumeTime = null;
         _cachedBook = null;
@@ -542,14 +547,17 @@ class _DetailPageState extends State<DetailPage> {
     final directoryResult = await directoryFuture;
     if (!mounted || generation != _loadGeneration) return;
 
-    final detail = detailResult.value;
+    // 详情和目录独立请求。刷新失败的部分沿用原数据，成功部分仍能更新。
+    final keepDetail = refresh && detailResult.error != null && _detail != null;
+    final detail = keepDetail ? _detail : detailResult.value;
     final volumes = directoryResult.value ?? <List<Chapter>>[];
 
     final directoryFailed =
         volumes.every((volume) => volume.isEmpty) &&
         directoryResult.error != null;
+    final keepDirectory = refresh && directoryFailed && _allChapters.isNotEmpty;
     CachedBook? cached;
-    if (directoryFailed && _isBook) {
+    if (directoryFailed && !keepDirectory && _isBook) {
       // 联网取目录失败：先看本地有没有整本缓存。有就把「从缓存阅读」的入口
       // 摆出来，而不是只给一个离线时永远不会成功的重试按钮。
       cached = await _cachedCatalogue();
@@ -571,20 +579,23 @@ class _DetailPageState extends State<DetailPage> {
         _synopsisOwner = nextSummary;
         _synopsisExpanded = false;
       }
-      _allChapters = directoryFailed
-          ? const []
-          : volumes.expand((volume) => volume).toList(growable: false);
-      _volumes = detailArchiveVolumes(_allChapters);
-      _expandResumeVolume();
-      _cachedBook = cached;
+      if (!keepDirectory) {
+        _allChapters = directoryFailed
+            ? const []
+            : volumes.expand((volume) => volume).toList(growable: false);
+        _volumes = detailArchiveVolumes(_allChapters);
+        _expandResumeVolume();
+        _cachedBook = cached;
+      }
       _detailError = detail == null && detailResult.error != null
           ? userFacingError(detailResult.error!)
           : null;
-      _directoryError = directoryFailed
+      _directoryError = directoryFailed && !keepDirectory
           ? userFacingError(directoryResult.error!)
           : null;
       _loading = false;
     });
+    if (keepDirectory || keepDetail) showRefreshFailure(context);
     unawaited(_loadCachedChapterIds(generation));
     unawaited(_refreshResume());
     unawaited(_maybeAutoOpenReader());
@@ -997,10 +1008,10 @@ class _DetailPageState extends State<DetailPage> {
         Positioned.fill(
           child: DefaultTextStyle.merge(
             style: const TextStyle(letterSpacing: 0),
-            child: RefreshIndicator(
-              onRefresh: _load,
-              color: Theme.of(context).colorScheme.onSurface,
-              backgroundColor: Theme.of(context).colorScheme.surface,
+            child: AppRefreshIndicator(
+              edgeOffset: safe.top + FrostedHeader.toolbarHeight,
+              loading: _loading,
+              onRefresh: _pullRefresh,
               child: CustomScrollView(
                 key: const Key('detail_scroll'),
                 controller: _scroll,
@@ -1828,10 +1839,9 @@ class _DetailPageState extends State<DetailPage> {
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1240),
-        child: RefreshIndicator(
-          onRefresh: _load,
-          color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-          backgroundColor: palette.surface,
+        child: AppRefreshIndicator(
+          loading: _loading,
+          onRefresh: _pullRefresh,
           child: SingleChildScrollView(
             key: Key(
               compact ? 'desktop-detail-compact' : 'desktop-detail-workspace',
@@ -1996,10 +2006,9 @@ class _DetailPageState extends State<DetailPage> {
         : _loading
         ? _loadingView(palette)
         : _content(palette, panelMinHeight: panelMinHeight);
-    Widget mainScroll() => RefreshIndicator(
-      onRefresh: _load,
-      color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-      backgroundColor: palette.surface,
+    Widget mainScroll() => AppRefreshIndicator(
+      loading: _loading,
+      onRefresh: _pullRefresh,
       child: SingleChildScrollView(
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
@@ -2008,10 +2017,9 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
     if (size.width < 1000) {
-      return RefreshIndicator(
-        onRefresh: _load,
-        color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-        backgroundColor: palette.surface,
+      return AppRefreshIndicator(
+        loading: _loading,
+        onRefresh: _pullRefresh,
         child: SingleChildScrollView(
           key: const Key('desktop-detail-compact'),
           controller: _scroll,

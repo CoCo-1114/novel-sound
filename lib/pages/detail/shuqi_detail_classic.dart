@@ -177,8 +177,9 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 840),
-        child: RefreshIndicator(
-          onRefresh: _load,
+        child: AppRefreshIndicator(
+          loading: _tocLoading,
+          onRefresh: _pullRefresh,
           child: CustomScrollView(
             key: const Key('shuqi-detail-scroll'),
             controller: _scroll,

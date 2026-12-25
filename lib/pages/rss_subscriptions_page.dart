@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../widgets/app_popup_menu.dart';
 import '../models/rss_subscription.dart';
 import '../services/rss_feed_parser.dart';
@@ -48,9 +49,10 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
       });
     } on Object {
       if (!mounted) return;
+      if (_subscriptions.isNotEmpty) showRefreshFailure(context);
       setState(() {
         _loading = false;
-        _loadError = 'RSS 订阅存储不可用，请稍后重试。';
+        if (_subscriptions.isEmpty) _loadError = 'RSS 订阅存储不可用，请稍后重试。';
       });
     }
   }
@@ -220,9 +222,11 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
             actionLabel: '添加订阅',
             onAction: _addSubscription,
           )
-        : RefreshIndicator(
+        : AppRefreshIndicator(
+            loading: _busy,
             onRefresh: _reload,
             child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
               key: const ValueKey('rss-subscription-list'),
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               itemCount: _subscriptions.length,
@@ -342,6 +346,7 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
   List<RssArticle> _articles = const [];
   bool _loading = true;
   bool _refreshing = false;
+  bool _pulling = false;
   String? _loadError;
 
   @override
@@ -350,32 +355,38 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
     _reload();
   }
 
-  Future<void> _reload() async {
+  Future<void> _reload({bool refreshing = false}) async {
     try {
       await _store.init();
       final sub = _store.subscription(widget.subscriptionId);
+      final articles = _store.articlesFor(widget.subscriptionId);
       if (!mounted) return;
       setState(() {
         _subscription = sub;
-        _articles = _store.articlesFor(widget.subscriptionId);
+        _articles = articles;
         _loading = false;
         _loadError = null;
       });
     } on Object {
       if (!mounted) return;
+      if (refreshing) rethrow;
+      if (_subscription != null) showRefreshFailure(context);
       setState(() {
         _loading = false;
-        _loadError = '无法读取这个订阅，请返回列表重试。';
+        if (_subscription == null) _loadError = '无法读取这个订阅，请返回列表重试。';
       });
     }
   }
 
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool pull = false}) async {
     if (_refreshing) return;
-    setState(() => _refreshing = true);
+    setState(() {
+      _refreshing = true;
+      _pulling = pull;
+    });
     try {
       final result = await _feedService.refresh(widget.subscriptionId);
-      await _reload();
+      await _reload(refreshing: true);
       if (mounted) {
         ScaffoldMessenger.of(
           context,
@@ -413,7 +424,7 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
             key: const ValueKey('rss-refresh-current'),
             tooltip: '刷新订阅',
             onPressed: _refreshing ? null : _refresh,
-            icon: _refreshing
+            icon: _refreshing && !_pulling
                 ? const SizedBox.square(
                     dimension: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
@@ -433,10 +444,12 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
             )
           : subscription == null
           ? const _RssNotice(icon: LucideIcons.rss, message: '此订阅已删除，请返回订阅列表。')
-          : RefreshIndicator(
-              onRefresh: _refresh,
+          : AppRefreshIndicator(
+              loading: _refreshing,
+              onRefresh: () => _refresh(pull: true),
               child: _articles.isEmpty
                   ? ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       children: [
                         const SizedBox(height: 100),
                         _RssNotice(
@@ -452,6 +465,7 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
                       ],
                     )
                   : ListView.separated(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       key: const ValueKey('rss-article-list'),
                       padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
                       itemCount: _articles.length,

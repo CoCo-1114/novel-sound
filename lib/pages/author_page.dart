@@ -5,6 +5,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/author_profile.dart';
 import '../models/media_item.dart';
 import '../services/api_client.dart';
@@ -112,10 +113,12 @@ class _AuthorPageState extends State<AuthorPage> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _pullRefresh() => _load(refresh: !_profile.isEmpty);
+
+  Future<void> _load({bool refresh = false}) async {
     final generation = ++_generation;
     setState(() {
-      _loading = true;
+      _loading = !refresh;
       _error = null;
     });
     try {
@@ -124,6 +127,10 @@ class _AuthorPageState extends State<AuthorPage> {
           ? await loader(widget.authorId)
           : await ApiClient.instance.authorProfile(widget.authorId);
       if (!mounted || generation != _generation) return;
+      if (refresh && profile.isEmpty) {
+        showRefreshFailure(context);
+        return;
+      }
       setState(() {
         _profile = profile;
         _loading = false;
@@ -131,6 +138,10 @@ class _AuthorPageState extends State<AuthorPage> {
       });
     } catch (error) {
       if (!mounted || generation != _generation) return;
+      if (refresh) {
+        showRefreshFailure(context);
+        return;
+      }
       setState(() {
         _error = userFacingError(error);
         _loading = false;
@@ -160,7 +171,12 @@ class _AuthorPageState extends State<AuthorPage> {
   /// the failure screen.
   Widget _body(BuildContext context) {
     final padding = featurePadding(context);
-    return RefreshIndicator(onRefresh: _load, child: _scrollBody(padding));
+    return AppRefreshIndicator(
+      edgeOffset: archiveChromeInset(context),
+      loading: _loading,
+      onRefresh: _pullRefresh,
+      child: _scrollBody(padding),
+    );
   }
 
   Widget _scrollBody(EdgeInsets padding) {

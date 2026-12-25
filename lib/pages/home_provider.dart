@@ -623,7 +623,9 @@ class HomeNotifier extends Notifier<HomeState> {
     if (identityOf(tabIndex).kind == 'ugc') return;
     FrameStats.mark('load start tab=$tabIndex');
     final generation = ++_generation;
-    final feed = _feedFor(tabIndex)..reset();
+    final feed = _feedFor(tabIndex);
+    // 下拉时保留完整列表、区块和游标，等新首页成功且仍属于当前分类再替换。
+    if (!manualRefresh) feed.reset();
     // Only a feed with an actual playable surface reports the card the user was
     // watching. Other feeds, including video-kind grids, replace page one.
     final canResume = _supportsVideoResume(tabIndex);
@@ -707,6 +709,7 @@ class HomeNotifier extends Notifier<HomeState> {
         // must not change the state now owned by a newer load of this feed.
         return;
       }
+      if (manualRefresh) feed.reset();
       final resume = feed.resumedVid != null;
       feed.stale = false;
       FrameStats.mark('load apply tab=$tabIndex');

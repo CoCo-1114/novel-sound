@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../services/legado_book_service.dart';
@@ -36,6 +37,7 @@ class LegadoSourceHomeBody extends StatefulWidget {
 class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
   List<LegadoExploreChannel> _channels = const [];
   int _selectedChannel = 0;
+  int _request = 0;
   List<LegadoBookItem> _books = const [];
   bool _loading = false;
   String? _error;
@@ -59,6 +61,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
   }
 
   Future<void> _initExplore() async {
+    final request = ++_request;
     if (!widget.source.supportsExplore) {
       setState(() {
         _channels = const [];
@@ -76,7 +79,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
       final ch = await LegadoBookService.instance.parseExploreChannels(
         widget.source,
       );
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       _channels = ch;
       if (ch.isEmpty) {
         setState(() => _loading = false);
@@ -84,7 +87,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
       }
       await _loadChannel(0);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -94,6 +97,8 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
 
   Future<void> _loadChannel(int index) async {
     if (index < 0 || index >= _channels.length) return;
+    final request = ++_request;
+    final refreshing = _selectedChannel == index && _books.isNotEmpty;
     setState(() {
       _selectedChannel = index;
       _loading = true;
@@ -104,13 +109,14 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
         widget.source,
         _channels[index].url,
       );
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _books = list;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
+      if (refreshing) showRefreshFailure(context);
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -390,9 +396,11 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
       );
     }
 
-    return RefreshIndicator(
+    return AppRefreshIndicator(
+      loading: _loading,
       onRefresh: () => _loadChannel(_selectedChannel),
       child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
         itemCount: _books.length,
         separatorBuilder: (_, _) => const SizedBox(height: 8),

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../../widgets/app_refresh_indicator.dart';
 import '../../../services/ai_reading/ai_chapter_source.dart';
 import '../../../widgets/app_popup_menu.dart';
 import '../../../services/ai_reading/ai_controller.dart';
@@ -490,7 +491,7 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
     final cases = _cases.where(_matches).toList(growable: false);
     if (cases.isEmpty) {
       final emptyBook = _cases.isEmpty;
-      return RefreshIndicator(
+      return AppRefreshIndicator(
         onRefresh: () => _load(quiet: true),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -515,7 +516,7 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
         children.add(_card(palette, feedback));
       }
     }
-    return RefreshIndicator(
+    return AppRefreshIndicator(
       onRefresh: () => _load(quiet: true),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),

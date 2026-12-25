@@ -52,6 +52,7 @@ import '../services/user_facing_error.dart';
 import '../services/media_history_store.dart';
 import '../widgets/book_source_error.dart';
 import '../widgets/book_source_switcher.dart';
+import '../widgets/app_refresh_indicator.dart';
 import '../widgets/drama_pull_refresh_hint.dart';
 import '../widgets/home/classic_home_tab_bar.dart';
 import '../widgets/home/home_design.dart';
@@ -1330,7 +1331,19 @@ class _DramaPageState extends ConsumerState<DramaPage>
     return false;
   }
 
-  Future<void> _refresh() {
+  Future<void> _refresh() async {
+    final channel = _current;
+    final before = _readChannelState(channel);
+    if (before.isLoading || before.isLoadMore) return;
+    await _reloadFeed();
+    if (!mounted || channel != _current) return;
+    final next = _readChannelState(channel);
+    if (next.error != null && next.items.isNotEmpty) {
+      showRefreshFailure(context);
+    }
+  }
+
+  Future<void> _reloadFeed() {
     _gridAutoFillForCount.clear();
     if (_current.source == DramaChannelSource.realDrama) {
       return ref.read(realDramaProvider.notifier).refresh();
@@ -2051,9 +2064,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
               top: MediaQuery.paddingOf(context).top + _topChromeHeight + 8,
               left: 0,
               right: 0,
-              child: DramaPullRefreshHint(
-                distance: _pullDistance,
-                color: lightPage ? palette.ink : Colors.white,
+              child: IgnorePointer(
+                child: DramaPullRefreshHint(
+                  distance: _pullDistance,
+                  refreshing:
+                      channel.isFeed &&
+                      state.tabIndex == channel.tabIndex &&
+                      state.isLoading &&
+                      state.items.isNotEmpty,
+                ),
               ),
             ),
             // 浅色页的顶栏背板：官方上滑时卡片从一条奶白渐变后面穿过，
@@ -2279,7 +2298,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     required int titleMaxLines,
     required bool active,
   }) {
-    if (state.error != null) {
+    if (state.error != null && items.isEmpty) {
       if (_isPluginMode) {
         return Padding(
           padding: EdgeInsets.only(
@@ -2434,7 +2453,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
               )],
             );
     }
-    if (state.error != null) {
+    if (state.error != null && items.isEmpty) {
       if (_isPluginMode) {
         return Padding(
           padding: EdgeInsets.only(

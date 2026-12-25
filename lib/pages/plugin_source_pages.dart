@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../services/app_style_tokens.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/legado_source_store.dart';
@@ -396,13 +397,17 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
 
   Future<void> _refresh() async {
     await Future.wait([
-      _load(silentIfNonEmpty: true),
+      _load(silentIfNonEmpty: true, pull: true),
       if (_hasRankRail)
         _loadRankBoard(_pendingBoard ?? _rankBoardIndex, force: true),
     ]);
   }
 
-  Future<void> _load({bool silentIfNonEmpty = false, int? seq}) async {
+  Future<void> _load({
+    bool silentIfNonEmpty = false,
+    bool pull = false,
+    int? seq,
+  }) async {
     final activeSeq = seq ?? ++_loadSeq;
     final plugin = widget.plugin;
     final channelId = _channel.id;
@@ -428,6 +433,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
       });
     } catch (e) {
       if (!mounted || activeSeq != _loadSeq) return;
+      if (pull && _items.isNotEmpty) showRefreshFailure(context);
       setState(() {
         if (_items.isEmpty) {
           _error = e;
@@ -536,7 +542,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
             double.infinity,
           );
           final cardWidth = homeShelfCardWidth(context, gridWidth);
-          return RefreshIndicator(
+          return AppRefreshIndicator(
             onRefresh: _refresh,
             child: CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),

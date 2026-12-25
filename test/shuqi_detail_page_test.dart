@@ -54,7 +54,7 @@ void main() {
           },
           tocLoader: (_) async {
             tocCalls++;
-            if (tocCalls == 1) throw StateError('toc down');
+            if (tocCalls != 2) throw StateError('toc down');
             return {
               'data': {
                 'path': 'h5',
@@ -84,6 +84,18 @@ void main() {
     expect(find.text('加载失败，请稍后重试'), findsNothing);
     expect(find.text('第1章 山边小村'), findsOneWidget);
     expect(find.text('共 1 章'), findsOneWidget);
+
+    // 再次下拉时目录请求失败，已有章节仍然可读。
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await pumpReaderAndSettle(tester);
+    await refresh;
+    expect(tocCalls, 3);
+    expect(find.text('第1章 山边小村'), findsOneWidget);
+    expect(find.text('目录未加载'), findsNothing);
+    expect(find.text('刷新失败，已保留原有内容'), findsOneWidget);
   });
 
   testWidgets('Shuqi resumes saved progress and respects catalogue choices', (

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/media_item.dart';
 import '../services/book_export_service.dart';
 import '../services/cached_library.dart';
@@ -501,7 +502,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
             })(),
     ].where((group) => group.items.isNotEmpty).toList(growable: false);
 
-    final content = RefreshIndicator(
+    final content = AppRefreshIndicator(
       onRefresh: _reload,
       child: CustomScrollView(
         key: const PageStorageKey('library-cached-scroll'),

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/media_item.dart';
@@ -716,9 +717,9 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool refresh = false}) async {
     setState(() {
-      _loading = true;
+      _loading = !refresh;
       _error = null;
     });
     try {
@@ -739,7 +740,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
         _chapters = ch;
       });
       unawaited(_loadComments());
-      if (widget.autoOpenReader && _kind == 'book') {
+      if (!refresh && widget.autoOpenReader && _kind == 'book') {
         // Keep the loading state until history resolves, so an explicit
         // directory selection never races an automatic replacement.
         await _loadResume();
@@ -757,6 +758,10 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
       setState(() => _loading = false);
     } catch (e) {
       if (!mounted) return;
+      if (refresh && _detail != null) {
+        showRefreshFailure(context);
+        return;
+      }
       setState(() {
         _error = e;
         _loading = false;
@@ -1088,12 +1093,8 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
                     constraints: const BoxConstraints(maxWidth: 840),
                     child: DefaultTextStyle.merge(
                       style: const TextStyle(letterSpacing: 0),
-                      child: RefreshIndicator(
-                        onRefresh: _load,
-                        color: palette.eink
-                            ? palette.ink
-                            : HomePalette.accentOf(context),
-                        backgroundColor: palette.surface,
+                      child: AppRefreshIndicator(
+                        onRefresh: () => _load(refresh: true),
                         child: CustomScrollView(
                           key: const Key('detail_scroll'),
                           physics: const BouncingScrollPhysics(

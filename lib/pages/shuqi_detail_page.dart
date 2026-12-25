@@ -4,6 +4,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../widgets/app_popup_menu.dart';
 import '../models/media_item.dart';
 import '../models/shuqi_book.dart';
@@ -179,6 +180,10 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     super.dispose();
   }
 
+  Future<void> _pullRefresh() async {
+    await Future.wait([_loadBook(), _loadToc(), _loadHistory()]);
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = _book == null;
@@ -190,7 +195,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
       _tocError = null;
     });
     // 详情与目录互不依赖，并行发出：目录首次可能是一次整本 H5 页。
-    await Future.wait([_loadBook(), _loadToc(), _loadHistory()]);
+    await _pullRefresh();
     _maybeAutoOpenReader();
   }
 
@@ -257,6 +262,10 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
       final payload = await loader(widget.bookId);
       if (!mounted || request != _bookRequest) return;
       final detail = payload['data'];
+      if (detail is! Map && _book != null) {
+        showRefreshFailure(context);
+        return;
+      }
       setState(() {
         if (detail is Map && detail['intro'] != _book?.intro) _expanded = false;
         _book = detail is Map
@@ -269,8 +278,9 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
       });
     } catch (error) {
       if (!mounted || request != _bookRequest) return;
+      if (_book != null) showRefreshFailure(context);
       setState(() {
-        _error = userFacingError(error);
+        if (_book == null) _error = userFacingError(error);
         _loading = false;
       });
     }
@@ -297,8 +307,9 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
       });
     } catch (error) {
       if (!mounted || request != _tocRequest) return;
+      if (_toc != null) showRefreshFailure(context);
       setState(() {
-        _tocError = userFacingError(error);
+        if (_toc == null) _tocError = userFacingError(error);
         _tocLoading = false;
       });
     }
@@ -472,8 +483,9 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     return Stack(
       children: [
         Positioned.fill(
-          child: RefreshIndicator(
-            onRefresh: _load,
+          child: AppRefreshIndicator(
+            loading: _tocLoading,
+            onRefresh: _pullRefresh,
             edgeOffset: safe.top + FrostedHeader.toolbarHeight,
             child: CustomScrollView(
               key: const Key('shuqi-detail-scroll'),

@@ -37,6 +37,7 @@ import '../widgets/home/home_cell_blocks.dart';
 import '../widgets/home/home_cell_renderers.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
+import '../widgets/home/home_refresh_indicator.dart';
 import '../widgets/home/home_masthead.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_reading_row.dart';
@@ -725,9 +726,8 @@ class _HomePageState extends ConsumerState<HomePage> {
               null
           ? Colors.transparent
           : palette.canvas,
-      child: RefreshIndicator(
-        color: HomePalette.accentOf(context),
-        backgroundColor: palette.surface,
+      child: HomeRefreshIndicator(
+        loading: saved?.isLoading ?? true,
         onRefresh: _refresh,
         child: CustomScrollView(
           key: const Key('home_feed'),

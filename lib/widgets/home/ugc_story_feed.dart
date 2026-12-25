@@ -20,6 +20,7 @@ import 'classic_home_stream_footer.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
 import 'home_feed_states.dart';
+import 'home_refresh_indicator.dart';
 import 'home_shelf.dart';
 import 'home_stream_footer.dart';
 
@@ -368,9 +369,8 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
     final classic = AppStyleTokens.of(context).isClassic;
     return ColoredBox(
       color: palette.canvas,
-      child: RefreshIndicator(
-        color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-        backgroundColor: palette.surface,
+      child: HomeRefreshIndicator(
+        loading: state.isLoading,
         onRefresh: _refresh,
         child: LayoutBuilder(
           builder: (context, constraints) {

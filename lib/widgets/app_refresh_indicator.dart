@@ -44,31 +44,33 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final child = widget.loading ? _previous ?? widget.child : widget.child;
-    if (palette.eink || MediaQuery.disableAnimationsOf(context)) {
-      return RefreshIndicator.noSpinner(
-        notificationPredicate: _accept,
-        onRefresh: _refresh,
-        child: Stack(
-          children: [
-            child,
-            if (_previous != null)
-              Positioned(
-                top: widget.edgeOffset + 8,
-                left: 0,
-                right: 0,
-                child: const IgnorePointer(child: StaticRefreshHint()),
-              ),
-          ],
-        ),
-      );
-    }
-    return RefreshIndicator(
-      color: palette.accentFill,
-      backgroundColor: palette.surface,
-      edgeOffset: widget.edgeOffset,
-      notificationPredicate: _accept,
-      onRefresh: _refresh,
-      child: child,
+    final reduced = palette.eink || MediaQuery.disableAnimationsOf(context);
+    // 系统动画偏好改变时保持滚动视图的父节点不变，避免丢失滚动位置。
+    return Stack(
+      children: [
+        if (reduced)
+          RefreshIndicator.noSpinner(
+            notificationPredicate: _accept,
+            onRefresh: _refresh,
+            child: child,
+          )
+        else
+          RefreshIndicator(
+            color: palette.accentFill,
+            backgroundColor: palette.surface,
+            edgeOffset: widget.edgeOffset,
+            notificationPredicate: _accept,
+            onRefresh: _refresh,
+            child: child,
+          ),
+        if (reduced && _previous != null)
+          Positioned(
+            top: widget.edgeOffset + 8,
+            left: 0,
+            right: 0,
+            child: const IgnorePointer(child: StaticRefreshHint()),
+          ),
+      ],
     );
   }
 }

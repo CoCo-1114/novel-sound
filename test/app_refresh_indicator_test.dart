@@ -71,6 +71,39 @@ void main() {
     expect(find.byType(RefreshProgressIndicator), findsNothing);
   });
 
+  testWidgets('运行时切换减少动态效果保留列表滚动位置', (tester) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    Future<void> show(bool reduce) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MediaQuery(
+            data: MediaQueryData(disableAnimations: reduce),
+            child: AppRefreshIndicator(
+              onRefresh: () async {},
+              child: ListView.builder(
+                controller: controller,
+                itemExtent: 60,
+                itemCount: 80,
+                itemBuilder: (_, i) => Text('$i'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await show(false);
+    controller.jumpTo(650);
+    await tester.pumpAndSettle();
+    final position = controller.position;
+    await show(true);
+    await tester.pumpAndSettle();
+    expect(controller.position, same(position));
+    expect(controller.offset, 650);
+    await show(false);
+    expect(controller.offset, 650);
+  });
+
   for (final eink in [true, false]) {
     testWidgets('墨水屏或减少动态效果时使用静态提示，离开页面后请求可结束 (eink=$eink)', (tester) async {
       final old = einkModeNotifier.value;

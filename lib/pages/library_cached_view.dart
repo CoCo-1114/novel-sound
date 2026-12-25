@@ -164,7 +164,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       _pending = true;
       return;
     }
-    _refreshing = true;
+    setState(() => _refreshing = true);
     do {
       _pending = false;
       try {
@@ -187,7 +187,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
         if (mounted) setState(() => _failed = true);
       }
     } while (mounted && _pending && _visible && !_opening);
-    _refreshing = false;
+    if (mounted) setState(() => _refreshing = false);
   }
 
   void _message(String message) {
@@ -503,6 +503,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     ].where((group) => group.items.isNotEmpty).toList(growable: false);
 
     final content = AppRefreshIndicator(
+      loading: _refreshing,
       onRefresh: _reload,
       child: CustomScrollView(
         key: const PageStorageKey('library-cached-scroll'),

@@ -77,6 +77,39 @@ void main() {
     DramaFeaturePreferences.instance.enabled.value = true;
   });
 
+  testWidgets('首次扫描缓存期间下拉不显示第二个圆环或排队重扫', (tester) async {
+    final gate = Completer<void>();
+    library.waitForLoad = gate.future;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: Scaffold(body: LibraryCachedView(library: library)),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, 360),
+      1000,
+    );
+    for (var frame = 0; frame < 12; frame++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(RefreshProgressIndicator), findsNothing);
+    }
+    gate.complete();
+    await pumpReaderAndSettle(tester);
+    expect(library.loads, 1);
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, 360),
+      1000,
+    );
+    await pumpReaderAndSettle(tester);
+    expect(library.loads, 2);
+    await pumpReaderWidget(tester, const SizedBox.shrink());
+  });
+
   Future<void> settle(WidgetTester tester) async {
     for (var i = 0; i < 5; i++) {
       await tester.pump(const Duration(milliseconds: 300));
@@ -591,6 +624,7 @@ class _WidgetCachedLibrary extends CachedLibrary {
 
   CachedLibrarySnapshot snapshot = const CachedLibrarySnapshot([]);
   int loads = 0;
+  Future<void>? waitForLoad;
   final ValueNotifier<int> _changes = ValueNotifier<int>(0);
   @override
   Listenable get changes => _changes;
@@ -603,6 +637,7 @@ class _WidgetCachedLibrary extends CachedLibrary {
   @override
   Future<CachedLibrarySnapshot> load() async {
     loads++;
+    if (waitForLoad != null) await waitForLoad;
     return snapshot;
   }
 

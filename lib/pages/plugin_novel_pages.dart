@@ -504,12 +504,14 @@ class PluginNovelDetailPage extends StatefulWidget {
     this.chaptersLoader,
     this.commentsLoader,
     this.autoOpenReader = false,
+    this.readerStore,
   });
 
   final InstalledPlugin plugin;
   final String bookId;
   final String initialTitle;
   final bool autoOpenReader;
+  final ReaderStore? readerStore;
   final PluginDiscoverItem? initialItem;
   final String channelId;
   final Future<PluginBookDetail> Function(
@@ -541,6 +543,8 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
   bool _loading = true;
   bool _inShelf = false;
   bool _expandIntro = false;
+  int _resumeSeq = 0;
+  int _commentsSeq = 0;
   int? _resumeIndex;
   Map<String, dynamic>? _resumeHistory;
   Object? _error;
@@ -666,6 +670,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
   }
 
   Future<void> _loadResume() async {
+    final seq = ++_resumeSeq;
     if (_chapters.isEmpty) return;
     if (_kind != 'book') {
       final media = PluginMedia(
@@ -675,16 +680,16 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
       );
       media.catalogue(_chapters);
       final chapter = await media.savedChapter();
-      if (!mounted) return;
+      if (!mounted || seq != _resumeSeq) return;
       final index = _chapters.indexWhere((c) => c.chapterId == chapter);
       setState(() => _resumeIndex = index < 0 ? null : index);
       return;
     }
     try {
       final resume = await ReaderHistory(
-        LibraryStore.instance,
+        widget.readerStore ?? LibraryStore.instance,
       ).bookResume(_scopedBookId, _readerChapters);
-      if (!mounted) return;
+      if (!mounted || seq != _resumeSeq) return;
       setState(() {
         _resumeIndex = resume?.index;
         _resumeHistory = resume?.history;
@@ -702,6 +707,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
         (widget.detailLoader != null || widget.chaptersLoader != null)) {
       return;
     }
+    final seq = ++_commentsSeq;
     try {
       final list = widget.commentsLoader != null
           ? await widget.commentsLoader!(widget.plugin, widget.bookId)
@@ -710,7 +716,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
               widget.bookId,
               limit: 20,
             );
-      if (!mounted) return;
+      if (!mounted || seq != _commentsSeq) return;
       setState(() => _comments = list);
     } catch (_) {
       // Comments are optional preview content; the sheet has its own retry.
@@ -736,6 +742,17 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
                 : const <PluginChapterItem>[]);
       if (!mounted) return;
       setState(() {
+        // History can be slow or unavailable. Keep the visible resume action
+        // tied to its chapter while the new catalogue is already interactive.
+        final previous = _resumeIndex;
+        if (previous != null) {
+          final id = _chapters[previous].chapterId;
+          final next = id.isEmpty
+              ? -1
+              : ch.indexWhere((c) => c.chapterId == id);
+          _resumeIndex = next < 0 ? null : next;
+          if (next < 0) _resumeHistory = null;
+        }
         _detail = d;
         _chapters = ch;
       });
@@ -789,6 +806,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
     final route = MaterialPageRoute<void>(
       builder: (_) => ReaderPage(
         bookId: _scopedBookId,
+        readerStore: widget.readerStore,
         title: _detail?.title ?? widget.initialTitle,
         cover: _coverUrl,
         chapters: chapters,

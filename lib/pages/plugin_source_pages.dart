@@ -154,6 +154,7 @@ class PluginSourceHomeBody extends StatefulWidget {
     this.initialChannelId,
     this.showChannelStrip = true,
     this.hasHomeToolbar = false,
+    this.cacheWithLoader = false,
   });
 
   final InstalledPlugin plugin;
@@ -164,6 +165,9 @@ class PluginSourceHomeBody extends StatefulWidget {
   /// Whether to show the channel selector strip at the top.
   final bool showChannelStrip;
   final bool hasHomeToolbar;
+
+  /// Allow injected loaders to exercise disk warmup and memory reuse.
+  final bool cacheWithLoader;
 
   /// Optional test loader to inject synthetic/partial items without FFI.
   final Future<List<PluginDiscoverItem>> Function(
@@ -231,10 +235,17 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
   Future<void> _writeDiskCache(
     InstalledPlugin plugin,
     String channelId,
-    List<PluginDiscoverItem> items,
+    List<PluginDiscoverItem>? items,
   ) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (!identical(_memoryFeedCache[_cacheKey(plugin, channelId)], items)) {
+        return;
+      }
+      if (items == null) {
+        await prefs.remove(_diskCacheKey(plugin, channelId));
+        return;
+      }
       final trimmed = items.take(20).map((e) => e.toJson()).toList();
       await prefs.setString(
         _diskCacheKey(plugin, channelId),
@@ -341,11 +352,13 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
     }
   }
 
+  bool get _useCache => widget.loader == null || widget.cacheWithLoader;
+
   void _loadFromCacheOrFetch() {
     if (_hasRankRail && _pendingBoard == null && _rankBoards.isEmpty) {
       unawaited(_loadRankBoard(_rankBoardIndex));
     }
-    if (widget.loader == null) {
+    if (_useCache) {
       final cached = _memoryFeedCache[_cacheKey(widget.plugin, _channel.id)];
       if (cached != null && cached.isNotEmpty) {
         _items = cached;
@@ -422,11 +435,16 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
       final list = widget.loader != null
           ? await widget.loader!(plugin, channelId)
           : await PluginManager.instance.home(plugin, channel: channelId);
-      if (widget.loader == null && list.isNotEmpty) {
-        _memoryFeedCache[_cacheKey(plugin, channelId)] = list;
-        unawaited(_writeDiskCache(plugin, channelId, list));
-      }
       if (!mounted || activeSeq != _loadSeq) return;
+      if (_useCache) {
+        final key = _cacheKey(plugin, channelId);
+        if (list.isEmpty) {
+          _memoryFeedCache.remove(key);
+        } else {
+          _memoryFeedCache[key] = list;
+        }
+        unawaited(_writeDiskCache(plugin, channelId, _memoryFeedCache[key]));
+      }
       setState(() {
         _items = list;
         _loading = false;
@@ -544,6 +562,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
           );
           final cardWidth = homeShelfCardWidth(context, gridWidth);
           return AppRefreshIndicator(
+            key: ValueKey(_cacheKey(widget.plugin, _channel.id)),
             onRefresh: _refresh,
             child: CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),

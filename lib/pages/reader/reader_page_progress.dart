@@ -1,5 +1,7 @@
 part of '../reader_page.dart';
 
+const _emptyChapterScanLimit = 10;
+
 /// Paging layout, scroll/progress persistence, chapter turns and e-ink refresh
 /// bookkeeping.
 extension _ReaderPageProgress on _ReaderPageState {
@@ -943,6 +945,7 @@ extension _ReaderPageProgress on _ReaderPageState {
   }
 
   Future<void> _next({
+    bool skipEmpty = false,
     bool fromGesture = false,
     bool pageBoundary = false,
   }) async {
@@ -986,12 +989,27 @@ extension _ReaderPageProgress on _ReaderPageState {
                   generation != _readerNavigationGeneration))) {
         return;
       }
-      final turn = _captureChapterTurn(1);
-      _setState(() {
-        _index++;
-        _followDesktopChapter();
-      });
-      await _load(chapterTurn: turn);
+      // Only the explicit empty-page action can advance more than once.
+      // Bound each tap even for books with a very long run of blank entries.
+      final limit = skipEmpty ? _emptyChapterScanLimit : 1;
+      for (var step = 0; step < limit; step++) {
+        if (skipEmpty &&
+            (generation != _readerNavigationGeneration ||
+                !_canSkipEmpty ||
+                !_routeCurrent ||
+                !_appActive)) {
+          break;
+        }
+        final turn = skipEmpty ? null : _captureChapterTurn(1);
+        _setState(() {
+          _index++;
+          _followDesktopChapter();
+        });
+        final load = _load(chapterTurn: turn);
+        final loadGeneration = _loadGeneration;
+        await load;
+        if (!mounted || _loadGeneration != loadGeneration) break;
+      }
     } finally {
       _changingChapter = false;
       _chapterNavigationCompletion = null;

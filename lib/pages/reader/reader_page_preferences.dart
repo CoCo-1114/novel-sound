@@ -860,7 +860,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
             readingOrder: _chapters,
             currentIndex: _index,
             cache: _diskCache,
-            loader: _fetchChapter,
+            loader: (chapter) => _fetchChapter(chapter, forDownload: true),
             onContentAvailable: _onChapterContentAvailable,
             shell: ChapterCacheShell.reader,
             readerPreset: preset,

@@ -102,6 +102,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   double _lastPosition = 0;
   double _lastMaxScroll = 0;
   String? _error;
+  bool _emptyChapter = false;
   ReaderPreferences _preferences = const ReaderPreferences();
   ReaderMenuSettings _menuSettings = const ReaderMenuSettings();
   bool _narrationParagraphJumping = false;

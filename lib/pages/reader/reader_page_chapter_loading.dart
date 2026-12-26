@@ -567,6 +567,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
 
   Chapter get _chapter => _chapters[_index];
 
+  bool get _canSkipEmpty =>
+      _emptyChapter && !_nativeEpub && _index < _chapters.length - 1;
+
   String? _editedChapterText(String chapterId) =>
       ReaderStyleStore.instance.chapterContentEdit(widget.bookId, chapterId);
 
@@ -623,6 +626,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _loading = true;
       _progressReady = false;
       _error = null;
+      _emptyChapter = false;
       _content = '';
       _replacement = null;
       _aiView = null;
@@ -669,7 +673,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           loaded.text;
       final content = _parsedChapterBody(chapter, text);
       if (!_nativeEpub && content.withoutLeadingTitle(chapter.title).isEmpty) {
-        throw const ApiException('本章暂无可显示正文，可切换下一章或从目录选择其他章节');
+        throw const EmptyChapterException();
       }
       final replacement = await _replaceContent(content, chapter.title);
       if (!mounted || generation != _loadGeneration) return;
@@ -742,7 +746,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       if (!mounted || generation != _loadGeneration) return;
       _stopAutoTurn();
       _setState(() {
-        _error = userFacingError(e);
+        _emptyChapter = e is EmptyChapterException;
+        _error = chapterLoadError(e);
         _loading = false;
         _chapterTurnRequest = null;
       });
@@ -894,7 +899,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     return _chapterText(chapter, readDiskCache: false);
   }
 
-  Future<String> _fetchChapter(Chapter chapter) async {
+  Future<String> _fetchChapter(
+    Chapter chapter, {
+    bool forDownload = false,
+  }) async {
     final loader = widget.chapterLoader;
     final ChapterContent content;
     if (loader == null) {
@@ -923,7 +931,11 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         try {
           content = await ApiClient.instance.withCancellation(
             request,
-            () => ApiClient.instance.chapterContent(chapter.itemId),
+            () => ApiClient.instance.chapterContent(
+              chapter.itemId,
+              chapterTitle: chapter.title,
+              allowPlainTextFallback: !forDownload,
+            ),
           );
         } finally {
           _chapterRequestHandles.finish(chapter.itemId, request);
@@ -936,7 +948,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           : ChapterContent.fromPlainText(text, illustrationsChecked: true);
     }
     if (content.withoutLeadingTitle(chapter.title).isEmpty) {
-      throw const ApiException('本章暂无可显示正文，可切换下一章或从目录选择其他章节');
+      throw const EmptyChapterException();
     }
     return content.toCacheText();
   }
@@ -987,7 +999,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       final ChapterContent fetched;
       if (loader == null) {
         fetched = _usesCore
-            ? await ApiClient.instance.chapterContent(chapter.itemId)
+            ? await ApiClient.instance.chapterContent(
+                chapter.itemId,
+                chapterTitle: chapter.title,
+              )
             : ChapterContent.fromCacheText(await _fetchChapter(chapter));
       } else {
         final loadedText = await loader(chapter);

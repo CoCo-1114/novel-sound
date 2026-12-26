@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -31,6 +32,12 @@ class ApplePluginBuild(unittest.TestCase):
                         stub.chmod(0o755)
                     start = self.invoke(directory, platform, FAIL=fail)
                     self.assertEqual(start.returncode, 0, start.stderr)
+                    # Avoid the production one-second polling delay for each fast fixture.
+                    status = Path(directory) / "ci-plugin-host" / "status"
+                    deadline = time.monotonic() + 5
+                    while not status.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(status.exists(), "missing plugin exit status")
                     wait = self.invoke(directory, "wait")
                     self.assertEqual(wait.returncode == 0, not fail, wait.stdout)
                     self.assertIn("target add", wait.stdout)

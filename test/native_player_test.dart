@@ -79,11 +79,13 @@ void main() {
       expect(await publish(), containsPair('coverUrl', url));
       await prefs.save(const BookCoverOptions(wifiOnly: true));
       final restricted = await publish();
-      expect(restricted, containsPair('coverUrl', ''));
+      expect(restricted, containsPair('coverUrl', url));
+      expect(restricted, containsPair('coverOfflineOnly', true));
       expect(restricted, containsPair('coverWifiOnly', true));
       final video = await publish(book: false);
       expect(video, containsPair('coverUrl', url));
       expect(video, isNot(contains('coverWifiOnly')));
+      expect(video, isNot(contains('coverOfflineOnly')));
     },
   );
 

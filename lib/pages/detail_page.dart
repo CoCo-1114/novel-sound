@@ -2495,6 +2495,7 @@ class _DetailPageState extends State<DetailPage> {
           startIndex: index,
           startFraction: resume.startFraction,
           startPosition: resume.startPosition,
+          resumePausedSession: true,
         ),
       );
     } finally {
@@ -3143,6 +3144,7 @@ class _DetailPageState extends State<DetailPage> {
         // Route replacement is independent of playback intent. Both the
         // detail CTA and recent history resume, explicit chapter taps restart.
         resumeSession: resumeAudio,
+        resumePausedSession: resumeAudio,
       ),
       'manga' => ComicReaderPage(
         bookId: _contentId,

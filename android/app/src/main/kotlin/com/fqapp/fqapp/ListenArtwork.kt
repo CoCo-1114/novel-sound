@@ -2,10 +2,25 @@ package com.fqapp.fqapp
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.NetworkCapabilities
 import android.os.Build
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.MalformedURLException
+import java.net.ProtocolException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.math.roundToInt
+
+// Match the Flutter Wi-Fi-only preference, including mixed/VPN networks.
+internal fun isWifiOnlyCoverNetwork(hasTransport: (Int) -> Boolean) =
+    hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+        !hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+        !hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+        !hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) &&
+        !hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)
 
 internal val useFallbackArtwork: Boolean
     get() = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)
@@ -29,20 +44,62 @@ internal fun coverSize(width: Int, height: Int): Pair<Int, Int> {
 }
 
 /** Read once for bounds and decoding, including responses without Content-Length. */
-internal fun readCoverBytes(input: InputStream): ByteArray? {
+internal fun readCoverBytes(input: InputStream, current: () -> Boolean = { true }): ByteArray? {
     val output = ByteArrayOutputStream()
     val chunk = ByteArray(DEFAULT_BUFFER_SIZE)
-    while (true) {
+    while (current()) {
         val read = input.read(chunk)
         if (read < 0) break
         if (output.size() + read > MAX_COVER_BYTES) return null
         output.write(chunk, 0, read)
     }
-    return if (output.size() == 0) null else output.toByteArray()
+    return if (output.size() == 0 || !current()) null else output.toByteArray()
 }
 
-internal fun decodeListenCover(input: InputStream): Bitmap? {
-    val data = readCoverBytes(input) ?: return null
+internal sealed class CoverFetch<out T> {
+    class Loaded<T>(val value: T) : CoverFetch<T>()
+    object Retry : CoverFetch<Nothing>()
+    object Blocked : CoverFetch<Nothing>()
+    object Rejected : CoverFetch<Nothing>()
+}
+
+/** Retry transport failures, never permanent HTTP errors or an undecodable image. */
+internal fun <T : Any> fetchListenCover(
+    current: () -> Boolean,
+    open: () -> HttpURLConnection?,
+    decode: (ByteArray) -> T?
+): CoverFetch<T> {
+    try {
+        if (!current()) return CoverFetch.Blocked
+        val connection = open() ?: return CoverFetch.Blocked
+        try {
+            if (!current()) return CoverFetch.Blocked
+            val status = connection.responseCode
+            if (status == 408 || status == 429 || status in 500..599) return CoverFetch.Retry
+            if (status !in 200..299 || connection.contentLengthLong > MAX_COVER_BYTES) {
+                return CoverFetch.Rejected
+            }
+            if (!current()) return CoverFetch.Blocked
+            val data = connection.inputStream.use { readCoverBytes(it, current) }
+                ?: return CoverFetch.Rejected
+            return CoverFetch.Loaded(decode(data) ?: return CoverFetch.Rejected)
+        } finally {
+            connection.disconnect()
+        }
+    } catch (error: IOException) {
+        return when (error) {
+            is MalformedURLException, is ProtocolException,
+            is SSLHandshakeException, is SSLPeerUnverifiedException -> CoverFetch.Rejected
+            else -> CoverFetch.Retry
+        }
+    } catch (_: RuntimeException) {
+        // Access denied, a disconnected network or a rejected platform bitmap
+        // must not bring down playback. Never print an exception containing a URL.
+        return CoverFetch.Rejected
+    }
+}
+
+internal fun decodeListenCover(data: ByteArray): Bitmap? {
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(data, 0, data.size, options)
     if (options.outWidth <= 0 || options.outHeight <= 0) return null

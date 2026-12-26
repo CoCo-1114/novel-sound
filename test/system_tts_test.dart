@@ -17,6 +17,7 @@ import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/services/book_cover_preferences.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/widgets/reader/reader_player_pill.dart';
@@ -139,6 +140,7 @@ void main() {
     Future<void> Function()? gate,
     String text = '正文。',
     String chapterTitle = '第一章',
+    String cover = '',
     EpubChapterIndex? outline,
     ChapterContent? content,
     Future<String> Function(Chapter)? loader,
@@ -146,6 +148,7 @@ void main() {
   }) => SystemTtsPlayback(
     SystemTtsBook(
       bookId: 'local:book',
+      coverUrl: cover,
       title: '本地书',
       chapters: [
         Chapter(itemId: 'c1', title: chapterTitle, volumeName: '正文'),
@@ -682,6 +685,42 @@ void main() {
       },
     );
   });
+
+  testWidgets(
+    'paused Android narration updates only the cover policy when Wi-Fi settings change',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final prefs = BookCoverPreferences.instance;
+      final notices = <Map>[];
+      messenger.setMockMethodCallHandler(_playerMethods, (call) async {
+        if (call.method == 'startListenForeground') {
+          notices.add(call.arguments as Map);
+        }
+        return null;
+      });
+      const url = 'https://example.invalid/jacket.png';
+      final playback = session(cover: url);
+      try {
+        playback.start();
+        await tester.pump();
+        await playback.pause();
+        await tester.pump();
+        final before = notices.length;
+        await prefs.save(const BookCoverOptions(wifiOnly: true));
+        // No platform channel in this fixture. Let the Wi-Fi probe time out.
+        await tester.pump(const Duration(seconds: 2));
+        expect(notices.length, greaterThan(before));
+        expect(notices.last['coverUrl'], url);
+        expect(notices.last['coverOfflineOnly'], true);
+        expect(notices.last['playing'], false);
+      } finally {
+        await playback.close();
+        await prefs.save(const BookCoverOptions());
+        await tester.pump();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets('Android speech seeking replaces the queue and respects pause', (
     tester,

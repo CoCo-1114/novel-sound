@@ -566,6 +566,10 @@ class NativePlayerPlugin internal constructor(
                         call.argument<Boolean>("coverWifiOnly") ?: false
                     )
                     putExtra(
+                        ListenKeepAliveService.EXTRA_COVER_OFFLINE_ONLY,
+                        call.argument<Boolean>("coverOfflineOnly") ?: false
+                    )
+                    putExtra(
                         ListenKeepAliveService.EXTRA_PLAYING,
                         call.argument<Boolean>("playing") ?: true
                     )

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -9,8 +8,8 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/audio_extra.dart';
 import '../../services/audio_page_theme.dart';
 import '../../services/playback_format.dart';
-import '../../services/poster_cache.dart';
 import '../home/home_design.dart';
+import 'audio_cover_card.dart';
 import 'audio_tone_chip.dart';
 
 /// Listening page header.
@@ -274,8 +273,13 @@ class _AudioBookCardState extends State<AudioBookCard> {
           builder: (context, constraints) => Stack(
             fit: StackFit.expand,
             children: [
-              _CoverImage(
+              AudioCoverImage(
                 url: widget.cover,
+                decodeWidth:
+                    (constraints.maxWidth *
+                            MediaQuery.devicePixelRatioOf(context))
+                        .ceil()
+                        .clamp(640, 1024),
                 placeholder: palette.soft,
                 iconColor: palette.muted,
               ),
@@ -520,48 +524,6 @@ class _IntroSide extends StatelessWidget {
   }
 }
 
-class _CoverImage extends StatelessWidget {
-  final String url;
-
-  /// 占位底色与图标色由调用方给：旧卡片用 HomePalette，简介卡用取色主题。
-  final Color placeholder;
-  final Color iconColor;
-
-  const _CoverImage({
-    required this.url,
-    required this.placeholder,
-    required this.iconColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    if (url.isEmpty) {
-      return Container(
-        color: placeholder,
-        alignment: Alignment.center,
-        child: Icon(LucideIcons.book_open, color: iconColor, size: 36),
-      );
-    }
-    return CachedNetworkImage(
-      cacheManager: PosterCache.instance,
-      httpHeaders: PosterCacheFileService.coverHeaders,
-      imageUrl: url,
-      fit: BoxFit.contain,
-      memCacheWidth: (MediaQuery.devicePixelRatioOf(context) * 293)
-          .ceil()
-          .clamp(640, 1024),
-      fadeInDuration: Duration.zero,
-      fadeOutDuration: Duration.zero,
-      placeholder: (context, _) => Container(color: placeholder),
-      errorWidget: (context, _, _) => Container(
-        color: placeholder,
-        alignment: Alignment.center,
-        child: Icon(LucideIcons.book_open, color: iconColor, size: 36),
-      ),
-    );
-  }
-}
-
 /// Two-line opening excerpt of the current chapter.
 class AudioExcerpt extends StatelessWidget {
   final String text;
@@ -647,31 +609,12 @@ class AudioRelatedRow extends StatelessWidget {
                     child: SizedBox(
                       width: 44,
                       height: 58,
-                      child: work.cover.isEmpty
-                          ? ColoredBox(
-                              color: theme.card,
-                              child: Icon(
-                                work.kind == 'video'
-                                    ? LucideIcons.clapperboard
-                                    : LucideIcons.book,
-                                size: 18,
-                                color: theme.muted,
-                              ),
-                            )
-                          : Image.network(
-                              work.cover,
-                              fit: BoxFit.cover,
-                              // 44x58 logical thumbnail; decode at 2×.
-                              cacheWidth: 96,
-                              errorBuilder: (context, _, _) => ColoredBox(
-                                color: theme.card,
-                                child: Icon(
-                                  LucideIcons.book,
-                                  size: 18,
-                                  color: theme.muted,
-                                ),
-                              ),
-                            ),
+                      child: AudioCoverImage(
+                        url: work.cover,
+                        video: work.kind == 'video',
+                        iconSize: 18,
+                        decodeWidth: 96,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 9),
@@ -1496,30 +1439,12 @@ class _AudioIntroCardState extends State<AudioIntroCard> {
                       child: SizedBox(
                         width: 28,
                         height: 40,
-                        child: related.cover.isEmpty
-                            ? ColoredBox(
-                                color: theme.card,
-                                child: Icon(
-                                  related.kind == 'video'
-                                      ? LucideIcons.clapperboard
-                                      : LucideIcons.book,
-                                  size: 14,
-                                  color: theme.muted,
-                                ),
-                              )
-                            : Image.network(
-                                related.cover,
-                                fit: BoxFit.cover,
-                                cacheWidth: 64,
-                                errorBuilder: (context, _, _) => ColoredBox(
-                                  color: theme.card,
-                                  child: Icon(
-                                    LucideIcons.book,
-                                    size: 14,
-                                    color: theme.muted,
-                                  ),
-                                ),
-                              ),
+                        child: AudioCoverImage(
+                          url: related.cover,
+                          video: related.kind == 'video',
+                          iconSize: 14,
+                          decodeWidth: 64,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1569,7 +1494,7 @@ class _AudioIntroCardState extends State<AudioIntroCard> {
           child: SizedBox(
             width: 36,
             height: 54,
-            child: _CoverImage(
+            child: AudioCoverImage(
               url: widget.cover,
               placeholder: theme.card,
               iconColor: theme.muted,

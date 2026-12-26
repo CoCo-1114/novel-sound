@@ -118,6 +118,7 @@ void main() {
                 as AudioPage;
         expect(page.startIndex, 1);
         expect(page.resumeSession, isTrue);
+        expect(page.resumePausedSession, isTrue);
         final player = ControlledNativePlayer();
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpWidget(
@@ -942,6 +943,7 @@ void main() {
           expect(page, isA<AudioPage>());
           expect((page as AudioPage).startIndex, 1);
           expect(page.resumeSession, isFalse);
+          expect(page.resumePausedSession, isFalse);
           expect(page.bookId, 'book');
         } else {
           expect(page, isA<ComicReaderPage>());

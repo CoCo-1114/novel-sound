@@ -637,6 +637,7 @@ void main() {
         final page = observer.entry as AudioPage;
         expect(page.startIndex, scenario.resume ? 1 : 0);
         expect(page.resumeSession, scenario.resume);
+        expect(page.resumePausedSession, scenario.resume);
         expect(page.sourceLoaderToneId, 'voice');
         await pumpReaderWidget(tester, const SizedBox.shrink());
       },
@@ -708,6 +709,23 @@ void main() {
         await file.delete();
         await expectLater(page.sourceLoader!('cached-audio'), throwsStateError);
         await expectLater(page.sourceLoader!('missing'), throwsStateError);
+        // The download key contains only the chapter and tone; the cache
+        // may have been replaced by another book after this snapshot.
+        await file.writeAsBytes([1, 2, 3, 4]);
+        await audio.saveChapter(
+          CachedAudioChapter(
+            bookId: 'other',
+            itemId: 'cached-audio',
+            toneId: 'tone-a',
+            title: '另一本书',
+            index: 1,
+            keyHex: '',
+            bytes: 4,
+            filePath: file.path,
+            cachedAt: 2,
+          ),
+        );
+        await expectLater(page.sourceLoader!('cached-audio'), throwsStateError);
       });
       await pumpReaderWidget(tester, const SizedBox.shrink());
     },

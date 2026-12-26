@@ -1032,6 +1032,61 @@ void main() {
     );
   }
 
+  testWidgets('a buffering reset recovers without a manual play or seek', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    final player = session.players.single;
+    player.emitPosition(const Duration(milliseconds: 37500));
+    await _flush(tester);
+    player.emitBuffering(true);
+    player.emitPosition(Duration.zero);
+    await _flush(tester);
+    player.emitBuffering(false);
+    await _flush(tester);
+    expect(player.position, const Duration(milliseconds: 37500));
+    expect(player.calls.where((call) => call.startsWith('seek:')), [
+      'seek:37500ms',
+    ]);
+    expect(
+      session.store.writes.where((entry) => entry['seekFrom'] != null),
+      isEmpty,
+    );
+  });
+
+  for (final rewind in [false, true]) {
+    testWidgets(
+      'play after a transient zero restores the decoder position (back 15s: $rewind)',
+      (tester) async {
+        final session = _Session();
+        await _mount(tester, session);
+        final player = session.players.single;
+        player.emitPosition(const Duration(milliseconds: 37500));
+        await _flush(tester);
+        player.emitBuffering(true);
+        player.emitPosition(Duration.zero);
+        await _flush(tester);
+        await tester.tap(find.byTooltip('暂停'));
+        player.emitBuffering(false);
+        await _flush(tester);
+        if (rewind) {
+          await tester.tap(find.text('-15 s'));
+          await _flush(tester);
+        }
+        await tester.tap(find.byTooltip('播放'));
+        await _flush(tester);
+        final expected = Duration(milliseconds: rewind ? 22500 : 37500);
+        expect(player.position, expected);
+        expect(player.isPlaying, isTrue);
+        expect(
+          session.store.entry?['position'],
+          expected.inMilliseconds / 1000,
+        );
+      },
+    );
+  }
+
   testWidgets(
     'intentional seek to zero and a fresh chapter can start at zero',
     (tester) async {
@@ -1043,6 +1098,11 @@ void main() {
       await tester.tap(find.text('-15 s'));
       await _flush(tester);
       expect(session.store.entry?['position'], 0);
+      await tester.tap(find.byTooltip('暂停'));
+      await _flush(tester);
+      await tester.tap(find.byTooltip('播放'));
+      await _flush(tester);
+      expect(player.position, Duration.zero);
       player.emitPosition(const Duration(seconds: 42));
       await _flush(tester);
       await tester.tap(find.byTooltip('下一章'));

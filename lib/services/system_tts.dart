@@ -21,6 +21,7 @@ import 'api_client.dart';
 import 'audio_playback_choice.dart';
 import 'audio_preferences.dart';
 import 'backend_transport.dart';
+import 'book_cover_preferences.dart';
 import 'chapter_cache_store.dart';
 import 'chapter_text_formatter.dart';
 import 'listening_session.dart';
@@ -1172,6 +1173,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       DesktopSystemSession.instance.addListener(_systemSessionChanged);
     }
     book.replacementStore.changes.addListener(_replacementChanged);
+    if (isAndroidPlatform && book.coverUrl.isNotEmpty) {
+      BookCoverPreferences.instance.addListener(_syncNotification);
+    }
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
         playbackAppIsActive(WidgetsBinding.instance.lifecycleState!);
@@ -2512,6 +2516,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _progressNotification?.cancel();
     _replacementCancellation?.cancel();
     book.replacementStore.changes.removeListener(_replacementChanged);
+    BookCoverPreferences.instance.removeListener(_syncNotification);
     ++_generation;
     _loadRequest?.cancel();
     _resetQueue(_offset);

@@ -953,10 +953,13 @@ class NativePlayer {
         },
         'title': title,
         'episode': episode,
-        'coverUrl': wifiOnly && BookCoverPreferences.instance.offlineOnly
-            ? ''
-            : coverUrl,
-        if (wifiOnly) 'coverWifiOnly': true,
+        // Keep the URL as identity for an already loaded cover. A missing
+        // URL clears artwork, going offline only prevents new downloads.
+        'coverUrl': coverUrl,
+        if (wifiOnly) ...{
+          'coverWifiOnly': true,
+          'coverOfflineOnly': BookCoverPreferences.instance.offlineOnly,
+        },
         'playing': playing,
         'hasPrev': hasPrev,
         'hasNext': hasNext,

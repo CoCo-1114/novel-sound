@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/media_item.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/audio_page_theme.dart';
+import '../services/book_cover_preferences.dart';
 import '../services/audio_playback_choice.dart';
 import '../services/narration_roles.dart';
 import '../services/system_tts.dart';
@@ -143,6 +144,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
     if (!_requestedColor &&
+        !BookCoverScope.of(context).offlineOnly &&
         !HomePalette.of(context).eink &&
         RegExp(r'^https?://').hasMatch(tts.book.coverUrl)) {
       _requestedColor = true;
@@ -604,7 +606,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
     author: '',
     badge: '',
     ep: '',
-    kind: 'novel',
+    kind: 'book',
   );
 
   Widget _cover(HomePalette p, double width) => Container(
@@ -624,6 +626,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
       item: _coverItem,
       width: width,
       height: width * 4 / 3,
+      fit: BoxFit.contain,
       radius: 12,
       fallback: _BookJacket(title: tts.book.title, width: width),
     ),

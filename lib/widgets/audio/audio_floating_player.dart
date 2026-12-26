@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_theme.dart';
 import '../../services/audio_page_theme.dart';
+import '../../services/book_cover_preferences.dart';
 import '../../services/poster_cache.dart';
 import 'audio_floating_glyphs.dart';
 
@@ -98,8 +99,9 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     einkModeNotifier.addListener(_motionChanged);
-    unawaited(_loadColor());
   }
+
+  bool _offlineOnly = true;
 
   void _motionChanged() {
     setState(() {});
@@ -121,6 +123,9 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final offlineOnly = BookCoverScope.of(context).offlineOnly;
+    if (_offlineOnly && !offlineOnly) unawaited(_loadColor());
+    _offlineOnly = offlineOnly;
     final media = MediaQuery.of(context);
     _systemReducedMotion =
         media.disableAnimations || media.accessibleNavigation;
@@ -132,7 +137,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.cover != widget.cover) {
       _background = const Color(0xFC666666);
-      unawaited(_loadColor());
+      if (!_offlineOnly) unawaited(_loadColor());
     }
     _syncRotation();
   }
@@ -273,6 +278,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
                     widthFactor: math.sqrt1_2,
                     heightFactor: math.sqrt1_2,
                     child: CachedNetworkImage(
+                      key: ValueKey(_offlineOnly),
                       imageUrl: widget.cover,
                       cacheManager: PosterCache.instance,
                       httpHeaders: PosterCacheFileService.coverHeaders,

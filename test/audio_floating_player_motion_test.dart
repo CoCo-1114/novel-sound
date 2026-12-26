@@ -2,6 +2,11 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:fqapp/services/book_cover_preferences.dart';
+import 'package:fqapp/services/poster_cache.dart';
+import 'package:fqapp/widgets/audio/audio_cover_card.dart';
 import 'package:fqapp/widgets/audio/audio_floating_player.dart';
 
 const _width = 162.0;
@@ -66,7 +71,9 @@ void main() {
   ) async {
     await _pump(tester, closes: [0], cover: 'https://example.invalid/book.png');
     final image = find.byType(CachedNetworkImage);
-    expect(tester.widget<CachedNetworkImage>(image).fit, BoxFit.contain);
+    final jacket = tester.widget<CachedNetworkImage>(image);
+    expect(jacket.fit, BoxFit.contain);
+    expect(jacket.httpHeaders, PosterCacheFileService.coverHeaders);
     final size = tester.getSize(image);
     final disc = tester.getSize(find.byType(ClipOval));
     expect(
@@ -74,6 +81,50 @@ void main() {
       closeTo(disc.width, 0.001),
     );
   });
+
+  testWidgets(
+    'a blocked book card retries when Wi-Fi returns without changing the file key',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      late ValueChanged<bool> changeWifi;
+      final prefs = BookCoverPreferences(
+        observeWifi: (callback) {
+          changeWifi = callback;
+          return () {};
+        },
+      );
+      addTearDown(prefs.dispose);
+      await prefs.save(const BookCoverOptions(wifiOnly: true));
+      const url = 'https://example.invalid/portrait.jpg';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BookCoverScope(
+            notifier: prefs,
+            child: const Center(
+              child: SizedBox(
+                width: 48,
+                height: 64,
+                child: AudioCoverImage(url: url),
+              ),
+            ),
+          ),
+        ),
+      );
+      final image = find.byType(CachedNetworkImage);
+      final offline = tester.element(image);
+      expect(
+        tester.widget<CachedNetworkImage>(image).httpHeaders,
+        PosterCacheFileService.coverHeaders,
+      );
+      changeWifi(true);
+      await tester.pump();
+      expect(tester.element(image), isNot(same(offline)));
+      final online = tester.widget<CachedNetworkImage>(image);
+      expect(online.imageUrl, url);
+      expect(online.fit, BoxFit.contain);
+      expect(online.cacheKey, isNull);
+    },
+  );
 
   testWidgets('rests at the bottom-left with a 1dp inset', (tester) async {
     final closes = <int>[0];

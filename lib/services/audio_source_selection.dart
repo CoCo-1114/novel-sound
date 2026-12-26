@@ -261,6 +261,14 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     final saved = await _history
         .load(choice.bookId)
         .catchError((Object _) => null);
+    // The directory still uses source order. Legacy episode indices use
+    // playback order, which may be reversed for this particular work.
+    final savedIndex = ReaderChapterOrder.instance.resolveResumeSourceIndex(
+      choice.bookId,
+      directory,
+      saved,
+      audioOnly: true,
+    );
     final originalChapter = _chapters.isEmpty ? null : _chapters[_index];
     // The request's source family belongs to the page the user opened. When a
     // saved work preference points at the related novel, the recording alias
@@ -360,7 +368,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
       index = exact >= 0 ? exact : _narratorChapterIndex(directory);
     } else {
       index =
-          resumeAudioChapterIndex(saved, directory) ??
+          savedIndex ??
           (choice.bookId == request.bookId
               ? _index.clamp(0, directory.length - 1)
               : 0);
@@ -420,7 +428,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
             'position_ms=${position.inMilliseconds}',
       );
     } else if (!explicit) {
-      final sameChapter = resumeAudioChapterIndex(saved, directory) == index;
+      final sameChapter = savedIndex == index;
       final sameTone =
           (saved?['requestedToneId'] ?? saved?['toneId']) == source.toneId;
       // Null lets _openChapter restore the same history with the book's
@@ -661,7 +669,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         choice.bookId,
         directory,
       );
-      var anchor = _captureTextAnchor(_player?.position ?? _position.value);
+      var anchor = _captureTextAnchor(_resumePosition);
       final index = _selectionChapter(ordered, anchor);
       final chapterId = ordered[index].itemId;
       final currentChapterId = _chapters.isEmpty
@@ -694,9 +702,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
       // can advance during network preparation, so capture the anchor again.
       await transaction.oldPlayer?.pause();
       if (!current()) throw StateError('声音切换已取消');
-      anchor = _captureTextAnchor(
-        transaction.oldPlayer?.position ?? _position.value,
-      );
+      anchor = _captureTextAnchor(_resumePosition);
       var landing = _selectionLanding(
         track,
         anchor,
@@ -846,7 +852,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     final autoAdvance = _autoAdvance,
         shelf = _inShelf,
         previousCompleted = _completed;
-    final oldPosition = transaction.oldPlayer?.position ?? _position.value;
+    final oldPosition = _resumePosition;
     final oldCheckpoint = _checkpoint;
     final oldDuration = _duration,
         subtitles = _originalSubtitles,

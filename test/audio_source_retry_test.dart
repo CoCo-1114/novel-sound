@@ -858,6 +858,10 @@ void main() {
       tester,
       () => players.length == 2 && players.last.isCreated,
     );
+    // A decoder reset while the default voice is resolving must not
+    // restart the current chapter when the replacement becomes ready.
+    players.first.emitPosition(Duration.zero);
+    await tester.pump();
     extras.complete(
       const AudioExtras(
         tones: AudioToneSet(
@@ -882,6 +886,10 @@ void main() {
                 player.isCreated &&
                 player.calls.contains('create:https://cdn.example/2-1.m4a'),
           ),
+    );
+    expect(
+      players.singleWhere((player) => player.isPlaying).position,
+      const Duration(seconds: 2),
     );
     expect(
       _sourceRequests.map(

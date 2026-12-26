@@ -1,5 +1,6 @@
 import 'package:fqapp/widgets/home/home_shelf.dart';
 import 'package:fqapp/widgets/shell_dock_spacing.dart';
+import 'package:fqapp/widgets/wenku/src/dock_layout.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
@@ -104,7 +105,26 @@ void main() {
     await t.tap(find.text('我的'));
     expect(selected, 3);
   });
-  testWidgets('root clearance delta', (t) async {
+  testWidgets('没有底栏时只保留系统安全区和内容间距', (t) async {
+    await t.pumpWidget(
+      const MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(padding: EdgeInsets.only(bottom: 24)),
+          child: SizedBox(key: Key('standalone')),
+        ),
+      ),
+    );
+    final context = t.element(find.byKey(const Key('standalone')));
+    expect(homeBottomClearance(context), 48);
+    expect(DockLayout.scrollPaddingOf(context), 48);
+  });
+
+  testWidgets('首页和档案页只计一次实际底栏、系统安全区和自定义间距', (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..padding = const FakeViewPadding(bottom: 24)
+      ..viewPadding = const FakeViewPadding(bottom: 24);
+    addTearDown(t.view.reset);
     await t.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => t.binding.setSurfaceSize(null));
     final samples = <double>[];
@@ -138,6 +158,12 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      final height = t.getSize(find.byType(ShellDock)).height;
+      expect(result, height + 24);
+      expect(
+        DockLayout.scrollPaddingOf(t.element(find.byType(ShellDockSpacing))),
+        result,
+      );
       samples.add(result);
     }
 

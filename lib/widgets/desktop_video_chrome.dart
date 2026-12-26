@@ -293,6 +293,7 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
       final control = DesktopVolumeControl(
         size: size,
         value: value,
+        boost: DesktopPlatform.instance.videoVolumeBoost(c.player?.playerId),
         unmute: PlayerPanelPreferences.takeUnmuteLevel,
         onChanged: _changeVolume,
         onOpenChanged: (open) {

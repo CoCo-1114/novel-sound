@@ -121,6 +121,9 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
                 builder: (_, value, _) => DesktopVolumeControl(
                   color: Colors.white,
                   value: value,
+                  boost: DesktopPlatform.instance.videoVolumeBoost(
+                    widget.player?.playerId,
+                  ),
                   unmute: PlayerPanelPreferences.takeUnmuteLevel,
                   onChanged: _changeDesktopVolume,
                   onOpenChanged: (open) {

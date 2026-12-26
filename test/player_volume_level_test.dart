@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/desktop_listening_volume.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,6 +13,8 @@ void main() {
     PlayerPanelPreferences.resetVolumeForTesting();
   });
   tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    DesktopListeningVolume.resetForTest();
     PlayerPanelPreferences.setDefaultMute(false);
     PlayerPanelPreferences.resetVolumeForTesting();
   });
@@ -35,16 +39,49 @@ void main() {
     expect(PlayerPanelPreferences.volumeLevel, .3);
   });
 
-  test('first unmute without a chosen level goes to 50%, then sticks', () {
+  test('a deliberate 50% desktop setting survives mute and reload', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    SharedPreferences.setMockInitialValues({
+      PlayerPanelPreferences.volumeLevelKey: .5,
+    });
+    await PlayerPanelPreferences.loadVolumeLevel();
     PlayerPanelPreferences.setDefaultMute(true);
-    expect(
-      PlayerPanelPreferences.takeUnmuteLevel(),
-      PlayerPanelPreferences.firstUnmuteLevel,
-    );
+    expect(PlayerPanelPreferences.takeUnmuteLevel(), .5);
+    expect(PlayerPanelPreferences.playbackVolume, 0);
     PlayerPanelPreferences.setDefaultMute(false);
-    // The next episode / new player keeps 50% instead of full volume.
     expect(PlayerPanelPreferences.playbackVolume, .5);
   });
+
+  test('late preference reads preserve desktop adjustments and mute', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    SharedPreferences.setMockInitialValues({
+      PlayerPanelPreferences.volumeLevelKey: .7,
+      DesktopListeningVolume.key: .6,
+    });
+    final video = PlayerPanelPreferences.loadVolumeLevel();
+    final listening = DesktopListeningVolume.load();
+    PlayerPanelPreferences.selectVolume(.26);
+    DesktopListeningVolume.select(0);
+    await Future.wait([video, listening]);
+    expect(PlayerPanelPreferences.takeUnmuteLevel(), .26);
+    expect(DesktopListeningVolume.level.value, 0);
+    expect(DesktopListeningVolume.unmute(), .6);
+  });
+
+  test(
+    'first mobile unmute without a chosen level goes to 50%, then sticks',
+    () {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      PlayerPanelPreferences.setDefaultMute(true);
+      expect(
+        PlayerPanelPreferences.takeUnmuteLevel(),
+        PlayerPanelPreferences.firstUnmuteLevel,
+      );
+      PlayerPanelPreferences.setDefaultMute(false);
+      // The next episode / new player keeps 50% instead of full volume.
+      expect(PlayerPanelPreferences.playbackVolume, .5);
+    },
+  );
 
   test('unmute returns to a level chosen earlier', () {
     PlayerPanelPreferences.selectVolume(.8);

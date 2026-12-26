@@ -85,6 +85,28 @@ void main() {
     return mouse;
   }
 
+  testWidgets(
+    'first desktop unmute restores 100% without pinning future playback to half',
+    (tester) async {
+      final player = await mount(tester, short: true);
+      await tester.tap(button);
+      await tester.pump();
+      expect(player.calls.last, 'volume:0.0');
+      await tester.tap(button);
+      await tester.pump();
+      expect(player.calls.last, 'volume:1.0');
+      await tester.pump(const Duration(milliseconds: 450));
+      PlayerPanelPreferences.resetVolumeForTesting();
+      await PlayerPanelPreferences.loadVolumeLevel();
+      expect(PlayerPanelPreferences.playbackVolume, 1);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    }),
+  );
+
   testWidgets('macOS low setting survives controls auto-hide', (tester) async {
     final player = await mount(tester, short: true);
     final mouse = await hover(tester);

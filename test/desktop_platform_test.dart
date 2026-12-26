@@ -41,6 +41,7 @@ void main() {
     var samples = 0;
     final diagnostics = WindowsAudioDiagnostics(
       id: 314,
+      boostEnabled: () => true,
       readProperty: (key) async => switch (key) {
         'volume' => '50',
         'aid' => '2',
@@ -66,6 +67,7 @@ void main() {
     expect(text, contains('windows-audio'));
     expect(text, contains('id=314 reason=volume requested=80.0'));
     expect(text, contains('volume=50 mute=no aid=2'));
+    expect(text, contains('boostDb=6'));
     expect(text, contains('sessionGain=0.25 peak=0.125'));
     diagnostics.schedule('seek');
     diagnostics.cancel();

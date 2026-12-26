@@ -3900,9 +3900,15 @@ class _DramaFeedCard extends StatelessWidget {
                     builder: (_, muted, _) => Material(
                       color: Colors.black54,
                       shape: const CircleBorder(),
-                      child: DesktopVideoVolumeButton(
-                        muted: muted,
-                        onChanged: playback!.setVolume,
+                      child: ValueListenableBuilder<int?>(
+                        valueListenable: playback!.textureId,
+                        builder: (_, _, _) => DesktopVideoVolumeButton(
+                          muted: muted,
+                          boost: DesktopPlatform.instance.videoVolumeBoost(
+                            playback!.player?.playerId,
+                          ),
+                          onChanged: playback!.setVolume,
+                        ),
                       ),
                     ),
                   )

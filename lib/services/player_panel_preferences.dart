@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'desktop_platform.dart' show isMediaDesktop;
 import 'player_style_config.dart';
 
 /// 更多面板里「需要落盘」的那几项的官方存储语义。
@@ -41,15 +42,11 @@ class PlayerPanelPreferences {
 
   /// 播放器自己的音量档位（0..1），与静音分开记。
   ///
-  /// 播放器音量是叠在系统音量之上的比例：1.0 就是「跟系统音量一样大」。
-  /// 以前解除静音、换集、新建播放器一律回到 1.0，开了默认静音的用户一点
-  /// 音量就先被拉到系统音量满档，再降到自己选的档位，耳朵受不了。现在
-  /// 用户选过的常用档位单独记住并落盘。
-  /// 没选过时，有声起播仍是 1.0，不改变从未调过音量的用户的行为；但从静音
-  /// 解除时用 [firstUnmuteLevel]，不让第一次解除静音就是系统满音量。
+  /// 桌面端初始档位为 100%，首次静音再恢复也应保持这一档。
+  /// mpv 的 50% 会衰减约 18 dB，不能把它当作用户的选择写回。
   static const volumeLevelKey = 'player_volume_level';
 
-  /// 从未选过档位时，解除静音落到的音量。
+  /// 移动端从未选过档位时，解除静音落到的音量。
   static const firstUnmuteLevel = .5;
 
   /// 低于它的档位仅用于本次会话，避免把拖到 0 途中经过的极小值存到下次启动。
@@ -74,6 +71,7 @@ class PlayerPanelPreferences {
     try {
       final preferences = await SharedPreferences.getInstance();
       final saved = preferences.getDouble(volumeLevelKey);
+      if (_levelChosen || _quietLevel != null) return;
       if (saved != null && saved.isFinite && saved >= _minRememberedLevel) {
         _volumeLevel = saved.clamp(_minRememberedLevel, 1.0).toDouble();
         _levelChosen = true;
@@ -99,10 +97,9 @@ class PlayerPanelPreferences {
 
   /// 解除静音（喇叭图标、静音药丸、关闭「默认静音」）时应恢复的音量。
   ///
-  /// 选过档位就回到那一档；从未选过时用 [firstUnmuteLevel] 并把它记成
-  /// 当前档位，之后换集、新播放器都沿用它，不会又回到系统满音量。
+  /// 桌面沿用静音前的非零档位。移动端保留首次解除静音的保护档。
   static double takeUnmuteLevel() {
-    if (_quietLevel != null) return _quietLevel!;
+    if (isMediaDesktop || _quietLevel != null) return sessionVolumeLevel;
     if (!_levelChosen) _remember(firstUnmuteLevel);
     return _volumeLevel;
   }

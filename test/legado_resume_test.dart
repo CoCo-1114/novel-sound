@@ -118,6 +118,7 @@ class _DelayedCache extends _FakeLegadoService {
 class _Refreshing extends _FakeLegadoService {
   _Refreshing() : super(_chapters);
   final ideaLoads = <String>[];
+  final ideaChapters = <int>{};
   final calls = <int, int>{};
   @override
   Future<LegadoChapterContent> content(
@@ -142,6 +143,7 @@ class _Refreshing extends _FakeLegadoService {
     LegadoChapterItem chapter,
     String rawText,
   ) async {
+    ideaChapters.add(chapter.index);
     ideaLoads.add(rawText);
     return ChapterIdeas(
       paragraphs: [
@@ -277,14 +279,22 @@ void main() {
   ) async {
     final service = _Refreshing();
     await openReader(tester, service, prefetch: true);
-    // Neighbour prefetch awaits real store I/O between chapters.
-    for (var i = 0; i < 30 && service.ideaLoads.length < 3; i++) {
-      await pumpReaderAndSettle(tester);
+    // The next neighbour starts only after the previous one's real Hive I/O.
+    // An idle frame (or three callbacks for fewer chapters) is insufficient.
+    const expected = {18, 19, 20};
+    final waiting = Stopwatch()..start();
+    while (!service.ideaChapters.containsAll(expected) &&
+        waiting.elapsed < const Duration(seconds: 10)) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
     }
-    expect(service.calls[19], 1);
-    expect(service.calls[18], 1);
-    expect(service.calls[20], 1);
-    expect(service.ideaLoads.length, greaterThanOrEqualTo(3));
+    await pumpReaderAndSettle(tester);
+    expect(service.ideaChapters, containsAll(expected));
+    for (final index in expected) {
+      expect(service.calls[index], 1, reason: 'chapter $index');
+    }
   });
   testWidgets('Legado chapter-only rules expose the toolbar action', (
     tester,

@@ -508,19 +508,33 @@ void main() {
   });
 
   testWidgets(
-    'novel entry renders cached text at the first available chapter',
+    'a verified novel opens without another scan and refreshes on return',
     (tester) async {
       await tester.runAsync(seed);
+      novels.start = Future.value((
+        book: novels.memory.catalogs['cached']!,
+        index: 1,
+      ));
       await pumpReaderWidget(tester, app(classic: false));
       await settle(tester);
       await tester.tap(find.text('已缓存'));
       await settle(tester);
+      final scans = library.loads;
+      final idLookups = novels.idLookups;
       await tester.tap(find.byKey(const ValueKey('cached-book:cached:')));
       await settle(tester);
+      expect(novels.checkedBook, 'cached');
+      expect(novels.checkedIds, {'available'});
+      expect(library.loads, scans);
+      expect(novels.idLookups, idLookups);
       final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
       expect(reader.startIndex, 1);
       expect(reader.bookId, 'cached');
+      expect(reader.localOnly, isTrue);
       expect(find.textContaining('这是一段本地缓存的小说正文。'), findsWidgets);
+      Navigator.of(tester.element(find.byType(ReaderPage))).pop();
+      await settle(tester);
+      expect(library.loads, scans + 1);
       expect(tester.takeException(), isNull);
       await pumpReaderWidget(tester, const SizedBox.shrink());
       await tester.runAsync(
@@ -528,6 +542,88 @@ void main() {
       );
     },
   );
+
+  testWidgets('a change while verifying a novel discards the stale start', (
+    tester,
+  ) async {
+    await tester.runAsync(seed);
+    final pending = Completer<({CachedBook book, int index})?>();
+    novels.start = pending.future;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(home: CachedLibraryPage(library: library)),
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('cached-book:cached:')));
+    await tester.pump();
+    expect(novels.checkedBook, 'cached');
+    expect(library.loads, 1);
+    library.replace(const CachedLibrarySnapshot([]));
+    pending.complete((book: novels.memory.catalogs['cached']!, index: 1));
+    await pumpReaderAndSettle(tester);
+    expect(
+      library.loads,
+      2,
+      reason: 'The failed tap already refreshed the list.',
+    );
+    expect(find.byType(ReaderPage), findsNothing);
+    expect(find.text('缓存已失效，请重新下载'), findsOneWidget);
+    expect(find.byKey(const ValueKey('cached-book:cached:')), findsNothing);
+  });
+
+  testWidgets(
+    'a missing start triggers reconciliation before opening the repaired entry',
+    (tester) async {
+      await tester.runAsync(seed);
+      final previous = library.snapshot.entries.single;
+      library.replace(
+        CachedLibrarySnapshot([
+          CachedContent(
+            item: previous.item,
+            chapters: previous.chapters,
+            cachedIds: {'missing', 'available'},
+            bytes: 128,
+          ),
+        ]),
+      );
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(home: CachedLibraryPage(library: library)),
+      );
+      await pumpReaderAndSettle(tester);
+      // A file disappeared without a notification. Only a scan sees the repair.
+      library.snapshot = CachedLibrarySnapshot([previous]);
+      await tester.tap(find.byKey(const ValueKey('cached-book:cached:')));
+      await settle(tester);
+      expect(novels.checkedIds, {'missing', 'available'});
+      expect(library.loads, 2);
+      final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+      expect(reader.localOnly, isTrue);
+      expect(reader.startIndex, 1);
+      expect(find.textContaining('这是一段本地缓存的小说正文。'), findsWidgets);
+    },
+  );
+
+  testWidgets('a partial inventory is reconciled before opening a book', (
+    tester,
+  ) async {
+    await tester.runAsync(seed);
+    library.replace(
+      CachedLibrarySnapshot(library.snapshot.entries, failedKinds: {'漫画'}),
+    );
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(home: CachedLibraryPage(library: library)),
+    );
+    await pumpReaderAndSettle(tester);
+    library.snapshot = const CachedLibrarySnapshot([]);
+    await tester.tap(find.byKey(const ValueKey('cached-book:cached:')));
+    await pumpReaderAndSettle(tester);
+    expect(novels.checkedBook, isNull);
+    expect(library.loads, 2);
+    expect(find.byType(ReaderPage), findsNothing);
+    expect(find.text('缓存已失效，请重新下载'), findsOneWidget);
+  });
 
   for (final kind in ['video', 'manju']) {
     testWidgets('墨水屏下点击 $kind 缓存不重扫，恢复后打开原播放器和对应集号', (tester) async {
@@ -724,6 +820,21 @@ class _WidgetCachedLibrary extends CachedLibrary {
 
 class _WidgetChapterCache extends ChapterCacheStore {
   final memory = MemoryChapterCache();
+  Future<({CachedBook book, int index})?>? start;
+  String? checkedBook;
+  Set<String>? checkedIds;
+  int idLookups = 0;
+
+  @override
+  Future<({CachedBook book, int index})?> verifiedBookStart(
+    String bookId, {
+    required Set<String> expectedIds,
+    required bool reversed,
+  }) async {
+    checkedBook = bookId;
+    checkedIds = expectedIds;
+    return start;
+  }
 
   @override
   Future<String?> read({required String bookId, required String chapterId}) =>
@@ -748,8 +859,10 @@ class _WidgetChapterCache extends ChapterCacheStore {
   Future<void> saveBook(CachedBook book) => memory.saveBook(book);
 
   @override
-  Future<Set<String>> cachedChapterIds(String bookId) =>
-      memory.cachedChapterIds(bookId);
+  Future<Set<String>> cachedChapterIds(String bookId) {
+    idLookups++;
+    return memory.cachedChapterIds(bookId);
+  }
 
   @override
   Future<CachedBook?> cachedBook(String bookId) => memory.cachedBook(bookId);

@@ -42,6 +42,7 @@ import '../widgets/home/home_masthead.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_reading_row.dart';
 import '../widgets/home/home_shelf.dart';
+import '../widgets/home/poster_grid.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
 import '../widgets/home/ugc_story_feed.dart';
@@ -182,6 +183,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   List<MediaItem>? _gridItems;
   int? _gridTabIndex;
   double? _gridWidth;
+  (double, bool)? _gridViewport;
   double? _gridTitleScale;
   double? _gridMetaScale;
 
@@ -198,6 +200,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   int? _blocksTabIndex;
   String? _blocksLeadKey;
   double? _blocksWidth;
+  (double, bool)? _blocksViewport;
   double? _blocksTitleScale;
   double? _blocksMetaScale;
 
@@ -682,6 +685,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
+  // A height-only resize can also change the column count and card direction.
+  (double, bool) get _posterViewport =>
+      (PosterGrid.availableHeight(context), PosterGrid.horizontal(context));
+
   /// 每个分类的 body：数据没变就直接复用上一次那份 sliver 列表。
   ///
   /// 切回一个建过的分类时，`selectTab` 发布的是同一份 `items` / `cells`
@@ -703,6 +710,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       state.hasMore,
       state.error,
       _localRevision,
+      _posterViewport,
       gridWidth,
       textScale,
     );
@@ -924,6 +932,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         _blocksTabIndex == state.tabIndex &&
         _blocksLeadKey == leadKey &&
         _blocksWidth == gridWidth &&
+        _blocksViewport == _posterViewport &&
         _blocksTitleScale == titleScale &&
         _blocksMetaScale == metaScale) {
       return cached;
@@ -932,6 +941,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     _blocksTabIndex = state.tabIndex;
     _blocksLeadKey = leadKey;
     _blocksWidth = gridWidth;
+    _blocksViewport = _posterViewport;
     _blocksTitleScale = titleScale;
     _blocksMetaScale = metaScale;
 
@@ -970,7 +980,8 @@ class _HomePageState extends ConsumerState<HomePage> {
       // 只有网格前面还有别的块时才加分区头：短剧/漫剧/漫画/听书这些分类
       // 没有排行榜，网格就是第一段，再顶着分类名（「短剧」）当标题，等于把
       // 顶栏已经选中的标签又念了一遍。推荐页（tab 0）保留「为你推荐」。
-      if (slivers.isNotEmpty || state.tabIndex == 0) {
+      if (slivers.isNotEmpty ||
+          (state.tabIndex == 0 && !PosterGrid.shortWithLargeText(context))) {
         slivers.add(SliverToBoxAdapter(child: _gridHeader(state)));
       } else {
         // 没有分区头时网格直接顶在标签条下面：选中背景块的底边会和第一行
@@ -1016,17 +1027,21 @@ class _HomePageState extends ConsumerState<HomePage> {
     final metaScale = scaler.scale(11);
     // 兜底网格只有在「前面还有继续阅读那一行」或者是推荐页时才带分区头；
     // 其余分类的网格就在标签条下面，标题会重复已选中的分类名。
-    final withHeader = lead != null || state.tabIndex == 0;
+    final withHeader =
+        lead != null ||
+        (state.tabIndex == 0 && !PosterGrid.shortWithLargeText(context));
     var sliver = _gridSliver;
     if (sliver == null ||
         !identical(_gridItems, state.items) ||
         _gridTabIndex != state.tabIndex ||
         _gridWidth != gridWidth ||
+        _gridViewport != _posterViewport ||
         _gridTitleScale != titleScale ||
         _gridMetaScale != metaScale) {
       _gridItems = state.items;
       _gridTabIndex = state.tabIndex;
       _gridWidth = gridWidth;
+      _gridViewport = _posterViewport;
       _gridTitleScale = titleScale;
       _gridMetaScale = metaScale;
       sliver = _gridSliver = _gridBody(entries, gridWidth);
@@ -1041,9 +1056,17 @@ class _HomePageState extends ConsumerState<HomePage> {
     ];
   }
 
-  Widget _gridHeader(HomeState state) => AppStyleTokens.of(context).isClassic
-      ? HomeSectionHeader(title: _gridTitle(state))
-      : HomeSectionLabel(code: _gridCode(state), title: _gridTitle(state));
+  Widget _gridHeader(HomeState state) {
+    if (!AppStyleTokens.of(context).isClassic) {
+      return HomeSectionLabel(code: _gridCode(state), title: _gridTitle(state));
+    }
+    final compact = PosterGrid.horizontal(context);
+    return HomeSectionHeader(
+      title: _gridTitle(state),
+      topPadding: compact ? 8 : homeSectionGap,
+      bottomPadding: compact ? 8 : homeHeaderGap,
+    );
+  }
 
   /// 分区编号：排行榜占了 01，网格就是 02；没有排行榜时网格自己从 01 起。
   String _gridCode(HomeState state) {

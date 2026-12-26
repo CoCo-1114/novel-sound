@@ -2,16 +2,12 @@ name: Experimental unsigned iOS IPA on Linux ARM64
 
 on:
   workflow_dispatch:
-  # One manual launch for PR #964 before GitHub registers workflow_dispatch.
-  pull_request:
-    types: [ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
   build-device:
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.number == 964 && github.head_ref == 'peaceful-termite')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:

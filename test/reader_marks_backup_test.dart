@@ -587,12 +587,10 @@ void main() {
         const heading = '第一章 出发';
         const first = '目标内容在这';
         const text = '$heading\n$first\n另一内容在这\n第二章 抵达\n终点。';
-        Future<ImportedBook> create() => store.importBytes(
-          fileName: '行程.txt',
-          bytes: utf8.encode(text),
-        );
-        final source = await create();
-        final target = await create();
+        const name = '行程.txt';
+        final bytes = utf8.encode(text);
+        final source = await store.importBytes(fileName: name, bytes: bytes);
+        final target = await store.importBytes(fileName: name, bytes: bytes);
         final styles = ReaderStyleStore.instance;
         await styles.updateBook(source.id, {'removeSameTitle': remove});
         await styles.updateBook(target.id, {'removeSameTitle': !remove});
@@ -639,9 +637,11 @@ void main() {
             ),
           );
         }
-        final backup = await LibraryBackupService(
-          importedBookStore: store,
-        ).capture(includeAi: false, includeReadingMarks: true);
+        final service = LibraryBackupService(importedBookStore: store);
+        final backup = await service.capture(
+          includeAi: false,
+          includeReadingMarks: true,
+        );
         final restored = LibraryBackup.decode(backup.encode()).readingMarks!;
         final info = restored.localBooks[source.id]!;
         final pending = PendingLocalMarksStore();

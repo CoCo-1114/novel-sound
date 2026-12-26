@@ -42,20 +42,21 @@ jobs:
     timeout-minutes: 60
     # Host OS only runs the container; package ABI comes from this Arch image.
     container:
-      options: --cpus=2 --memory=6g --memory-swap=7g --memory-reservation=4g
+      options: --cpus=4 --memory=12g --memory-swap=13g --memory-reservation=4g
       image: archlinux:base@sha256:d4594bb2300cba11f41c2f27923eb56f63d9988909c402f9c95517d1e362c899
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      CMAKE_BUILD_PARALLEL_LEVEL: '4'
       FLUTTER_ROOT: /opt/flutter
       PUB_CACHE: /home/builder/.pub-cache
     steps:
-      - name: Prepare isolated Arch snapshot (never the host)
+      - name: Prepare isolated Arch snapshot and official Flutter SDK
+        shell: bash
         run: |
           # Both official archive endpoints serve the same pinned snapshot.
-          printf '%s\n' \
-            'Server = https://umea.archive.pkgbuild.com/repos/2026/11/09/$repo/os/$arch' \
-            'Server = https://archive.archlinux.org/repos/2026/11/09/$repo/os/$arch' \
-            > /etc/pacman.d/mirrorlist
+          cat > /etc/pacman.d/mirrorlist <<'MIRRORS'
+          Server = https://umea.archive.pkgbuild.com/repos/2026/11/09/$repo/os/$arch
+          Server = https://archive.archlinux.org/repos/2026/11/09/$repo/os/$arch
+          MIRRORS
           # Snapshot package links may redirect to unavailable historical storage.
           # Fetch the exact filename from the archive; pacman still verifies it.
           cat > /tmp/arch-archive-download <<'DOWNLOAD'
@@ -63,28 +64,70 @@ jobs:
           set -euo pipefail
           url=$1
           filename=${url##*/}
+          fetch() {
+            curl --fail --silent --show-error --location --retry "${3:-3}" --retry-delay 2 \
+              --connect-timeout 10 --max-time 300 --output "$2" --url "$1"
+          }
           case "$filename" in
             *.pkg.tar.*)
               package=${filename%-*-*-*}
-              url="https://umea.archive.pkgbuild.com/packages/${package:0:1}/$package/$filename"
+              path="packages/${package:0:1}/$package/$filename"
+              # A bare filename comes from the parallel prefetch. For pacman
+              # requests respect its mirror selection, including on retries.
+              if [[ "$url" == "$filename" ]]; then
+                fetch "https://archive.archlinux.org/$path" "$2" 0 && exit 0
+                fetch "https://umea.archive.pkgbuild.com/$path" "$2" 0
+                exit 0
+              else
+                url="${url%%/repos/*}/$path"
+              fi
               ;;
           esac
-          curl --fail --location --retry 3 --retry-delay 2 \
-            --connect-timeout 10 --max-time 300 --output "$2" --url "$url"
+          fetch "$url" "$2"
           DOWNLOAD
           chmod +x /tmp/arch-archive-download
           sed -i '/^\[options\]/a XferCommand = /tmp/arch-archive-download %u %o' /etc/pacman.conf
           pacman -Syyuu --noconfirm
-          pacman -S --needed --noconfirm base-devel git clang cmake ninja pkgconf gtk3 libsecret mpv libepoxy libglvnd libx11 dbus xdg-utils xdg-user-dirs hicolor-icon-theme python nodejs ffmpeg patchelf desktop-file-utils zstd unzip xz curl speech-dispatcher libspeechd espeak-ng xdg-desktop-portal
+          # Download and verify the SDK while pacman packages are in flight.
+          (
+            curl --fail --location --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.0-stable.tar.xz -o /tmp/flutter.tar.xz
+            echo '6ea2d806fd57269ae783e6788e2a81fc26eaad782f1e0d0ff38623bb765ff9f5  /tmp/flutter.tar.xz' | sha256sum -c -
+            tar -xJf /tmp/flutter.tar.xz -C /opt
+          ) &
+          sdk_pid=$!
+          packages=(
+            base-devel git clang cmake ninja pkgconf gtk3 libsecret mpv libepoxy libglvnd
+            libx11 dbus xdg-utils xdg-user-dirs hicolor-icon-theme python nodejs ffmpeg
+            patchelf desktop-file-utils zstd unzip xz curl speech-dispatcher libspeechd
+            espeak-ng xdg-desktop-portal
+          )
+          # XferCommand fetches one file at a time. Warm only pacman's package
+          # cache, using its own snapshot transaction. Leave verification and
+          # installation to pacman, including retries for any cache misses.
+          pacman -Sp --needed --noconfirm --print-format '%f' "${packages[@]}" > /tmp/arch-files
+          # A cached archive alone still leaves pacman fetching the detached
+          # signatures serially. Preload both and let pacman verify every pair.
+          sed 'p;s/$/.sig/' /tmp/arch-files > /tmp/arch-downloads
+          mkdir -p /var/cache/pacman/pkg
+          cat > /tmp/arch-prefetch <<'PREFETCH'
+          set -euo pipefail
+          [[ "$1" != */* && "$1" == *.pkg.tar.* ]]
+          dest="/var/cache/pacman/pkg/$1"
+          [[ ! -f "$dest" ]] || exit 0
+          /tmp/arch-archive-download "$1" "$dest.prefetch"
+          mv -- "$dest.prefetch" "$dest"
+          PREFETCH
+          if ! xargs -r -d '\n' -P 8 -n 1 bash /tmp/arch-prefetch < /tmp/arch-downloads; then
+            echo "::warning::Archive prefetch incomplete. Retrying missing packages through pacman."
+          fi
+          wait "$sdk_pid"
+          pacman -S --needed --noconfirm "${packages[@]}"
           useradd -m builder
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fetch exact official Flutter SDK
+      - name: Set builder ownership for SDK and checkout
         run: |
-          curl --fail --location --retry 3 https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.0-stable.tar.xz -o /tmp/flutter.tar.xz
-          echo '6ea2d806fd57269ae783e6788e2a81fc26eaad782f1e0d0ff38623bb765ff9f5  /tmp/flutter.tar.xz' | sha256sum -c -
-          tar -xJf /tmp/flutter.tar.xz -C /opt
           chown -R builder:builder /opt/flutter "$GITHUB_WORKSPACE"
       - name: Resolve locked inputs and run automatic gates
         env:
@@ -98,8 +141,10 @@ jobs:
           # Install standalone rustup for open-source fq_plugin_host without touching Arch pacman snapshot.
           export RUSTUP_HOME="/tmp/rustup"
           export CARGO_HOME="/tmp/cargo"
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
-          export PATH="$CARGO_HOME/bin:$PATH"
+          (
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+          ) &
+          rustup_pid=$!
           mkdir -p build/validation/linux
           flutter --version --machine > build/validation/linux/flutter.json
           python -c 'import json; assert json.load(open("build/validation/linux/flutter.json"))["frameworkRevision"] == "ab2912035e160d9cad6306df307576da6128ebdb"'
@@ -107,10 +152,24 @@ jobs:
           flutter pub get --enforce-lockfile
           # SDK migration adds an analysis exclusion; preserve committed source.
           git restore --source=HEAD -- analysis_options.yaml
-          flutter analyze --no-pub
+          flutter analyze --no-pub &
+          analyze_pid=$!
           python test/linux_packaging_test.py
           python test/linux_tts_lifetime_test.py
+          wait "$rustup_pid"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          # Packaging builds a clean git archive outside this checkout. The
+          # analyzer can finish alongside it, but must pass before upload.
           bash scripts/build_linux_package.sh /tmp/arch-package HEAD
+          wait "$analyze_pid"
+          # Check the actual makepkg output even if fakeroot only logged a warning.
+          (
+            cd /tmp/arch-package
+            sha256sum -c SHA256SUMS
+            tar --zstd --numeric-owner -tvf ./*.pkg.tar.zst |
+              awk '$2 != "0/0" { print "Unexpected package owner:", $0; bad=1 }
+                   END { if (!NR || bad) exit 1; print NR, "root-owned package entries" }'
+          )
           git diff --exit-code -- pubspec.lock
           pacman -Q > build/validation/linux/arch-packages.txt
           printf '%s\n' 'EXPERIMENTAL: no hardware, schema rollback, clean installation or licensing acceptance; no formal Release.' > build/validation/linux/ACCEPTANCE.txt

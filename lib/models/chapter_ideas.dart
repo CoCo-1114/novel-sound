@@ -190,20 +190,33 @@ class ChapterIdeas {
 
   /// Paragraph bucket the 本章评论 entry opens.
   ///
-  /// Official sources keep the shipped behavior and open the last bucket when
-  /// there is no chapter-end one. Text sources prefer their real chapter-end
+  /// Official sources open the last bucket if populated, otherwise the
+  /// first populated one. Text sources prefer their real chapter-end
   /// bucket and likewise fall back to the last paragraph bucket instead of an
   /// empty chapter-end discussion when the source has no chapter comments.
   int get chapterCommentsTarget {
     if (chapterEndParaIndex == chapterEndIdeaParaIndexFloor) {
-      return paragraphs.isEmpty
-          ? chapterEndParaIndex
-          : paragraphs.last.paraIndex;
+      final last = paragraphs.lastOrNull?.paraIndex;
+      return discussionParagraph(last)?.paraIndex ?? chapterEndParaIndex;
     }
     final endIndex = chapterEndIdeaParaIndex(this);
     if (endIndex != null) return endIndex;
     if (withIdeas.isNotEmpty) return withIdeas.last.paraIndex;
     return paragraphs.isEmpty ? chapterEndParaIndex : paragraphs.last.paraIndex;
+  }
+
+  /// Resolve the same discussion for the sheet and desktop dock. Only text
+  /// sources can supply chapter comments without a count in the index.
+  ParagraphIdeas? discussionParagraph(int? requested) {
+    if (requested != null) {
+      final paragraph = forParagraph(requested);
+      if (paragraph != null && paragraph.hasIdeas) return paragraph;
+      if (chapterEndParaIndex != chapterEndIdeaParaIndexFloor &&
+          requested == chapterEndParaIndex) {
+        return paragraph ?? ParagraphIdeas(paraIndex: requested);
+      }
+    }
+    return paragraphs.where((p) => p.hasIdeas).firstOrNull;
   }
 
   ParagraphIdeas? forParagraph(int paraIndex) {

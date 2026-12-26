@@ -3,10 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/book_comment.dart';
+import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
 import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/detail/detail_reviews_sheet.dart';
+import 'package:fqapp/widgets/reader/reader_ideas_sheet.dart';
 
 const _source = LegadoBookSource(
   bookSourceUrl: 'https://reviews.example.test',
@@ -111,6 +114,55 @@ void main() {
       throwsFormatException,
     );
   });
+
+  for (final empty in [false, true]) {
+    testWidgets(empty ? '首屏为空时仍能翻到下一页' : '无 ID 段评不丢失，重复 ID 只显示一次', (
+      tester,
+    ) async {
+      final service = LegadoBookService();
+      addTearDown(service.close);
+      final requests = <String?>[];
+      final first = empty ? '[]' : '[{"text":"甲"},{"id":"shared","text":"重复"}]';
+      final source = _source.copyWith(
+        ruleComment: LegadoCommentRule(
+          comments:
+              '@js:JSON.stringify({"comments":page==1?$first:'
+              '[{"text":"乙"},{"id":"shared","text":"重复"}],"hasMore":page==1,"next":page+2})',
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReaderIdeasSheet(
+              preset: ReaderThemePreset.light,
+              ideas: const ChapterIdeas(
+                paragraphs: [ParagraphIdeas(paraIndex: 0, count: 3)],
+                chapterEndParaIndex: legadoChapterEndParaIndex,
+              ),
+              loadComments: (p, cursor) {
+                requests.add(cursor);
+                return service.paragraphComments(
+                  source,
+                  _book,
+                  _chapter,
+                  '正文',
+                  p.paraIndex,
+                  cursor,
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('加载更多评论'));
+      await tester.pumpAndSettle();
+      expect(requests, [null, '3']);
+      if (!empty) expect(find.text('甲', findRichText: true), findsOneWidget);
+      expect(find.text('乙', findRichText: true), findsOneWidget);
+      expect(find.text('重复', findRichText: true), findsOneWidget);
+    });
+  }
 
   testWidgets('书源详情滚动加载下一页，失败保留旧书评并按原游标重试', (tester) async {
     final service = _ReviewsService();

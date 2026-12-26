@@ -133,22 +133,8 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
       initialScrollOffset: memory?._position.initialOffset ?? 0,
       keepScrollOffset: memory == null,
     );
-    final paragraphs = widget.ideas.withIdeas;
-    final initial = widget.initialParaIndex;
-    if (isChapterEndIdeaParaIndex(initial)) {
-      // 章末章评 entry: use the real chapter-end bucket when the payload has
-      // one; otherwise open an empty chapter-end bucket. Never fall back to a
-      // body paragraph (that was the "本章评论 opens the last paragraph" bug).
-      _paragraph =
-          widget.ideas.forParagraph(initial!) ??
-          ParagraphIdeas(paraIndex: initial);
-    } else {
-      if (paragraphs.isEmpty) return;
-      _paragraph = paragraphs.firstWhere(
-        (paragraph) => paragraph.paraIndex == initial,
-        orElse: () => paragraphs.first,
-      );
-    }
+    _paragraph = widget.ideas.discussionParagraph(widget.initialParaIndex);
+    if (_paragraph == null) return;
     _page = memory?._page;
     if (memory != null) {
       _anchor = ReaderPanelScrollAnchor(_scroll, memory: memory._position);
@@ -326,7 +312,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
     _page = BookCommentPage(
       comments: List.unmodifiable([
         ...page.comments,
-        ...next.comments.where((c) => !seen.contains(c.id)),
+        ...next.comments.where((c) => c.id.trim().isEmpty || seen.add(c.id)),
       ]),
       totalCount: next.totalCount,
       hasMore: next.hasMore,
@@ -584,7 +570,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
       );
     }
     final comments = _page?.comments ?? const <BookComment>[];
-    if (comments.isEmpty) {
+    if (comments.isEmpty && _page?.hasMore != true) {
       // 空态用阅读页自己的段评气泡素材（不再引外部图片），配色跟主题。
       return _EmptyIdeas(
         mutedColor: _mutedColor,

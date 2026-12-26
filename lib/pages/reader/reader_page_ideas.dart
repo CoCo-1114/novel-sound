@@ -128,7 +128,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
       if (stale()) return;
       result = ideas;
       await _waitForPageTurns(generation);
-      if (!mounted || generation != _loadGeneration) return;
+      if (!mounted || generation != _loadGeneration || stale()) return;
       if (!_paragraphCommentsEnabled) return;
       if (chapter.itemId != _chapters[_index].itemId) return;
       final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
@@ -553,14 +553,10 @@ extension _ReaderPageIdeas on _ReaderPageState {
     // scrolling the bubble may belong to a neighbouring chapter.
     String? bottomQuote;
     if (isMediaDesktop) {
-      // Match the sheet's fallback before deriving the quote, reply loader
-      // and discussion cache key. A chapter-end request keeps its chapter-end
-      // index even without a bucket so it never lands on a body paragraph.
-      if (!isChapterEndIdeaParaIndex(focusParaIndex) &&
-          (focusParaIndex == null ||
-              ideaSnapshot.forParagraph(focusParaIndex)?.hasIdeas != true)) {
-        focusParaIndex = ideaSnapshot.withIdeas.firstOrNull?.paraIndex;
-      }
+      // Resolve the panel's target before deriving the quote and cache key.
+      focusParaIndex = ideaSnapshot
+          .discussionParagraph(focusParaIndex)
+          ?.paraIndex;
       final discussion = _desktopDiscussion(
         chapter,
         ideaSnapshot,

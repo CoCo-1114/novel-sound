@@ -74,6 +74,15 @@ class DownloadTaskItem {
   final String? toneId;
   final MediaItem? comicItem;
 
+  bool _matchesComic(ComicDownloadTask entry) =>
+      entry.item.id == comicItem?.id && entry.item.source == comicItem?.source;
+
+  bool _matchesAudio(AudioDownloadTask entry) =>
+      entry.bookId == targetId && entry.toneId == toneId;
+
+  bool _matchesDrama(DramaDownloadTask entry) =>
+      !entry.auto && entry.seriesId == targetId;
+
   int? get percent =>
       progress == null ? null : (progress! * 100).round().clamp(0, 100);
 
@@ -616,100 +625,48 @@ class DownloadManager {
       case DownloadTaskSource.novel:
         _onPauseNovel(task.targetId);
       case DownloadTaskSource.comic:
-        final item = task.comicItem;
-        if (item == null) return;
-        for (final entry in comics.value) {
-          if (entry.item.id == item.id &&
-              entry.item.source == item.source &&
-              (entry.status == ComicDownloadStatus.downloading ||
-                  entry.status == ComicDownloadStatus.waiting)) {
-            comics.pause(entry.item, entry.chapter);
-          }
-        }
+        comics.pauseAll(where: task._matchesComic);
       case DownloadTaskSource.audio:
-        for (final entry in audioDownloader.value) {
-          if (entry.bookId == task.targetId &&
-              entry.toneId == task.toneId &&
-              (entry.status == AudioDownloadStatus.downloading ||
-                  entry.status == AudioDownloadStatus.waiting)) {
-            audioDownloader.pause(entry.itemId, toneId: entry.toneId);
-          }
-        }
+        audioDownloader.pauseAll(where: task._matchesAudio);
       case DownloadTaskSource.drama:
-        for (final entry in dramaDownloader.value) {
-          if (!entry.auto &&
-              entry.seriesId == task.targetId &&
-              (entry.status == DramaDownloadStatus.downloading ||
-                  entry.status == DramaDownloadStatus.waiting)) {
-            dramaDownloader.pause(entry.itemId);
-          }
-        }
+        dramaDownloader.pauseAll(where: task._matchesDrama);
     }
   }
 
-  Future<void> resume(DownloadTaskItem task) async {
-    switch (task.source) {
-      case DownloadTaskSource.novel:
-        await _onResumeNovel(task.targetId);
-      case DownloadTaskSource.comic:
-        final item = task.comicItem;
-        if (item == null) return;
-        for (final entry in comics.value) {
-          if (entry.item.id == item.id &&
-              entry.item.source == item.source &&
-              entry.status == ComicDownloadStatus.paused) {
-            comics.resume(entry.item, entry.chapter);
-          }
-        }
-      case DownloadTaskSource.audio:
-        for (final entry in audioDownloader.value) {
-          if (entry.bookId == task.targetId &&
-              entry.toneId == task.toneId &&
-              entry.status == AudioDownloadStatus.paused) {
-            audioDownloader.resume(entry.itemId, toneId: entry.toneId);
-          }
-        }
-      case DownloadTaskSource.drama:
-        for (final entry in dramaDownloader.value) {
-          if (!entry.auto &&
-              entry.seriesId == task.targetId &&
-              entry.status == DramaDownloadStatus.paused) {
-            dramaDownloader.resume(entry.itemId);
-          }
-        }
-    }
-  }
+  Future<void> resume(DownloadTaskItem task) =>
+      _resumeOrRetry(task, retry: false);
 
-  Future<void> retry(DownloadTaskItem task) async {
+  Future<void> retry(DownloadTaskItem task) =>
+      _resumeOrRetry(task, retry: true);
+
+  Future<void> _resumeOrRetry(
+    DownloadTaskItem task, {
+    required bool retry,
+  }) async {
     switch (task.source) {
       case DownloadTaskSource.novel:
-        await _onRetryNovel(task.targetId);
+        await (retry ? _onRetryNovel : _onResumeNovel)(task.targetId);
       case DownloadTaskSource.comic:
-        final item = task.comicItem;
-        if (item == null) return;
-        for (final entry in comics.value) {
-          if (entry.item.id == item.id &&
-              entry.item.source == item.source &&
-              entry.status == ComicDownloadStatus.failed) {
-            comics.resume(entry.item, entry.chapter);
-          }
-        }
+        final status = retry
+            ? ComicDownloadStatus.failed
+            : ComicDownloadStatus.paused;
+        comics.resumeAll(
+          where: (entry) => entry.status == status && task._matchesComic(entry),
+        );
       case DownloadTaskSource.audio:
-        for (final entry in audioDownloader.value) {
-          if (entry.bookId == task.targetId &&
-              entry.toneId == task.toneId &&
-              entry.status == AudioDownloadStatus.failed) {
-            audioDownloader.resume(entry.itemId, toneId: entry.toneId);
-          }
-        }
+        final status = retry
+            ? AudioDownloadStatus.failed
+            : AudioDownloadStatus.paused;
+        audioDownloader.resumeAll(
+          where: (entry) => entry.status == status && task._matchesAudio(entry),
+        );
       case DownloadTaskSource.drama:
-        for (final entry in dramaDownloader.value) {
-          if (!entry.auto &&
-              entry.seriesId == task.targetId &&
-              entry.status == DramaDownloadStatus.failed) {
-            dramaDownloader.resume(entry.itemId);
-          }
-        }
+        final status = retry
+            ? DramaDownloadStatus.failed
+            : DramaDownloadStatus.paused;
+        dramaDownloader.resumeAll(
+          where: (entry) => entry.status == status && task._matchesDrama(entry),
+        );
     }
   }
 

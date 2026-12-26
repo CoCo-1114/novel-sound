@@ -1710,6 +1710,12 @@ void main() {
       await tester.tap(find.text('最近'));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('drama_最近_grid')), findsOneWidget);
+      final recent = find.byKey(const Key('drama_最近_grid'));
+      final padding = tester.widget<GridView>(recent).padding! as EdgeInsets;
+      expect(
+        padding.bottom,
+        MediaQuery.paddingOf(tester.element(recent)).bottom + 20,
+      );
       expect(find.text('全部'), findsOneWidget);
       expect(find.text('已看到第1集'), findsNWidgets(2));
       // 「漫剧」出现在 chip、封面角标与频道条上，共 3 处。

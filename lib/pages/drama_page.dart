@@ -1,6 +1,7 @@
 import '../widgets/app_popup_menu.dart';
 import '../widgets/desktop_volume_control.dart';
 import '../widgets/tablet_layout.dart';
+import '../widgets/shell_dock_spacing.dart';
 import '../widgets/video_player_chrome.dart';
 import '../widgets/windows_hongguo_home.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -5904,9 +5905,7 @@ class _LocalListState extends State<_LocalList> {
                     desktopGrid && isWindowsDesktop ? 20 : 12,
                     8,
                     desktopGrid && isWindowsDesktop ? 20 : 12,
-                    isWindowsDesktop || TabletLayout.activeOf(context)
-                        ? MediaQuery.paddingOf(context).bottom + 24.0
-                        : MediaQuery.paddingOf(context).bottom + 72.0 + 20,
+                    ShellDockSpacing.scrollPaddingOf(context, spacing: 20),
                   ),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: columns,

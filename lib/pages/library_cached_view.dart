@@ -21,7 +21,7 @@ import '../widgets/settings/settings_widgets.dart';
 import '../widgets/shelf/shelf_cover_image.dart';
 import '../widgets/shelf/shelf_empty.dart';
 import '../widgets/shelf/shelf_kind_filter.dart';
-import '../widgets/wenku/src/dock_layout.dart';
+import '../widgets/shell_dock_spacing.dart';
 import 'audio_page.dart';
 import 'cached_book_reader.dart';
 import 'comic_reader_page.dart';
@@ -712,7 +712,10 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                 ),
               ],
             SliverToBoxAdapter(
-              child: SizedBox(height: DockLayout.scrollPaddingOf(context) + 24),
+              // The final group already has 8 dp of bottom padding.
+              child: SizedBox(
+                height: ShellDockSpacing.scrollPaddingOf(context, spacing: 16),
+              ),
             ),
           ],
         ],

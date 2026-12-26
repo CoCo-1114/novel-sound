@@ -54,6 +54,30 @@ class PlayerPanelPreferences {
 
   static double _volumeLevel = 1;
   static bool _levelChosen = false;
+
+  // 旧桌面版首次解除静音自动保存的 50% 与用户选择无法区分，只提示，不自动调高。
+  static const _halfLevelReviewedKey = 'player_desktop_half_level_reviewed';
+  static bool _legacyHalfLevel = false;
+
+  static bool get needsVolumeHint => _legacyHalfLevel && playbackVolume == .5;
+
+  /// 同一帧可能有多个播放控件，只有当前有声的第一个能显示提示。
+  static bool claimVolumeHint() {
+    if (!needsVolumeHint) return false;
+    _legacyHalfLevel = false;
+    unawaited(_markReviewed());
+    return true;
+  }
+
+  static Future<void> _markReviewed() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_halfLevelReviewedKey, true);
+    } catch (_) {
+      // 写入失败时本次会话也不会重复提示。
+    }
+  }
+
   static Timer? _saveVolumeTimer;
 
   // 控件重建、换集和解除静音都必须保留用户在本次会话选中的极低音量。
@@ -75,6 +99,10 @@ class PlayerPanelPreferences {
       if (saved != null && saved.isFinite && saved >= _minRememberedLevel) {
         _volumeLevel = saved.clamp(_minRememberedLevel, 1.0).toDouble();
         _levelChosen = true;
+        _legacyHalfLevel =
+            isMediaDesktop &&
+            saved == .5 &&
+            preferences.get(_halfLevelReviewedKey) != true;
       }
     } catch (_) {
       // 读不到就保持 1.0：音量只是表现层，不能拖住启动。
@@ -90,6 +118,7 @@ class PlayerPanelPreferences {
       return;
     }
     _defaultMute = false;
+    if (level != .5) _legacyHalfLevel = false;
     _quietLevel = level < _minRememberedLevel ? level : null;
     if (_quietLevel != null) return;
     _remember(level);
@@ -112,6 +141,13 @@ class PlayerPanelPreferences {
       _saveVolumeTimer = null;
       try {
         final preferences = await SharedPreferences.getInstance();
+        // 新版本主动调到 50% 的用户，下次启动无需再提示。
+        if (isMediaDesktop &&
+            level == .5 &&
+            !_legacyHalfLevel &&
+            preferences.get(_halfLevelReviewedKey) != true) {
+          await preferences.setBool(_halfLevelReviewedKey, true);
+        }
         await preferences.setDouble(volumeLevelKey, _volumeLevel);
       } catch (_) {
         // 落盘失败只影响下次启动，本次会话内存值照常生效。
@@ -126,6 +162,7 @@ class PlayerPanelPreferences {
     _quietLevel = null;
     _volumeLevel = 1;
     _levelChosen = false;
+    _legacyHalfLevel = false;
   }
 
   /// 官方读取（`FillScreenDataManager.a()`）：

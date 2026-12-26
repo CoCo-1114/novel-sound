@@ -17,6 +17,7 @@ class DesktopVolumeControl extends StatefulWidget {
     required this.onChanged,
     required this.unmute,
     this.onRestore,
+    this.videoPlaying = false,
     this.color,
     this.boost,
     this.size = 40,
@@ -29,6 +30,7 @@ class DesktopVolumeControl extends StatefulWidget {
   final double Function() unmute;
   // Some engines have a local default distinct from the shared slider.
   final VoidCallback? onRestore;
+  final bool videoPlaying;
   final Color? color;
   final DesktopVolumeBoost? boost;
   final double size;
@@ -67,6 +69,40 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
   bool _dragging = false;
   // OverlayPortal detaches its controller before this State is disposed.
   bool _shown = false;
+  bool _hint = false;
+
+  bool get _audibleVideo =>
+      widget.videoPlaying &&
+      widget.value == .5 &&
+      _input == .5 &&
+      widget.boost?.enabled != true &&
+      widget.boost?.busy != true;
+
+  void _checkVolumeHint() {
+    if (!_audibleVideo || !PlayerPanelPreferences.needsVolumeHint) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _shown ||
+          !_audibleVideo ||
+          ModalRoute.isCurrentOf(context) == false ||
+          !TickerMode.valuesOf(context).enabled ||
+          !PlayerPanelPreferences.claimVolumeHint()) {
+        return;
+      }
+      _hint = true;
+      _shown = true;
+      _popup.show();
+      widget.onOpenChanged?.call(true);
+      _close = Timer(const Duration(seconds: 12), _hide);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _checkVolumeHint();
+  }
+
   // Wheel/key events can arrive faster than the parent rebuilds.
   late double _input = widget.value;
 
@@ -74,6 +110,12 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
   void didUpdateWidget(DesktopVolumeControl oldWidget) {
     super.didUpdateWidget(oldWidget);
     _input = widget.value;
+    if (_hint && (!_audibleVideo || oldWidget.boost != widget.boost)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _hint) _hide();
+      });
+    }
+    _checkVolumeHint();
   }
 
   void _toggleMute() {
@@ -91,6 +133,7 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
   }
 
   void _change(double value) {
+    if (_hint) _hide();
     _input = value;
     widget.onChanged(value);
   }
@@ -107,6 +150,10 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
 
   void _open() {
     _close?.cancel();
+    if (_hint) {
+      setState(() => _hint = false);
+      return;
+    }
     if (_shown) return;
     _shown = true;
     _popup.show();
@@ -123,6 +170,7 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
     if (!_shown) return;
     _close?.cancel();
     _shown = false;
+    _hint = false;
     _popup.hide();
     widget.onOpenChanged?.call(false);
   }
@@ -163,6 +211,7 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
   );
 
   Future<void> _toggleBoost(DesktopVolumeBoost boost) async {
+    if (_hint) _hide();
     if (boost.busy) return;
     final ok = await boost.toggle();
     if (ok || !mounted || widget.boost != boost) return;
@@ -213,6 +262,69 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
     ),
   );
 
+  Widget _volumeHint(Rect anchor, Size space, bool above) {
+    final width = math.min(264.0, space.width);
+    final height = math.min(88.0, space.height);
+    return Positioned(
+      left: (anchor.center.dx - width / 2).clamp(0.0, space.width - width),
+      top: (above ? anchor.top - height - 6 : anchor.bottom + 6).clamp(
+        0.0,
+        space.height - height,
+      ),
+      width: width,
+      height: height,
+      child: TapRegion(
+        groupId: _popup,
+        child: Material(
+          color: const Color(0xf5252529),
+          borderRadius: BorderRadius.circular(14),
+          elevation: 3,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  '视频音量为 50%，声音偏小？',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                      onPressed: _hide,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                      ),
+                      child: const Text('保留 50%'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () {
+                        if (!_hint ||
+                            !_audibleVideo ||
+                            PlayerPanelPreferences.playbackVolume != .5) {
+                          return;
+                        }
+                        _change(1);
+                      },
+                      child: const Text('恢复到 100%'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _panel(BuildContext context, OverlayChildLayoutInfo info) {
     final anchor = MatrixUtils.transformRect(
       info.childPaintTransform,
@@ -221,6 +333,7 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
     final space = info.overlaySize;
     final above = anchor.top >= space.height - anchor.bottom;
     final boost = widget.boost;
+    if (_hint) return _volumeHint(anchor, space, above);
     final width = boost == null ? 54.0 : 62.0;
     final height = math.min(
       boost == null ? 164.0 : 199.0,
@@ -398,12 +511,14 @@ class DesktopVideoVolumeButton extends StatefulWidget {
   const DesktopVideoVolumeButton({
     super.key,
     required this.muted,
+    this.playing = false,
     this.boost,
     required this.onChanged,
     this.onOpenChanged,
   });
 
   final bool muted;
+  final bool playing;
   final DesktopVolumeBoost? boost;
   final Future<void> Function(double) onChanged;
   final ValueChanged<bool>? onOpenChanged;
@@ -430,6 +545,7 @@ class _DesktopVideoVolumeButtonState extends State<DesktopVideoVolumeButton> {
   @override
   Widget build(BuildContext context) => DesktopVolumeControl(
     value: _value,
+    videoPlaying: widget.playing,
     boost: widget.boost,
     color: Colors.white,
     autofocus: true,

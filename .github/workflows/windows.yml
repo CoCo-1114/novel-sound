@@ -125,6 +125,8 @@ jobs:
             'test/windows_portable_search_test.dart',
             'test/startup_prefs_failure_test.dart',
             'test/desktop_detail_layout_test.dart', 'test/desktop_platform_test.dart',
+            'test/desktop_volume_control_test.dart', 'test/desktop_volume_boost_test.dart',
+            'test/player_volume_level_test.dart', 'test/inline_video_playback_test.dart',
             'test/desktop_video_layout_test.dart', 'test/player_page_test.dart',
             'test/drama_download_store_test.dart', 'test/player_connectivity_fallback_test.dart',
             'test/book_open_entry_test.dart',
@@ -259,6 +261,13 @@ jobs:
           $env:FQAPP_TEST_MEDIA = $syntheticClip
           & ./build/verify_windows_playback_aot.exe
           if ($LASTEXITCODE -ne 0) { throw 'Desktop libmpv playback regression failed' }
+      - name: Measure desktop audio output with the packaged Windows libmpv
+        shell: pwsh
+        run: |
+          $releaseDir = (Resolve-Path 'build/windows/x64/runner/Release').Path
+          $env:LIBMPV_LIBRARY_PATH = Join-Path $releaseDir 'libmpv-2.dll'
+          flutter test --no-pub --reporter expanded scripts/verify_windows_volume_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows audio gain regression failed' }
       - name: Diagnose headless libmpv playback and teardown (manual)
         if: github.event_name == 'workflow_dispatch' && inputs.verify_player
         shell: pwsh

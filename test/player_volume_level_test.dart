@@ -52,6 +52,47 @@ void main() {
     expect(PlayerPanelPreferences.playbackVolume, .5);
   });
 
+  test(
+    'only the legacy desktop half level is eligible for a one-time hint',
+    () async {
+      for (final platform in [
+        TargetPlatform.android,
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.linux,
+      ]) {
+        debugDefaultTargetPlatformOverride = platform;
+        for (final level in [.23, .49, .5, .51, 1.0]) {
+          PlayerPanelPreferences.resetVolumeForTesting();
+          SharedPreferences.setMockInitialValues({
+            PlayerPanelPreferences.volumeLevelKey: level,
+          });
+          await PlayerPanelPreferences.loadVolumeLevel();
+          PlayerPanelPreferences.setDefaultMute(true);
+          expect(PlayerPanelPreferences.claimVolumeHint(), isFalse);
+          PlayerPanelPreferences.setDefaultMute(false);
+          expect(
+            PlayerPanelPreferences.claimVolumeHint(),
+            platform != TargetPlatform.android && level == .5,
+          );
+          expect(PlayerPanelPreferences.claimVolumeHint(), isFalse);
+          expect(PlayerPanelPreferences.playbackVolume, level);
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+    },
+  );
+
+  test('a newly selected 50% never triggers an upgrade hint', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    PlayerPanelPreferences.selectVolume(.5);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    PlayerPanelPreferences.resetVolumeForTesting();
+    await PlayerPanelPreferences.loadVolumeLevel();
+    expect(PlayerPanelPreferences.playbackVolume, .5);
+    expect(PlayerPanelPreferences.claimVolumeHint(), isFalse);
+  });
+
   test('late preference reads preserve desktop adjustments and mute', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     SharedPreferences.setMockInitialValues({

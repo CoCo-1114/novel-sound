@@ -121,6 +121,10 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
                 builder: (_, value, _) => DesktopVolumeControl(
                   color: Colors.white,
                   value: value,
+                  videoPlaying:
+                      widget.playing &&
+                      widget.enabled &&
+                      !widget.interactionBlocked,
                   boost: DesktopPlatform.instance.videoVolumeBoost(
                     widget.player?.playerId,
                   ),

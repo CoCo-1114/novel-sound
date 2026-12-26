@@ -16,6 +16,7 @@ import 'system_tts_settings_page.dart';
 import '../widgets/reader/settings/reader_font_picker_sheet.dart';
 
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui' show ColorFilter, ImageFilter;
@@ -231,6 +232,7 @@ class ReaderTextIdeas extends ChapterIdeas {
   }) : super(
          paragraphs: ideas.paragraphs,
          chapterEndParaIndex: ideas.chapterEndParaIndex,
+         hasUncountedChapterComments: ideas.hasUncountedChapterComments,
          itemVersion: '${ideas.itemVersion}:$textVersion',
        );
 

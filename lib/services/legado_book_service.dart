@@ -990,6 +990,7 @@ class LegadoBookService {
     if (rule == null) return ChapterIdeas.empty;
     // A chapter discussion can be opened without a badge-count rule.
     const chapterOnly = ChapterIdeas(
+      hasUncountedChapterComments: true,
       chapterEndParaIndex: legadoChapterEndParaIndex,
       paragraphs: [ParagraphIdeas(paraIndex: legadoChapterEndParaIndex)],
     );
@@ -1043,9 +1044,8 @@ class LegadoBookService {
         paragraphs.add(ParagraphIdeas(paraIndex: i, count: count));
       }
     }
-    final chapterCount = _legadoInt(
-      decoded['chapterCount'] ?? decoded['chapter_count'],
-    );
+    final rawChapterCount = decoded['chapterCount'] ?? decoded['chapter_count'];
+    final chapterCount = _legadoInt(rawChapterCount);
     if (chapterCount > 0) {
       paragraphs.add(
         ParagraphIdeas(
@@ -1057,6 +1057,8 @@ class LegadoBookService {
     if (paragraphs.isEmpty && fallback.isEmpty) return ChapterIdeas.empty;
     return ChapterIdeas(
       itemVersion: (decoded['version'] ?? '').toString(),
+      hasUncountedChapterComments:
+          rawChapterCount == null && fallback.isNotEmpty,
       paragraphs: paragraphs.isEmpty
           ? fallback.paragraphs
           : List.unmodifiable(paragraphs),
@@ -1370,7 +1372,8 @@ BookCommentPage _parseLegadoCommentPage(String raw, int page) {
   final next = _legadoNextPage(decoded, page);
   return BookCommentPage(
     comments: List.unmodifiable(comments),
-    totalCount: total > 0 ? total : comments.length,
+    // A page length is not the total. Let the consumer retain a known count.
+    totalCount: total,
     hasMore: decoded['hasMore'] == true,
     nextOffset: next,
   );

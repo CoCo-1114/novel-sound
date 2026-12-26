@@ -506,7 +506,7 @@ extension _ReaderPageContent on _ReaderPageState {
                   ),
                 ),
                 const SizedBox(width: 16),
-                if (_ideas.isNotEmpty)
+                if (_ideas.canOpenChapterComments)
                   OutlinedButton.icon(
                     key: const ValueKey('reader-scroll-chapter-comments'),
                     style: OutlinedButton.styleFrom(
@@ -523,7 +523,7 @@ extension _ReaderPageContent on _ReaderPageState {
                       style: const TextStyle(fontSize: 14, height: 1.4),
                     ),
                   ),
-                if (_ideas.isNotEmpty) const SizedBox(width: 16),
+                if (_ideas.canOpenChapterComments) const SizedBox(width: 16),
                 Expanded(
                   child: OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(

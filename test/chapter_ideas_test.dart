@@ -183,6 +183,9 @@ void main() {
           ParagraphIdeas(paraIndex: 2, count: 32),
         ],
       );
+      const zero = ChapterIdeas(paragraphs: [ParagraphIdeas(paraIndex: 10000)]);
+      expect(zero.canOpenChapterComments, isFalse);
+      expect(official.canOpenChapterComments, isTrue);
       expect(official.chapterCommentsCount, 49);
       expect(official.chapterCommentsTarget, 2);
 

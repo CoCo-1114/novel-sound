@@ -101,7 +101,7 @@ class _DetailReviewsSheetState extends State<DetailReviewsSheet> {
   void initState() {
     super.initState();
     _comments = List.of(widget.initialComments.comments);
-    _total = widget.initialComments.totalCount;
+    _total = widget.initialComments.resolvedTotal();
     _nextOffset = widget.initialComments.nextOffset;
     _hasMore = widget.initialComments.hasMore;
 
@@ -144,7 +144,7 @@ class _DetailReviewsSheetState extends State<DetailReviewsSheet> {
       if (!mounted) return;
       setState(() {
         _comments.addAll(page.comments);
-        _total = page.totalCount > 0 ? page.totalCount : _total;
+        _total = page.resolvedTotal(previous: _total, loaded: _comments.length);
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
         _loading = false;

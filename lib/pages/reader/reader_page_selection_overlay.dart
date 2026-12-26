@@ -289,7 +289,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
               ),
             ),
             const SizedBox(height: 20),
-            if (_ideas.isNotEmpty)
+            if (_ideas.canOpenChapterComments)
               FilledButton.tonal(
                 key: const ValueKey('reader-chapter-comments'),
                 onPressed: () =>

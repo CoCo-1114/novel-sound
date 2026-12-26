@@ -99,6 +99,80 @@ void main() {
     );
   });
 
+  testWidgets('章节重入后正文未变但段评计数已变，重新加载评论首页', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var count = 17;
+    final requests = <int>[];
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: ReaderPage(
+          bookId: 'legado:test',
+          title: '测试小说',
+          startIndex: 0,
+          chapters: [
+            Chapter(itemId: 'A', title: '第一章', volumeName: ''),
+            Chapter(itemId: 'B', title: '第二章', volumeName: ''),
+          ],
+          readerStore: MemoryReaderStore(),
+          chapterCache: MemoryChapterCache(),
+          localOnly: true,
+          canRefreshChapter: true,
+          ordinalParagraphIdeas: true,
+          chapterLoader: (c) async => c.itemId == 'A' ? '正文' : '这是第二章。',
+          textIdeasLoader: (id, content) async => id == 'B'
+              ? ChapterIdeas.empty
+              : ReaderTextIdeas(
+                  ideas: ChapterIdeas(
+                    chapterEndParaIndex: 1000000,
+                    paragraphs: [ParagraphIdeas(paraIndex: 0, count: count)],
+                  ),
+                  textVersion: 'unchanged',
+                  comments: (_, p, cursor) async {
+                    requests.add(count);
+                    return BookCommentPage(
+                      totalCount: count,
+                      comments: [BookComment(id: 'c', text: '更新到$count')],
+                    );
+                  },
+                ),
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.text('17'));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('17条评论'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('reader-ideas-close')));
+    await pumpReaderAndSettle(tester);
+    count = 18;
+    for (final label in ['下一章', '上一章']) {
+      if (find.byTooltip(label).hitTestable().evaluate().isEmpty) {
+        await tester.tapAt(const Offset(200, 400));
+        await pumpReaderAndSettle(tester);
+      }
+      await tester.tap(find.byTooltip(label));
+      await pumpReaderAndSettle(tester);
+    }
+    expect(find.text('18'), findsOneWidget);
+    if (find
+        .byKey(const ValueKey('reader-header-more'))
+        .hitTestable()
+        .evaluate()
+        .isNotEmpty) {
+      await tester.tapAt(const Offset(200, 400));
+      await pumpReaderAndSettle(tester);
+    }
+    await tester.pump(const Duration(seconds: 5));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.text('18'));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('18条评论'), findsOneWidget);
+    expect(find.text('更新到18'), findsOneWidget);
+    expect(requests, [17, 18]);
+  });
+
   testWidgets('翻页时正文先刷新，旧段评后完成，不应写回旧气泡', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));

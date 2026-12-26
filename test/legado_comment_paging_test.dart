@@ -72,6 +72,49 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('章评计数省略时仍可打开独立章评，显式为零时保留段评回退', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    for (final missing in [true, false]) {
+      final count = missing ? '' : ',"chapterCount":0';
+      final source = _source.copyWith(
+        ruleComment: LegadoCommentRule(
+          ideas: '@js:JSON.stringify({"bubbles":{"58378f0d":7}$count})',
+          chapterComments: '@js:JSON.stringify({"comments":[{"text":"章评"}]})',
+          comments: '@js:JSON.stringify({"comments":[{"text":"段评"}]})',
+        ),
+      );
+      final ideas = await service.chapterIdeas(source, _book, _chapter, '正文');
+      expect(ideas.bubbleCounts[0], 7);
+      final page = await service.paragraphComments(
+        source,
+        _book,
+        _chapter,
+        '正文',
+        ideas.chapterCommentsTarget,
+        null,
+      );
+      expect(page.comments.single.text, missing ? '章评' : '段评');
+    }
+  });
+
+  test('末页省略总数时保留原值，计数不能小于已加载数量', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    const rule = '@js:JSON.stringify({"comments":[{"text":"丙"}]})';
+    final source = _source.copyWith(
+      ruleComment: const LegadoCommentRule(comments: rule, reviews: rule),
+    );
+    for (final page in [
+      await service.bookReviews(source, _book, cursor: '2'),
+      await service.paragraphComments(source, _book, _chapter, '正文', 0, '2'),
+    ]) {
+      expect(page.totalCount, 0);
+      expect(page.resolvedTotal(previous: 5, loaded: 3), 5);
+      expect(page.resolvedTotal(previous: 2, loaded: 3), 3);
+    }
+  });
+
   test('合法空章评保持为空，错误段评、回复和书评可交给界面重试', () async {
     final service = LegadoBookService();
     addTearDown(service.close);

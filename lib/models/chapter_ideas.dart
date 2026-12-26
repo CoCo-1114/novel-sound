@@ -128,6 +128,7 @@ class ChapterIdeas {
     this.itemVersion = '',
     this.paragraphs = const [],
     this.chapterEndParaIndex = chapterEndIdeaParaIndexFloor,
+    this.hasUncountedChapterComments = false,
   });
 
   static const empty = ChapterIdeas();
@@ -141,6 +142,19 @@ class ChapterIdeas {
   /// for text (Legado) sources. Only used as the entry target when the payload
   /// carries no chapter-end bucket with comments.
   final int chapterEndParaIndex;
+
+  /// The source supplies a chapter discussion but omitted its count. An
+  /// explicit zero, in contrast, may fall back to a populated paragraph.
+  final bool hasUncountedChapterComments;
+
+  bool get canOpenChapterComments =>
+      hasUncountedChapterComments ||
+      paragraphs.any(
+        (p) =>
+            p.hasIdeas ||
+            (chapterEndParaIndex != chapterEndIdeaParaIndexFloor &&
+                p.paraIndex == chapterEndParaIndex),
+      );
 
   bool get isEmpty => paragraphs.isEmpty;
   bool get isNotEmpty => paragraphs.isNotEmpty;
@@ -183,6 +197,7 @@ class ChapterIdeas {
   /// source has no chapter-comment rule or returns no count (QQ 浏览器、部分七猫章节),
   /// so the entry never reads 0 while paragraph comments exist.
   int get chapterCommentsCount {
+    if (hasUncountedChapterComments) return 0;
     if (chapterEndParaIndex == chapterEndIdeaParaIndexFloor) return total;
     final endCount = chapterEndIdeaCount(this);
     return endCount > 0 ? endCount : total;
@@ -195,6 +210,7 @@ class ChapterIdeas {
   /// bucket and likewise fall back to the last paragraph bucket instead of an
   /// empty chapter-end discussion when the source has no chapter comments.
   int get chapterCommentsTarget {
+    if (hasUncountedChapterComments) return chapterEndParaIndex;
     if (chapterEndParaIndex == chapterEndIdeaParaIndexFloor) {
       final last = paragraphs.lastOrNull?.paraIndex;
       return discussionParagraph(last)?.paraIndex ?? chapterEndParaIndex;

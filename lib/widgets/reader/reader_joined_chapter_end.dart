@@ -31,7 +31,7 @@ class ReaderJoinedChapterEnd extends StatelessWidget {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        if (ideas.isNotEmpty)
+        if (ideas.canOpenChapterComments)
           TextButton.icon(
             key: ValueKey('reader-joined-chapter-comments-$index'),
             onPressed: onComments,

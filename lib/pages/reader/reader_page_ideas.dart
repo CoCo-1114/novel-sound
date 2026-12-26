@@ -469,9 +469,13 @@ extension _ReaderPageIdeas on _ReaderPageState {
     // here makes reopen instant while pagination still hits the network.
     final paragraphPages = _readerParagraphPages[this] ??=
         <String, BookCommentPage>{};
+    // A new badge response need not change the document or its version.
+    // Keep this local fingerprint out of the version sent to the server.
+    String pageVersion(ParagraphIdeas? paragraph) =>
+        jsonEncode([ideaVersion, paragraph?.count, paragraph?.commentIds]);
     final discussion = (
       chapter.itemId,
-      ideaVersion,
+      pageVersion(ideaSnapshot.discussionParagraph(focusParaIndex)),
       focusParaIndex,
       _preferences.paragraphCommentCount,
     );
@@ -502,7 +506,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
       loadComments: (paragraph, cursor) async {
         final firstPage = cursor == null || cursor.isEmpty;
         final key =
-            '${_shelfEntry.id}\u0000${chapter.itemId}\u0000$ideaVersion'
+            '${_shelfEntry.id}\u0000${chapter.itemId}\u0000${pageVersion(paragraph)}'
             '\u0000${paragraph.paraIndex}\u0000'
             '${_preferences.paragraphCommentCount}';
         if (firstPage) {
@@ -718,6 +722,7 @@ bool _sameChapterIdeas(ChapterIdeas a, ChapterIdeas b) {
   if (identical(a, b)) return true;
   if (a.itemVersion != b.itemVersion ||
       a.chapterEndParaIndex != b.chapterEndParaIndex ||
+      a.hasUncountedChapterComments != b.hasUncountedChapterComments ||
       a.paragraphs.length != b.paragraphs.length) {
     return false;
   }

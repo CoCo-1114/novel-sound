@@ -309,12 +309,16 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
   void _mergePage(BookCommentPage next) {
     final page = _page!;
     final seen = page.comments.map((c) => c.id).toSet();
+    final comments = List<BookComment>.unmodifiable([
+      ...page.comments,
+      ...next.comments.where((c) => c.id.trim().isEmpty || seen.add(c.id)),
+    ]);
     _page = BookCommentPage(
-      comments: List.unmodifiable([
-        ...page.comments,
-        ...next.comments.where((c) => c.id.trim().isEmpty || seen.add(c.id)),
-      ]),
-      totalCount: next.totalCount,
+      comments: comments,
+      totalCount: next.resolvedTotal(
+        previous: page.resolvedTotal(previous: _paragraph?.count ?? 0),
+        loaded: comments.length,
+      ),
       hasMore: next.hasMore,
       nextOffset: next.nextOffset,
     );
@@ -323,9 +327,8 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final total = (_page?.totalCount ?? 0) > 0
-        ? _page!.totalCount
-        : _paragraph?.count ?? 0;
+    final initialCount = _paragraph?.count ?? 0;
+    final total = _page?.resolvedTotal(previous: initialCount) ?? initialCount;
     final close = widget.onDockClose;
     final title = Text(
       '$total条评论',

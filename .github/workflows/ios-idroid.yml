@@ -1,19 +1,32 @@
-name: Experimental unsigned iOS IPA on Linux ARM64
+name: iOS unsigned IPA on Linux ARM64
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+      build_channel:
+        type: string
+        required: true
+    secrets:
+      FQAPP_VPS_HMAC_SECRET:
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   build-device:
+    name: Build unsigned iOS device IPA
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
 
       - name: Prepare iDroid and Xcode 27.3
         id: xcode
@@ -63,14 +76,24 @@ jobs:
           ROOT: ${{ steps.xcode.outputs.root }}
           IKERNEL: ${{ steps.xcode.outputs.ikernel }}
           GUEST_RUNNER: ${{ steps.xcode.outputs.runner }}
+          FQAPP_BUILD_CHANNEL: ${{ inputs.build_channel || 'ci' }}
+          FQAPP_VPS_HMAC_SECRET: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
         run: |
           set -euo pipefail
+          # The guest runner does not forward arbitrary environment variables.
+          # Pass data outside the checkout, without embedding it in a script or argv.
+          revision="$(git rev-parse HEAD)"
+          build_env="$ROOT/work/ios-build.env"
+          trap 'rm -f "$build_env"' EXIT
+          (umask 077; printf '%s\0' "$FQAPP_BUILD_CHANNEL" "$revision" "$FQAPP_VPS_HMAC_SECRET" > "$build_env")
+          unset FQAPP_VPS_HMAC_SECRET
+
           cat > "$ROOT/work/build-ios.sh" <<'GUEST'
           set -euo pipefail
           cd /work/workspace
           export PATH="/work/tools/flutter/bin:/work/tools/node/bin:/work/tools/portable-ruby/3.4.5/bin:$HOME/.cargo/bin:$PATH"
           export LANG=en_US.UTF-8 CI=true FLUTTER_SUPPRESS_ANALYTICS=true
-          export COCOAPODS_DISABLE_STATS=true COCOAPODS_ALLOW_ROOT=true FQAPP_BUILD_CHANNEL=ci
+          export COCOAPODS_DISABLE_STATS=true COCOAPODS_ALLOW_ROOT=true
           # Flutter 3.50.0 also passes CODE_SIGNING_ALLOWED=NO to xcodebuild
           # through the project's flutter build ios --no-codesign.
           export CODE_SIGNING_ALLOWED=NO
@@ -107,6 +130,14 @@ jobs:
           cargo --version
 
           stage "Build, verify and package the unsigned IPA"
+          {
+            IFS= read -r -d '' FQAPP_BUILD_CHANNEL
+            IFS= read -r -d '' FQAPP_BUILD_SHA
+            IFS= read -r -d '' FQAPP_VPS_HMAC_SECRET
+          } < /work/ios-build.env
+          rm -f /work/ios-build.env
+          export FQAPP_BUILD_CHANNEL FQAPP_BUILD_SHA FQAPP_VPS_HMAC_SECRET
+          echo "Building $FQAPP_BUILD_SHA ($FQAPP_BUILD_CHANNEL)"
           # CocoaPods renames temporary files into the Pods project. Keep them
           # on the workspace bind mount so that rename doesn't fail with EXDEV.
           build_tmp="$(mktemp -d "$PWD/.idroid.XXXXXX")"
@@ -129,10 +160,20 @@ jobs:
           unzip -Z1 ./*.ipa | grep -Fx 'Payload/Runner.app/Runner'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: ipa
         with:
-          name: novel-sound-ios-unsigned-idroid
+          # ios.yml and release.yml consume the standard name. Keep the standalone
+          # manual workflow's existing artifact name and retention.
+          name: ${{ inputs.source_sha && 'novel-sound-ios-unsigned' || 'novel-sound-ios-unsigned-idroid' }}
           path: |
             dist/*.ipa
             dist/*.ipa.sha256
-          retention-days: 7
+          retention-days: ${{ inputs.source_sha && 14 || 7 }}
           if-no-files-found: error
+
+      - name: Write device build summary
+        env:
+          IPA_URL: ${{ steps.ipa.outputs.artifact-url }}
+        run: |
+          printf '[未签名 IPA artifact](%s) · Linux ARM64 + iDroid\n\n' "$IPA_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '真机安装前需要自行签名。\n' >> "$GITHUB_STEP_SUMMARY"

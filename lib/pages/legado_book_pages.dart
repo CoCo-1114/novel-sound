@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../services/legado_book_service.dart';
@@ -25,7 +26,17 @@ import 'shuqi_detail_page.dart';
 /// first-class book source. Shows explore channels (`exploreUrl`), quick search,
 /// and explicit degradation when explore is unsupported or the source fails.
 class LegadoSourceHomeBody extends StatefulWidget {
-  const LegadoSourceHomeBody({super.key, required this.source});
+  const LegadoSourceHomeBody({
+    super.key,
+    required this.source,
+    this.exploreLoader,
+  });
+
+  final Future<List<LegadoBookItem>> Function(
+    LegadoBookSource source,
+    String url,
+  )?
+  exploreLoader;
 
   final LegadoBookSource source;
 
@@ -36,7 +47,10 @@ class LegadoSourceHomeBody extends StatefulWidget {
 class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
   List<LegadoExploreChannel> _channels = const [];
   int _selectedChannel = 0;
+  int _request = 0;
   List<LegadoBookItem> _books = const [];
+  // 空列表也是已完成加载的频道，下拉时仍需保留可滚动的刷新视图。
+  bool _hasResult = false;
   bool _loading = false;
   String? _error;
 
@@ -52,6 +66,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
     if (oldWidget.source.bookSourceUrl != widget.source.bookSourceUrl) {
       _channels = const [];
       _selectedChannel = 0;
+      _hasResult = false;
       _books = const [];
       _error = null;
       _initExplore();
@@ -59,6 +74,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
   }
 
   Future<void> _initExplore() async {
+    final request = ++_request;
     if (!widget.source.supportsExplore) {
       setState(() {
         _channels = const [];
@@ -76,7 +92,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
       final ch = await LegadoBookService.instance.parseExploreChannels(
         widget.source,
       );
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       _channels = ch;
       if (ch.isEmpty) {
         setState(() => _loading = false);
@@ -84,7 +100,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
       }
       await _loadChannel(0);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -94,23 +110,32 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
 
   Future<void> _loadChannel(int index) async {
     if (index < 0 || index >= _channels.length) return;
+    final request = ++_request;
+    final refreshing = _selectedChannel == index && _hasResult;
     setState(() {
+      if (index != _selectedChannel) {
+        _books = const [];
+        _hasResult = false;
+      }
       _selectedChannel = index;
       _loading = true;
       _error = null;
     });
     try {
-      final list = await LegadoBookService.instance.explore(
-        widget.source,
-        _channels[index].url,
-      );
-      if (!mounted) return;
+      final list =
+          await (widget.exploreLoader ?? LegadoBookService.instance.explore)(
+            widget.source,
+            _channels[index].url,
+          );
+      if (!mounted || request != _request) return;
       setState(() {
         _books = list;
+        _hasResult = true;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
+      if (refreshing) showRefreshFailure(context);
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -273,7 +298,9 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
               itemBuilder: (_, i) => ChoiceChip(
                 label: Text(_channels[i].title),
                 selected: _selectedChannel == i,
-                onSelected: (_) => _loadChannel(i),
+                onSelected: _loading && _selectedChannel == i
+                    ? null
+                    : (_) => _loadChannel(i),
               ),
             ),
           ),
@@ -344,10 +371,10 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
         ),
       );
     }
-    if (_loading && _books.isEmpty) {
+    if (_loading && !_hasResult) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_error != null && _books.isEmpty) {
+    if (_error != null && !_hasResult) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 24, 24, 110),
@@ -390,13 +417,22 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
       );
     }
 
-    return RefreshIndicator(
+    return AppRefreshIndicator(
+      key: ValueKey((src.bookSourceUrl, _selectedChannel)),
+      loading: _loading,
       onRefresh: () => _loadChannel(_selectedChannel),
       child: ListView.separated(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-        itemCount: _books.length,
+        itemCount: _books.isEmpty ? 1 : _books.length,
         separatorBuilder: (_, _) => const SizedBox(height: 8),
         itemBuilder: (ctx, i) {
+          if (_books.isEmpty) {
+            return const Padding(
+              padding: EdgeInsets.only(top: 100),
+              child: Center(child: Text('该频道暂无书籍，可下拉刷新')),
+            );
+          }
           final b = _books[i];
           return Card(
             margin: EdgeInsets.zero,

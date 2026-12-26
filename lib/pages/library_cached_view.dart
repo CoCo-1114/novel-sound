@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/media_item.dart';
 import '../services/book_export_service.dart';
 import '../services/cached_library.dart';
@@ -163,7 +164,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       _pending = true;
       return;
     }
-    _refreshing = true;
+    setState(() => _refreshing = true);
     do {
       _pending = false;
       try {
@@ -186,7 +187,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
         if (mounted) setState(() => _failed = true);
       }
     } while (mounted && _pending && _visible && !_opening);
-    _refreshing = false;
+    if (mounted) setState(() => _refreshing = false);
   }
 
   void _message(String message) {
@@ -501,7 +502,8 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
             })(),
     ].where((group) => group.items.isNotEmpty).toList(growable: false);
 
-    final content = RefreshIndicator(
+    final content = AppRefreshIndicator(
+      loading: _refreshing,
       onRefresh: _reload,
       child: CustomScrollView(
         key: const PageStorageKey('library-cached-scroll'),

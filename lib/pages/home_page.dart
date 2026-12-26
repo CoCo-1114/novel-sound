@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../services/shell_layout.dart';
 import '../models/home_cell.dart';
 import '../models/search_discovery.dart';
@@ -37,7 +38,6 @@ import '../widgets/home/home_cell_blocks.dart';
 import '../widgets/home/home_cell_renderers.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
-import '../widgets/home/home_refresh_indicator.dart';
 import '../widgets/home/home_masthead.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_reading_row.dart';
@@ -401,8 +401,17 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _refresh({int? target}) async {
     final current = ref.read(homeProvider);
     if (_refreshBlocked(current)) return;
-    if (target != null && (!_visible || target != current.tabIndex)) return;
+    final tab = current.tabIndex;
+    // 松手后的吸附动画期间，用户可能已经切到了其他分类。
+    if (target != null && (!_visible || target != tab)) return;
     await ref.read(homeProvider.notifier).load(manualRefresh: true);
+    if (!mounted || !_visible) return;
+    final state = ref.read(homeProvider);
+    if (state.tabIndex == tab &&
+        state.error != null &&
+        (state.items.isNotEmpty || state.cells.isNotEmpty)) {
+      showRefreshFailure(context);
+    }
   }
 
   /// 追加失败后 footer 的重试：`loadMore` 失败会把 `hasMore` 置 false，必须
@@ -739,7 +748,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               null
           ? Colors.transparent
           : palette.canvas,
-      child: HomeRefreshIndicator(
+      child: AppRefreshIndicator(
         loading: saved == null || _refreshBlocked(saved),
         onRefresh: () => _refresh(target: target),
         child: CustomScrollView(

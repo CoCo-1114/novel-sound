@@ -148,10 +148,9 @@ extension _DetailPageClassic on _DetailPageState {
       // carry 0.25, which reflows CJK paragraphs by a character per line.
       child: DefaultTextStyle.merge(
         style: const TextStyle(letterSpacing: 0),
-        child: RefreshIndicator(
-          onRefresh: _load,
-          color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-          backgroundColor: palette.surface,
+        child: AppRefreshIndicator(
+          loading: _loading,
+          onRefresh: _pullRefresh,
           child: CustomScrollView(
             key: const Key('detail_scroll'),
             controller: _scroll,
@@ -239,7 +238,10 @@ extension _DetailPageClassic on _DetailPageState {
           const DetailSectionHeader(title: '简介'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-            child: DetailInlineError(message: _detailError!, onRetry: _load),
+            child: DetailInlineError(
+              message: _detailError!,
+              onRetry: _retryLoad,
+            ),
           ),
         ] else
           DetailDescription(
@@ -291,7 +293,7 @@ extension _DetailPageClassic on _DetailPageState {
       readTimeLabel: _resumeTimeLabel(),
       error: _directoryError,
       onOpenAll: () => unawaited(_openDirectory()),
-      onRetry: () => unawaited(_load()),
+      onRetry: _retryLoad,
       onOpenChapter: (chapter) => unawaited(_openChapter(chapter)),
     );
   }

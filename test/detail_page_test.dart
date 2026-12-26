@@ -38,6 +38,44 @@ void main() {
     });
   });
 
+  testWidgets('短剧刷新失败返回单集兜底时仍可打开原有完整目录', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var calls = 0;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: DetailPage(
+          item: _item('video').copyWith(episodeId: 'first'),
+          readerStore: MemoryReaderStore(),
+          detailLoader: (id, {String tab = '短剧'}) async => {},
+          directoryLoader: (id, {String tab = '短剧'}) async {
+            if (++calls == 1) return [_chapters];
+            throw StateError('offline');
+          },
+          seriesLoader: (_) async => SeriesDetail.empty,
+          extrasLoader: (_) async => const DetailExtras(),
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await pumpReaderAndSettle(tester);
+    await refresh;
+    expect(calls, 2);
+    final button = find.byKey(const Key('detail_directory_button'));
+    await tester.ensureVisible(button);
+    await tester.pump();
+    await tester.tap(button);
+    await pumpReaderAndSettle(tester);
+    expect(
+      find.byKey(const Key('detail_directory_chapter_second')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('recent audio restores both the chapter ID and position', (
     tester,
   ) async {
@@ -689,6 +727,52 @@ void main() {
       isA<ReaderPage>(),
     );
     await pumpReaderWidget(tester, const SizedBox.shrink());
+  });
+
+  testWidgets('详情部分失败时，下拉期间点击旧重试不会清空目录或重新请求', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final pending = Completer<void>();
+    var calls = 0;
+    var directories = 0;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: DetailPage(
+          item: _book,
+          readerStore: MemoryReaderStore(),
+          detailLoader: (id, {String tab = '小说'}) async {
+            if (++calls == 1) throw StateError('missing metadata');
+            await pending.future;
+            return {};
+          },
+          directoryLoader: (id, {String tab = '小说'}) async {
+            directories++;
+            return [_chapters];
+          },
+          extrasLoader: (_) async => const DetailExtras(),
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final retry = find.text('重试');
+    await tester.ensureVisible(retry);
+    final refresh = tester
+        .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
+        .show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(calls, 2);
+    await tester.tap(retry);
+    await tester.pump();
+    expect(calls, 2);
+    expect(directories, 2);
+    expect(find.text('第一章'), findsOneWidget);
+    pending.complete();
+    await pumpReaderAndSettle(tester);
+    await refresh;
+    expect(retry, findsNothing);
+    expect(find.text('第一章'), findsOneWidget);
   });
 
   testWidgets('metadata failure keeps the directory usable', (tester) async {

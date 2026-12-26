@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app_refresh_indicator.dart';
 import '../../models/media_item.dart';
 import '../../models/ugc_story.dart';
 import '../../pages/detail_page.dart';
@@ -20,7 +21,6 @@ import 'classic_home_stream_footer.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
 import 'home_feed_states.dart';
-import 'home_refresh_indicator.dart';
 import 'home_shelf.dart';
 import 'home_stream_footer.dart';
 
@@ -144,11 +144,16 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
   }
 
   Future<void> _refresh() async {
-    final state = ref.read(ugcStoriesProvider);
-    if (!widget.active || state.isLoading || state.isLoadMore) return;
+    final current = ref.read(ugcStoriesProvider);
+    if (!widget.active || current.isLoading || current.isLoadMore) return;
     _loadMoreRevision++;
     _automaticEmptyLoads = 0;
     await _stories.refresh();
+    if (!mounted || !widget.active) return;
+    final state = ref.read(ugcStoriesProvider);
+    if (state.error != null && state.items.isNotEmpty) {
+      showRefreshFailure(context);
+    }
   }
 
   Future<void> _retry() {
@@ -371,7 +376,7 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
     final classic = AppStyleTokens.of(context).isClassic;
     return ColoredBox(
       color: palette.canvas,
-      child: HomeRefreshIndicator(
+      child: AppRefreshIndicator(
         loading: state.isLoading || state.isLoadMore,
         onRefresh: _refresh,
         child: LayoutBuilder(

@@ -10,6 +10,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/renderer_capabilities.dart';
 import '../../services/reader_menu_settings.dart';
+import '../app_motion.dart';
 import '../theme_backdrop.dart';
 import '../wenku/wenku_ui.dart' show PerformanceScope;
 import 'reader_theme.dart';
@@ -135,17 +136,20 @@ class ReaderClassicToolbar extends StatelessWidget {
     IconData icon,
     String label,
     VoidCallback? onTap,
-  ) => IconButton(
-    key: ValueKey(key),
-    tooltip: label,
-    onPressed: onTap,
-    constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-    icon: Icon(
-      icon,
-      size: 24,
-      color: onTap == null
-          ? preset.paletteOf(context).mutedTextColor
-          : preset.paletteOf(context).textColor,
+  ) => JellyPress(
+    enabled: onTap != null && !preset.isEink,
+    child: IconButton(
+      key: ValueKey(key),
+      tooltip: label,
+      onPressed: onTap,
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      icon: Icon(
+        icon,
+        size: 24,
+        color: onTap == null
+            ? preset.paletteOf(context).mutedTextColor
+            : preset.paletteOf(context).textColor,
+      ),
     ),
   );
 }
@@ -372,16 +376,19 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
     required String tooltip,
     required IconData icon,
     required VoidCallback? onPressed,
-  }) => IconButton(
-    key: key,
-    tooltip: tooltip,
-    onPressed: onPressed,
-    style: IconButton.styleFrom(
-      foregroundColor: preset.paletteOf(context).textColor,
-      disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
-      minimumSize: const Size(48, 48),
+  }) => JellyPress(
+    enabled: onPressed != null && !preset.isEink,
+    child: IconButton(
+      key: key,
+      tooltip: tooltip,
+      onPressed: onPressed,
+      style: IconButton.styleFrom(
+        foregroundColor: preset.paletteOf(context).textColor,
+        disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
+        minimumSize: const Size(48, 48),
+      ),
+      icon: Icon(icon, size: 24),
     ),
-    icon: Icon(icon, size: 24),
   );
 
   VoidCallback? _chapterStepAction(VoidCallback? action) {
@@ -607,12 +614,15 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
     VoidCallback? onTap, {
     bool selected = false,
   }) => Expanded(
-    child: _ClassicAction(
-      key: ValueKey(key),
-      icon: icon,
-      label: label,
-      onTap: onTap,
-      selected: selected,
+    child: JellyPress(
+      enabled: onTap != null && !widget.preset.isEink,
+      child: _ClassicAction(
+        key: ValueKey(key),
+        icon: icon,
+        label: label,
+        onTap: onTap,
+        selected: selected,
+      ),
     ),
   );
 }

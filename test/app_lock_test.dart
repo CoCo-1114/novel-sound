@@ -273,6 +273,52 @@ void main() {
   });
 
   testWidgets(
+    'narrow lock remains scrollable with the keyboard open and large text',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(300, 520));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final service = _service(_MemorySecureStorage());
+      await service.load();
+      await service.enable(passcode: '123456', confirmation: '123456');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(300, 520),
+              textScaler: TextScaler.linear(1.8),
+              viewInsets: EdgeInsets.only(bottom: 250),
+              disableAnimations: true,
+            ),
+            child: AppLockGate(
+              service: service,
+              child: const Text('private page'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('private page'), findsNothing);
+      final input = find.byKey(const ValueKey('app-lock-pin-input'));
+      final unlock = find.byKey(const ValueKey('app-lock-unlock'));
+      await tester.enterText(input, '000000');
+      await tester.ensureVisible(unlock);
+      await tester.pumpAndSettle();
+      await tester.tap(unlock);
+      await tester.pumpAndSettle();
+      expect(find.text('密码错误，请重试'), findsOneWidget);
+      expect(find.text('private page'), findsNothing);
+      await tester.enterText(input, '123456');
+      await tester.ensureVisible(unlock);
+      await tester.pumpAndSettle();
+      await tester.tap(unlock);
+      await tester.pumpAndSettle();
+      expect(find.text('private page'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'disabled gate keeps content accessible when secure storage fails',
     (tester) async {
       SharedPreferences.setMockInitialValues({

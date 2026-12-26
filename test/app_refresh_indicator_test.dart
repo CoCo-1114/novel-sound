@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:fqapp/services/app_theme.dart' show einkModeNotifier;
 import 'package:fqapp/widgets/app_refresh_indicator.dart';
+import 'package:fqapp/widgets/drama_pull_refresh_hint.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 
 void main() {
@@ -13,11 +14,15 @@ void main() {
     Future<void> Function() refresh, {
     bool loading = false,
     bool reduceMotion = false,
+    bool highContrast = false,
   }) => tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
         body: MediaQuery(
-          data: MediaQueryData(disableAnimations: reduceMotion),
+          data: MediaQueryData(
+            disableAnimations: reduceMotion,
+            highContrast: highContrast,
+          ),
           child: AppRefreshIndicator(
             edgeOffset: 64,
             loading: loading,
@@ -102,6 +107,30 @@ void main() {
     expect(controller.offset, 650);
     await show(false);
     expect(controller.offset, 650);
+  });
+
+  testWidgets('高对比列表与辅助导航短剧刷新时使用同一条静态提示', (tester) async {
+    final gate = Completer<void>();
+    await pumpList(tester, () => gate.future, highContrast: true);
+    await pull(tester);
+    expect(find.byType(StaticRefreshHint), findsOneWidget);
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(StaticRefreshHint), findsNothing);
+
+    final distance = ValueNotifier<double>(0);
+    addTearDown(distance.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(accessibleNavigation: true),
+          child: DramaPullRefreshHint(distance: distance, refreshing: true),
+        ),
+      ),
+    );
+    expect(find.text('正在刷新内容'), findsOneWidget);
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
   });
 
   for (final eink in [true, false]) {

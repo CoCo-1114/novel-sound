@@ -122,6 +122,8 @@ class AppTheme {
   static const Color accent = Color(0xFFEF5038);
   static const Color accentStrong = Color(0xFFC73D29);
   static const Color accentDark = Color(0xFFF05E47);
+  static const Color studyAccent = Color(0xFF3E6A72);
+  static const Color studyAccentDark = Color(0xFF7FA9B0);
 
   /// Pure black-on-white theme for e-ink (#15/#9). No tonal / seed palette,
   /// no grey scale except black-on-white, no ripple, no page transition.
@@ -278,17 +280,80 @@ class AppTheme {
       oledMode: oledMode,
       style: package?.baseStyle ?? style,
     );
-    if (einkMode || package == null) return base;
+    if (einkMode) return base;
+    if (package == null) return _controls(base);
     final themed = package
         .colors(brightness)
         .apply(base, radius: package.radius);
     final presentation = package.presentation(brightness);
     final typography = presentation.typography.apply(themed);
-    return typography.copyWith(
-      extensions: [
-        ...typography.extensions.values.where((e) => e is! ThemePresentation),
-        presentation,
-      ],
+    return _controls(
+      typography.copyWith(
+        extensions: [
+          ...typography.extensions.values.where((e) => e is! ThemePresentation),
+          presentation,
+        ],
+      ),
+    );
+  }
+
+  // Resolve control geometry after loading the package so custom themes keep
+  // their own radii, fonts and accent colours. Explicit widget styles win.
+  static ThemeData _controls(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    final tokens = theme.extension<AppStyleTokens>()!;
+    final radius = BorderRadius.circular(tokens.panelRadius.clamp(6.0, 20.0));
+    final shape = RoundedRectangleBorder(borderRadius: radius);
+    final button = ButtonStyle(
+      shape: WidgetStatePropertyAll(shape),
+      animationDuration: const Duration(milliseconds: 150),
+    );
+    final textAccent =
+        theme.extension<ThemeColors>() == null &&
+            scheme.brightness == Brightness.light &&
+            !tokens.isStudy
+        ? accentStrong
+        : scheme.primary;
+    final secondary = button.copyWith(
+      // Value equality prevents a fresh AnimatedTheme on every app rebuild.
+      foregroundColor: WidgetStateProperty<Color?>.fromMap({
+        WidgetState.disabled: null,
+        WidgetState.any: textAccent,
+      }),
+    );
+    return theme.copyWith(
+      hoverColor: scheme.onSurface.withValues(alpha: .055),
+      focusColor: scheme.primary.withValues(alpha: .16),
+      highlightColor: scheme.primary.withValues(alpha: .08),
+      splashColor: scheme.primary.withValues(alpha: .11),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: textAccent,
+        selectionColor: scheme.primary.withValues(alpha: .24),
+        selectionHandleColor: textAccent,
+      ),
+      inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+        border: OutlineInputBorder(borderRadius: radius),
+        hintStyle: theme.textTheme.bodyMedium?.copyWith(
+          color: scheme.onSurfaceVariant,
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(style: button),
+      outlinedButtonTheme: OutlinedButtonThemeData(style: secondary),
+      textButtonTheme: TextButtonThemeData(style: secondary),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: scheme.primary,
+        linearTrackColor: scheme.primary.withValues(alpha: .14),
+        borderRadius: radius,
+      ),
+      tooltipTheme: TooltipThemeData(
+        waitDuration: const Duration(milliseconds: 450),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        textStyle: theme.textTheme.bodySmall?.copyWith(color: scheme.surface),
+        decoration: BoxDecoration(
+          color: scheme.onSurface,
+          borderRadius: BorderRadius.circular(8),
+        ),
+      ),
     );
   }
 
@@ -308,7 +373,7 @@ class AppTheme {
     final study = style == AppThemeStyle.study;
     // 书斋主色黛青；其余主题保持品牌橙。
     final primary = study
-        ? (isDark ? const Color(0xFF7FA9B0) : const Color(0xFF3E6A72))
+        ? (isDark ? studyAccentDark : studyAccent)
         : (isDark ? accentDark : accent);
     // 浅色画布与 HomePalette.canvas 同取档案纸 #F4F3EF（2026-11 首页重做）。
     // 只设 body 色的页面 AppBar（取 canvas）与 body 必须同色，否则拼成两截；
@@ -366,11 +431,15 @@ class AppTheme {
     final scheme = ColorScheme(
       brightness: brightness,
       primary: primary,
-      onPrimary: Colors.white,
-      primaryContainer: isDark
+      onPrimary: study && !isDark ? Colors.white : const Color(0xFF190D0A),
+      primaryContainer: study
+          ? (isDark ? const Color(0xFF19383F) : const Color(0xFFD7E9EB))
+          : isDark
           ? const Color(0xFF381C17)
           : const Color(0xFFFFECE8),
-      onPrimaryContainer: isDark
+      onPrimaryContainer: study
+          ? (isDark ? const Color(0xFFCAECEF) : const Color(0xFF133237))
+          : isDark
           ? const Color(0xFFFFDAD4)
           : const Color(0xFF410002),
       secondary: isDark ? const Color(0xFFE5806B) : const Color(0xFFD3513B),

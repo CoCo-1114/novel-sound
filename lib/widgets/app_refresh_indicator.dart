@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'app_motion.dart';
 import 'home/home_design.dart';
 
 /// 所有列表共用的下拉刷新。首屏、分页和按钮重试仍由页面负责。
@@ -44,7 +45,7 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final child = widget.loading ? _previous ?? widget.child : widget.child;
-    final reduced = palette.eink || MediaQuery.disableAnimationsOf(context);
+    final reduced = !AppMotion.enabled(context);
     // 系统动画偏好改变时保持滚动视图的父节点不变，避免丢失滚动位置。
     return Stack(
       children: [

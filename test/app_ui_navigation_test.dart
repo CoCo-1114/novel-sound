@@ -33,6 +33,7 @@ import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/classic_shell_dock.dart';
 import 'package:fqapp/widgets/desktop_app_frame.dart';
 import 'package:fqapp/widgets/desktop_settings_body.dart';
+import 'package:fqapp/widgets/folded_page.dart';
 import 'package:fqapp/widgets/settings/settings_home_list.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 
@@ -115,6 +116,97 @@ void main() {
     expect(dockDrama, findsOneWidget);
     expect(homeTab('短剧'), findsOneWidget);
     expect(homeTab('漫剧'), findsOneWidget);
+  });
+
+  testWidgets('跨页只折叠首尾两页，立即反向切回时折线保持连续', (tester) async {
+    await pumpReaderWidget(
+      tester,
+      _withFakeHome(
+        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final home = tester.state(find.byType(HomePage));
+    final dock = find.byType(ShellDock);
+    Finder label(String text) =>
+        find.descendant(of: dock, matching: find.text(text));
+    List<double> offsets() => tester
+        .widgetList<FoldedPage>(find.byType(FoldedPage))
+        .map((page) => page.position)
+        .toList();
+    await tester.tap(label('我的'));
+    await tester.pump(); // Pre-mount the destination.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final mid = offsets();
+    expect(mid, hasLength(2));
+    expect(mid.first, inExclusiveRange(-1, 0));
+    expect(mid.last - mid.first, closeTo(1, .0001));
+    expect(find.byType(LibraryPage, skipOffstage: false), findsNothing);
+    await tester.tap(label('首页'));
+    await tester.pump();
+    expect(offsets(), orderedEquals(mid));
+    await pumpReaderAndSettle(tester);
+    expect(offsets(), [0.0]);
+    expect(rootTab(tester), 0);
+    expect(tester.state(find.byType(HomePage)), same(home));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('连续切换三个标签时折线保持连续，正反方向均只绘制相邻两页', (tester) async {
+    await pumpReaderWidget(
+      tester,
+      _withFakeHome(
+        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final dock = find.byType(ShellDock);
+    Future<void> select(String label) =>
+        tester.tap(find.descendant(of: dock, matching: find.text(label)));
+    Map<int, double> positions() {
+      final result = <int, double>{};
+      for (final tab in [0, 2, 3]) {
+        final page = find.descendant(
+          of: find.byKey(ValueKey('root-tab-$tab')),
+          matching: find.byType(FoldedPage),
+        );
+        if (page.evaluate().isNotEmpty) {
+          result[tab] = tester.widget<FoldedPage>(page).position;
+        }
+      }
+      return result;
+    }
+
+    for (final label in ['书架', '我的', '首页']) {
+      await select(label);
+      await pumpReaderAndSettle(tester);
+    }
+    final shelf = tester.state(find.byType(LibraryPage, skipOffstage: false));
+    for (final (start, target, label) in [(0, 3, '我的'), (3, 0, '首页')]) {
+      await select('书架');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      final mid = positions();
+      expect(mid.keys, unorderedEquals([start, 2]));
+      expect(mid[2]!.abs(), inExclusiveRange(0, 1));
+      await select(label);
+      await tester.pump();
+      expect(tester.widget<ShellDock>(dock).selectedIndex, target);
+      expect(positions(), mid);
+      await tester.pump(const Duration(milliseconds: 60));
+      final next = positions();
+      expect(next.keys, unorderedEquals([2, target]));
+      expect((next[target]! - next[2]!).abs(), closeTo(1, .0001));
+      await pumpReaderAndSettle(tester);
+      expect(positions(), {target: 0.0});
+      expect(find.byType(FoldedPage), findsOneWidget);
+    }
+    expect(
+      tester.state(find.byType(LibraryPage, skipOffstage: false)),
+      same(shelf),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('墨水屏隐藏底栏和首页的短剧入口，退出后遵循原有设置', (tester) async {

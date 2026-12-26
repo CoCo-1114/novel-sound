@@ -1,4 +1,5 @@
 import 'desktop_volume_control.dart';
+import 'app_motion.dart';
 import '../services/desktop_platform.dart';
 import 'desktop_video_chrome.dart';
 

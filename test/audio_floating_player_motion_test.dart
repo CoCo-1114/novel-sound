@@ -18,9 +18,14 @@ AnimatedPositioned _positioned(WidgetTester tester) =>
 Future<void> _pump(
   WidgetTester tester, {
   required List<int> closes,
+  VoidCallback? onToggle,
   double bottomInset = 0,
   EdgeInsets viewPadding = EdgeInsets.zero,
   bool reduceMotion = false,
+  bool highContrast = false,
+  bool playing = false,
+  bool visible = true,
+  bool monochrome = false,
 }) async {
   tester.view.physicalSize = _surface;
   tester.view.devicePixelRatio = 1;
@@ -31,9 +36,11 @@ Future<void> _pump(
     MaterialApp(
       home: Builder(
         builder: (context) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(viewPadding: viewPadding, disableAnimations: reduceMotion),
+          data: MediaQuery.of(context).copyWith(
+            viewPadding: viewPadding,
+            disableAnimations: reduceMotion,
+            highContrast: highContrast,
+          ),
           child: Material(
             child: SizedBox.expand(
               child: AudioFloatingPlayer(
@@ -41,13 +48,14 @@ Future<void> _pump(
                 cover: '',
                 progress: position,
                 readProgress: () => 0,
-                playing: false,
+                playing: playing,
                 loading: false,
                 canToggle: true,
-                visible: true,
+                visible: visible,
+                monochrome: monochrome,
                 bottomInset: bottomInset,
                 onOpen: () {},
-                onToggle: () {},
+                onToggle: onToggle ?? () {},
                 onClose: () => closes[0]++,
               ),
             ),
@@ -58,7 +66,107 @@ Future<void> _pump(
   );
 }
 
+RRect _edge(WidgetTester tester) {
+  final island = find.byKey(const ValueKey('audio-floating-island'));
+  return tester
+      .widget<ClipRRect>(island)
+      .clipper!
+      .getClip(tester.getSize(island));
+}
+
 void main() {
+  testWidgets('hidden controls accept neither taps nor accessibility actions', (
+    tester,
+  ) async {
+    final closes = [0];
+    var toggles = 0;
+    await _pump(tester, closes: closes, onToggle: () => toggles++);
+    final toggle = find.byKey(const ValueKey('audio-floating-toggle'));
+    final close = find.byKey(const ValueKey('audio-floating-close'));
+    final island = find.byKey(const ValueKey('audio-floating-island'));
+
+    Future<void> tapHidden(Finder button, String label) async {
+      final center = tester.getCenter(button);
+      expect(
+        _edge(tester).contains(center - tester.getTopLeft(island)),
+        isTrue,
+      );
+      expect(button.hitTestable(), findsNothing);
+      expect(find.bySemanticsLabel(label), findsNothing);
+      await tester.tapAt(center);
+    }
+
+    // Each center is already inside the expanding edge before the icon appears.
+    await tester.pump(const Duration(milliseconds: 40));
+    await tapHidden(toggle, '继续播放');
+    expect(toggles, 0);
+    await tester.pump(const Duration(milliseconds: 75));
+    await tapHidden(close, '关闭播放');
+    expect(find.bySemanticsLabel('继续播放'), findsOneWidget);
+    await tester.tap(toggle);
+    expect(toggles, 1);
+
+    await tester.pump(const Duration(milliseconds: 330));
+    expect(closes.single, 0);
+    expect(find.bySemanticsLabel('关闭播放'), findsOneWidget);
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(closes.single, 1);
+  });
+
+  testWidgets('the cover grows into a capsule without moving the controls', (
+    tester,
+  ) async {
+    final closes = [0];
+    await _pump(tester, closes: closes);
+    final toggle = find.byKey(const ValueKey('audio-floating-toggle'));
+    final resting = tester.getRect(toggle);
+    expect(_edge(tester).width, _height);
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(_edge(tester).width, inExclusiveRange(_height, _width - 24));
+    expect(_edge(tester).trRadiusX, _height / 2);
+    await tester.pumpAndSettle();
+    expect(_edge(tester).width, _width - 24);
+    expect(tester.getRect(toggle), resting);
+    await _pump(tester, closes: closes, playing: true);
+    await tester.pump(const Duration(milliseconds: 130));
+    expect(tester.getRect(toggle).height, lessThan(resting.height));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(toggle), resting);
+
+    await _pump(tester, closes: closes, visible: false);
+    await _pump(tester, closes: closes, visible: true);
+    expect(_edge(tester).width, _height);
+    await tester.pumpAndSettle();
+    expect(_edge(tester).width, _width - 24);
+    await tester.tap(find.byKey(const ValueKey('audio-floating-close')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(_edge(tester).width, inExclusiveRange(_height, _width - 24));
+    await tester.pumpAndSettle();
+    expect(_edge(tester).width, _height);
+    expect(closes.single, 1);
+  });
+
+  testWidgets('static and high contrast modes present all controls at once', (
+    tester,
+  ) async {
+    for (final mode in ['reduced', 'contrast', 'monochrome']) {
+      await _pump(
+        tester,
+        closes: [0],
+        highContrast: mode == 'contrast',
+        reduceMotion: mode == 'reduced',
+        monochrome: mode == 'monochrome',
+      );
+      expect(_edge(tester).width, _width - 24, reason: mode);
+      expect(_positioned(tester).duration, Duration.zero, reason: mode);
+      expect(find.bySemanticsLabel('继续播放').hitTestable(), findsOneWidget);
+      expect(find.bySemanticsLabel('关闭播放').hitTestable(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('rests at the bottom-left with a 1dp inset', (tester) async {
     final closes = <int>[0];
     await _pump(tester, closes: closes, bottomInset: 20);

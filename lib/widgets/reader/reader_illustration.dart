@@ -16,6 +16,7 @@ import '../../services/haptic_preferences.dart';
 import '../../services/imported_book_store.dart';
 import '../../services/poster_cache.dart';
 import '../../services/wic_heif_decoder.dart';
+import '../app_motion.dart';
 import 'eink_image_provider.dart';
 import 'heif_illustration_provider.dart';
 import 'reader_illustration_diagnostics.dart';
@@ -750,7 +751,12 @@ class _IllustrationFullscreenPageState
       appBar: AppBar(
         backgroundColor: chrome,
         foregroundColor: onChrome,
-        title: Text(widget.viewerTitle, style: TextStyle(color: onChrome)),
+        title: Text(
+          widget.viewerTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: onChrome),
+        ),
         leading: IconButton(
           tooltip: '关闭插图',
           onPressed: () => Navigator.of(context).pop(),
@@ -766,11 +772,22 @@ class _IllustrationFullscreenPageState
               icon: const Icon(LucideIcons.chevron_left),
             ),
             Center(
-              child: Text(
-                '${_index + 1} / $count',
-                style: TextStyle(
-                  color: onChrome,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+              child: Semantics(
+                liveRegion: true,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * .21,
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '${_index + 1} / $count',
+                      style: TextStyle(
+                        color: onChrome,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -783,20 +800,29 @@ class _IllustrationFullscreenPageState
             ),
           ],
           if (widget.allowSave)
-            IconButton(
-              key: const ValueKey('illustration-fullscreen-save'),
-              tooltip: '保存图片',
-              onPressed: _saving ? null : _save,
-              icon: _saving
-                  ? SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: onChrome,
-                      ),
-                    )
-                  : Icon(LucideIcons.download, color: onChrome),
+            JellyPress(
+              enabled: !_saving,
+              child: IconButton(
+                key: const ValueKey('illustration-fullscreen-save'),
+                tooltip: _saving ? '正在保存图片' : '保存图片',
+                onPressed: _saving ? null : _save,
+                icon: _saving
+                    ? !AppMotion.enabled(context)
+                          ? Icon(
+                              LucideIcons.hourglass,
+                              color: onChrome,
+                              size: 18,
+                            )
+                          : SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: onChrome,
+                              ),
+                            )
+                    : Icon(LucideIcons.download, color: onChrome),
+              ),
             ),
         ],
       ),

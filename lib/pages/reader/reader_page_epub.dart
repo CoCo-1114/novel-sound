@@ -334,48 +334,12 @@ extension _ReaderPageEpub on _ReaderPageState {
     );
     var cached = _epubRuleRanges[layout];
     if (cached == null || cached.key != key) {
-      final ranges = <Map<String, dynamic>>[];
-      for (final block in layout.blocks.where((item) => !item.isImage)) {
-        void resolve(String text, int offset, int sourceStart) {
-          for (final decoration in resolveReaderRuleDecorations(
-            text,
-            decorationSpec.preferences,
-            title: block.isTitle,
-            sourceStart: sourceStart,
-            documentText: block.documentText,
-            assetUrlResolver: (path) =>
-                _epubMediaUrl(Uri.file(path).toString()),
-            scale: decorationSpec.textScaler.scale(1),
-          )) {
-            ranges.add({
-              ...decoration,
-              'start': layout.sourceOffsetForDisplay(
-                offset + (decoration['start'] as int),
-              ),
-              'end': layout.sourceOffsetForDisplay(
-                offset + (decoration['end'] as int),
-                bias: TextBoundaryBias.end,
-              ),
-            });
-          }
-        }
-
-        if (block.isTitle) {
-          for (final piece in block.titlePieces) {
-            resolve(
-              piece.text,
-              block.start + piece.sourceStart,
-              block.start + piece.sourceStart,
-            );
-          }
-        } else {
-          resolve(
-            block.text,
-            block.start,
-            block.start - block.ruleContextStart,
-          );
-        }
-      }
+      final ranges = resolveReaderEpubRuleRanges(
+        layout,
+        decorationSpec,
+        resolver: ReaderRuleResolver(preferences: decorationSpec.preferences),
+        assetUrlResolver: (path) => _epubMediaUrl(Uri.file(path).toString()),
+      );
       cached = (key: key, ranges: ranges);
       _epubRuleRanges[layout] = cached;
     }

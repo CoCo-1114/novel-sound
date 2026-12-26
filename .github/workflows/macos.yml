@@ -17,6 +17,8 @@ on:
       - 'pubspec.*'
       - 'scripts/*macos*'
       - 'scripts/prepare_core.cjs'
+      - 'scripts/ci_plugin_host.sh'
+      - '.github/actions/apple-pr/**'
       - '.github/workflows/macos.yml'
       - '!lib/**/*.md'
       - '!macos/**/*.md'
@@ -56,7 +58,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+      - uses: ./.github/actions/apple-pr
+        if: github.event_name == 'pull_request'
+        with:
+          plugin: macos
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: github.event_name != 'pull_request'
         with:
           flutter-version: '3.50.0'
           channel: stable
@@ -88,8 +95,13 @@ jobs:
           echo "Host arch (uname -m): $(uname -m)"
           echo "lipo -archs fqapp: $(lipo -archs "$app/Contents/MacOS/fqapp")"
           echo "lipo -archs libfqapi_core.dylib: $(lipo -archs "$app/Contents/Frameworks/libfqapi_core.dylib")"
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          node scripts/build_plugin_host.cjs --macos --out="$app/Contents/Frameworks"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            bash scripts/ci_plugin_host.sh wait
+            cp "$RUNNER_TEMP/ci-plugin-host/libfq_plugin_host.dylib" "$app/Contents/Frameworks/"
+          else
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+            node scripts/build_plugin_host.cjs --macos --out="$app/Contents/Frameworks"
+          fi
           echo "lipo -archs libfq_plugin_host.dylib: $(lipo -archs "$app/Contents/Frameworks/libfq_plugin_host.dylib")"
           python3 scripts/smoke_macos_core.py "$app" 2>&1 |
             tee build/validation/macos/smoke.log

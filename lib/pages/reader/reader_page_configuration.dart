@@ -365,11 +365,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     final layout = _chapterLayout;
     if (layout == null) return 0;
     final offset = _selection?.start ?? _textOffset;
-    final paragraphs = layout.blocks
-        .where((block) => !block.isTitle && !block.isImage)
-        .toList();
-    final index = paragraphs.lastIndexWhere((block) => block.start <= offset);
-    return math.max(0, index);
+    return layout.sceneIndexForDisplay(offset);
   }
 
   Map<int, List<ChapterImage>> _readerSceneImages(String chapterId) {

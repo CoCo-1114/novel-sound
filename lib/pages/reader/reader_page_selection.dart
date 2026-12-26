@@ -662,11 +662,6 @@ extension _ReaderPageSelection on _ReaderPageState {
     final layout = _chapterLayout;
     if (selection == null || layout == null || !selection.isValid) return;
     final selectedText = layout.textInRange(selection.start, selection.end);
-    final selectedBlock = layout.blockAtOffset(selection.start);
-    final paragraphIndex = layout.blocks
-        .where((item) => !item.isTitle && !item.isImage)
-        .toList()
-        .indexWhere((item) => identical(item, selectedBlock));
     switch (action) {
       case ReaderParagraphAction.copy:
         await Clipboard.setData(ClipboardData(text: selectedText));
@@ -711,7 +706,7 @@ extension _ReaderPageSelection on _ReaderPageState {
       case ReaderParagraphAction.characterCard:
         await _showReaderAiFeatures(
           selectedText: selectedText,
-          paragraphIndex: math.max(0, paragraphIndex),
+          paragraphIndex: layout.sceneIndexForDisplay(selection.start),
           initialFeature: switch (action) {
             ReaderParagraphAction.sceneIllustration => ReaderAiFeature.scene,
             ReaderParagraphAction.characterCard => ReaderAiFeature.characters,

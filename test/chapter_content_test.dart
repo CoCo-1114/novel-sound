@@ -207,6 +207,8 @@ void main() {
     expect(chapterTitlesMatch('第二〇二五章', '第2025章'), isTrue);
     expect(chapterTitlesMatch('第二零二五章', '第２０２５章'), isTrue);
     expect(chapterTitlesMatch('第2.5章', '第25章'), isFalse);
+    expect(chapterTitlesMatch('第1章 1.5倍', '第1章 15倍'), isFalse);
+    expect(chapterTitlesMatch('第1卷 第1-2章', '第1卷 第12章'), isFalse);
   });
 
   test(

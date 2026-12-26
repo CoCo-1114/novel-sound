@@ -653,10 +653,12 @@ class _SourceBlock {
     this.displayLength,
     this.map,
     this.sourceIndex,
+    this.storedIndex,
+    this.sceneIndex,
   );
   final int start, displayStart, displayLength;
   final String text;
-  final int? sourceIndex;
+  final int? sourceIndex, storedIndex, sceneIndex;
   final TextOffsetMap? map;
   int get end => start + text.length;
 }
@@ -835,6 +837,11 @@ class ReaderChapterLayoutBuilder {
           ? null
           : _body.sourceIndex(bodyIndex);
       final gap = _body.sourceGapBefore(bodyIndex);
+      // A newly hidden variant heading still occupies a saved scene slot.
+      if (gap > 0) _paragraphIndex++;
+      final sceneIndex = elementIndex > 0 && element is! ChapterImage
+          ? _paragraphIndex++
+          : null;
       _sourceOffset += gap;
       _legacyCursor = math.min(_legacyCursor + gap, _legacyText.length);
       final transformed = _display[elementIndex];
@@ -851,6 +858,8 @@ class ReaderChapterLayoutBuilder {
                     ? null
                     : replacement?.paragraphMaps[originalIndex]),
           originalIndex,
+          elementIndex == 0 ? null : _body.storedIndex(bodyIndex),
+          sceneIndex,
         ),
       );
       _sourceOffset +=
@@ -973,9 +982,9 @@ class ReaderChapterLayoutBuilder {
       }
       // Paragraph actions count every body element except source images.
       // Generated images affect layout only, never source indices or identities.
-      if (elementIndex > 0 && element is! ChapterImage) {
+      if (sceneIndex != null) {
         for (final image
-            in inlineImages[_paragraphIndex] ?? const <ChapterImage>[]) {
+            in inlineImages[sceneIndex] ?? const <ChapterImage>[]) {
           final illustration = ReaderChapterLayout._measureImage(
             image,
             index: _blocks.length,
@@ -995,7 +1004,6 @@ class ReaderChapterLayoutBuilder {
           _generatedTextLength += length;
           _top += illustration.height + spec.spacingAfter(illustration);
         }
-        _paragraphIndex++;
       }
     }
     if (_elementIndex < _elements.length) return false;
@@ -1398,6 +1406,20 @@ class ReaderChapterLayout {
 
   int? sourceIndexForDisplay(int offset) =>
       _sourceBlockAtDisplayOffset(offset).sourceIndex;
+
+  /// Saved paragraph ordinal, even if the current text now has upstream IDs.
+  int? storedIndexForDisplay(int offset) =>
+      _sourceBlockAtDisplayOffset(offset).storedIndex;
+
+  /// Saved scene ordinals exclude images, unlike whole-paragraph underlines.
+  int sceneIndexForDisplay(int offset) {
+    int? last;
+    for (final block in _sourceBlocks) {
+      if (block.displayStart > offset && last != null) break;
+      last = block.sceneIndex ?? last;
+    }
+    return last ?? 0;
+  }
 
   int sourceOffsetForDisplay(
     int offset, {

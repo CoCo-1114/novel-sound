@@ -5,12 +5,58 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_epub_projection.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final markup in [
+    '<p>第一章<br/>正文。</p>',
+    '第一章<p>正文。</p>',
+    '<div>第一章<p>正文。</p></div>',
+  ]) {
+    test('EPUB 共享容器的章名可单独设置样式 $markup', () {
+      final projection = ReaderEpubProjection.build(
+        html: '<html><body>$markup</body></html>',
+        sectionPath: 'ch1.xhtml',
+        layout: _layout(title: '第1章', content: parseChapterContent(markup)),
+      );
+      final prose = projection.nodes.singleWhere((n) => n['text'] == '正文。');
+      expect(prose['element'], isNot(projection.title['element']));
+      expect(projection.nodes.where((n) => n['text'] == '第1章'), hasLength(1));
+      expect(projection.nodes.any((n) => n['text'] == '第一章'), isFalse);
+    });
+  }
+
+  test('隐藏异体标题后，场景插图的保存与读取沿用旧非图片段序', () {
+    final layout = _layout(
+      title: '第1章',
+      content: ChapterContent(
+        blocks: const [
+          ChapterImage(url: 'cover'),
+          ChapterParagraph('第一章'),
+          ChapterParagraph('甲'),
+          ChapterParagraph('乙'),
+        ],
+      ),
+      inlineImages: const {
+        1: [ChapterImage(url: 'a', alt: '甲图')],
+        2: [ChapterImage(url: 'b', alt: '乙图')],
+      },
+    );
+    expect(
+      layout.blocks.map((b) => b.illustration?.alt ?? b.text),
+      containsAllInOrder(['甲', '甲图', '乙', '乙图']),
+    );
+    for (final (text, index) in [('甲', 1), ('乙', 2)]) {
+      final block = layout.blocks.singleWhere((b) => b.text == text);
+      expect(layout.sceneIndexForDisplay(block.start), index);
+      expect(layout.storedIndexForDisplay(block.start), index + 1);
+    }
+  });
 
   for (final remove in [true, false]) {
     test('段评序号跳过同名首段且保留后续同名段（移除重复标题 $remove）', () {
@@ -757,6 +803,7 @@ ReaderChapterLayout _layout({
   ),
   ChapterContent? content,
   TextReplacementResult? replacement,
+  Map<int, List<ChapterImage>> inlineImages = const {},
   Set<int> underlinedParagraphs = const {},
   Map<int, Color> paragraphUnderlineColors = const {},
   Color? defaultParagraphUnderlineColor,
@@ -779,6 +826,7 @@ ReaderChapterLayout _layout({
         ].map(ChapterParagraph.new).toList(),
       ),
   replacement: replacement,
+  inlineImages: inlineImages,
   underlinedParagraphs: underlinedParagraphs,
   paragraphUnderlineColors: paragraphUnderlineColors,
   defaultParagraphUnderlineColor: defaultParagraphUnderlineColor,

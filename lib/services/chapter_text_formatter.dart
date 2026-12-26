@@ -52,7 +52,7 @@ final _lineBreaks = RegExp(r'\r\n?|[\u0085\u2028\u2029]');
 final _edgeMarkers = RegExp(r'^[\u200B\uFEFF]+|[\u200B\uFEFF]+$');
 final _titleSpaces = RegExp(r'\s+');
 final _titleSymbols = RegExp(
-  r'''[\s\u3000·・•—–\-_=+~～`'"“”‘’.,，。、:：;；!！?？()（）\[\]【】{}<>〈〉《》「」『』/\\|｜]''',
+  r'''[\s\u3000·・•—–\-_=+~～`'"“”‘’.,，。、:：;；!！?？()（）\[\]【】{}<>〈〉《》「」『』/\\|｜]+''',
 );
 final _chapterOrdinalPattern = RegExp(
   r'^第([0-9零〇○一二两三四五六七八九十百千万廿卅]+)([章节回卷集部篇])',
@@ -90,7 +90,17 @@ String chapterTitleKey(String title) {
   if (match == null) return compact;
   final number = _parseChapterOrdinal(match[1]!);
   if (number == null) return compact;
-  final suffix = normalized.substring(match.end).replaceAll(_titleSymbols, '');
+  final rest = normalized.substring(match.end);
+  // Joining digits changes the meaning of decimal numbers and ranges.
+  bool digitAt(int i) =>
+      i >= 0 &&
+      i < rest.length &&
+      rest.codeUnitAt(i) >= 48 &&
+      rest.codeUnitAt(i) <= 57;
+  final suffix = rest.replaceAllMapped(
+    _titleSymbols,
+    (m) => digitAt(m.start - 1) && digitAt(m.end) ? m[0]! : '',
+  );
   return '第$number${match[2]}${suffix.toLowerCase()}';
 }
 

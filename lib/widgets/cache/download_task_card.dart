@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/media_item.dart';
 import '../../services/download_manager.dart';
 import '../home/home_design.dart';
+import '../missing_text_chapters.dart';
 import '../shelf/shelf_cover_image.dart';
 
 /// Card for one grouped work inside the download management screen.
@@ -16,6 +17,7 @@ class DownloadTaskCard extends StatelessWidget {
     this.onResume,
     this.onCancel,
     this.onRetry,
+    this.onRetryChapter,
     this.onOpen,
     this.onDismiss,
   });
@@ -26,6 +28,7 @@ class DownloadTaskCard extends StatelessWidget {
   final VoidCallback? onResume;
   final VoidCallback? onCancel;
   final VoidCallback? onRetry;
+  final ValueChanged<Chapter>? onRetryChapter;
   final VoidCallback? onOpen;
   final VoidCallback? onDismiss;
 
@@ -133,6 +136,12 @@ class DownloadTaskCard extends StatelessWidget {
                   style: TextStyle(fontSize: 12, color: palette.muted),
                 ),
               ],
+              if (task.missingTextChapters.isNotEmpty && !task.isActive)
+                MissingTextChapters(
+                  key: PageStorageKey('missing-text-${task.id}'),
+                  chapters: task.missingTextChapters,
+                  onRetry: busy ? null : onRetryChapter,
+                ),
               const SizedBox(height: 12),
               Divider(height: 1, color: palette.line),
               const SizedBox(height: 8),
@@ -233,7 +242,7 @@ class DownloadTaskCard extends StatelessWidget {
       addAction(
         _ActionButton(
           key: ValueKey('download-task-dismiss-${task.id}'),
-          label: task.status == DownloadTaskStatus.failed ? '移除' : '清除',
+          label: task.status == DownloadTaskStatus.completed ? '清除' : '移除',
           foreground: palette.muted,
           background: Colors.transparent,
           borderColor: Colors.transparent,
@@ -515,6 +524,7 @@ _TaskStatusColors _statusColors(
       DownloadTaskStatus.waiting => LucideIcons.clock,
       DownloadTaskStatus.downloading => LucideIcons.download,
       DownloadTaskStatus.paused => LucideIcons.pause,
+      DownloadTaskStatus.incomplete => LucideIcons.circle_alert,
       DownloadTaskStatus.completed => LucideIcons.circle_check,
       DownloadTaskStatus.failed => LucideIcons.circle_alert,
     };
@@ -542,8 +552,11 @@ _TaskStatusColors _statusColors(
       background: palette.soft,
       border: palette.line,
     ),
+    DownloadTaskStatus.incomplete ||
     DownloadTaskStatus.paused => _TaskStatusColors(
-      icon: LucideIcons.pause,
+      icon: status == DownloadTaskStatus.incomplete
+          ? LucideIcons.circle_alert
+          : LucideIcons.pause,
       accent: dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706),
       foreground: dark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
       background: const Color(0xFFD97706).withValues(alpha: dark ? 0.18 : 0.10),

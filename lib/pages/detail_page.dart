@@ -66,6 +66,7 @@ import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/media_card.dart';
 import '../widgets/missing_illustration_chapters.dart';
+import '../widgets/missing_text_chapters.dart';
 import 'plugin_manager_page.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/theme_backdrop.dart';
@@ -2637,6 +2638,9 @@ class _DetailPageState extends State<DetailPage> {
       if (state.failed) {
         return '下载失败，前往查看原因或重试';
       }
+      if (state.incomplete) {
+        return '有 ${state.missingTextChapters.length} 章正文为空，可单独补下载';
+      }
       if (state.isCompleted && state.missingIllustrationChapters.isNotEmpty) {
         return '有 ${state.missingIllustrationChapters.length} 章插图未下载完，点击管理';
       }
@@ -2651,6 +2655,17 @@ class _DetailPageState extends State<DetailPage> {
     final cached = _cachedBook != null;
     final active = WholeBookDownload.active;
     final bookTask = WholeBookDownload.taskForBook(_readerId);
+    void retryText(BuildContext sheetContext, [Chapter? chapter]) {
+      if (bookTask == null ||
+          !bookTask.value.incomplete ||
+          !identical(WholeBookDownload.taskForBook(_readerId), bookTask)) {
+        return;
+      }
+      Navigator.pop(sheetContext);
+      _attachDownload(bookTask);
+      unawaited(WholeBookDownload.retry(_readerId, chapter: chapter));
+    }
+
     final pausedTask = bookTask != null && bookTask.value.paused
         ? bookTask
         : null;
@@ -2711,9 +2726,15 @@ class _DetailPageState extends State<DetailPage> {
                     }
                   },
                 ),
+                if (bookTask != null && bookTask.value.incomplete)
+                  MissingTextChapters(
+                    chapters: bookTask.value.missingTextChapters,
+                    onRetry: (chapter) => retryText(sheetContext, chapter),
+                    onRetryAll: () => retryText(sheetContext),
+                  ),
                 if (active != null &&
                     active.book.id == _readerId &&
-                    !active.value.running &&
+                    (active.value.isCompleted || active.value.incomplete) &&
                     active.value.missingIllustrationChapters.isNotEmpty)
                   MissingIllustrationChapters(
                     chapters: active.value.missingIllustrationChapters,

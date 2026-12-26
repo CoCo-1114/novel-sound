@@ -750,6 +750,55 @@ void main() {
     expect((await store.stats()).byteCount, 6);
   });
 
+  test('批量写入跨过连续空章，补下载仅保存已恢复的缺章', () async {
+    final store = ChapterCacheStore();
+    final requests = <String>[];
+    final empty = {'0', '1', '6', '7', '8', '29'};
+    final download = ChapterDownload(
+      cache: store,
+      book: _downloadBook(30),
+      loader: (c) async {
+        requests.add(c.itemId);
+        return empty.contains(c.itemId) ? '' : _body(c);
+      },
+    );
+    addTearDown(download.dispose);
+    await download.start(startIndex: 0, count: 30, pin: true);
+    expect(download.value.completed, 24);
+    expect(
+      download.value.missingTextChapters.map((c) => c.itemId),
+      orderedEquals(empty),
+    );
+    expect(await store.cachedChapterIds('a'), hasLength(24));
+    requests.clear();
+    final gaps = Set.of(empty);
+    empty.retainAll({'7'});
+    await download.retry();
+    expect(requests, unorderedEquals(gaps));
+    expect(download.value.completed, 29);
+    expect(download.value.missingTextChapters.single.itemId, '7');
+    expect(await store.cachedChapterIds('a'), hasLength(29));
+    empty.clear();
+    await download.retry();
+    expect(download.value.isCompleted, isTrue);
+    expect(download.value.fraction, 1);
+    expect(await store.cachedChapterIds('a'), hasLength(30));
+  });
+
+  test('预取命中的缓存被淘汰，重新请求为空时也能继续', () async {
+    final store = _EvictedStore();
+    final download = ChapterDownload(
+      cache: store,
+      book: _downloadBook(3),
+      loader: (c) async => c.itemId == '1' ? '' : _body(c),
+    );
+    addTearDown(download.dispose);
+    await download.start(startIndex: 0, count: 3, pin: true);
+    expect(download.value.incomplete, isTrue);
+    expect(download.value.missingTextChapters.single.itemId, '1');
+    expect(await store.cachedChapterIds('a'), {'0', '2'});
+  });
+
   test('evicted hits share the three network slots with prefetch', () async {
     final store = _EvictedStore();
     final book = _downloadBook(5);

@@ -393,6 +393,26 @@ jobs:
                   continue
               target_sha = candidate_sha
               ios_run = latest_runs['ios'].get(target_sha)
+              # A push IPA can still be finishing when the other platforms turn
+              # green. Give that exact in-progress run a short head start over
+              # starting two more macOS jobs. Never wait for a missing/queued run.
+              if event_name == 'push' and ios_run and ios_run.get('status') == 'in_progress':
+                  ios_deadline = min(deadline, time.time() + 300)
+                  while ios_run.get('status') == 'in_progress':
+                      if time.time() + 15 > ios_deadline:
+                          break
+                      time.sleep(15)
+                      try:
+                          current = gh_api(f"repos/{repo}/actions/runs/{ios_run['id']}")
+                      except (SystemExit, ValueError):
+                          print('::warning::Optional iOS status unavailable, using the fallback build.')
+                          break
+                      if (current.get('id') != ios_run['id']
+                              or current.get('head_sha') != target_sha
+                              or current.get('head_branch') != 'master'
+                              or current.get('event') != 'push'):
+                          break
+                      ios_run = current
               ios_id = (
                   str(ios_run['id'])
                   if ios_run is not None

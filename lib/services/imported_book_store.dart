@@ -979,6 +979,8 @@ class ImportedBookStore {
     if (split.chapters.isEmpty) {
       throw const FormatException('新规则未切分出有效章节');
     }
+    if (migrate != null) await ReaderStyleStore.instance.load();
+    final oldEdits = _chapterEdits(bookId);
     final root = await _root();
     final bookDir = Directory('${root.path}${Platform.pathSeparator}$bookId');
     final staging = root.createTempSync('.$bookId.tmp.');
@@ -1064,11 +1066,19 @@ class ImportedBookStore {
           required previousPosition,
           required position,
         }) async {
+          if (!mapEquals(oldEdits, _chapterEdits(bookId))) {
+            throw StateError('本机正文已变更，请重试');
+          }
+          const cleared = <String, dynamic>{};
           await _BookMigration.writeJournal(
             staging,
             bookmarks.moves,
             underlines.moves,
             extra: {
+              if (oldEdits.isNotEmpty) ...{
+                'oldEdits': oldEdits,
+                'newEdits': cleared,
+              },
               if (previousPosition != null &&
                   history.store == LibraryStore.instance) ...{
                 'oldHistory': previousPosition,
@@ -1076,19 +1086,19 @@ class ImportedBookStore {
               },
             },
           );
-          Future<void> saveProgress() => history.save(
+          Future<void> save() => history.save(
             position,
             createHistory: previousPosition != null,
             requireWrite: true,
           );
+          Future<void> commit() =>
+              _BookMigration.commitEdits(bookId, oldEdits, cleared, save);
           await _installBook(
             staging,
             updated,
             existing,
-            onInstalled: (backup) => bookmarks.apply(
-              backup,
-              () => underlines.apply(backup, saveProgress),
-            ),
+            onInstalled: (backup) =>
+                bookmarks.apply(backup, () => underlines.apply(backup, commit)),
           );
         });
       }

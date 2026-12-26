@@ -288,15 +288,38 @@ class _BookMigration {
     }
   }
 
+  // Both resplitting and refreshing can keep a chapter ID while changing its
+  // body. Commit whole-chapter overrides before progress, inside the same
+  // rollback boundary as the directory and both mark stores.
+  static Future<void> commitEdits(
+    String id,
+    Map<String, dynamic> before,
+    Map<String, dynamic> after,
+    Future<void> Function() saveProgress,
+  ) async {
+    if (!mapEquals(before, _chapterEdits(id))) {
+      throw StateError('本机正文已变更，请重试');
+    }
+    if (mapEquals(before, after)) return saveProgress();
+    final styles = ReaderStyleStore.instance;
+    try {
+      await styles.updateBook(id, {'chapterContentEdits': after});
+      await saveProgress();
+    } catch (_) {
+      if (mapEquals(after, _chapterEdits(id))) {
+        await styles.updateBook(id, {'chapterContentEdits': before});
+      }
+      rethrow;
+    }
+  }
+
   Future<void> apply() async {
     final id = next.id;
     if (!mapEquals(oldEdits, _chapterEdits(id))) {
       throw StateError('本机正文已变更，请重试');
     }
-    final editsChanged = !mapEquals(oldEdits, newEdits);
     var movedMarks = false;
     var movedLines = false;
-    var savingEdits = false;
     try {
       if (!bookmarkMoves.isEmpty) {
         await bookmarks.moveMarks(bookmarkMoves);
@@ -306,26 +329,19 @@ class _BookMigration {
         await underlines.moveMarks(underlineMoves);
         movedLines = true;
       }
-      if (editsChanged) {
-        if (!mapEquals(oldEdits, _chapterEdits(id))) {
-          throw StateError('本机正文已变更，请重试');
+      await commitEdits(id, oldEdits, newEdits, () async {
+        if (_newHistory != null) {
+          await LibraryStore.instance.migrateBookHistory(
+            id,
+            _oldHistory!,
+            _newHistory!,
+          );
         }
-        savingEdits = true;
-        await styles.updateBook(id, {'chapterContentEdits': newEdits});
-      }
-      if (_newHistory != null) {
-        await LibraryStore.instance.migrateBookHistory(
-          id,
-          _oldHistory!,
-          _newHistory!,
-        );
-      }
+      });
     } catch (_) {
       await Future.wait([
         if (movedMarks) bookmarks.moveMarks(bookmarkMoves, undo: true),
         if (movedLines) underlines.moveMarks(underlineMoves, undo: true),
-        if (savingEdits)
-          styles.updateBook(id, {'chapterContentEdits': oldEdits}),
       ]);
       rethrow;
     }
@@ -423,6 +439,21 @@ class _ChapterChange {
     if (end != null) {
       final exact = locate(start, stop);
       if (exact != null) return exact;
+    } else {
+      // An insertion before this paragraph plus a correction after it can
+      // leave only the preceding context intact. Prefer the actual paragraph.
+      final left = old.text.lastIndexOf('\n', start - 1) + 1;
+      final next = old.text.indexOf('\n', start);
+      final right = next < 0 ? old.text.length : next;
+      final mapped = locate(left, right);
+      if (mapped != null) {
+        final from = mapped - start + left;
+        final to = from + right - left;
+        if ((from == 0 || revised.text[from - 1] == '\n') &&
+            (to == revised.text.length || revised.text[to] == '\n')) {
+          return mapped;
+        }
+      }
     }
     for (final width in [64, 24, 8, 4]) {
       final left = max(0, start - width);

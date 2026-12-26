@@ -710,6 +710,49 @@ void main() {
     },
   );
 
+  test('段前插入和后文改字同时发生，书签与进度仍指向原段', () async {
+    Hive.init(root.path);
+    final library = LibraryStore.instance;
+    await library.init();
+    const heading = '第一章 出发';
+    const body = '这是原来的一段内容。';
+    const old = '$heading\n$body\n另有错宇。\n第二章 抵达\n目的地。';
+    const revised = '$heading\n新增段落。\n$body\n另有错字。\n第二章 抵达\n目的地。';
+    bytes = utf8.encode(old);
+    final book = (await store.pickAndImport())!;
+    final id = book.id;
+    final key = book.chapters.first.itemId;
+    final offset = old.indexOf(body);
+    final marks = ReaderBookmarkStore.instance;
+    await marks.add(
+      ReaderBookmark(
+        bookId: id,
+        chapterId: key,
+        title: heading,
+        sourceOffset: offset,
+        text: body,
+        note: '段首',
+        createdAt: 123,
+      ),
+    );
+    await library.addHistory({
+      'id': id,
+      'kind': 'book',
+      'chapterId': key,
+      'episode': 0,
+      'textOffset': offset,
+      'positionVersion': 2,
+      'time': 123,
+    });
+    bytes = utf8.encode(revised);
+    await restart().bookForReading(id);
+    final expected = revised.indexOf(body);
+    final moved = (await marks.loadBook(id)).single;
+    expect(moved.sourceOffset, expected);
+    expect(moved.note, '段首');
+    expect((await library.historyEntry(id))!['textOffset'], expected);
+  });
+
   test(
     'deleting a repeated paragraph never moves its note onto the other copy',
     () async {

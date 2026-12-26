@@ -180,7 +180,12 @@ void main() {
           sourceBookId: bookId,
           title: '行程',
           chapterFingerprints: {
-            chapterId: (title: '章节$index', volumeName: '', textSha256: hash),
+            chapterId: (
+              title: '章节$index',
+              volumeName: '',
+              textSha256: hash,
+              removeSameTitle: true,
+            ),
           },
         );
         final marks = ReaderMarksBackup(
@@ -571,6 +576,100 @@ void main() {
         final leftover = (await reopened.list()).single;
         expect(leftover.bookmarks.single.chapterId, '$id:chapter:2');
         expect(leftover.legacyChapterCounts, isEmpty);
+      });
+    }
+
+    for (final remove in [false, true]) {
+      test('移除重复标题从 $remove 切换到 ${!remove} 后按正文位置恢复标记', () async {
+        final store = ImportedBookStore(
+          rootDirectoryProvider: () async => Directory('${directory.path}/a'),
+        );
+        const heading = '第一章 出发';
+        const first = '目标内容在这';
+        const text = '$heading\n$first\n另一内容在这\n第二章 抵达\n终点。';
+        Future<ImportedBook> create() => store.importBytes(
+          fileName: '行程.txt',
+          bytes: utf8.encode(text),
+        );
+        final source = await create();
+        final target = await create();
+        final styles = ReaderStyleStore.instance;
+        await styles.updateBook(source.id, {'removeSameTitle': remove});
+        await styles.updateBook(target.id, {'removeSameTitle': !remove});
+        final chapter = source.chapters.first.itemId;
+        final width = heading.length + 1;
+        final offset = remove ? width : 2 * width;
+        final expected = remove ? 2 * width : width;
+        await bookmarks.add(
+          ReaderBookmark(
+            bookId: source.id,
+            chapterId: chapter,
+            title: heading,
+            sourceOffset: offset,
+            text: first,
+            createdAt: 1,
+          ),
+        );
+        await underlines.add(
+          ReaderUnderline(
+            bookId: source.id,
+            chapterId: chapter,
+            blockIndex: remove ? 0 : 1,
+            text: first,
+            note: '正文批注',
+          ),
+        );
+        await underlines.addRange(
+          ReaderRangeUnderline(
+            bookId: source.id,
+            chapterId: chapter,
+            start: offset,
+            end: offset + 2,
+            text: '目标',
+          ),
+        );
+        if (!remove) {
+          await underlines.add(
+            ReaderUnderline(
+              bookId: source.id,
+              chapterId: chapter,
+              blockIndex: 0,
+              text: heading,
+              note: '重复标题的批注',
+            ),
+          );
+        }
+        final backup = await LibraryBackupService(
+          importedBookStore: store,
+        ).capture(includeAi: false, includeReadingMarks: true);
+        final restored = LibraryBackup.decode(backup.encode()).readingMarks!;
+        final info = restored.localBooks[source.id]!;
+        final pending = PendingLocalMarksStore();
+        await pending.putAll([
+          PendingLocalBookMarks(
+            sourceBookId: source.id,
+            title: source.title,
+            chapterFingerprints: info.chapterFingerprints,
+            bookmarks: restored.bookmarks,
+            paragraphs: restored.paragraphs,
+            selections: restored.selections,
+            savedAt: 100,
+          ),
+        ]);
+        final result = await pending.rebindToLocalBook(source.id, target);
+        expect(result.skipped, remove ? 0 : 1);
+        final bookmark = (await bookmarks.loadBook(target.id)).single;
+        final line = (await underlines.loadBook(target.id)).single;
+        final range = (await underlines.loadBookRanges(target.id)).single;
+        expect(bookmark.sourceOffset, expected);
+        expect(line.blockIndex, remove ? 1 : 0);
+        expect(line.note, '正文批注');
+        expect((range.start, range.end), (expected, expected + 2));
+        if (!remove) {
+          final left = (await pending.list()).single;
+          expect(left.paragraphs.single.note, '重复标题的批注');
+          expect(left.chapterFingerprints, info.chapterFingerprints);
+        }
       });
     }
 

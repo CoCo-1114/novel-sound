@@ -5,6 +5,7 @@ typedef LocalChapterFingerprint = ({
   String title,
   String volumeName,
   String textSha256,
+  bool? removeSameTitle,
 });
 
 /// Identifying summary of a locally imported book carried alongside its
@@ -89,6 +90,7 @@ class LocalBookMarksInfo {
             'title': entry.value.title,
             'volumeName': entry.value.volumeName,
             'textSha256': entry.value.textSha256,
+            'removeSameTitle': ?entry.value.removeSameTitle,
           },
       },
     if (legacyChapterCounts.isNotEmpty)
@@ -125,9 +127,11 @@ class LocalBookMarksInfo {
         final chapterTitle = value['title'];
         final volume = value['volumeName'];
         final sha = value['textSha256'];
+        final removeTitle = value['removeSameTitle'];
         if (chapterTitle is! String ||
             volume is! String ||
             sha is! String ||
+            (removeTitle != null && removeTitle is! bool) ||
             !_hash.hasMatch(sha)) {
           return null;
         }
@@ -135,6 +139,7 @@ class LocalBookMarksInfo {
           title: chapterTitle,
           volumeName: volume,
           textSha256: sha,
+          removeSameTitle: removeTitle as bool?,
         );
       }
     }

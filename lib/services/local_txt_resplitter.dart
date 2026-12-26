@@ -259,16 +259,6 @@ class LocalTxtResplitter {
       },
     );
 
-    // Clear stale manual chapter content edits for this book so old chapter
-    // indices never overwrite newly split chapters.
-    try {
-      if (config.values.containsKey('chapterContentEdits')) {
-        await styles.updateBook(bookId, {
-          'chapterContentEdits': const <String, String>{},
-        });
-      }
-    } catch (_) {}
-
     // 重切可能保留原章节 ID，旧 AI 校对状态和共享结果必须一起失效，
     // 否则全本校对恢复旧的“已校过（缓存）/失败”后会跳过新正文。
     // Fence old status writes before signalling the old runner to stop.

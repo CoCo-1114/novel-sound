@@ -15,6 +15,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
 
+class _FailingHistory extends MemoryReaderStore {
+  @override
+  Future<void> addHistory(Map<String, dynamic> value) async {
+    throw StateError('进度写入失败');
+  }
+}
+
 class _InspectUnderlines extends ReaderUnderlineStore {
   _InspectUnderlines(this.beforeWrite);
 
@@ -305,6 +312,68 @@ void main() {
     expect(recovered.start, '=== 新节 ===\n'.length);
     expect(await journal.exists(), isFalse);
     expect(await backup.exists(), isFalse);
+  });
+
+  test('重切保留章首 ID，重启时清理拆分前的整章校对并保留较新的编辑', () async {
+    source = '第一章 甲\n甲段。\n=== 新节 ===\n乙段。\n第二章 丙\n丙段。';
+    final book = (await store.pickAndImport())!;
+    final id = book.id;
+    final key = book.chapters.first.itemId;
+    final styles = ReaderStyleStore.instance;
+    const edit = '第一章 甲\n修改。\n=== 新节 ===\n乙段。';
+    final original = {
+      'chapterContentEdits': {key: edit},
+    };
+    await styles.updateBook(id, original);
+    final journal = File('${book.directory}/migration.json');
+    final backup = Directory('${journal.parent.parent.path}/.$id.bak');
+    late String recorded;
+    underlines = _InspectUnderlines((_) async {
+      recorded = await journal.readAsString();
+    });
+    final result = await resplit(id);
+    expect(result.book.chapters.first.itemId, key);
+    expect(styles.chapterContentEdit(id, key), isNull);
+    expect(await journal.exists(), isFalse);
+
+    Future<void> replay() async {
+      await backup.create();
+      await journal.writeAsString(recorded, flush: true);
+      final reboot = ImportedBookStore(rootDirectoryProvider: () async => root);
+      expect((await reboot.book(id))!.chapters, hasLength(3));
+      await styles.reload();
+      expect(await journal.exists(), isFalse);
+    }
+
+    await styles.updateBook(id, original);
+    await replay();
+    expect(styles.chapterContentEdit(id, key), isNull);
+    expect(await store.chapterText(id, key), isNot(contains('乙段')));
+    await styles.updateBook(id, {
+      'chapterContentEdits': {key: '再次校对'},
+    });
+    await replay();
+    expect(styles.chapterContentEdit(id, key), '再次校对');
+  });
+
+  test('重切进度写入失败时恢复原目录、书签和整章校对', () async {
+    source = '第一章 甲\n甲段。\n=== 新节 ===\n乙段。\n第二章 丙\n丙段。';
+    final book = (await store.pickAndImport())!;
+    final key = book.chapters.first.itemId;
+    const edit = '第一章 甲\n修改。\n=== 新节 ===\n乙段。';
+    final styles = ReaderStyleStore.instance;
+    await styles.updateBook(book.id, {
+      'chapterContentEdits': {key: edit},
+    });
+    await bookmark(book, 0, offset: source.indexOf('乙段'));
+    await expectLater(
+      resplit(book.id, history: _FailingHistory()),
+      throwsStateError,
+    );
+    await styles.reload();
+    expect(styles.chapterContentEdit(book.id, key), edit);
+    expect((await store.book(book.id))!.chapters, hasLength(2));
+    expect((await bookmarks.loadBook(book.id)).single.chapterId, key);
   });
 
   test('尚未恢复的原始标记副本不会被重新打开时的自动更新删除', () async {

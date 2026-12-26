@@ -76,6 +76,43 @@ class _FakeLegadoService extends LegadoBookService {
   );
 }
 
+class _DeferredService extends _FakeLegadoService {
+  _DeferredService() : super(_chapters);
+  final info = Completer<LegadoBookItem>();
+  final directory = Completer<List<LegadoChapterItem>>();
+  int requests = 0;
+
+  @override
+  Future<LegadoBookItem> bookInfo(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) => info.future;
+
+  @override
+  Future<List<LegadoChapterItem>> toc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async {
+    requests++;
+    if (!info.isCompleted) return [];
+    return directory.future;
+  }
+}
+
+class _DelayedCache extends _FakeLegadoService {
+  _DelayedCache() : super(_chapters);
+  final pending = Completer<List<LegadoChapterItem>?>();
+  bool started = false;
+  @override
+  Future<List<LegadoChapterItem>?> cachedToc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) {
+    started = true;
+    return pending.future;
+  }
+}
+
 class _Refreshing extends _FakeLegadoService {
   _Refreshing() : super(_chapters);
   final ideaLoads = <String>[];
@@ -300,6 +337,81 @@ void main() {
     expect(find.text('评论归属甲'), findsNothing);
     expect(service.commentLoads, service.ideaLoads);
     expect(service.commentLoads, hasLength(2));
+  });
+
+  for (final offline in [false, true]) {
+    testWidgets(offline ? '详情先失败时仍可读已知目录' : '目录规则等详情初始化完成后再执行', (tester) async {
+      final service = _DeferredService();
+      addTearDown(service.close);
+      final book = _book.copyWith(
+        tocUrl: 'https://legado-resume.example.test/toc',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LegadoBookDetailPage(
+            source: _source,
+            book: book,
+            service: service,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(service.requests, 0);
+      if (offline) {
+        service.info.completeError(StateError('详情暂不可用'));
+      } else {
+        service.info.complete(book);
+      }
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(service.requests, 1);
+      service.directory.complete([_chapters.first]);
+      await tester.pumpAndSettle();
+      expect(find.text(_chapters.first.title), findsOneWidget);
+    });
+  }
+
+  testWidgets('续读等待缓存期间进入其他页面，应保留新页面', (tester) async {
+    final service = _DelayedCache();
+    addTearDown(service.close);
+    final item = LegadoReaderBridge.toShelfMediaItem(_source, _book);
+    final nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: nav,
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () => unawaited(
+                LegadoReaderBridge.openFromShelfOrHistory(
+                  ctx,
+                  item,
+                  resume: true,
+                  service: service,
+                ),
+              ),
+              child: const Text('续读'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('续读'));
+    await tester.pumpAndSettle();
+    expect(service.started, isTrue);
+    unawaited(
+      nav.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('新页面')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('新页面'), findsOneWidget);
+    service.pending.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('新页面'), findsOneWidget);
+    expect(find.byType(LegadoBookDetailPage), findsNothing);
   });
 
   testWidgets('Legado 书籍从书架/书源详情继续上次阅读的章节', (tester) async {

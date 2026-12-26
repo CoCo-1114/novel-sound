@@ -16,6 +16,113 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  group('目录缓存隔离和主动校验', () {
+    const source = LegadoBookSource(
+      bookSourceUrl: 'https://row.example.test',
+      bookSourceName: '测试',
+      searchUrl: 'https://row.example.test/search?q={{key}}',
+      ruleSearch: LegadoSearchRule(
+        bookList: r'$.books[*]',
+        name: r'$.title',
+        bookUrl: r'$.url',
+      ),
+      ruleBookInfo: LegadoBookInfoRule(tocUrl: r'$.toc'),
+      ruleToc: LegadoTocRule(
+        chapterList: r'$.rows[*]',
+        chapterName: r'$.title',
+        chapterUrl: r'$.url',
+      ),
+      ruleContent: LegadoContentRule(content: '#content@html'),
+    );
+    const book = LegadoBookItem(
+      sourceUrl: 'https://row.example.test',
+      sourceName: '测试',
+      bookUrl: 'https://row.example.test/book/1',
+      name: 'Test',
+      tocUrl: 'https://row.example.test/toc',
+    );
+    const body =
+        '{"rows":[{"title":"Chapter","url":"/ch/1","newUrl":"/ch/2"}]}';
+
+    test('更新目录规则中的章节地址时，应重新解析链接', () async {
+      final svc = LegadoBookService(
+        client: MockClient((_) async => http.Response(body, 200)),
+      );
+      addTearDown(svc.close);
+      final updated = source.copyWith(
+        ruleToc: const LegadoTocRule(
+          chapterList: r'$.rows[*]',
+          chapterName: r'$.title',
+          chapterUrl: r'$.newUrl',
+        ),
+      );
+      expect((await svc.toc(source, book)).single.url, endsWith('/ch/1'));
+      expect((await svc.toc(updated, book)).single.url, endsWith('/ch/2'));
+    });
+
+    test('共用目录地址但按书籍生成章节地址时，两本书不能串目录', () async {
+      final svc = LegadoBookService(
+        client: MockClient((_) async => http.Response(body, 200)),
+      );
+      addTearDown(svc.close);
+      final updated = source.copyWith(
+        ruleToc: const LegadoTocRule(
+          chapterList: r'$.rows[*]',
+          chapterName: r'$.title',
+          chapterUrl: '@js:book.bookUrl + "/ch"',
+        ),
+      );
+      const other = LegadoBookItem(
+        sourceUrl: 'https://row.example.test',
+        sourceName: '测试',
+        bookUrl: 'https://row.example.test/book/2',
+        name: 'Test',
+        tocUrl: 'https://row.example.test/toc',
+      );
+      expect((await svc.toc(updated, book)).single.url, endsWith('/book/1/ch'));
+      expect(
+        (await svc.toc(updated, other)).single.url,
+        endsWith('/book/2/ch'),
+      );
+    });
+
+    test('重新校验书源应实际请求目录', () async {
+      var down = false;
+      var requests = 0;
+      final svc = LegadoBookService(
+        client: MockClient((req) async {
+          switch (req.url.path) {
+            case '/search':
+              return http.Response(
+                '{"books":[{"title":"Test","url":"/book/1"}]}',
+                200,
+              );
+            case '/book/1':
+              return http.Response('{"toc":"/toc"}', 200);
+            case '/toc':
+              requests++;
+              return down
+                  ? http.Response('{"rows":[]}', 200)
+                  : http.Response(body, 200);
+            case '/ch/1':
+              return http.Response('<div id="content"><p>Body</p></div>', 200);
+            default:
+              return http.Response('failure', 500);
+          }
+        }),
+      );
+      addTearDown(svc.close);
+      await svc.toc(source, book);
+      final initial = await svc.validateSource(source, defaultKeyword: 'test');
+      expect(initial.ok, isTrue, reason: initial.message);
+      down = true;
+      final again = await svc.validateSource(source, defaultKeyword: 'test');
+      expect(again.ok, isFalse, reason: again.stage);
+      expect(again.stage, '目录解析');
+      expect(requests, 3);
+    });
+  });
+
   test('simple JSON paths and templates keep row values isolated', () async {
     final httpClient = LegadoHttpClient(
       client: MockClient((_) async => http.Response('', 200)),
@@ -197,6 +304,25 @@ void main() {
       );
       addTearDown(second.close);
 
+      // A restart must not make another book or a changed extraction rule
+      // eligible for this cache file, even when URL and metadata agree.
+      final other = LegadoBookItem(
+        sourceUrl: book.sourceUrl,
+        sourceName: book.sourceName,
+        bookUrl: 'https://toc.example.test/book/3',
+        tocUrl: book.tocUrl,
+        name: book.name,
+        lastChapter: book.lastChapter,
+      );
+      expect(await second.cachedToc(source, other), isNull);
+      final changedRule = source.copyWith(
+        ruleToc: const LegadoTocRule(
+          chapterList: r'$.rows[*]',
+          chapterName: r'$.name',
+          chapterUrl: r'$.url',
+        ),
+      );
+      expect(await second.cachedToc(changedRule, book), isNull);
       final cached = await second.cachedToc(source, book);
       expect(cached?.map((c) => c.title).toList(), ['第1章', '第2章']);
       final loaded = await second.toc(source, book);

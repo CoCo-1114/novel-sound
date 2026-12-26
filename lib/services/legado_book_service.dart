@@ -177,11 +177,20 @@ class LegadoBookService {
   }
 
   String _tocCacheKey(LegadoBookSource source, LegadoBookItem book) {
-    final rule = source.ruleToc;
-    final startUrl = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
-    final ruleHash = md5.convert(utf8.encode(rule?.chapterList ?? ''));
-    return '${source.sourceKey}\u0000$startUrl\u0000${book.lastChapter}'
-        '\u0000$ruleHash';
+    // TOC rules can read book metadata even when several books use one URL.
+    // Include all extraction/pagination rules as well as the shared JS context.
+    final inputs = [
+      source.sourceKey,
+      book.scopedBookId,
+      book.name,
+      book.author,
+      book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl,
+      book.lastChapter,
+      source.ruleToc?.toJson(),
+      source.jsLib,
+      source.header,
+    ];
+    return sha256.convert(utf8.encode(jsonEncode(inputs))).toString();
   }
 
   void _rememberToc(String cacheKey, List<LegadoChapterItem> chapters) {
@@ -201,8 +210,11 @@ class LegadoBookService {
     LegadoBookSource source,
     LegadoBookItem book,
   ) async {
-    if (source.ruleToc == null) return null;
-    final cacheKey = _tocCacheKey(source, book);
+    if (source.ruleToc?.chapterList.trim().isNotEmpty != true) return null;
+    return _readCachedToc(_tocCacheKey(source, book));
+  }
+
+  Future<List<LegadoChapterItem>?> _readCachedToc(String cacheKey) async {
     final cached = _tocCache[cacheKey];
     if (cached != null &&
         DateTime.now().difference(cached.cachedAt) < _tocCacheTtl) {
@@ -236,8 +248,7 @@ class LegadoBookService {
     try {
       final dir = await _resolveTocCacheDirectory();
       if (dir == null) return null;
-      final name = md5.convert(utf8.encode(cacheKey)).toString();
-      final file = File(p.join(dir.path, '$name.json'));
+      final file = File(p.join(dir.path, '$cacheKey.json'));
       if (!await file.exists()) return null;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map) return null;
@@ -274,8 +285,7 @@ class LegadoBookService {
     try {
       final dir = await _resolveTocCacheDirectory();
       if (dir == null) return;
-      final name = md5.convert(utf8.encode(cacheKey)).toString();
-      final file = File(p.join(dir.path, '$name.json'));
+      final file = File(p.join(dir.path, '$cacheKey.json'));
       final payload = jsonEncode({
         'v': _tocDiskCacheVersion,
         'key': cacheKey,
@@ -285,7 +295,10 @@ class LegadoBookService {
         ],
       });
       final tmp = File(
-        p.join(dir.path, '$name.${DateTime.now().microsecondsSinceEpoch}.tmp'),
+        p.join(
+          dir.path,
+          '$cacheKey.${DateTime.now().microsecondsSinceEpoch}.tmp',
+        ),
       );
       await tmp.writeAsString(payload, flush: false);
       await tmp.rename(file.path);
@@ -688,23 +701,28 @@ class LegadoBookService {
     LegadoBookSource source,
     LegadoBookItem book,
   ) async {
+    final cacheKey = _tocCacheKey(source, book);
+    final cached = await _readCachedToc(cacheKey);
+    if (cached != null) return cached;
+    final chapters = await _fetchToc(source, book);
+    if (chapters.isNotEmpty) {
+      _rememberToc(cacheKey, chapters);
+      await _writeDiskToc(cacheKey, chapters);
+    }
+    return chapters;
+  }
+
+  // Source validation must exercise today's endpoint even on a warm cache.
+  Future<List<LegadoChapterItem>> _fetchToc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async {
     final rule = source.ruleToc;
     if (rule == null || rule.chapterList.trim().isEmpty) {
       throw StateError('书源「${source.bookSourceName}」未配置目录规则');
     }
 
     final startUrl = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
-    final cacheKey = _tocCacheKey(source, book);
-    final cached = _tocCache[cacheKey];
-    if (cached != null &&
-        DateTime.now().difference(cached.cachedAt) < _tocCacheTtl) {
-      return cached.chapters;
-    }
-    final disk = await _readDiskToc(cacheKey);
-    if (disk != null) {
-      _rememberToc(cacheKey, disk);
-      return List<LegadoChapterItem>.unmodifiable(disk);
-    }
     final chapters = <LegadoChapterItem>[];
     final visited = <String>{};
     final queue = <String>[startUrl];
@@ -787,10 +805,6 @@ class LegadoBookService {
       }
     }
 
-    if (chapters.isNotEmpty) {
-      _rememberToc(cacheKey, chapters);
-      await _writeDiskToc(cacheKey, chapters);
-    }
     return chapters;
   }
 
@@ -1156,7 +1170,7 @@ class LegadoBookService {
       }
 
       final detail = await bookInfo(source, books.first);
-      final chapters = await toc(source, detail);
+      final chapters = await _fetchToc(source, detail);
       if (chapters.isEmpty) {
         return LegadoSourceCheckResult(
           sourceUrl: source.bookSourceUrl,

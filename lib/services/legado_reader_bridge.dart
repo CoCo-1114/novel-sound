@@ -188,7 +188,7 @@ class LegadoReaderBridge {
         (source.ruleComment!.hasIdeas ||
             source.ruleComment!.hasComments ||
             source.ruleComment!.hasReplies);
-    if (!context.mounted) return;
+    if (!context.mounted || ModalRoute.isCurrentOf(context) != true) return;
     final route = MaterialPageRoute<void>(
       builder: (_) => ReaderPage(
         bookId: book.scopedBookId,
@@ -254,7 +254,6 @@ class LegadoReaderBridge {
       ),
     );
     if (resume) {
-      if (ModalRoute.isCurrentOf(context) != true) return;
       await Navigator.of(context).pushReplacement(route);
       return;
     }
@@ -298,17 +297,18 @@ class LegadoReaderBridge {
       // page on a miss or when there is no saved reading position.
       final bookService = service ?? LegadoBookService.instance;
       final cached = await bookService.cachedToc(source, remembered);
-      if (cached != null &&
-          cached.isNotEmpty &&
-          context.mounted &&
-          ModalRoute.isCurrentOf(context) == true) {
+      if (!context.mounted || ModalRoute.isCurrentOf(context) != true) {
+        return true;
+      }
+      if (cached != null && cached.isNotEmpty) {
         final resumeIndex = await savedChapterIndex(
           remembered.scopedBookId,
           cached,
         );
-        if (resumeIndex != null &&
-            context.mounted &&
-            ModalRoute.isCurrentOf(context) == true) {
+        if (!context.mounted || ModalRoute.isCurrentOf(context) != true) {
+          return true;
+        }
+        if (resumeIndex != null) {
           await openInMainReader(
             context,
             source: source,

@@ -1057,47 +1057,23 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
     try {
       final service = widget.service ?? LegadoBookService.instance;
       final initial = widget.book;
-      final hasTocUrl = initial.tocUrl.trim().isNotEmpty;
-      final infoFuture = service.bookInfo(widget.source, initial);
-      final earlyTocFuture = hasTocUrl
-          ? service.toc(widget.source, initial)
-          : null;
-
+      // Some sources initialise variables or cookies in the detail rule.
+      // Wait for that rule before requesting an uncached directory.
       LegadoBookItem info;
-      List<LegadoChapterItem>? chapters;
+      List<LegadoChapterItem>? offline;
       try {
-        if (earlyTocFuture != null) {
-          chapters = await earlyTocFuture;
-        }
+        info = await service.bookInfo(widget.source, initial);
       } catch (_) {
-        // Fall through to a fresh fetch with the refreshed metadata.
-      }
-
-      try {
-        info = await infoFuture;
-      } catch (e) {
-        // A cached directory plus remembered metadata is enough to resume,
-        // even if the metadata refresh failed offline.
-        if (chapters == null) rethrow;
+        if (!mounted) return;
+        if (initial.tocUrl.trim().isEmpty) rethrow;
+        // A remembered directory is still usable when the detail request fails.
+        offline = await service.toc(widget.source, initial);
+        if (offline.isEmpty) rethrow;
         info = initial;
       }
-
-      // The remembered book may predate a source/book update; only trust the
-      // early directory when the fresh metadata still matches it.
-      if (earlyTocFuture != null) {
-        final lastChanged =
-            info.lastChapter.isNotEmpty &&
-            info.lastChapter != initial.lastChapter;
-        final tocUrlChanged =
-            info.tocUrl.isNotEmpty && info.tocUrl != initial.tocUrl;
-        if (chapters == null || lastChanged || tocUrlChanged) {
-          chapters = await service.toc(widget.source, info);
-        }
-      } else {
-        chapters = await service.toc(widget.source, info);
-      }
       if (!mounted) return;
-      final loaded = chapters;
+      final loaded = offline ?? await service.toc(widget.source, info);
+      if (!mounted) return;
       setState(() {
         _book = info;
         _chapters = loaded;

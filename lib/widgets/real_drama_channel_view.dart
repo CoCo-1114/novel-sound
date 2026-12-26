@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'app_refresh_indicator.dart';
 import '../models/media_item.dart';
 import '../models/real_drama_feed.dart';
 import '../pages/real_drama_provider.dart';
@@ -292,9 +293,20 @@ class _RealDramaChannelViewState extends ConsumerState<RealDramaChannelView> {
         : 3;
     final bottomPad = isWindowsDesktop ? 24.0 : widget.bottomInset + 20.0;
 
-    return RefreshIndicator(
-      color: accent,
-      onRefresh: () => ref.read(realDramaProvider.notifier).refresh(),
+    return AppRefreshIndicator(
+      key: ValueKey((state.selectedBoardId, state.selectedCategoryId)),
+      loading: !widget.active || state.loading || state.loadingMore,
+      onRefresh: () async {
+        await ref.read(realDramaProvider.notifier).refresh();
+        if (!context.mounted || !widget.active) return;
+        final next = ref.read(realDramaProvider);
+        if (next.error != null &&
+            next.items.isNotEmpty &&
+            next.selectedBoardId == state.selectedBoardId &&
+            next.selectedCategoryId == state.selectedCategoryId) {
+          showRefreshFailure(context);
+        }
+      },
       child: CustomScrollView(
         key: const Key('real_drama_grid'),
         controller: _scrollController,

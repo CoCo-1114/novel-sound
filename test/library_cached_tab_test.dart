@@ -27,6 +27,8 @@ import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/tab_swipe_area.dart';
+import 'package:fqapp/widgets/classic_shell_dock.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/widgets/home/home_chip.dart';
 import 'package:fqapp/widgets/shelf/shelf_kind_filter.dart';
 
@@ -75,6 +77,39 @@ void main() {
     ReaderUnderlineStore.hiveReady = true;
     ReaderBookmarkStore.hiveReady = true;
     DramaFeaturePreferences.instance.enabled.value = true;
+  });
+
+  testWidgets('首次扫描缓存期间下拉不显示第二个圆环或排队重扫', (tester) async {
+    final gate = Completer<void>();
+    library.waitForLoad = gate.future;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: Scaffold(body: LibraryCachedView(library: library)),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, 360),
+      1000,
+    );
+    for (var frame = 0; frame < 12; frame++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(RefreshProgressIndicator), findsNothing);
+    }
+    gate.complete();
+    await pumpReaderAndSettle(tester);
+    expect(library.loads, 1);
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, 360),
+      1000,
+    );
+    await pumpReaderAndSettle(tester);
+    expect(library.loads, 2);
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   Future<void> settle(WidgetTester tester) async {
@@ -172,6 +207,77 @@ void main() {
     cachedIds: {kind},
     bytes: bytes,
   );
+
+  testWidgets('横竖屏已缓存最后一行和底栏只保留一份间距', (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(800, 390)
+      ..viewPadding = const FakeViewPadding(top: 24, bottom: 24)
+      ..padding = const FakeViewPadding(top: 24, bottom: 24);
+    addTearDown(t.view.reset);
+    addTearDown(() => t.pumpWidget(const SizedBox.shrink()));
+
+    library.replace(
+      CachedLibrarySnapshot([
+        for (int i = 0; i < 12; i++)
+          CachedContent(
+            item: MediaItem(
+              id: 'c$i',
+              title: '已缓存书籍$i',
+              cover: '',
+              author: '作者$i',
+              badge: '',
+              ep: '',
+              kind: 'book',
+            ),
+            chapters: [Chapter(itemId: 'c$i', title: '章节', volumeName: '')],
+            cachedIds: {'c$i'},
+            bytes: 1200,
+          ),
+      ]),
+    );
+    await pumpReaderWidget(
+      t,
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.createTheme(
+          Brightness.light,
+          style: AppThemeStyle.classic,
+        ),
+        home: Scaffold(
+          extendBody: true,
+          body: LibraryPage(
+            cacheStore: novels,
+            cachedLibrary: library,
+            readerStore: MemoryReaderStore(),
+            chapterCountLoader: (_) async => 2,
+          ),
+          bottomNavigationBar: ClassicShellDock(
+            selectedIndex: 2,
+            onSelected: (_) {},
+            overVideo: false,
+          ),
+        ),
+      ),
+    );
+    await settle(t);
+    await t.tap(find.text('已缓存'));
+    await settle(t);
+
+    final pos = Scrollable.of(t.element(find.text('已缓存书籍0').first)).position;
+    for (final size in [const Size(800, 390), const Size(390, 844)]) {
+      t.view.physicalSize = size;
+      await settle(t);
+      for (int j = 0; j < 3; j++) {
+        pos.jumpTo(pos.maxScrollExtent);
+        await settle(t);
+      }
+      final last = find.byKey(const ValueKey('cached-book:c11:'));
+      final dock = t.getTopLeft(find.byType(ClassicShellDock)).dy;
+      expect(dock - t.getBottomLeft(last).dy, closeTo(24, 1));
+      expect(t.takeException(), isNull);
+    }
+  });
 
   for (final classic in [false, true]) {
     testWidgets(
@@ -591,6 +697,7 @@ class _WidgetCachedLibrary extends CachedLibrary {
 
   CachedLibrarySnapshot snapshot = const CachedLibrarySnapshot([]);
   int loads = 0;
+  Future<void>? waitForLoad;
   final ValueNotifier<int> _changes = ValueNotifier<int>(0);
   @override
   Listenable get changes => _changes;
@@ -603,6 +710,7 @@ class _WidgetCachedLibrary extends CachedLibrary {
   @override
   Future<CachedLibrarySnapshot> load() async {
     loads++;
+    if (waitForLoad != null) await waitForLoad;
     return snapshot;
   }
 

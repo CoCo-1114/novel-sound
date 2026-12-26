@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../services/shell_layout.dart';
 import '../models/home_cell.dart';
 import '../models/search_discovery.dart';
@@ -136,6 +137,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   bool _hadContent = false;
+  final _loadingBodies = <int>{};
   final Map<int, List<Widget>> _tabBodies = {};
 
   /// 每个分类的 body 是按哪份状态建出来的。
@@ -277,6 +279,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       _presentationKey = presentationKey;
       _gridSliver = null;
       _blocksBody = null;
+      _loadingBodies.clear();
       _tabBodies.clear();
       _tabBodyKeys.clear();
     }
@@ -387,10 +390,29 @@ class _HomePageState extends ConsumerState<HomePage> {
     _scheduleExternalSync();
   }
 
+  // 补页间隔中请求已结束，但无法渲染的区块仍会回退到加载视图。
+  bool _refreshBlocked(HomeState state) =>
+      state.isLoading ||
+      state.isLoadMore ||
+      _loadingBodies.contains(state.tabIndex);
+
   /// 下拉与冷启动错误里的「重试」都走手动刷新：手动刷新会跳过续接快照，
   /// 用服务端的第一页整体替换列表（官方 `SaasClientReqType.Refresh`）。
-  Future<void> _refresh() =>
-      ref.read(homeProvider.notifier).load(manualRefresh: true);
+  Future<void> _refresh({int? target}) async {
+    final current = ref.read(homeProvider);
+    if (_refreshBlocked(current)) return;
+    final tab = current.tabIndex;
+    // 松手后的吸附动画期间，用户可能已经切到了其他分类。
+    if (target != null && (!_visible || target != tab)) return;
+    await ref.read(homeProvider.notifier).load(manualRefresh: true);
+    if (!mounted || !_visible) return;
+    final state = ref.read(homeProvider);
+    if (state.tabIndex == tab &&
+        state.error != null &&
+        (state.items.isNotEmpty || state.cells.isNotEmpty)) {
+      showRefreshFailure(context);
+    }
+  }
 
   /// 追加失败后 footer 的重试：`loadMore` 失败会把 `hasMore` 置 false，必须
   /// 让 notifier 先把游标恢复，否则重试会被「已经没有下一页」挡住。
@@ -687,6 +709,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     final cached = _tabBodies[tab];
     if (cached != null && _tabBodyKeys[tab] == key) return cached;
     FrameStats.mark('body build tab=$tab items=${state.items.length}');
+    _loadingBodies.remove(tab);
     final body = _contentSlivers(state, gridWidth);
     _tabBodies[tab] = body;
     _tabBodyKeys[tab] = key;
@@ -725,10 +748,9 @@ class _HomePageState extends ConsumerState<HomePage> {
               null
           ? Colors.transparent
           : palette.canvas,
-      child: RefreshIndicator(
-        color: HomePalette.accentOf(context),
-        backgroundColor: palette.surface,
-        onRefresh: _refresh,
+      child: AppRefreshIndicator(
+        loading: saved == null || _refreshBlocked(saved),
+        onRefresh: () => _refresh(target: target),
         child: CustomScrollView(
           key: const Key('home_feed'),
           controller: _scrollFor(target),
@@ -805,6 +827,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       ];
     }
     if (state.isLoading || state.hasMore) {
+      _loadingBodies.add(state.tabIndex);
       if (!state.isLoading &&
           state.tabIndex == ref.read(homeProvider).tabIndex) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _maybeLoadMore());

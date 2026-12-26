@@ -18,7 +18,9 @@ run-name: ${{ inputs.preview_normal_sha256 != '' && format('Preview pack v{0} ·
 # at repository or organization scope, because GitHub Actions falls back
 # to same-name repo/org secrets.
 #
-# release.yml can request preview pack only. Review is still required.
+# release.yml can request preview pack only; those automatic packs use
+# the windows-signing-preview environment (no required reviewer, master
+# only). Manual pack/approve use windows-signing (required reviewer).
 # Manual pack/approve should wait until release.yml has finished publishing.
 #
 # pack    - sign the staged portable app directory from a successful
@@ -128,7 +130,11 @@ jobs:
        (inputs.preview_normal_sha256 != '' && needs.preflight.result == 'success' && needs.preflight.outputs.ready == 'true'))
     runs-on: windows-latest
     timeout-minutes: 30
-    environment: windows-signing
+    # Automatic preview packs (bound to the current preview ZIP) run in
+    # windows-signing-preview with no required reviewer, per maintainer
+    # decision 2026-12-24. Manual pack/approve and all formal-release
+    # signing stay in windows-signing and still require maintainer review.
+    environment: ${{ inputs.preview_normal_sha256 != '' && 'windows-signing-preview' || 'windows-signing' }}
     outputs:
       release_id: ${{ steps.pack.outputs.release_id }}
       zip_sha256: ${{ steps.pack.outputs.zip_sha256 }}

@@ -1,6 +1,7 @@
 import '../widgets/app_popup_menu.dart';
 import '../widgets/desktop_volume_control.dart';
 import '../widgets/tablet_layout.dart';
+import '../widgets/shell_dock_spacing.dart';
 import '../widgets/video_player_chrome.dart';
 import '../widgets/windows_hongguo_home.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -26,6 +27,7 @@ import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/api_client.dart';
+import '../services/app_log.dart';
 import 'drama_calendar_page.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_channel_preferences.dart';
@@ -52,6 +54,7 @@ import '../services/user_facing_error.dart';
 import '../services/media_history_store.dart';
 import '../widgets/book_source_error.dart';
 import '../widgets/book_source_switcher.dart';
+import '../widgets/app_refresh_indicator.dart';
 import '../widgets/drama_pull_refresh_hint.dart';
 import '../widgets/home/classic_home_tab_bar.dart';
 import '../widgets/home/home_design.dart';
@@ -129,6 +132,9 @@ class DramaChannel {
   });
 
   bool get isFeed => source == DramaChannelSource.feed;
+
+  // 频道表回包会重建对象，刷新归属与列表沿用同一个分类下标。
+  (DramaChannelSource, int) get _refreshKey => (source, tabIndex);
 
   // Note: 海报格曾在背后起播，播放资格按渲染形态收口 — 见
   // .agents/notes/implemented/bug-fix/2026-09-28-drama-grid-background-audio.md
@@ -548,6 +554,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 值先置空列表占位防止重复请求。
   final Map<String, List<PlayletComment>> _feedHotComments = {};
 
+  final _refreshRequests = <(DramaChannelSource, int), Object>{};
+
   /// Downward overscroll on the first card, in logical pixels. Official
   /// `aq0.xml` shows 「下拉刷新内容」 (`@string/dhk`) while this is in flight.
   /// A notifier, because the hint follows the drag every frame: a page-wide
@@ -769,6 +777,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
       // 这里对齐为"只加载选中频道的流"。
       if (mounted && !(isWindowsDesktop && _windowsOrbit)) {
         final channel = _current;
+        AppLog.i(
+          'drama-tab',
+          '短剧页首帧 visibleTab=${shellVisibleTab.value} channel=${channel.tabIndex}',
+        );
         if (_isPluginMode) {
           if (channel.isFeed) {
             unawaited(_loadPluginFeed(channel));
@@ -799,6 +811,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (oldWidget.pluginSource?.id != widget.pluginSource?.id ||
         oldWidget.pluginSource?.version != widget.pluginSource?.version) {
       _pluginGeneration++;
+      _refreshRequests.clear();
       _pluginStates.clear();
       _pluginErrors.clear();
       _pluginOffsets.clear();
@@ -1330,7 +1343,30 @@ class _DramaPageState extends ConsumerState<DramaPage>
     return false;
   }
 
-  Future<void> _refresh() {
+  Future<void> _refresh() async {
+    final channel = _current;
+    final before = _readChannelState(channel);
+    if (before.isLoading || before.isLoadMore) return;
+    final key = channel._refreshKey;
+    final request = _refreshRequests[key] = Object();
+    try {
+      await _reloadFeed();
+      if (!mounted ||
+          _refreshRequests[key] != request ||
+          _current._refreshKey != key) {
+        return;
+      }
+      final next = _readChannelState(channel);
+      if (next.error != null && next.items.isNotEmpty) {
+        showRefreshFailure(context);
+      }
+    } finally {
+      // 同一分类切走又切回时，旧请求不能清掉下一次刷新的标记。
+      if (_refreshRequests[key] == request) _refreshRequests.remove(key);
+    }
+  }
+
+  Future<void> _reloadFeed() {
     _gridAutoFillForCount.clear();
     if (_current.source == DramaChannelSource.realDrama) {
       return ref.read(realDramaProvider.notifier).refresh();
@@ -1339,6 +1375,26 @@ class _DramaPageState extends ConsumerState<DramaPage>
       return _loadPluginFeed(_current, refresh: true);
     }
     return ref.read(dramaProvider.notifier).load(manualRefresh: true);
+  }
+
+  Future<void> _retryPage(DramaChannel channel) async {
+    if (channel._refreshKey != _current._refreshKey) return;
+    final state = _readChannelState(channel);
+    final pagination = state.pagination;
+    if (pagination is! HomePaginationFailed) return;
+    if (pagination.stage == HomeLoadStage.initial) {
+      await _refresh();
+      return;
+    }
+    if (!_isPluginMode) {
+      await ref.read(dramaProvider.notifier).retryLoadMore();
+      return;
+    }
+    // 插件分页失败时保留了原游标，只有用户明确重试才重新开放分页。
+    _pluginStates[channel.tabIndex] = state.copyWith(
+      pagination: const HomePaginationReady(),
+    );
+    await _loadPluginFeed(channel, loadMore: true);
   }
 
   Future<void> _loadMoreCurrent() {
@@ -2051,9 +2107,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
               top: MediaQuery.paddingOf(context).top + _topChromeHeight + 8,
               left: 0,
               right: 0,
-              child: DramaPullRefreshHint(
-                distance: _pullDistance,
-                color: lightPage ? palette.ink : Colors.white,
+              child: IgnorePointer(
+                child: DramaPullRefreshHint(
+                  distance: _pullDistance,
+                  refreshing:
+                      _refreshRequests.containsKey(channel._refreshKey) &&
+                      state.tabIndex == channel.tabIndex &&
+                      state.isLoading &&
+                      state.items.isNotEmpty,
+                ),
               ),
             ),
             // 浅色页的顶栏背板：官方上滑时卡片从一条奶白渐变后面穿过，
@@ -2082,6 +2144,27 @@ class _DramaPageState extends ConsumerState<DramaPage>
                           stops: const [0.0, 0.5, 1.0],
                         ),
                       ),
+                    ),
+                  ),
+                ),
+              ),
+            if (state.pagination is HomePaginationFailed &&
+                channel.isFeed &&
+                state.tabIndex == channel.tabIndex &&
+                state.items.any((item) => _matchesChannelKind(channel, item)))
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + _topChromeHeight + 8,
+                left: 0,
+                right: 0,
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _pullDistance,
+                  builder: (_, distance, child) =>
+                      distance > 0 ? const SizedBox.shrink() : child!,
+                  child: Center(
+                    child: FilledButton.tonal(
+                      key: const Key('drama_retry_page'),
+                      onPressed: () => _retryPage(channel),
+                      child: const Text('加载失败，点击重试'),
                     ),
                   ),
                 ),
@@ -2279,7 +2362,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     required int titleMaxLines,
     required bool active,
   }) {
-    if (state.error != null) {
+    if (state.error != null && items.isEmpty) {
       if (_isPluginMode) {
         return Padding(
           padding: EdgeInsets.only(
@@ -2424,7 +2507,12 @@ class _DramaPageState extends ConsumerState<DramaPage>
     required DramaChannel channel,
     required bool active,
   }) {
-    if (isWindowsDesktop && state.error == null && items.isNotEmpty) {
+    // 刷新期间仍能翻页。新列表变短时 PageView 会校正像素位置，
+    // 但布局校正不触发 onPageChanged，播放层与桌面页码也要同步收回。
+    if (active && _screenIndex >= items.length) {
+      _screenIndex = items.isEmpty ? 0 : items.length - 1;
+    }
+    if (isWindowsDesktop && items.isNotEmpty) {
       return active
           ? _desktopFeed(items)
           : _previewFeedPoster(
@@ -2434,7 +2522,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
               )],
             );
     }
-    if (state.error != null) {
+    if (state.error != null && items.isEmpty) {
       if (_isPluginMode) {
         return Padding(
           padding: EdgeInsets.only(
@@ -2478,7 +2566,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
         // 默认 PageScrollPhysics 的弹簧收尾起步猛、收尾硬。
         // Note: 物理对齐依据 — 见
         // .agents/notes/implemented/feature/2026-09-28-series-pager-physics.md
-        physics: const SeriesPagerScrollPhysics(),
+        physics: const SeriesPagerScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
         itemCount: items.length,
         onPageChanged: (index) {
           if (!active) return;
@@ -5815,9 +5905,7 @@ class _LocalListState extends State<_LocalList> {
                     desktopGrid && isWindowsDesktop ? 20 : 12,
                     8,
                     desktopGrid && isWindowsDesktop ? 20 : 12,
-                    isWindowsDesktop || TabletLayout.activeOf(context)
-                        ? MediaQuery.paddingOf(context).bottom + 24.0
-                        : MediaQuery.paddingOf(context).bottom + 72.0 + 20,
+                    ShellDockSpacing.scrollPaddingOf(context, spacing: 20),
                   ),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: columns,

@@ -159,7 +159,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             child: _cacheStatus(),
           ),
         Expanded(
-          child: RefreshIndicator(
+          child: AppRefreshIndicator(
             onRefresh: () => _refreshUpdates(force: true),
             child: _classicContent(context, tab),
           ),

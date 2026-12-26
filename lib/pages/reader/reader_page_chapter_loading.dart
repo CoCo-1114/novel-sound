@@ -28,6 +28,15 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   String get _displayChapterTitle =>
       _currentEpubEntry?.label ?? _replacement?.displayTitle ?? _chapter.title;
 
+  void _applyChapterReplacement(TextReplacementResult result) {
+    _replacement = result;
+    // An empty body shows the recovery actions instead of mounting a pager.
+    // No animation callback will arrive to release the outgoing page.
+    if (_chapterTurnRequest != null && result.bodyIsEmpty(_chapter.title)) {
+      _chapterTurnRequest = null;
+    }
+  }
+
   /// 阅读器当前生效的自定义替换快照：受本书「使用替换规则」开关控制。
   TextReplacementSnapshot get _effectiveReplacementSnapshot {
     final storedSnapshot = _replacementStore.snapshot;
@@ -51,8 +60,12 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         TextReplacementCancellation();
     final chapterId = _chapter.itemId;
     final generation = _loadGeneration;
-    await _replacementStore.load();
     final controller = AiReadingController.instance;
+    final statusGeneration = controller.chapterStatusGeneration(
+      widget.bookId,
+      chapterId,
+    );
+    await _replacementStore.load();
     while (true) {
       final snapshot = _effectiveReplacementSnapshot;
       final view = await controller.viewFor(
@@ -66,6 +79,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         previewSourceEnd: _aiPreviewSourceEnd,
         replacementEngine: widget.replacementEngine,
         replacementContext: _replacementContext,
+        statusGeneration: statusGeneration,
       );
       if (cancellation.cancelled ||
           !mounted ||
@@ -456,6 +470,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
 
   Future<void> _runAiChangedOnce() async {
     if (!mounted || _loading || _error != null) return;
+    if (_changingChapter) {
+      _scheduleAiRetry(const Duration(milliseconds: 260));
+      return;
+    }
     final controller = AiReadingController.instance;
     final liveStatus = controller.statusFor(widget.bookId, _chapter.itemId);
     final view = _currentAiView;
@@ -525,7 +543,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         ? (_savedPosition?['textOffset'] as int?) ?? beforeAnchor
         : _aiAnchorOffset();
     _setState(() {
-      _replacement = result;
+      _applyChapterReplacement(result);
       _chapterLayout = null;
       _layoutDisplayRevision = _aiRevision;
       _savedPosition = <String, dynamic>{
@@ -548,6 +566,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   }
 
   Chapter get _chapter => _chapters[_index];
+
+  bool get _canSkipEmpty =>
+      _emptyChapter && !_nativeEpub && _index < _chapters.length - 1;
 
   String? _editedChapterText(String chapterId) =>
       ReaderStyleStore.instance.chapterContentEdit(widget.bookId, chapterId);
@@ -605,6 +626,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _loading = true;
       _progressReady = false;
       _error = null;
+      _emptyChapter = false;
       _content = '';
       _replacement = null;
       _aiView = null;
@@ -619,8 +641,6 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _requestedStartAtEnd = startAtEnd;
       _sessionActive = false;
       _chapterTurnRequest = chapterTurn;
-      _pendingTurnIdeas = null;
-      _pendingTurnUnderlines = null;
       // Keep sliced work that still belongs to a neighbour of the chapter we
       // are moving to; only drop what can no longer be used.
       _prunePrebuildForCurrentChapter();
@@ -653,7 +673,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           loaded.text;
       final content = _parsedChapterBody(chapter, text);
       if (!_nativeEpub && content.withoutLeadingTitle(chapter.title).isEmpty) {
-        throw const ApiException('本章暂无可显示正文，可切换下一章或从目录选择其他章节');
+        throw const EmptyChapterException();
       }
       final replacement = await _replaceContent(content, chapter.title);
       if (!mounted || generation != _loadGeneration) return;
@@ -662,7 +682,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       if (latestText != null && latestText != text) {
         await _load(
           startAtEnd: startAtEnd,
-          chapterTurn: chapterTurn,
+          // A switch to scrolling may have cancelled the original turn.
+          chapterTurn: _chapterTurnRequest,
           restorePosition: restorePosition,
         );
         return;
@@ -682,7 +703,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           ? cachedUnderlines
           : null;
       _setState(() {
-        _replacement = replacement;
+        _applyChapterReplacement(replacement);
         _content = text;
         _chapterContent = content;
         _savedPosition = saved;
@@ -711,20 +732,22 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         _showMessage('本章替换失败，已显示原文：${replacement.error}');
       }
       unawaited(_prefetchAround(_index));
-      if (_paragraphCommentsEnabled) {
-        unawaited(_loadIdeas(chapter, generation));
-      }
-      unawaited(_loadUnderlines());
+      // Register the cache upgrade before ideas can request the same chapter.
       if (!loaded.fetched && content.needsRefresh()) {
         unawaited(
           _refreshCachedChapterWithImages(chapter, content, generation),
         );
       }
+      if (_paragraphCommentsEnabled) {
+        unawaited(_loadIdeas(chapter, generation));
+      }
+      unawaited(_loadUnderlines());
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
       _stopAutoTurn();
       _setState(() {
-        _error = userFacingError(e);
+        _emptyChapter = e is EmptyChapterException;
+        _error = chapterLoadError(e);
         _loading = false;
         _chapterTurnRequest = null;
       });
@@ -876,7 +899,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     return _chapterText(chapter, readDiskCache: false);
   }
 
-  Future<String> _fetchChapter(Chapter chapter) async {
+  Future<String> _fetchChapter(
+    Chapter chapter, {
+    bool forDownload = false,
+  }) async {
     final loader = widget.chapterLoader;
     final ChapterContent content;
     if (loader == null) {
@@ -905,7 +931,11 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         try {
           content = await ApiClient.instance.withCancellation(
             request,
-            () => ApiClient.instance.chapterContent(chapter.itemId),
+            () => ApiClient.instance.chapterContent(
+              chapter.itemId,
+              chapterTitle: chapter.title,
+              allowPlainTextFallback: !forDownload,
+            ),
           );
         } finally {
           _chapterRequestHandles.finish(chapter.itemId, request);
@@ -918,7 +948,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           : ChapterContent.fromPlainText(text, illustrationsChecked: true);
     }
     if (content.withoutLeadingTitle(chapter.title).isEmpty) {
-      throw const ApiException('本章暂无可显示正文，可切换下一章或从目录选择其他章节');
+      throw const EmptyChapterException();
     }
     return content.toCacheText();
   }
@@ -969,7 +999,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       final ChapterContent fetched;
       if (loader == null) {
         fetched = _usesCore
-            ? await ApiClient.instance.chapterContent(chapter.itemId)
+            ? await ApiClient.instance.chapterContent(
+                chapter.itemId,
+                chapterTitle: chapter.title,
+              )
             : ChapterContent.fromCacheText(await _fetchChapter(chapter));
       } else {
         final loadedText = await loader(chapter);
@@ -1184,6 +1217,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     final loadGeneration = _loadGeneration;
     final replacement =
         preparedReplacement ?? await _replaceContent(content, chapter.title);
+    // An initial, sliced layout can be superseded immediately. Once the
+    // pager is visible, swapping it mid-turn would replay the outgoing page.
+    if (_chapterLayout != null) await _waitForPageTurns(loadGeneration);
     if (!mounted ||
         _editedChapterText(chapter.itemId) != null ||
         generation != _replacementGeneration ||
@@ -1215,9 +1251,11 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       }
       _content = text;
       _chapterContent = content;
-      _replacement = replacement;
+      _applyChapterReplacement(replacement);
       _selection = null;
-      _chapterLayout = null;
+      // Keep the last committed page visible until the refreshed layout is
+      // ready. A null layout mode prevents reusing its measurements.
+      if (!_paged) _chapterLayout = null;
       _layoutMode = null;
       _needsRestore = true;
       _progressReady = false;
@@ -1490,9 +1528,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   Future<TextReplacementResult> _replaceContentQuiet(
     Chapter chapter,
     ChapterContent content,
+    (int, int) statusGeneration,
   ) async {
-    await _replacementStore.load();
     final controller = AiReadingController.instance;
+    await _replacementStore.load();
     while (true) {
       final snapshot = _effectiveReplacementSnapshot;
       final view = await controller.viewFor(
@@ -1503,6 +1542,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         customSnapshot: snapshot,
         replacementEngine: widget.replacementEngine,
         replacementContext: _replacementContext,
+        statusGeneration: statusGeneration,
       );
       if (snapshot.revision != _replacementStore.snapshot.revision) continue;
       return ReaderContentConfig.transformReplacement(
@@ -1670,8 +1710,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     }
     final job = _foregroundLayoutJob;
     if (job == null) return;
+    // The outgoing page can hide the build that invalidated this job. Rebuild
+    // once the job is released so the new content can start its own layout.
     if (!_foregroundJobStillValid(job)) {
-      _foregroundLayoutJob = null;
+      _setState(() => _foregroundLayoutJob = null);
       return;
     }
     final watch = Stopwatch()..start();
@@ -1683,7 +1725,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       return;
     }
     if (!_foregroundJobStillValid(job)) {
-      _foregroundLayoutJob = null;
+      _setState(() => _foregroundLayoutJob = null);
       return;
     }
     _foregroundLayoutJob = null;
@@ -1772,6 +1814,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         ReaderCharacterStore.instance.revision == characterRevision &&
         underlineStore.changes.value == underlineRevision;
     bool isNeighbour() => _isLayoutPrebuildNeighbour(chapter);
+    final statusGeneration = AiReadingController.instance
+        .chapterStatusGeneration(widget.bookId, chapter.itemId);
     String text;
     try {
       final loaded = await _chapterText(chapter);
@@ -1786,7 +1830,11 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     final content = _parsedChapterBody(chapter, text);
     TextReplacementResult replacement;
     try {
-      replacement = await _replaceContentQuiet(chapter, content);
+      replacement = await _replaceContentQuiet(
+        chapter,
+        content,
+        statusGeneration,
+      );
     } catch (_) {
       return;
     }

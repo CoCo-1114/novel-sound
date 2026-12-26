@@ -56,6 +56,7 @@ import '../widgets/theme_backdrop.dart';
 import '../services/app_links.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_request_tracker.dart';
+import '../services/ai_reading/ai_book_proofread.dart';
 import '../services/ai_reading/ai_chapter_snapshot.dart';
 import '../services/ai_reading/ai_comment_hints.dart';
 import '../services/ai_reading/ai_controller.dart';
@@ -360,7 +361,7 @@ class _ReaderPageState extends State<ReaderPage>
     setState(() {
       _content = text;
       _chapterContent = content;
-      _replacement = result;
+      _applyChapterReplacement(result);
       _savedPosition = position;
       _narrationRange = null;
       _locationHighlight = null;

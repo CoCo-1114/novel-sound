@@ -272,6 +272,165 @@ void main() {
     },
   );
 
+  group('reader chapter fallback', () {
+    const title = '版权信息页';
+    late List<String> paths;
+    setUp(() => paths = []);
+
+    http.Response illustrated(String html) => _json({
+      'code': 0,
+      'data': {'content_decrypted': true, 'content': html},
+    });
+
+    ApiClient client(http.Response first, http.Response second) => ApiClient(
+      baseUrl: 'http://backend.test',
+      client: MockClient((request) async {
+        paths.add(request.url.path);
+        return request.url.path.endsWith('/novel') ? first : second;
+      }),
+    );
+    final titleOnly = illustrated('<p>版 权 信 息 页</p>');
+
+    test(
+      'title-only HTML retries once, keeping legacy content refreshable',
+      () async {
+        final api = client(
+          titleOnly,
+          _json({
+            'code': 0,
+            'data': {'content': '<p>版权信息页</p><p>出版社</p>'},
+          }),
+        );
+        final result = await api.chapterContent('id', chapterTitle: title);
+        expect(paths, ['/api/v1/chapters/id/novel', '/api/v1/chapters/id']);
+        expect(_sequence(result.withoutLeadingTitle(title)), ['出版社']);
+        expect(result.illustrationsChecked, isFalse);
+      },
+    );
+
+    for (final body in ['', '<p>版权信息页</p>']) {
+      test('empty or title-only on both routes is skippable ($body)', () async {
+        final api = client(
+          illustrated(body),
+          _json({
+            'data': {'text': body},
+          }),
+        );
+        await expectLater(
+          api.chapterContent('id', chapterTitle: title),
+          throwsA(isA<EmptyChapterException>()),
+        );
+        expect(paths, hasLength(2));
+      });
+    }
+
+    for (final entry in {
+      '<p>版权信息页</p><p>出版信息</p>': '出版信息',
+      '<p>序言</p>': '序言',
+      '<img src="https://images.test/cover.jpg">': 'image',
+      '<p>版权信息页</p><img src="https://images.test/cover.jpg">': 'image',
+    }.entries) {
+      test('keeps real content ${entry.key}', () async {
+        final api = client(illustrated(entry.key), _json({}));
+        final result = await api.chapterContent('id', chapterTitle: title);
+        expect(_sequence(result.withoutLeadingTitle(title)), [entry.value]);
+        expect(paths, hasLength(1));
+      });
+    }
+
+    for (final code in [401, 403, 429, 1301008]) {
+      test('refusals never request plain text ($code)', () async {
+        final api = client(
+          _json({'code': code}, status: code == 403 ? 403 : 200),
+          _json({
+            'data': {'content': '正文'},
+          }),
+        );
+        await expectLater(
+          api.chapterContent('id', chapterTitle: title),
+          throwsA(
+            isA<ApiException>().having(
+              (e) => e.statusCode ?? e.upstreamCode,
+              'code',
+              code,
+            ),
+          ),
+        );
+        expect(paths, hasLength(1));
+      });
+    }
+
+    for (final refusal in [
+      {'success': false, 'error': '无阅读权限'},
+      {'code': 'denied', 'message': '无阅读权限'},
+    ]) {
+      test(
+        'refusal without numeric status stops at the first route ($refusal)',
+        () async {
+          final api = client(_json(refusal), _json({'text': '正文'}));
+          await expectLater(
+            api.chapterContent('id', chapterTitle: title),
+            throwsA(
+              isA<ApiException>().having((e) => e.message, 'message', '无阅读权限'),
+            ),
+          );
+          expect(paths, hasLength(1));
+        },
+      );
+    }
+
+    test('plain fallback refusal is not skippable', () async {
+      final api = client(titleOnly, _json({'code': 403}));
+      await expectLater(
+        api.chapterContent('id', chapterTitle: title),
+        throwsA(isA<ApiException>().having((e) => e.upstreamCode, 'code', 403)),
+      );
+      expect(paths, hasLength(2));
+    });
+
+    test('undecrypted HTML plus a blank response stays an error', () async {
+      final api = client(
+        _json({
+          'code': 0,
+          'data': {'content': 'secret', 'content_decrypted': false},
+        }),
+        _json({'content': ''}),
+      );
+      await expectLater(
+        api.chapterContent('id', chapterTitle: title),
+        throwsA(
+          isA<ApiException>().having((e) => e.message, 'error', '图文正文尚未解密'),
+        ),
+      );
+    });
+
+    test('legacy failure is not a confirmed empty chapter', () async {
+      final api = client(
+        titleOnly,
+        _json({
+          'data': {'content': 42},
+        }),
+      );
+      await expectLater(
+        api.chapterContent('id', chapterTitle: title),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('blank fallback does not hide a failed illustrated request', () async {
+      final api = client(
+        _json({}, status: 503),
+        _json({
+          'data': {'content': ''},
+        }),
+      );
+      await expectLater(
+        api.chapterContent('id', chapterTitle: title),
+        throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 503)),
+      );
+    });
+  });
+
   for (final unavailable in ['ciphertext', 'failure', 'empty']) {
     test(
       'API $unavailable falls back to readable text and marks it incomplete',

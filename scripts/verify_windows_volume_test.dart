@@ -24,6 +24,10 @@ Future<void> _render(
   try {
     await native.setProperty('ao', 'pcm');
     await native.setProperty('ao-pcm-file', output);
+    // Let mpv drain and close the WAV naturally. Stopping on eof-reached
+    // can discard queued PCM before the output thread writes its last block.
+    await native.setProperty('keep-open', 'no');
+    await native.setProperty('gapless-audio', 'no');
     // Configure speed before the decoder queues any frames.
     await player.setRate(speed);
     await player.open(Media(source), play: false);
@@ -36,10 +40,15 @@ Future<void> _render(
     for (var i = 0; i < toggles; i++) {
       expect(await boost.toggle(), isTrue);
     }
-    final done = player.stream.completed.firstWhere((ended) => ended);
+    expect(await native.getProperty('idle-active'), 'no');
     await player.play();
-    await done.timeout(const Duration(seconds: 10));
-    await player.stop();
+    final clock = Stopwatch()..start();
+    while (await native.getProperty('idle-active') != 'yes') {
+      if (clock.elapsed > const Duration(seconds: 10)) {
+        fail('mpv did not finish writing $output');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
   } finally {
     boost.dispose();
     await player.dispose();
@@ -64,7 +73,7 @@ Future<double> _rms(String file, double speed) async {
   ], stdoutEncoding: null);
   expect(result.exitCode, 0, reason: result.stderr.toString());
   final samples = Float32List.sublistView(result.stdout as Uint8List);
-  expect(samples.length / 96000, closeTo(3 / speed, .15));
+  expect(samples.length / 96000, closeTo(3 / speed, .15), reason: file);
   var power = 0.0;
   for (final sample in samples) {
     power += sample * sample;
@@ -121,8 +130,6 @@ void main() {
           );
         }
       }
-      // media_kit defers native teardown for five seconds. Wait for all file handles.
-      await Future<void>.delayed(const Duration(seconds: 6));
       for (final speed in speeds) {
         final levels = {
           for (final c in cases)

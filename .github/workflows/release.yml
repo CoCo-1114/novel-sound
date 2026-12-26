@@ -111,9 +111,10 @@ jobs:
           event_name = os.environ['GITHUB_EVENT_NAME']
           output_path = os.environ['GITHUB_OUTPUT']
 
-          def gh_api(path, *, allow_not_found=False):
+          def gh_api(path, *, allow_not_found=False, timeout=None):
               proc = subprocess.run(
                   ['gh', 'api', path],
+                  timeout=timeout,
                   capture_output=True,
                   text=True,
               )
@@ -312,8 +313,8 @@ jobs:
           # watched paths changed gets a grace period for its run to appear.
           if event_name == 'push':
               import time
-              deadline = time.time() + 75 * 60
-              appear_deadline = time.time() + 10 * 60
+              deadline = time.monotonic() + 75 * 60
+              appear_deadline = time.monotonic() + 10 * 60
               while True:
                   pending = []
                   for plat in ('android', 'windows', 'linux'):
@@ -329,14 +330,14 @@ jobs:
                       if run is not None:
                           if run.get('status') != 'completed':
                               pending.append(plat)
-                      elif time.time() < appear_deadline and platform_paths_changed(
+                      elif time.monotonic() < appear_deadline and platform_paths_changed(
                           plat, chain[1] if len(chain) > 1 else latest_master_sha,
                           latest_master_sha,
                       ):
                           pending.append(plat + '(awaiting run)')
                   if not pending:
                       break
-                  if time.time() > deadline:
+                  if time.monotonic() > deadline:
                       print(f'::error::Timed out waiting for builds of {latest_master_sha}: {pending}')
                       raise SystemExit(1)
                   print(f'Waiting for {latest_master_sha[:7]} builds: {pending}')
@@ -393,6 +394,41 @@ jobs:
                   continue
               target_sha = candidate_sha
               ios_run = latest_runs['ios'].get(target_sha)
+              # A push IPA can still be finishing when the other platforms turn
+              # green. Give that exact in-progress run a short head start over
+              # starting two more macOS jobs. Never wait for a missing/queued run.
+              if event_name == 'push' and ios_run and ios_run.get('status') == 'in_progress':
+                  ios_deadline = min(deadline, time.monotonic() + 300)
+                  poll_interval, request_reserve = 15, 3
+                  while ios_run.get('status') == 'in_progress':
+                      remaining = ios_deadline - time.monotonic()
+                      if remaining <= 0:
+                          break
+                      # Leave three seconds for a final request even if earlier
+                      # calls have shifted the 15-second polling interval.
+                      final_poll = remaining <= poll_interval + request_reserve
+                      time.sleep(min(poll_interval, max(0, remaining - request_reserve)))
+                      remaining = ios_deadline - time.monotonic()
+                      if remaining <= 0:
+                          break
+                      try:
+                          current = gh_api(
+                              f"repos/{repo}/actions/runs/{ios_run['id']}",
+                              timeout=min(poll_interval, remaining),
+                          )
+                      except (subprocess.TimeoutExpired, SystemExit, ValueError):
+                          print('::warning::Optional iOS status unavailable, using the fallback build.')
+                          break
+                      if (time.monotonic() > ios_deadline
+                              or not isinstance(current, dict)
+                              or current.get('id') != ios_run['id']
+                              or current.get('head_sha') != target_sha
+                              or current.get('head_branch') != 'master'
+                              or current.get('event') != 'push'):
+                          break
+                      ios_run = current
+                      if final_poll:
+                          break
               ios_id = (
                   str(ios_run['id'])
                   if ios_run is not None

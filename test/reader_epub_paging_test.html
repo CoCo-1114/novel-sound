@@ -6,6 +6,8 @@
 <body>
 <script>
 'use strict';
+// Also exercise WebView 83's DOM API surface on current Chromium.
+Object.defineProperty(Element.prototype, 'replaceChildren', {value:undefined, configurable:true});
 const events = [];
 window.FqReader = {event: json => events.push(JSON.parse(json))};
 const nodes = [];

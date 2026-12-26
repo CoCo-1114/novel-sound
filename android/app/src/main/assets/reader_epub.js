@@ -61,9 +61,15 @@
     for(const item of projection.nodes||[])for(const value of item.styles||[])collect(value.style);
     for(const piece of titleMetadata.pieces||[]){collect(piece.style);for(const value of piece.styles||[])collect(value.style);}
   }
+  // Android WebView before Chromium 86 lacks Element.replaceChildren().
+  // Preserve the original nodes so source projections survive style changes.
+  function resetChildren(element, children) {
+    element.textContent = '';
+    if (children) element.append(...children);
+  }
   function restoreProjectedStyles() {
     for(const value of bubbleRestore.reverse())value.wrapper.replaceWith(value.node);bubbleRestore=[];
-    if (titleRestore) { titleRestore.element.replaceChildren(...titleRestore.children); titleRestore = null; }
+    if (titleRestore) { resetChildren(titleRestore.element, titleRestore.children); titleRestore = null; }
     for (const entry of baseEntries) if (entry.wrapper) { entry.wrapper.replaceWith(entry.node); entry.wrapper = null; }
     entries = baseEntries.slice(); byText.clear(); entries.forEach(entry => byText.set(entry.node, entry));
   }
@@ -118,7 +124,7 @@
         if (Array.isArray(titleMetadata.pieces) && titleMetadata.pieces.length) {
           const removed=new Set(entries.filter(entry=>element.contains(entry.node)));
           entries=entries.filter(entry=>!removed.has(entry));
-          titleRestore={element,children:Array.from(element.childNodes)};element.replaceChildren();
+          titleRestore={element,children:Array.from(element.childNodes)};resetChildren(element);
           for (const [index,piece] of titleMetadata.pieces.entries()) {
             const part=document.createElement('span'), text=String(piece.text||''), from=number(piece.start,0), to=number(piece.end,from);
             for (const [key,value] of Object.entries(piece.style||{})) if(key!=='font-src')part.style.setProperty(key,String(value),'important');
@@ -392,7 +398,7 @@
   }
   function renderPaint() {
     if (!paint) return;
-    paint.replaceChildren();if(backPaint)backPaint.getContext('2d').clearRect(0,0,backPaint.width,backPaint.height);
+    resetChildren(paint);if(backPaint)backPaint.getContext('2d').clearRect(0,0,backPaint.width,backPaint.height);
     const resolved=ranges.map(item=>({item,rects:rectsFor(item.start,item.end).filter(visible)}));
     const hasBackground=resolved.some(value=>value.rects.length&&(value.item.backgroundColor||value.item.backgroundImage||!value.item.deletion&&!value.item.underline&&!['underline','readerUnderline','ruleDecoration'].includes(value.item.type)));
     const canvas=hasBackground?backgroundContext():null;
@@ -789,7 +795,7 @@
     if(windowController){windowController.prepare(value);return;}
     const state={documents:[],options:value.options||{},busy:true,revision:0,token:0,anchor:null,lastAnchor:null,activeKey:value.activeDocKey,
       hasPrevious:false,hasNext:false,edgeKey:'',edges:new Set(),scrollTimer:null,gestureTimer:null,userGesture:false,waiters:[],layoutRequestId:null,lockedKey:null};
-    const container=document.createElement('main');container.id='fq-reader-window';document.body.replaceChildren(container);
+    const container=document.createElement('main');container.id='fq-reader-window';resetChildren(document.body, [container]);
     const windowStyle=document.createElement('style');windowStyle.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;overflow-x:hidden!important;overflow-anchor:none!important}#fq-reader-window{display:block!important;margin:0!important;padding:0!important}#fq-reader-window>div{display:block!important;margin:0!important;padding:0!important;border:0!important;width:100%!important;overflow:hidden!important}#fq-reader-window iframe{display:block!important;border:0!important;width:100%!important;margin:0!important;padding:0!important}';document.head.appendChild(windowStyle);
     const active=()=>state.documents.find(item=>item.docKey===state.activeKey)||state.documents[0];
     const child=item=>item&&item.frame.contentWindow&&item.frame.contentWindow.__fqEpub;

@@ -779,20 +779,34 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       final item = books[index];
       final key = ShelfIdentity.contentKeyOf(item);
       try {
-        final book = await cache.savedCatalogue(
-          historyStorageKeyFor(item.id, 'book', source: item.source),
+        final bookId = historyStorageKeyFor(
+          item.id,
+          'book',
+          source: item.source,
         );
-        if (!mounted) return;
         final id = _historyByIdentity[key]?['chapterId']?.toString();
-        _ShelfChapterPosition? position;
-        if (book != null && id != null && id.isNotEmpty) {
-          final chapters = book.chapters;
-          final index = chapters.indexWhere((c) => c.itemId == id);
-          if (index >= 0 && chapters[index].hasKnownIndex) {
-            position = (id: id, sourceIndex: index, total: chapters.length);
+        final int total;
+        int? sourceIndex;
+        if (cache is ChapterCacheStore) {
+          final info = await cache.shelfCatalogueInfo(bookId, id);
+          total = info.total;
+          sourceIndex = info.sourceIndex;
+        } else {
+          final book = await cache.savedCatalogue(bookId);
+          total = book?.chapters.length ?? 0;
+          if (book != null && id != null && id.isNotEmpty) {
+            final index = book.chapters.indexWhere((c) => c.itemId == id);
+            if (index >= 0 && book.chapters[index].hasKnownIndex) {
+              sourceIndex = index;
+            }
           }
         }
-        if (_cachedPositions[key] != position) {
+        if (!mounted) return;
+        final position = sourceIndex != null && id != null
+            ? (id: id, sourceIndex: sourceIndex, total: total)
+            : null;
+        if (_historyByIdentity[key]?['chapterId']?.toString() == id &&
+            _cachedPositions[key] != position) {
           if (position == null) {
             _cachedPositions.remove(key);
           } else {
@@ -800,9 +814,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
           }
           changed = true;
         }
-        if (book != null &&
-            book.chapters.length > (_latestChapterCounts[key] ?? 0)) {
-          _latestChapterCounts[key] = book.chapters.length;
+        if (total > (_latestChapterCounts[key] ?? 0)) {
+          _latestChapterCounts[key] = total;
           changed = true;
         }
       } catch (_) {}

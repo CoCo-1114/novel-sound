@@ -2146,6 +2146,12 @@ class _ScanCache extends ChapterCacheStore {
 
   @override
   Future<CachedBook?> savedCatalogue(String bookId) async => null;
+
+  @override
+  Future<({int total, int? sourceIndex})> shelfCatalogueInfo(
+    String bookId,
+    String? chapterId,
+  ) async => (total: 0, sourceIndex: null);
 }
 
 class _DelayedOpenCache extends MemoryChapterCache {

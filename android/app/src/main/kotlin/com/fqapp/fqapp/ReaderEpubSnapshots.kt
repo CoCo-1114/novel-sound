@@ -29,20 +29,22 @@ internal fun readerEpubHasInk(pixels: IntArray, stride: Int): Boolean {
         if (votes == 0) paper = pixel
         votes += if (paper == pixel) 1 else -1
     }
-    var left = stride
-    var right = -1
-    var hits = 0
-    for (i in pixels.indices) {
-        val pixel = pixels[i]
-        if (pixel == paper) continue
-        if (abs((pixel ushr 24) - (paper ushr 24)) < 12 &&
-            abs((pixel shr 16 and 255) - (paper shr 16 and 255)) < 12 &&
-            abs((pixel shr 8 and 255) - (paper shr 8 and 255)) < 12 &&
-            abs((pixel and 255) - (paper and 255)) < 12) continue
-        val x = i % stride
-        left = minOf(left, x)
-        right = maxOf(right, x)
-        if (++hits >= 6 && right - left >= stride / 8) return true
+    // Count supported columns rather than the bounding box: one speck at
+    // the opposite edge must not turn a clipped strip into a valid page.
+    if (stride <= 0) return false
+    var columns = 0
+    val required = maxOf(6, stride / 8)
+    for (x in 0 until stride) {
+        for (i in x until pixels.size step stride) {
+            val pixel = pixels[i]
+            if (pixel == paper) continue
+            if (abs((pixel ushr 24) - (paper ushr 24)) < 12 &&
+                abs((pixel shr 16 and 255) - (paper shr 16 and 255)) < 12 &&
+                abs((pixel shr 8 and 255) - (paper shr 8 and 255)) < 12 &&
+                abs((pixel and 255) - (paper and 255)) < 12) continue
+            if (++columns >= required) return true
+            break
+        }
     }
     return false
 }

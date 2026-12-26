@@ -10,7 +10,6 @@ import android.os.Looper
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
-import android.view.MotionEvent
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -102,14 +101,8 @@ private class ReaderEpubView(
     private val handler = Handler(Looper.getMainLooper())
     private val snapshots = ReaderEpubSnapshots()
     private val releaseSnapshots = Runnable { snapshots.clear() }
-    private val frame = object : FrameLayout(context) {
-        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            // The destination is already live while the overlay animates. Finish
-            // before hit testing so the WebView receives the entire next gesture.
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) turn?.finishAnimation()
-            return super.dispatchTouchEvent(event)
-        }
-    }
+    private val frame = ReaderEpubFrame(context)
+    private val turn get() = frame.turn
     private val channel = MethodChannel(messenger, "fqapp/reader_epub/$id")
     private val web = ReaderEpubWebView(context)
     private val appRoot = File(context.applicationInfo.dataDir).canonicalFile
@@ -129,7 +122,6 @@ private class ReaderEpubView(
     private var prepareResult: MethodChannel.Result? = null
     private var movement: Movement? = null
     private val movements = ArrayDeque<Movement>()
-    private var turn: ReaderEpubTurnView? = null
     private var boundaryTurn = false
     private val latestDecorations = mutableMapOf<String, JSONObject>()
     private var lastPosition: JSONObject? = null
@@ -436,9 +428,7 @@ private class ReaderEpubView(
         if (snapshot != null) {
             val color = if (options.optBoolean("transparentBackground")) Color.TRANSPARENT else
                 runCatching { Color.parseColor(options.optString("background", "#ffffff")) }.getOrDefault(Color.WHITE)
-            turn = ReaderEpubTurnView(context, snapshot, direction, style, color).also {
-                frame.addView(it, FrameLayout.LayoutParams(-1, -1))
-            }
+            frame.turn = ReaderEpubTurnView(context, snapshot, direction, style, color)
         }
         // A snapshot is an enhancement, not a precondition for turning the
         // page: capture failures degrade to an instant, reliable turn.
@@ -560,7 +550,8 @@ private class ReaderEpubView(
         }
         fun captureTarget(retry: Boolean) {
             if (disposed || turn !== overlay) return
-            if (epoch != epochAtCommit || revision != layoutRevision || !ready || movements.isNotEmpty()) {
+            if (overlay.interrupted || epoch != epochAtCommit || revision != layoutRevision ||
+                !ready || movements.isNotEmpty()) {
                 finish()
                 return
             }
@@ -584,8 +575,8 @@ private class ReaderEpubView(
 
     private fun removeTurn() {
         boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
-        turn?.let { frame.removeView(it); it.close() }
-        turn = null; boundaryTurn = false
+        frame.turn = null
+        boundaryTurn = false
         handler.removeCallbacks(releaseSnapshots)
         handler.postDelayed(releaseSnapshots, 5000)
     }

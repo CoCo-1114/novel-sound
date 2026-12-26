@@ -69,6 +69,53 @@ function tapTwice() {
     document.body.dispatchEvent(new MouseEvent('click', {...point, bubbles:true}));
   }
 }
+async function turnDuringStyleChange(options) {
+  // Run the style debounce between the two animation frames of the turn.
+  events.length = 0;
+  window.__fqEpub.command({name:'next', requestId:'reflow'});
+  const timer = window.setTimeout;
+  let apply;
+  try {
+    window.setTimeout = (callback, delay, ...args) =>
+      delay === 24 ? (apply = callback, 0) : timer(callback, delay, ...args);
+    window.__fqEpub.apply({...options, color:'#ededed'});
+  } finally {
+    window.setTimeout = timer;
+  }
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  apply();
+  await waitFor('ready');
+  await sleep(150);
+  const positions = events.filter(e => e.type === 'position');
+  check(positions.length === 1 && positions[0].requestId === 'reflow', 'Lost or duplicate completion');
+  check(positions[0].pageIndex === 1 && scrollX === innerWidth, 'Reflow undid the turn');
+  verifyPosition(positions[0]);
+}
+async function expandOnSecondPage(options) {
+  // Reserve space so opening the details changes the visible runs but not the
+  // total column count. Reapplying the style builds the closed-page index.
+  const paragraphs = document.querySelectorAll('p');
+  const details = document.createElement('details');
+  details.style.cssText = 'break-before:column;height:160px';
+  paragraphs[4].before(details);
+  details.innerHTML = '<summary>展开</summary>';
+  details.append(paragraphs[4], paragraphs[5]);
+  const css = document.createElement('style');
+  css.textContent = 'details:not([open]) p {display:none}';
+  document.head.append(css);
+  events.length = 0;
+  window.__fqEpub.apply(options);
+  await waitFor('ready');
+  const width = document.documentElement.scrollWidth;
+  details.open = true;
+  check(document.documentElement.scrollWidth === width, 'Fixture changed column count');
+  events.length = 0;
+  window.__fqEpub.command({name:'next', requestId:'expand'});
+  const expanded = await waitFor('position');
+  check(expanded.requestId === 'expand' && expanded.offset === 12, 'Missed newly visible text');
+  verifyPosition(expanded);
+  await move('previous');
+}
 async function run() {
   const options = {paged:true, indent:0, columns:1, fontSize:18, lineHeight:1.6,
     background:'#161616', color:'#eeeeee', paddingLeft:16, paddingRight:16};
@@ -88,6 +135,10 @@ async function run() {
   const edge = await waitFor('boundary');
   check(edge.requestId === 'edge' && edge.direction === 1, 'Lost chapter boundary');
   await move('page', 0);
+  events.length = 0;
+  await turnDuringStyleChange(options);
+  await move('previous');
+  await expandOnSecondPage(options);
   events.length = 0;
   window.__fqEpub.apply({...options, columns:2, fontSize:22, doubleTap:true});
   await waitFor('ready');

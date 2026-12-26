@@ -98,6 +98,28 @@ class ReaderEpubController {
     });
   }
 
+  /// Manual paged turns always reach the WebView, even at a chapter edge.
+  /// It owns the outgoing snapshot and emits the actual boundary. Continuous
+  /// scrolling and auto-read still need to await the entire chapter change.
+  Future<void> turnPage(
+    int direction, {
+    required ReaderEpubPosition? position,
+    required bool paged,
+    required bool automatic,
+    required Future<void> Function() onBoundary,
+  }) {
+    if (position != null && (!paged || automatic)) {
+      final atStart = paged ? position.pageIndex == 0 : position.scroll <= 2;
+      final atEnd = paged
+          ? position.pageIndex >= position.pageCount - 1
+          : position.scroll >= position.maxScroll - 2;
+      if ((direction < 0 && atStart) || (direction > 0 && atEnd)) {
+        return onBoundary();
+      }
+    }
+    return direction < 0 ? previousPage() : nextPage();
+  }
+
   Future<void> nextPage() => _command('next');
   Future<void> previousPage() => _command('previous');
   Future<void> goTo(int sectionIndex, {int textOffset = 0}) =>

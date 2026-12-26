@@ -1122,25 +1122,15 @@ extension _ReaderPageProgress on _ReaderPageState {
       if (_nativeEpub) {
         if (!automatic) _takeOverListening();
         final position = _epubPosition;
-        final atStart =
-            position != null &&
-            (_paged ? position.pageIndex == 0 : position.scroll <= 2);
-        final atEnd =
-            position != null &&
-            (_paged
-                ? position.pageIndex >= position.pageCount - 1
-                : position.scroll >= position.maxScroll - 2);
-        if (direction < 0 && atStart) {
-          await _prev(startAtEnd: true, fromGesture: !automatic);
-          return;
-        }
-        if (direction > 0 && atEnd) {
-          await _next(fromGesture: !automatic);
-          return;
-        }
-        await (direction < 0
-            ? _epubController.previousPage()
-            : _epubController.nextPage());
+        await _epubController.turnPage(
+          direction,
+          position: position,
+          paged: _paged,
+          automatic: automatic,
+          onBoundary: () => direction < 0
+              ? _prev(startAtEnd: true, fromGesture: !automatic)
+              : _next(fromGesture: !automatic),
+        );
         if (fullScrollTurn &&
             mounted &&
             _epubPosition?.scroll != position?.scroll) {

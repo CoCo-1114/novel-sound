@@ -251,7 +251,7 @@
   // neighbours (fractional scroll, two columns, last page clamped to maxScroll).
   // Long runs stay in a shared list so memory is bounded by the node count.
   // Publisher positioning and continuous scrolling still use live geometry.
-  let pageEntries = null;
+  let pageEntries = null, movingPage = false;
   function indexEntry(index, entry, boxes) {
     let left = Infinity, right = -Infinity;
     for (const box of boxes) if (usable(box)) {
@@ -422,11 +422,14 @@
       }
     }
   }
+  function rememberVisibleOffset(bounds) {
+    // Keep the requested character across reflows until navigation leaves that range.
+    if (options.embedded || savedOffset < bounds[0] || savedOffset >= bounds[1]) savedOffset = bounds[0];
+  }
   function report(type, moving, id) {
     if (busy) return null;
     const maxScroll = dimensions(), bounds = visibleBounds();
-    // Keep the requested character across reflows; a page start only replaces it after navigation leaves that range.
-    if (options.embedded || savedOffset < bounds[0] || savedOffset >= bounds[1]) savedOffset = bounds[0];
+    rememberVisibleOffset(bounds);
     renderPaint();
     return send({ type: type || 'position', offset: savedOffset, endOffset: bounds[1], pageIndex: page, pageCount: pages, textLength: sourceLength, sourceLength, contentHeight: contentHeight(), scroll: options.embedded ? clipTop : options.paged ? scrollX : scrollY, maxScroll, viewportHeight: height, viewportWidth: width, moving: !!moving, requestId: id || null });
   }
@@ -540,7 +543,16 @@
     for(const element of document.querySelectorAll('[style]'))if(!element.closest('[data-fq-reader-runtime]'))declaration(element.style,false);
   }
   function signature() { const s = document.scrollingElement || document.documentElement; return [innerWidth,viewportHeight(),s.scrollWidth,options.embedded ? contentHeight() : s.scrollHeight].join('/'); }
-  async function settle(target, reason) {
+  async function settle(target, reason, nextOptions) {
+    // A paged scroll is synchronous, but its tagged report waits two frames.
+    // Anchor a concurrent reflow in the destination using the old layout.
+    if (movingPage && !busy) {
+      dimensions();
+      rememberVisibleOffset(visibleBounds());
+      target = savedOffset;
+      movingPage = false;
+    }
+    if (nextOptions) options = nextOptions;
     const mine = ++generation; busy = true; layoutRevision++;
     pageEntries = null; clearTimeout(scrollTimer);
     send({ type: 'layout', moving: true, reason });
@@ -675,8 +687,13 @@
         if(offset===null)throw new Error('链接锚点没有可验证的源位置: '+command.fragment);
         go(offset);
       }
+      const revision = generation;
+      movingPage = !!options.paged;
       await raf(); await raf();
-      if (id === requestId && !busy) { report('position',false,id); requestId=null; selectionChanged(); }
+      if (revision === generation && id === requestId && !busy) {
+        movingPage = false;
+        report('position',false,id); requestId=null; selectionChanged();
+      }
     } catch(error) { fail('NAVIGATION_FAILED',error.message,id); if(requestId===id)requestId=null; }
   }
   function command(value) {
@@ -706,6 +723,13 @@
       style=document.createElement('style');style.id='fq-reader-runtime';document.head.appendChild(style);
       paint=document.createElement('div');paint.id='fq-reader-paint';paint.setAttribute('aria-hidden','true');
       Object.assign(paint.style,{position:'fixed',inset:'0',pointerEvents:'none',zIndex:'2147483646',overflow:'hidden'});document.documentElement.appendChild(paint);
+      // Interactive chapters can reveal runs without changing the column count.
+      // Observe only content attributes, never the reader's highlight layers.
+      const invalidatePages = () => { pageEntries = null; };
+      new MutationObserver(invalidatePages).observe(document.body, {
+        subtree:true, attributes:true, attributeFilter:['open','hidden']
+      });
+      document.addEventListener('change', invalidatePages, true);
       document.addEventListener('selectionchange',selectionChanged);
       addEventListener('scroll',()=>{
         if(busy)return;
@@ -965,8 +989,8 @@
     apply(next){
       if(windowController)windowController.apply(next);
       else{
-        options=next||options;clearTimeout(applyTimer);
-        applyTimer=setTimeout(()=>{applyTimer=null;settle(savedOffset,'style');},24);
+        clearTimeout(applyTimer);
+        applyTimer=setTimeout(()=>{applyTimer=null;settle(savedOffset,'style',next);},24);
       }
     },
     command(value){if(windowController)windowController.command(value);else command(value);}};

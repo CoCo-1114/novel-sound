@@ -43,6 +43,18 @@ class ReaderEpubSnapshotsTest {
         }
     }
 
+    @Test fun aStripWithAnOppositeSpeckOrScatteredNoiseIsNotAPage() {
+        for (paper in listOf(0, 0xff161616.toInt(), -1)) {
+            val ink = if (paper == -1) 0xff333333.toInt() else -1
+            val strip = IntArray(96 * 96) { if (it % 96 < 8) ink else paper }
+            strip[95] = ink
+            assertFalse(readerEpubHasInk(strip, 96))
+            val noise = IntArray(96 * 96) { paper }
+            for (i in 0 until 6) noise[i * 16 * 97] = ink
+            assertFalse(readerEpubHasInk(noise, 96))
+        }
+    }
+
     @Test fun acceptsShortChapterEndsOnNightLightAndTransparentPaper() {
         for (paper in listOf(0, 0xff161616.toInt(), -1)) {
             val pixels = IntArray(96 * 96) { paper }

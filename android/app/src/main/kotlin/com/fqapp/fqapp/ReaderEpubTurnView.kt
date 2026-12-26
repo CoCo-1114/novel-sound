@@ -13,11 +13,35 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.FrameLayout
 import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.sin
+
+/** Keep the live WebView attached for input and visual commits, but don't
+ * composite its text behind a transparent page while snapshots are on screen. */
+internal class ReaderEpubFrame(context: Context) : FrameLayout(context) {
+    var turn: ReaderEpubTurnView? = null
+        set(value) {
+            if (field === value) return
+            field?.let { removeView(it); it.close() }
+            field = value
+            if (value != null) addView(value, LayoutParams(-1, -1))
+        }
+
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        if (turn != null && child !== turn) return false
+        return super.drawChild(canvas, child, drawingTime)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) turn?.finishAnimation()
+        return super.dispatchTouchEvent(event)
+    }
+}
 
 /** Snapshot equivalent of reader_page_curl.dart; the live WebView owns source positions. */
 internal class ReaderEpubTurnView(
@@ -33,7 +57,12 @@ internal class ReaderEpubTurnView(
     private var completion: (() -> Unit)? = null
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    init { isClickable = true; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+    // A second pointer-down can arrive before the destination has a bitmap.
+    // This view is visual only. Let the WebView receive the complete gesture.
+    var interrupted = false
+        private set
+
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
     fun showTarget(bitmap: Bitmap, duration: Long, complete: () -> Unit) {
         after = bitmap
@@ -54,6 +83,7 @@ internal class ReaderEpubTurnView(
     }
 
     fun finishAnimation() {
+        interrupted = true
         animator?.end()
     }
 
@@ -72,16 +102,23 @@ internal class ReaderEpubTurnView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        drawFrame(canvas, after, progress)
+    }
+
+    internal fun drawFrame(canvas: Canvas, target: Bitmap?, progress: Float) {
         canvas.drawColor(background)
-        val target = after
         if (target == null || progress <= .001f) { drawPage(canvas, before); return }
         if (progress >= .999f) { drawPage(canvas, target); return }
         val w = width.toFloat(); val h = height.toFloat(); val sign = if (direction >= 0) 1 else -1
         when (style) {
-            "curl" -> drawCurl(canvas, w, h)
+            "curl" -> drawCurl(canvas, target, progress, w, h)
             "cover" -> {
-                if (sign > 0) { drawPage(canvas, target); drawPage(canvas, before, -w * progress) }
-                else { drawPage(canvas, before); drawPage(canvas, target, -w * (1 - progress)) }
+                val x = if (sign > 0) -w * progress else -w * (1 - progress)
+                canvas.save()
+                canvas.clipRect(w + x, 0f, w, h)
+                drawPage(canvas, if (sign > 0) target else before)
+                canvas.restore()
+                drawPage(canvas, if (sign > 0) before else target, x)
             }
             "scroll" -> {
                 drawPage(canvas, before, 0f, -sign * h * progress)
@@ -101,7 +138,7 @@ internal class ReaderEpubTurnView(
         close()
     }
 
-    private fun drawCurl(canvas: Canvas, w: Float, h: Float) {
+    private fun drawCurl(canvas: Canvas, target: Bitmap, progress: Float, w: Float, h: Float) {
         val tilt = h * .18f * sin(PI * progress).toFloat()
         val topX = if (direction >= 0) w * (1 - progress) + tilt else w * progress
         val bottomX = if (direction >= 0) w * (1 - progress) else w * progress - tilt
@@ -109,8 +146,6 @@ internal class ReaderEpubTurnView(
             else polygon(topX, 0f, w, 0f, w, h, bottomX, h)
         val flap = if (direction >= 0) polygon(topX, 0f, w, 0f, w, h, bottomX, h)
             else polygon(0f, 0f, topX, 0f, bottomX, h, 0f, h)
-        drawPage(canvas, after)
-        canvas.save(); canvas.clipPath(visible); drawPage(canvas, before); canvas.restore()
         val dx = topX - bottomX; val dy = -h
         val length = hypot(dx, dy).coerceAtLeast(.001f)
         val nx = -dy / length; val ny = dx / length; val dot = nx * bottomX + ny * h
@@ -119,6 +154,14 @@ internal class ReaderEpubTurnView(
             -2 * nx * ny, 1 - 2 * ny * ny, 2 * dot * ny,
             0f, 0f, 1f,
         )) }
+        // The destination, flat paper and reflected flap must be disjoint:
+        // transparent pixels show the reader texture, never another line of text.
+        if (Color.alpha(background) < 255) {
+            val reflected = Path(flap).apply { transform(reflection) }
+            visible.op(reflected, Path.Op.DIFFERENCE)
+        }
+        canvas.save(); canvas.clipPath(flap); drawPage(canvas, target); canvas.restore()
+        canvas.save(); canvas.clipPath(visible); drawPage(canvas, before); canvas.restore()
         canvas.save(); canvas.concat(reflection); canvas.clipPath(flap)
         drawPage(canvas, before); canvas.drawColor(0x1f000000); canvas.restore()
         var normalX = -h / length; var normalY = (bottomX - topX) / length

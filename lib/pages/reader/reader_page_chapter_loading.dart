@@ -890,7 +890,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     return _chapterText(chapter, readDiskCache: false);
   }
 
-  Future<String> _fetchChapter(Chapter chapter) async {
+  Future<String> _fetchChapter(
+    Chapter chapter, {
+    bool forDownload = false,
+  }) async {
     final loader = widget.chapterLoader;
     final ChapterContent content;
     if (loader == null) {
@@ -922,6 +925,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
             () => ApiClient.instance.chapterContent(
               chapter.itemId,
               chapterTitle: chapter.title,
+              allowPlainTextFallback: !forDownload,
             ),
           );
         } finally {

@@ -2456,7 +2456,7 @@ Future<T> _dramaResponse<T>(
 
 /// Only a successfully decoded chapter with no displayable blocks may be skipped.
 class EmptyChapterException extends ApiException {
-  const EmptyChapterException() : super('本章暂无可显示正文，可从目录选择其他章节');
+  const EmptyChapterException([super.message = '本章暂无可显示正文，可从目录选择其他章节']);
 }
 
 class ApiException implements Exception {

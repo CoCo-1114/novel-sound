@@ -1,0 +1,114 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>EPUB paging regression</title>
+<!-- Open in Chromium. The title and body will show PASS or the first failure. -->
+<script src="../android/app/src/main/assets/reader_epub.js"></script>
+<body>
+<script>
+'use strict';
+const events = [];
+window.FqReader = {event: json => events.push(JSON.parse(json))};
+const nodes = [];
+const text = '正文';
+for (let i = 0; i < 1000; i++) {
+  const p = document.createElement('p');
+  p.dataset.fqEpubNode = String(i);
+  p.textContent = text;
+  document.body.append(p);
+  nodes.push({element:i, text, runs:[[0, 2, i * 3, i * 3 + 2, 1]]});
+}
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+function check(condition, reason) {
+  if (!condition) throw Error(reason);
+}
+async function waitFor(type) {
+  for (let n = 0; n < 200; n++) {
+    const error = events.find(event => event.type === 'error');
+    if (error) throw Error(error.message);
+    const event = events.find(event => event.type === type);
+    if (event) return event;
+    await sleep(20);
+  }
+  throw Error('Missing ' + type);
+}
+const original = Range.prototype.getClientRects;
+let queries = 0;
+Range.prototype.getClientRects = function () {
+  queries++;
+  return original.call(this);
+};
+function verifyPosition(position) {
+  // Independent full scan of one-line paragraphs, including the clamped last page.
+  const visible = [...document.querySelectorAll('p')].filter(p => {
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    return [...original.call(range)].some(r => r.right > 0 && r.left < innerWidth &&
+      r.bottom > 0 && r.top < innerHeight);
+  });
+  const first = Number(visible[0].dataset.fqEpubNode) * 3;
+  const end = Number(visible[visible.length - 1].dataset.fqEpubNode) * 3 + 2;
+  check(position.offset === first && position.endOffset === end,
+    'Expected ' + [first, end] + ', got ' + [position.offset, position.endOffset]);
+}
+async function move(name, index) {
+  events.length = queries = 0;
+  window.__fqEpub.command({name, index, requestId:'turn'});
+  const position = await waitFor('position');
+  await sleep(150); // include the old delayed scroll-stop event
+  check(events.filter(e => e.type === 'position').length === 1, 'Duplicate position');
+  check(position.requestId === 'turn' && !position.moving, 'Missing tagged completion');
+  check(queries < nodes.length, 'Scanned entire chapter: ' + queries);
+  verifyPosition(position);
+  return position;
+}
+function tapTwice() {
+  const point = {clientX:innerWidth - 40, clientY:100};
+  for (let n = 0; n < 2; n++) {
+    document.body.dispatchEvent(Object.assign(new Event('touchstart', {bubbles:true}), {touches:[point]}));
+    document.body.dispatchEvent(Object.assign(new Event('touchend', {bubbles:true}), {changedTouches:[point]}));
+    document.body.dispatchEvent(new MouseEvent('click', {...point, bubbles:true}));
+  }
+}
+async function run() {
+  const options = {paged:true, indent:0, columns:1, fontSize:18, lineHeight:1.6,
+    background:'#161616', color:'#eeeeee', paddingLeft:16, paddingRight:16};
+  window.__fqEpub.boot({docKey:'book', section:0, contentRevision:1, options,
+    projection:{nodes, sourceLength:nodes.length * 3}});
+  await waitFor('ready');
+  verifyPosition(await waitFor('position'));
+  tapTwice();
+  check(events.filter(e => e.type === 'tap').length === 2, 'Second tap swallowed');
+  check((await move('next')).pageIndex === 1, 'First turn');
+  check((await move('next')).pageIndex === 2, 'Second turn');
+  check((await move('previous')).pageIndex === 1, 'Backwards');
+  const last = await move('page', 10000);
+  check(last.pageIndex === last.pageCount - 1, 'Last page');
+  events.length = 0;
+  window.__fqEpub.command({name:'next', requestId:'edge'});
+  const edge = await waitFor('boundary');
+  check(edge.requestId === 'edge' && edge.direction === 1, 'Lost chapter boundary');
+  await move('page', 0);
+  events.length = 0;
+  window.__fqEpub.apply({...options, columns:2, fontSize:22, doubleTap:true});
+  await waitFor('ready');
+  await move('page', 5);
+  await move('previous');
+  tapTwice();
+  check(events.filter(e => e.type === 'doubleTap').length === 1, 'Armed double tap lost');
+  events.length = 0;
+  window.__fqEpub.apply({...options, paged:false});
+  await waitFor('ready');
+  events.length = 0;
+  scrollBy(0, innerHeight);
+  await waitFor('position');
+  await sleep(180);
+  check(events.some(e => e.type === 'position' && e.moving), 'Lost live scroll');
+  check(events.some(e => e.type === 'position' && !e.moving), 'Lost scroll end');
+}
+function finish(result) {
+  document.title = result;
+  document.body.innerText = result;
+  scrollTo(0, 0);
+}
+run().then(() => finish('PASS'), error => finish('FAIL ' + error));
+</script>

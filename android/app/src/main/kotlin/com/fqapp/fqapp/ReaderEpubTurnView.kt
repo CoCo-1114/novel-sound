@@ -53,12 +53,16 @@ internal class ReaderEpubTurnView(
         }
     }
 
+    fun finishAnimation() {
+        animator?.end()
+    }
+
     fun close() {
         completion = null
         animator?.cancel()
         animator = null
-        before?.recycle(); before = null
-        after?.recycle(); after = null
+        before = null
+        after = null
     }
 
     private fun drawPage(canvas: Canvas, bitmap: Bitmap?, x: Float = 0f, y: Float = 0f) {

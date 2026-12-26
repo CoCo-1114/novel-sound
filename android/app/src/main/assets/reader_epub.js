@@ -247,10 +247,38 @@
     const right = Math.max(...rects.map(rect => rect.right)), bottom = Math.max(...rects.map(rect => rect.bottom));
     return { left, top, right, bottom, width: right - left, height: bottom - top };
   }
+  // Index the rects already read on the first pass. Include partially visible
+  // neighbours (fractional scroll, two columns, last page clamped to maxScroll).
+  // Long runs stay in a shared list so memory is bounded by the node count.
+  // Publisher positioning and continuous scrolling still use live geometry.
+  let pageEntries = null;
+  function indexEntry(index, entry, boxes) {
+    let left = Infinity, right = -Infinity;
+    for (const box of boxes) if (usable(box)) {
+      left = Math.min(left, box.left);
+      right = Math.max(right, box.right);
+    }
+    if (left === Infinity) return;
+    const first = Math.max(0, Math.floor((left + scrollX) / width) - 1);
+    const last = Math.min(pages - 1, Math.floor((right + scrollX) / width) + 1);
+    if (last - first > 6) { index.shared.push(entry); return; }
+    for (let i = first; i <= last; i++) {
+      if (!index.byPage.has(i)) index.byPage.set(i, []);
+      index.byPage.get(i).push(entry);
+    }
+  }
   function visibleBounds() {
     let first = null, last = null;
-    for (const entry of entries) {
-      if (!(entry.node.length ? Array.from(nodeRange(entry.node, 0, entry.node.length).getClientRects()) : pointRects(entry.node,0)).some(visible)) continue;
+    const canIndex = options.paged && !options.embedded && entries.length >= 64 &&
+      !(options.features && options.features.publisher) && !busy;
+    const key = canIndex ? signature() : null;
+    const cached = canIndex && pageEntries && pageEntries.key === key;
+    const building = canIndex && !cached ? {key, byPage:new Map(), shared:[]} : null;
+    const candidates = cached ? (pageEntries.byPage.get(page) || []).concat(pageEntries.shared) : entries;
+    for (const entry of candidates) {
+      const boxes = entry.node.length ? Array.from(nodeRange(entry.node, 0, entry.node.length).getClientRects()) : pointRects(entry.node,0);
+      if (building) indexEntry(building, entry, boxes);
+      if (!boxes.some(visible)) continue;
       for (const run of entry.runs) {
         if (run.a === run.b) { if(pointRects(entry.node,run.a).some(visible)){first=first===null?run.from:Math.min(first,run.from);last=last===null?run.to:Math.max(last,run.to);}continue; }
         if (!Array.from(nodeRange(entry.node, run.a, run.b).getClientRects()).some(visible)) continue;
@@ -270,6 +298,7 @@
         if (to !== null) last = last === null ? to : Math.max(last, to);
       }
     }
+    if (building) pageEntries = building;
     for (const item of media) if (visible(item.el.getBoundingClientRect())) {
       first = first === null ? item.from : Math.min(first, item.from); last = last === null ? item.to : Math.max(last, item.to);
     }
@@ -513,6 +542,7 @@
   function signature() { const s = document.scrollingElement || document.documentElement; return [innerWidth,viewportHeight(),s.scrollWidth,options.embedded ? contentHeight() : s.scrollHeight].join('/'); }
   async function settle(target, reason) {
     const mine = ++generation; busy = true; layoutRevision++;
+    pageEntries = null; clearTimeout(scrollTimer);
     send({ type: 'layout', moving: true, reason });
     try {
       readerStyles();adaptPublisherViewport();applyProjectedStyles();applyBubbles();
@@ -524,11 +554,13 @@
       await raf(); await raf(); if (mine !== generation) return;
       go(target); await raf(); await raf(); if (mine !== generation) return;
       busy = false; layoutSignature = signature();
-      report('ready', false, requestId); report('position', false, requestId); requestId = null;
+      const ready = report('ready', false, requestId);
+      send(Object.assign({}, ready, {type:'position'})); requestId = null;
       selectionChanged();
     } catch (error) { if (mine === generation) { busy = false; fail('LAYOUT_FAILED', error.message); requestId = null; } }
   }
   function scheduleReflow(reason) {
+    pageEntries = null;
     clearTimeout(reflowTimer); reflowTimer = setTimeout(() => { if (signature() !== layoutSignature || reason === 'font'||reason==='stylesheet') settle(savedOffset, reason); }, 70);
   }
   function gesture(active) {
@@ -620,6 +652,7 @@
     else send(payload);
   }
   async function move(command) {
+    if (options.paged) clearTimeout(scrollTimer);
     requestId = command.requestId || null;
     const id = requestId, max = dimensions();
     const name = command.name;
@@ -677,6 +710,9 @@
       addEventListener('scroll',()=>{
         if(busy)return;
         if(userGesture){clearTimeout(gestureTimer);if(!pointerDown)gestureTimer=setTimeout(()=>gesture(false),140);}
+        // Paged commands already send the final, tagged position after two frames.
+        // Keep gesture timers above and leave free scrolling untouched.
+        if (options.paged && requestId !== null) return;
         report('position',true,null);clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>{report('position',false,null);selectionChanged();},100);
       },{passive:true});
       addEventListener('resize',()=>scheduleReflow('resize'));
@@ -690,7 +726,9 @@
         pointerDown=false;if(userGesture)gestureTimer=setTimeout(()=>gesture(false),140);
         if (!moved && event.changedTouches.length && Date.now()-downAt<450 && Math.hypot(event.changedTouches[0].clientX-downX,event.changedTouches[0].clientY-downY)<=number(options.pageTouchClick,12)) {
           const touch=event.changedTouches[0], now=Date.now();
-          if (now-lastTapAt<300 && Math.hypot(touch.clientX-lastTapX,touch.clientY-lastTapY)<30) {
+          const doubleTap = options.doubleTap || (String(options.imageClickWay) === '4' &&
+            event.target instanceof Element && event.target.closest('img,svg'));
+          if (doubleTap && now-lastTapAt<300 && Math.hypot(touch.clientX-lastTapX,touch.clientY-lastTapY)<30) {
             clearTimeout(clickTimer);lastTapAt=0;
             clickAt({clientX:touch.clientX,clientY:touch.clientY,target:event.target},'doubleTap');
             getSelection().removeAllRanges();suppressClick=true;setTimeout(()=>{suppressClick=false;},350);return;

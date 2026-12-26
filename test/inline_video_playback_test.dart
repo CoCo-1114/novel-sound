@@ -111,6 +111,9 @@ void main() {
       );
       addTearDown(session.dispose);
       await session.activate(_series('a'));
+      await session.toggleMute();
+      await session.toggleMute();
+      expect(players.last.calls.last, 'volume:1.0');
       await session.setVolume(.42);
       await session.activate(_series('a'), startEpisodeIndex: 1);
       expect(players.last.calls, containsAllInOrder(['volume:0.42', 'play']));
@@ -127,6 +130,39 @@ void main() {
       expect(players.last.calls.last, 'volume:0.03');
     },
   );
+
+  test('desktop detaches the parked speaker during a slow switch', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final pending = Completer<void>();
+    final session = InlineVideoPlayback(
+      directoryLoader: (id, tab) async {
+        if (id == 'b') await pending.future;
+        return [
+          [Chapter(itemId: '$id-1', title: '第一集', volumeName: '')],
+        ];
+      },
+      sources: EpisodeSourceCache(
+        loader: (id, {required bool prefetch}) async =>
+            EpisodeSource('https://example.invalid/$id.mp4'),
+      ),
+      playerFactory: ControlledNativePlayer.new,
+      historyStore: MemoryReaderStore(),
+    );
+    addTearDown(session.dispose);
+    await session.activate(_series('a'));
+    final a = session.player!;
+    expect(session.textureId.value, isNotNull);
+    final switching = session.activate(_series('b'));
+    expect(session.player, isNull);
+    expect(session.textureId.value, isNull);
+    pending.complete();
+    await switching;
+    expect(session.player, isNot(same(a)));
+    await session.activate(_series('a'));
+    expect(session.player, same(a));
+    expect(session.textureId.value, a.textureId);
+  });
 
   test(
     'Windows mpv decoder failure swaps once before the first frame',

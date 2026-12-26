@@ -700,13 +700,7 @@ class HomeNotifier extends Notifier<HomeState> {
     try {
       final fetched = await ApiClient.instance.withCancellation(
         request,
-        () => _loadInitial(
-          tabIndex,
-          keepBooks:
-              manualRefresh &&
-              (feed.cells.isNotEmpty ||
-                  feed.items.any((item) => item.kind == 'book')),
-        ),
+        () => _loadInitial(tabIndex, refreshing: manualRefresh ? state : null),
       );
       if (!ref.mounted ||
           generation != _generation ||
@@ -955,11 +949,11 @@ class HomeNotifier extends Notifier<HomeState> {
 
   Future<_FetchedFeed> _loadInitial(
     int tabIndex, {
-    bool keepBooks = false,
+    HomeState? refreshing,
   }) async {
     final identity = identityOf(tabIndex);
     final name = identity.name;
-    if (name == '全部') return _loadAllInitial(keepBooks: keepBooks);
+    if (name == '全部') return _loadAllInitial(refreshing);
 
     final kind = identity.kind;
     if (kind == 'audio') return _loadAudioInitial(identity.tabType);
@@ -1118,10 +1112,13 @@ class HomeNotifier extends Notifier<HomeState> {
   /// The interleave survives as a degraded path only: when the recommendation
   /// stream fails outright, mixing the other sources keeps the tab usable
   /// instead of blanking it.
-  Future<_FetchedFeed> _loadAllInitial({required bool keepBooks}) async {
+  Future<_FetchedFeed> _loadAllInitial(HomeState? refreshing) async {
     final recommendation = await _attempt(_loadInitial(1));
     // 推荐页只展示书籍。已有书时，不能用不可见的其他媒介替换失败的结果。
-    if (keepBooks && recommendation.error != null) {
+    if (recommendation.error != null &&
+        refreshing != null &&
+        (refreshing.cells.isNotEmpty ||
+            refreshing.items.any((item) => item.kind == 'book'))) {
       throw recommendation.error!;
     }
     final page = recommendation.value;
@@ -1138,7 +1135,17 @@ class HomeNotifier extends Notifier<HomeState> {
         hasMore: page.items.isNotEmpty || page.nextOffset != null,
       );
     }
-    return _loadAllInterleaved(recommendation);
+    final fallback = await _loadAllInterleaved(recommendation);
+    // 首次降级允许成功的空页。下拉已有混排列表时，推荐失败且兜底也
+    // 没有内容或后续游标，则保留原来的卡片供重试。
+    if (recommendation.error != null &&
+        refreshing != null &&
+        refreshing.items.isNotEmpty &&
+        fallback.items.isEmpty &&
+        !fallback.searchCanAdvance) {
+      throw recommendation.error!;
+    }
+    return fallback;
   }
 
   /// Degraded path for [loadAll]: the recommendation stream is unavailable, so
@@ -1237,8 +1244,11 @@ class HomeNotifier extends Notifier<HomeState> {
         (manjuGroup?.searchCanAdvance ?? false) ||
         mangaProgress.hasCursor ||
         audioProgress.hasCursor;
-    // 推荐请求失败且兜底也没有内容或后续游标时，保留已有列表。
-    if (items.isEmpty && recommendation.error != null && !searchCanAdvance) {
+    // 翻页失败不能显示为「已到底」，让流尾保留重试入口。
+    if (!initial &&
+        items.isEmpty &&
+        recommendation.error != null &&
+        !searchCanAdvance) {
       throw recommendation.error!;
     }
     final novelPage = recommendationPage?.searchPage ?? (initial ? 0 : null);

@@ -107,7 +107,10 @@ jobs:
           cargo --version
 
           stage "Build, verify and package the unsigned IPA"
-          bash scripts/build_ios.sh device
+          # CocoaPods renames temporary files into the Pods project. Keep them
+          # on the workspace bind mount so that rename doesn't fail with EXDEV.
+          build_tmp="$(mktemp -d "$PWD/.idroid.XXXXXX")"
+          TMPDIR="$build_tmp" bash scripts/build_ios.sh device
           xcrun otool -l build/ios/iphoneos/Runner.app/Runner > /work/runner-load-commands.txt
           if grep -q LC_CODE_SIGNATURE /work/runner-load-commands.txt; then
             echo "Unexpected code signature on Runner" >&2

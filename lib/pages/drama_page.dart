@@ -56,6 +56,7 @@ import '../widgets/drama_pull_refresh_hint.dart';
 import '../widgets/home/classic_home_tab_bar.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_media_card.dart';
+import '../widgets/home/poster_grid.dart';
 import '../widgets/player/drama_feed_orientation.dart';
 import '../widgets/player/playlet_comment_panel.dart';
 import '../widgets/player/playlet_danmaku_layer.dart';
@@ -2339,12 +2340,14 @@ class _DramaPageState extends ConsumerState<DramaPage>
           wide && isWindowsDesktop ? 20 : 12,
           isWindowsDesktop ? 24 : bottomInset + 20,
         ),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: wide && isWindowsDesktop ? 12 : 8,
-          mainAxisSpacing: 16,
+        gridDelegate: PosterGrid.dramaDelegate(
+          context,
+          side: wide && isWindowsDesktop ? 20 : 12,
+          columns: columns,
+          gap: wide && isWindowsDesktop ? 12 : 8,
+          rowGap: 16,
           // 海报约 5:7 + 片名 + 「分类·集数」；两列格片名可占两行。
-          childAspectRatio: wide
+          aspect: wide
               ? .58
               : columns == 2
               ? 0.56
@@ -5315,98 +5318,96 @@ class _HistoryCard extends StatelessWidget {
               ),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) => StoryCover(
-                        item: item,
-                        cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
-                        alignment: Alignment.topCenter,
-                      ),
-                    ),
-                    Center(
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        decoration: const BoxDecoration(
-                          color: Color(0x66000000),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Center(
-                          child: Padding(
-                            padding: EdgeInsets.only(left: 2),
-                            child: Icon(
-                              LucideIcons.play,
-                              size: 16,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (selected) const ColoredBox(color: Color(0x33000000)),
-                    if (tagText != null)
-                      Positioned(
-                        top: 10,
-                        left: 10,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: const Color(0x66000000),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 2,
-                            ),
-                            child: Text(
-                              tagText!,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                                height: 1.1,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    // 官方勾选框在封面右下（右 8dp/下 6dp），不是右上角。
-                    if (editing)
-                      Positioned(
-                        right: 8,
-                        bottom: 6,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: selected
-                                ? const Color(0xFFFA6725)
-                                : Colors.transparent,
-                            border: selected
-                                ? null
-                                : Border.all(color: Colors.white, width: 1.5),
-                          ),
-                          child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: selected
-                                ? const Icon(
-                                    Icons.check,
-                                    size: 18,
-                                    color: Colors.white,
-                                  )
-                                : null,
-                          ),
-                        ),
-                      ),
-                  ],
+          child: PosterCard(
+            gap: 0,
+            cover: Stack(
+              fit: StackFit.expand,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) => StoryCover(
+                    item: item,
+                    cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
+                    alignment: Alignment.topCenter,
+                  ),
                 ),
-              ),
+                Center(
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: const BoxDecoration(
+                      color: Color(0x66000000),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Center(
+                      child: Padding(
+                        padding: EdgeInsets.only(left: 2),
+                        child: Icon(
+                          LucideIcons.play,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (selected) const ColoredBox(color: Color(0x33000000)),
+                if (tagText != null)
+                  Positioned(
+                    top: 10,
+                    left: 10,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: const Color(0x66000000),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        child: Text(
+                          tagText!,
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                            height: 1.1,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                // 官方勾选框在封面右下（右 8dp/下 6dp），不是右上角。
+                if (editing)
+                  Positioned(
+                    right: 8,
+                    bottom: 6,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: selected
+                            ? const Color(0xFFFA6725)
+                            : Colors.transparent,
+                        border: selected
+                            ? null
+                            : Border.all(color: Colors.white, width: 1.5),
+                      ),
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: selected
+                            ? const Icon(
+                                Icons.check,
+                                size: 18,
+                                color: Colors.white,
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            details: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
                 child: Column(
@@ -5414,7 +5415,7 @@ class _HistoryCard extends StatelessWidget {
                   children: [
                     Text(
                       item.title,
-                      maxLines: 2,
+                      maxLines: PosterGrid.shortWithLargeText(context) ? 1 : 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 14,
@@ -5490,81 +5491,77 @@ class _BrowseCard extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x0A000000),
-                    blurRadius: 8,
-                    offset: Offset(0, 2),
-                  ),
-                ],
+      child: PosterCard(
+        cover: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 8,
+                offset: Offset(0, 2),
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) => StoryCover(
-                        item: item,
-                        cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
-                        alignment: Alignment.topCenter,
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) => StoryCover(
+                    item: item,
+                    cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
+                    alignment: Alignment.topCenter,
+                  ),
+                ),
+                if (showAiBadge && item.isManjuOrAi)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      key: ValueKey('drama_browse_ai_badge_${item.id}'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
                       ),
-                    ),
-                    if (showAiBadge && item.isManjuOrAi)
-                      Positioned(
-                        top: 6,
-                        right: 6,
-                        child: Container(
-                          key: ValueKey('drama_browse_ai_badge_${item.id}'),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.eink
-                                ? Colors.black
-                                : const Color(0xCC18181B),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: const Color(0x40FFFFFF),
-                              width: 0.5,
-                            ),
-                          ),
-                          child: Text(
-                            item.aiGenerated ? 'AI漫剧' : '漫剧/AI',
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    DecoratedBox(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
+                        color: palette.eink
+                            ? Colors.black
+                            : const Color(0xCC18181B),
+                        borderRadius: BorderRadius.circular(6),
                         border: Border.all(
-                          color: palette.dark
-                              ? palette.line
-                              : const Color(0x0F000000),
+                          color: const Color(0x40FFFFFF),
                           width: 0.5,
                         ),
                       ),
+                      child: Text(
+                        item.aiGenerated ? 'AI漫剧' : '漫剧/AI',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                          height: 1.2,
+                        ),
+                      ),
                     ),
-                  ],
+                  ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: palette.dark
+                          ? palette.line
+                          : const Color(0x0F000000),
+                      width: 0.5,
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
-          const SizedBox(height: 7),
+        ),
+        details: [
           Text(
             item.title,
             maxLines: titleMaxLines,
@@ -5819,12 +5816,15 @@ class _LocalListState extends State<_LocalList> {
                         ? MediaQuery.paddingOf(context).bottom + 24.0
                         : MediaQuery.paddingOf(context).bottom + 72.0 + 20,
                   ),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: columns,
-                    crossAxisSpacing: desktopGrid && isWindowsDesktop ? 12 : 8,
-                    mainAxisSpacing: desktopGrid ? 16 : 8,
+                  gridDelegate: PosterGrid.dramaDelegate(
+                    context,
+                    history: true,
+                    side: desktopGrid && isWindowsDesktop ? 20 : 12,
+                    columns: columns,
+                    gap: desktopGrid && isWindowsDesktop ? 12 : 8,
+                    rowGap: desktopGrid ? 16 : 8,
                     // 官方封面 10:14 + 粗体两行标题 + 进度行。
-                    childAspectRatio: desktopGrid ? .58 : 0.47,
+                    aspect: desktopGrid ? .58 : 0.47,
                   ),
                   // 尾部页脚「已显示全部内容」（官方 `u4.a()`）。
                   itemCount: filtered.length + 1,

@@ -1505,8 +1505,11 @@ void main() {
     (tester) async {
       // 官方截图第二十三轮：chips 行（全部/短剧/漫剧，选中橙字浅橙底）、
       // 封面左上「漫剧」角标 + 居中半透明 ▶、两行标题、灰字「已看到第N集」。
-      await tester.binding.setSurfaceSize(const Size(360, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(360, 800)
+        ..padding = const FakeViewPadding(top: 24, bottom: 88);
+      addTearDown(tester.view.reset);
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       // Hive 是真实文件 IO，必须逃出 FakeAsync 时区（runAsync），否则
       // await 永不完成——这正是这用例第一次跑挂满 10 分钟的原因。
@@ -1558,6 +1561,32 @@ void main() {
         find.byKey(const Key('drama_recent_filter')),
       );
       expect(chips.top, greaterThanOrEqualTo(strip.bottom + 8));
+
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final (width, scale) in [
+        (800.0, 1.0),
+        (839.0, 1.0),
+        (840.0, 1.0),
+        (800.0, 2.0),
+      ]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        tester.view.physicalSize = Size(width, 390);
+        await tester.pumpAndSettle();
+        final grid = tester.widget<GridView>(
+          find.byKey(const Key('drama_最近_grid')),
+        );
+        final delegate =
+            grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+        expect(delegate.crossAxisCount, scale == 1 ? 3 : 2);
+        expect(delegate.mainAxisExtent, lessThan(120));
+        final progress = tester.getRect(find.text('已看到第1集').first);
+        expect(progress.bottom, lessThan(390 - 88));
+        expect(progress.left, greaterThan(76));
+        expect(tester.takeException(), isNull);
+      }
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      tester.view.physicalSize = const Size(360, 800);
+      await tester.pumpAndSettle();
 
       // 漫剧 chip（作用域限定在筛选行，避免命中频道条）→ 只剩漫剧卡。
       await tester.tap(
@@ -2494,6 +2523,33 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await _flush(tester);
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('看剧和漫剧在矮横屏切换时首排海报和文字都在底栏上方', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(800, 390);
+    addTearDown(tester.view.reset);
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      _scope(perTab: 4, child: MaterialApp(home: _Seams().page())),
+    );
+    await _flush(tester);
+    for (final (label, id) in [('看剧', 'episode'), ('漫剧', 'manju')]) {
+      await tester.tap(find.text(label).first);
+      await _settleSwipe(tester);
+      final grid = find.byKey(Key('drama_${id}_grid'));
+      final delegate =
+          tester.widget<GridView>(grid).gridDelegate
+              as SliverGridDelegateWithFixedCrossAxisCount;
+      expect(delegate.crossAxisCount, 3);
+      final first = find
+          .descendant(of: grid, matching: find.byType(Text))
+          .first;
+      expect(tester.getBottomLeft(first).dy, lessThan(390 - 88));
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('横向手势在短剧频道之间切换', (tester) async {

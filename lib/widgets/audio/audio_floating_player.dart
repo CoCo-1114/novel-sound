@@ -93,7 +93,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
   late final _showClose = _reveal.drive(
     CurveTween(curve: const Interval(.4, .75, curve: Curves.easeOut)),
   );
-  Color _background = const Color(0xFC666666);
+  Color? _coverTint;
   bool _right = false;
   double _vertical = 1;
   Offset? _drag;
@@ -123,12 +123,24 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     final cover = widget.cover;
     // 官方 GlobalPlayerView 取 Palette swatch 的色相，再套固定的饱和度/明度。
     final hue = await fetchCoverPaletteHue(cover);
-    if (!mounted || widget.cover != cover) return;
+    if (!mounted || widget.cover != cover || hue == null) return;
     setState(() {
-      _background = hue == null
-          ? const Color(0xFC666666)
-          : HSVColor.fromAHSV(252 / 255, hue, 0.23, 0.54).toColor();
+      _coverTint = HSVColor.fromAHSV(252 / 255, hue, 0.23, 0.54).toColor();
     });
+  }
+
+  Color _capsuleBackground({required bool dark, required bool highContrast}) {
+    if (_eink) return Colors.white;
+    if (highContrast) return Colors.black;
+    // 无封面、取色中或取色失败时，主题默认灰已经是最终底色。
+    final tint = _coverTint;
+    if (tint == null) {
+      return dark ? const Color(0xFB4A4A4A) : const Color(0xFC666666);
+    }
+    return Color.alphaBlend(
+      Colors.black.withValues(alpha: dark ? .54 : .24),
+      tint,
+    );
   }
 
   @override
@@ -142,7 +154,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
   void didUpdateWidget(AudioFloatingPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.cover != widget.cover) {
-      _background = const Color(0xFC666666);
+      _coverTint = null;
       unawaited(_loadColor());
     }
     _syncMotion();
@@ -288,14 +300,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
                 ).transform((closeProgress * 1.5).clamp(0.0, 1.0)))
             .clamp(0.0, 1.0);
     final contrast = MediaQuery.highContrastOf(context);
-    final background = eink
-        ? Colors.white
-        : contrast
-        ? Colors.black
-        : Color.alphaBlend(
-            Colors.black.withValues(alpha: dark ? .54 : .24),
-            _background,
-          );
+    final background = _capsuleBackground(dark: dark, highContrast: contrast);
     final ink = eink ? Colors.black : Colors.white;
     final hasPlate = player && !eink;
     final ringInk = hasPlate ? Colors.black87 : ink;

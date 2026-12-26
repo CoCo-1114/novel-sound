@@ -614,7 +614,7 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
     }
     final opaque = Color(0xff000000 | (color.toARGB32() & 0x00ffffff));
     return copyWith(
-      customImageLightText: useCustomImage
+      customImageLightText: useCustomImage && suffix == styleModeSuffix
           ? opaque.computeLuminance() > 0.4
           : null,
       style: style.update({key: formatReaderHexColor(opaque)}),

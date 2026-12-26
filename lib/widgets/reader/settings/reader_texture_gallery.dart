@@ -49,7 +49,7 @@ class ReaderTextureGallery extends StatelessWidget {
         : value.themePreset.backgroundColor;
     onChanged(
       value.copyWith(
-        useCustomImage: false,
+        useCustomImage: suffix == value.styleModeSuffix ? false : null,
         style: value.style.update({
           'bgType$suffix': 0,
           'bgStr$suffix':

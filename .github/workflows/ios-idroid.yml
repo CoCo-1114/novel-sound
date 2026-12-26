@@ -91,7 +91,13 @@ jobs:
 
           stage "Install CocoaPods from the Podfile.lock version"
           ruby --version
-          gem install cocoapods --version "$(awk '/^COCOAPODS:/ {print $2}' ios/Podfile.lock)" --no-document
+          # The guest puts Xcode's clang directly on PATH. Native gems need
+          # the macOS SDK here, without exporting it to the iOS build.
+          macos_sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "macOS SDK for native gems: $macos_sdk"
+          test -f "$macos_sdk/usr/include/stdio.h"
+          SDKROOT="$macos_sdk" gem install cocoapods \
+            --version "$(awk '/^COCOAPODS:/ {print $2}' ios/Podfile.lock)" --no-document
           export PATH="$(ruby -rrubygems -e 'puts Gem.bindir'):$PATH"
           pod --version --allow-root
 

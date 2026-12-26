@@ -504,16 +504,31 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SHA }}
+          # Release notes need the history and tags. Assets come from the build runs.
           fetch-depth: 0
+          sparse-checkout: |
+            /pubspec.yaml
+            /windows/portable/
+          sparse-checkout-cone-mode: false
 
       - name: Download build artifacts
         run: |
           set -euo pipefail
           rm -rf artifacts
           mkdir -p artifacts/android artifacts/windows artifacts/linux
-          gh run download "${{ needs.runs.outputs.android_id }}" --dir artifacts/android
-          gh run download "${{ needs.runs.outputs.windows_id }}" --dir artifacts/windows
-          gh run download "${{ needs.runs.outputs.linux_id }}" --dir artifacts/linux
+          # Independent destinations. Reap every child and fail on any missing input.
+          pids=()
+          gh run download "${{ needs.runs.outputs.android_id }}" --dir artifacts/android &
+          pids+=("$!")
+          gh run download "${{ needs.runs.outputs.windows_id }}" --dir artifacts/windows &
+          pids+=("$!")
+          gh run download "${{ needs.runs.outputs.linux_id }}" --dir artifacts/linux &
+          pids+=("$!")
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
 
       - name: Download and verify optional iOS artifacts
         if: needs.runs.outputs.ios_id != '' || needs.ios.result == 'success'

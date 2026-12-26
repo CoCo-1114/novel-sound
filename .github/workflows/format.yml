@@ -42,6 +42,9 @@ jobs:
       - name: Check release path synchronization
         run: python3 scripts/sync_release_paths.py --check
 
+      - name: Test release workflows
+        run: python3 -m unittest discover -s .github/tests -p "test_release_*.py"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'

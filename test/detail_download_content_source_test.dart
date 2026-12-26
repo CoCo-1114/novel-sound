@@ -31,7 +31,7 @@ Future<http.Response> _handle(http.Request request) async {
     final id = request.url.pathSegments[3];
     final code = int.tryParse(id.substring('title-'.length));
     return _json({
-      if (code != null) 'code': code,
+      'code': ?code,
       'data': {'content_decrypted': true, 'content': '<p>第一章</p>'},
     });
   }

@@ -1,5 +1,7 @@
 part of '../reader_page.dart';
 
+const _emptyChapterScanLimit = 10;
+
 /// Paging layout, scroll/progress persistence, chapter turns and e-ink refresh
 /// bookkeeping.
 extension _ReaderPageProgress on _ReaderPageState {
@@ -74,6 +76,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     // builder alone would leave an empty gap at the paragraph end.
     final bubblesVisible = _preferences.showParagraphBubbles;
     final reusable =
+        _layoutMode != null &&
         _chapterLayout?.spec == spec &&
         _layoutRulesMatchStores(_chapterLayout!) &&
         _layoutIdeasRevision == _ideasRevision &&
@@ -603,29 +606,22 @@ extension _ReaderPageProgress on _ReaderPageState {
   /// shows through. The chapter switch itself was already committed.
   void _onChapterTurnCompleted(ReaderChapterTurn turn) {
     if (!mounted || !identical(_chapterTurnRequest, turn)) return;
-    final pendingIdeas = _pendingTurnIdeas;
-    final pendingUnderlines = _pendingTurnUnderlines;
-    _pendingTurnIdeas = null;
-    _pendingTurnUnderlines = null;
-    _setState(() {
-      _chapterTurnRequest = null;
-      if (pendingIdeas != null) {
-        _ideas = pendingIdeas;
-        ++_ideasRevision;
-      }
-      if (pendingUnderlines != null) {
-        final underlinesChanged =
-            !setEquals(_underlines, pendingUnderlines.ids) ||
-            !mapEquals(
-              _paragraphUnderlineColors,
-              pendingUnderlines.paragraphColors,
-            );
-        _underlines = pendingUnderlines.ids;
-        _paragraphUnderlineColors = pendingUnderlines.paragraphColors;
-        _rangeUnderlines = pendingUnderlines.ranges;
-        if (underlinesChanged) ++_underlineRevision;
-      }
-    });
+    _setState(() => _chapterTurnRequest = null);
+  }
+
+  // The pager drains accepted taps after completing the chapter animation.
+  // Let it commit their anchors before replacing its layout. Observe frames
+  // driven by the pager itself, without pumping frames during a held gesture.
+  Future<void> _waitForPageTurns(int generation) async {
+    while (mounted &&
+        generation == _loadGeneration &&
+        _paged &&
+        (_chapterTurnRequest != null ||
+            (_pagedKey.currentState?.isTurning ?? false))) {
+      final frame = Completer<void>();
+      WidgetsBinding.instance.addPostFrameCallback((_) => frame.complete());
+      await frame.future;
+    }
   }
 
   Future<void> _maybeAiPrefetch() async {
@@ -949,6 +945,7 @@ extension _ReaderPageProgress on _ReaderPageState {
   }
 
   Future<void> _next({
+    bool skipEmpty = false,
     bool fromGesture = false,
     bool pageBoundary = false,
   }) async {
@@ -992,12 +989,27 @@ extension _ReaderPageProgress on _ReaderPageState {
                   generation != _readerNavigationGeneration))) {
         return;
       }
-      final turn = _captureChapterTurn(1);
-      _setState(() {
-        _index++;
-        _followDesktopChapter();
-      });
-      await _load(chapterTurn: turn);
+      // Only the explicit empty-page action can advance more than once.
+      // Bound each tap even for books with a very long run of blank entries.
+      final limit = skipEmpty ? _emptyChapterScanLimit : 1;
+      for (var step = 0; step < limit; step++) {
+        if (skipEmpty &&
+            (generation != _readerNavigationGeneration ||
+                !_canSkipEmpty ||
+                !_routeCurrent ||
+                !_appActive)) {
+          break;
+        }
+        final turn = skipEmpty ? null : _captureChapterTurn(1);
+        _setState(() {
+          _index++;
+          _followDesktopChapter();
+        });
+        final load = _load(chapterTurn: turn);
+        final loadGeneration = _loadGeneration;
+        await load;
+        if (!mounted || _loadGeneration != loadGeneration) break;
+      }
     } finally {
       _changingChapter = false;
       _chapterNavigationCompletion = null;

@@ -11,6 +11,7 @@ import '../media_card.dart' show mediaLengthLabel;
 import 'classic_home_cover_artwork.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
+import 'poster_grid.dart';
 import '../shelf/shelf_cover_image.dart'
     show applyThemeCoverStyle, ShelfCoverImage;
 import '../book_cover_template.dart';
@@ -264,81 +265,84 @@ class HomeMediaCard extends StatelessWidget {
     final palette = HomePalette.of(context);
     final pixelRatio = MediaQuery.devicePixelRatioOf(context);
     final scaler = MediaQuery.textScalerOf(context);
+    final horizontal = PosterGrid.horizontal(context);
+    final posterWidth = horizontal
+        ? PosterGrid.coverWidth(context)
+        : coverWidth;
     final meta = _metaText(item, showLength: showLength);
-    final archiveCode = AppStyleTokens.of(context).showDecorativeCodes
+    final archiveCode =
+        AppStyleTokens.of(context).showDecorativeCodes &&
+            !PosterGrid.shortWithLargeText(context)
         ? this.archiveCode
         : null;
     return _CardWidth(
-      width: coverWidth,
+      width: posterWidth,
       builder: (width) => HomePressable(
         onTap: onTap,
         borderRadius: BorderRadius.circular(radius),
         semanticLabel: item.title,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: 5 / 7,
-              child: RepaintBoundary(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(radius),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      StoryCover(
-                        item: item,
-                        cacheWidth: (width * pixelRatio).ceil(),
+        child: PosterCard(
+          gap: 8,
+          expandCover: false,
+          cover: AspectRatio(
+            aspectRatio: 5 / 7,
+            child: RepaintBoundary(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(radius),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    StoryCover(
+                      item: item,
+                      cacheWidth: (width * pixelRatio).ceil(),
+                    ),
+                    // 只有带配色的角标才是促销标签；没有颜色的 tag 是
+                    // 搜索结果里的分类文字，不在封面上重复。
+                    if (item.tag case final MediaTag tag when tag.hasColors)
+                      Positioned(
+                        left: 8,
+                        top: 8,
+                        right: 8,
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: CoverTagChip(
+                            key: const Key('home_card_tag'),
+                            label: tag.text,
+                            colors: tag.colorsFor(dark: palette.dark),
+                          ),
+                        ),
                       ),
-                      // 只有带配色的角标才是促销标签；没有颜色的 tag 是
-                      // 搜索结果里的分类文字，不在封面上重复。
-                      if (item.tag case final MediaTag tag when tag.hasColors)
-                        Positioned(
-                          left: 8,
-                          top: 8,
-                          right: 8,
-                          child: Align(
-                            alignment: Alignment.topLeft,
-                            child: CoverTagChip(
-                              key: const Key('home_card_tag'),
-                              label: tag.text,
-                              colors: tag.colorsFor(dark: palette.dark),
+                    if (item.ep.isNotEmpty && isVideoKind(item.kind))
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        bottom: 8,
+                        child: Align(
+                          alignment: Alignment.bottomRight,
+                          child: Text(
+                            item.ep,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              height: 1.2,
+                              fontWeight: FontWeight.w600,
+                              shadows: [
+                                Shadow(color: Color(0xCC000000), blurRadius: 2),
+                              ],
                             ),
                           ),
                         ),
-                      if (item.ep.isNotEmpty && isVideoKind(item.kind))
-                        Positioned(
-                          left: 8,
-                          right: 8,
-                          bottom: 8,
-                          child: Align(
-                            alignment: Alignment.bottomRight,
-                            child: Text(
-                              item.ep,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                height: 1.2,
-                                fontWeight: FontWeight.w600,
-                                shadows: [
-                                  Shadow(
-                                    color: Color(0xCC000000),
-                                    blurRadius: 2,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+          ),
+          details: [
             SizedBox(
-              height: scaler.scale(titleSize) * 1.35 * 2,
+              height: horizontal ? null : scaler.scale(titleSize) * 1.35 * 2,
               child: Text(
                 item.title,
                 maxLines: 2,

@@ -261,6 +261,18 @@ extension _ReaderPageBuild on _ReaderPageState {
         null) {
       return KeyEventResult.ignored;
     }
+    if (node.hasPrimaryFocus &&
+        _canFindInChapter &&
+        !_readerPanelOpen &&
+        !_ideasSheetOpen &&
+        _searchHighlight != null &&
+        (_chapterFindSession?.matches.length ?? 0) > 1) {
+      final step = ReaderFindPanel.navigationStep(event);
+      if (step != null) {
+        unawaited(_moveSearchResult(step));
+        return KeyEventResult.handled;
+      }
+    }
     if (_desktopFontKey(key, keyboard)) return KeyEventResult.handled;
     if (_handleMouseSelectionKey(event)) return KeyEventResult.handled;
     if (_desktopImmersive &&
@@ -769,6 +781,23 @@ extension _ReaderPageBuild on _ReaderPageState {
     );
   }
 
+  EdgeInsets get _readerSafeMinimum => EdgeInsets.only(
+    bottom: isMediaDesktop && !DesktopPlatform.isMiniWindow && _desktopDockFixed
+        ? 48
+        : 0,
+  );
+
+  // The live reader filters the paper and text, leaving the header, footer
+  // and controls unchanged. Use the same layers for moving sheets.
+  Widget _filterPagePaper(Widget child) => ImageFiltered(
+    imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
+    enabled: _preferences.negativeBrightness > 0,
+    child: child,
+  );
+
+  Widget _filteredReadingBackground(BuildContext context) =>
+      _filterPagePaper(_buildReadingBackground(context));
+
   Widget _buildFullPageSheet(
     BuildContext context,
     ReaderThemePreset preset, {
@@ -808,10 +837,17 @@ extension _ReaderPageBuild on _ReaderPageState {
         ? null
         : footer ?? playerPlaceholder;
     final sheetContent = SafeArea(
+      minimum: _readerSafeMinimum,
       child: Column(
         children: [
           ?header,
-          Expanded(child: body),
+          Expanded(
+            child: _preferences.negativeBrightness > 0
+                ? _filterPagePaper(
+                    ColoredBox(color: _contentBackgroundColor, child: body),
+                  )
+                : body,
+          ),
           ?effectiveFooter,
         ],
       ),
@@ -820,7 +856,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Positioned.fill(child: _buildReadingBackground(context)),
+        Positioned.fill(child: _filteredReadingBackground(context)),
         sheetContent,
       ],
     );
@@ -829,14 +865,7 @@ extension _ReaderPageBuild on _ReaderPageState {
   Widget _wrapFullPageTurnSurface(Widget child) => ClipRect(
     key: const ValueKey('reader-full-page-turn-overlay'),
     child: ExcludeSemantics(
-      child: ReaderIllustrationBookScope(
-        bookId: widget.bookId,
-        child: ImageFiltered(
-          imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
-          enabled: _preferences.negativeBrightness > 0,
-          child: child,
-        ),
-      ),
+      child: ReaderIllustrationBookScope(bookId: widget.bookId, child: child),
     ),
   );
 
@@ -848,9 +877,9 @@ extension _ReaderPageBuild on _ReaderPageState {
     final preserveBackdrop =
         _contentBackgroundColor.a < 1 ||
         _displayPreferences.effectiveBackgroundColor.a < 1;
-    final paperColor = Color.alphaBlend(
-      _effectiveBackgroundColor,
-      preset.backgroundColor,
+    final paperColor = _readerTurnPaperColor(
+      Color.alphaBlend(_effectiveBackgroundColor, preset.backgroundColor),
+      _preferences.negativeBrightness,
     );
     return ListenableBuilder(
       listenable: _fullPageTurnController,
@@ -866,10 +895,7 @@ extension _ReaderPageBuild on _ReaderPageState {
           final holdAfterLoad =
               !_loading &&
               pendingTurn != null &&
-              _preferences.pageTurnStyle != ReaderPageTurnStyle.none &&
-              !_preferences.instantSwipeTurn &&
-              !einkModeNotifier.value &&
-              !_reduceReaderMotion;
+              _pageTurnFor(preset).style != ReaderPageTurnStyle.none;
           if (!holdAfterLoad) return const SizedBox.shrink();
           final chrome =
               pendingTurn.chrome ??
@@ -984,7 +1010,7 @@ extension _ReaderPageBuild on _ReaderPageState {
             );
             final fixedBackground = cover
                 ? null
-                : RepaintBoundary(child: _buildReadingBackground(context));
+                : RepaintBoundary(child: _filteredReadingBackground(context));
             return _wrapFullPageTurnSurface(
               ValueListenableBuilder<double>(
                 valueListenable: state.fraction,
@@ -1076,7 +1102,7 @@ extension _ReaderPageBuild on _ReaderPageState {
             }
             final cover = state.style == ReaderPageTurnStyle.cover;
             final fixedBackground = slide
-                ? RepaintBoundary(child: _buildReadingBackground(context))
+                ? RepaintBoundary(child: _filteredReadingBackground(context))
                 : null;
             return _wrapFullPageTurnSurface(
               AnimatedBuilder(
@@ -1100,6 +1126,8 @@ extension _ReaderPageBuild on _ReaderPageState {
   Widget _buildReaderSurface(BuildContext context) {
     final preset = _effectivePreset;
     final desktop = isMediaDesktop && !DesktopPlatform.isMiniWindow;
+    final desktopChapterSearch = desktop && _chapterFindSession != null;
+    final searchBarInset = desktopChapterSearch ? 3.0 : (desktop ? 8.0 : 58.0);
     // One decision per build, from the live scope, never from the animated
     // theme tokens. Archive keeps the Wenku8/glass chrome untouched.
     final classic = AppUiScope.isClassic(context);
@@ -1144,19 +1172,9 @@ extension _ReaderPageBuild on _ReaderPageState {
                   key: _readingBackgroundKey,
                   fit: StackFit.expand,
                   children: [
-                    Positioned.fill(
-                      child: ImageFiltered(
-                        imageFilter: _readerWhitePointFilter(
-                          _preferences.negativeBrightness,
-                        ),
-                        enabled: _preferences.negativeBrightness > 0,
-                        child: _buildReadingBackground(context),
-                      ),
-                    ),
+                    Positioned.fill(child: _filteredReadingBackground(context)),
                     SafeArea(
-                      minimum: EdgeInsets.only(
-                        bottom: desktop && _desktopDockFixed ? 48 : 0,
-                      ),
+                      minimum: _readerSafeMinimum,
                       child: Column(
                         children: [
                           ?_buildReaderHeader(
@@ -1324,12 +1342,13 @@ extension _ReaderPageBuild on _ReaderPageState {
                       ),
                     if (_searchHighlight != null || _bookFindSession != null)
                       Positioned(
-                        top: windowPadding.top + (desktop ? 8 : 58),
+                        top: windowPadding.top + searchBarInset,
                         left: 12,
                         right: 12,
                         child: SafeArea(
                           bottom: false,
                           child: ReaderSearchSessionBar(
+                            desktopChapter: desktopChapterSearch,
                             query:
                                 _chapterFindSession?.query ??
                                 _bookFindSession?.query ??
@@ -1897,17 +1916,26 @@ extension _ReaderPageBuild on _ReaderPageState {
             const SizedBox(height: 8),
           ],
           Text(
-            _error ?? '正文加载失败',
+            _canSkipEmpty
+                ? '本章暂无可显示正文\n每次最多向后查找 $_emptyChapterScanLimit 章'
+                : _error ?? '正文加载失败',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: textColor ?? Theme.of(context).colorScheme.error,
             ),
           ),
           const SizedBox(height: 12),
-          OutlinedButton(
-            onPressed: () => _load(startAtEnd: _requestedStartAtEnd),
-            child: const Text('重试'),
-          ),
+          if (_canSkipEmpty)
+            FilledButton.icon(
+              onPressed: () => _next(skipEmpty: true),
+              icon: const Icon(Icons.skip_next_rounded),
+              label: const Text('跳过空章节'),
+            )
+          else
+            OutlinedButton(
+              onPressed: () => _load(startAtEnd: _requestedStartAtEnd),
+              child: const Text('重试'),
+            ),
           // 空版权页和暂不可用章节不应把整本书困在重试页。
           Wrap(
             alignment: WrapAlignment.center,
@@ -1915,6 +1943,11 @@ extension _ReaderPageBuild on _ReaderPageState {
             children: [
               if (_index > 0)
                 TextButton(onPressed: _prev, child: const Text('上一章')),
+              if (_canSkipEmpty)
+                TextButton(
+                  onPressed: () => _load(startAtEnd: _requestedStartAtEnd),
+                  child: const Text('重试'),
+                ),
               TextButton(onPressed: _showDirectory, child: const Text('目录')),
               if (_index < _chapters.length - 1)
                 TextButton(onPressed: _next, child: const Text('下一章')),
@@ -1966,6 +1999,27 @@ class _ReaderBackgroundCrop extends FlowDelegate {
 
   @override
   bool shouldRepaint(_ReaderBackgroundCrop oldDelegate) => true;
+}
+
+// The curl's reverse side and the shader use a solid color, outside the
+// filtered sheets. Apply the same linear-light scaling to those RGB values.
+Color _readerTurnPaperColor(Color paper, double negativeBrightness) {
+  if (negativeBrightness <= 0) return paper;
+  double dim(double channel) {
+    final linear = channel <= .04045
+        ? channel / 12.92
+        : math.pow((channel + .055) / 1.055, 2.4).toDouble();
+    final scaled = linear * (1 - negativeBrightness);
+    return scaled <= .0031308
+        ? scaled * 12.92
+        : 1.055 * math.pow(scaled, 1 / 2.4) - .055;
+  }
+
+  return paper.withValues(
+    red: dim(paper.r),
+    green: dim(paper.g),
+    blue: dim(paper.b),
+  );
 }
 
 double? _readerWhitePointFilterInput;

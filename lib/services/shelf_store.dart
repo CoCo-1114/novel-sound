@@ -326,6 +326,16 @@ class ShelfStore {
 
   ShelfRecord? recordOf(MediaItem item) => recordOfKey(keyOf(item));
 
+  /// Ignore unreadable entries just as [records] does, without sorting a shelf.
+  bool get hasRecords {
+    final box = _openBox;
+    if (box == null) return false;
+    return box.keys.any((key) {
+      final raw = box.get(key);
+      return raw is Map && _recordFrom(raw, storageKey: key.toString()) != null;
+    });
+  }
+
   /// Newest first. Callers that need the official ordering (置顶 → 最近阅读)
   /// sort further; this is only the storage order.
   List<ShelfRecord> records() {

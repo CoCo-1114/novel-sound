@@ -367,9 +367,19 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
                         listenable: boost,
                         builder: (_, _) => Badge(
                           isLabelVisible: boost.enabled,
-                          label: boost.enabled
-                              ? const Text('+', semanticsLabel: '音量增强已开启')
-                              : null,
+                          largeSize: 10,
+                          offset: const Offset(5, -7),
+                          padding: EdgeInsets.zero,
+                          label: const Text(
+                            '+',
+                            semanticsLabel: '音量增强已开启',
+                            textScaler: TextScaler.noScaling,
+                            style: TextStyle(
+                              fontSize: 10,
+                              height: 1,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                           child: speaker,
                         ),
                       ),

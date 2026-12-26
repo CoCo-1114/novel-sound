@@ -430,11 +430,17 @@ class ShelfStore {
   Future<void> restoreAll(Iterable<ShelfRecord> records) async {
     final box = _openBox;
     if (box == null) return;
+    final writes = <String, dynamic>{};
     var wrote = false;
     for (final record in records) {
-      await box.put(keyOf(record.item), _recordOfRecord(record));
+      writes[keyOf(record.item)] = _recordOfRecord(record);
       wrote = true;
+      if (writes.length >= 256) {
+        await box.putAll(writes);
+        writes.clear();
+      }
     }
+    if (writes.isNotEmpty) await box.putAll(writes);
     if (wrote) _revision.value++;
   }
 

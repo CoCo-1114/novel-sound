@@ -480,6 +480,9 @@ class LibraryStore implements ReaderStore {
     ),
   );
 
+  // Bound Hive's temporary serialization buffer when restoring large backups.
+  static const _restoreBatchSize = 256;
+
   /// Imports validated content IDs, keeping every existing local record.
   /// Do not call addHistory here: its normal retention sweep would delete
   /// local entries midway through restoring a larger backup.
@@ -491,6 +494,7 @@ class LibraryStore implements ReaderStore {
     return _serializeResult(() async {
       if (!guard.canWriteHistory) throw StateError('历史已清理，请重新导入');
       final identities = historySnapshot().map(_historyIdentity).toSet();
+      final historyWrites = <String, dynamic>{};
       var addedHistory = 0;
       for (final entry in history) {
         final kind = entry['kind'] as String;
@@ -505,21 +509,29 @@ class LibraryStore implements ReaderStore {
         );
         // Bare video/book keys may also be occupied by another kind. Do not
         // overwrite it or invoke legacy statistics migration during restore.
-        if (identities.contains(identity) || _histBox.containsKey(key)) {
+        if (identities.contains(identity) ||
+            historyWrites.containsKey(key) ||
+            _histBox.containsKey(key)) {
           continue;
         }
-        await _histBox.put(key, {
+        historyWrites[key] = {
           ...entry,
           'id': key,
           'source': source,
           if (key != contentId) 'contentId': contentId,
           if (source != ShelfIdentity.fanqie && kind == 'book')
             if (entry['bookId'] != null) 'bookId': key,
-        });
+        };
         identities.add(identity);
         addedHistory++;
+        if (historyWrites.length >= _restoreBatchSize) {
+          await _histBox.putAll(historyWrites);
+          historyWrites.clear();
+        }
       }
+      if (historyWrites.isNotEmpty) await _histBox.putAll(historyWrites);
       _localHistoryCount = null;
+      final watchedWrites = <String, dynamic>{};
       var addedEpisodes = 0;
       for (final entry in watched.entries) {
         final current = _watchedRecord(_watchedBox.get(entry.key));
@@ -528,9 +540,14 @@ class LibraryStore implements ReaderStore {
             if (!current.containsKey(episode.key)) episode.key: episode.value,
         };
         if (missing.isEmpty) continue;
-        await _watchedBox.put(entry.key, {...current, ...missing});
+        watchedWrites[entry.key] = {...current, ...missing};
         addedEpisodes += missing.length;
+        if (watchedWrites.length >= _restoreBatchSize) {
+          await _watchedBox.putAll(watchedWrites);
+          watchedWrites.clear();
+        }
       }
+      if (watchedWrites.isNotEmpty) await _watchedBox.putAll(watchedWrites);
       await _histBox.flush();
       await _watchedBox.flush();
       return (history: addedHistory, episodes: addedEpisodes);
@@ -546,6 +563,7 @@ class LibraryStore implements ReaderStore {
     final guard = ReadingDataWriteGuard(this);
     return _serializeResult(() async {
       if (!guard.canWriteReadTime) throw StateError('阅读统计已清理，请重新导入');
+      final writes = <String, dynamic>{};
       var updatedDays = 0;
       for (final entry in days.entries) {
         final id = entry.key;
@@ -568,10 +586,14 @@ class LibraryStore implements ReaderStore {
           current[_kindKey] = kind;
           changed = true;
         }
-        if (changed) {
-          await _readTimeBox.put(id, current);
+        if (!changed) continue;
+        writes[id] = current;
+        if (writes.length >= _restoreBatchSize) {
+          await _readTimeBox.putAll(writes);
+          writes.clear();
         }
       }
+      if (writes.isNotEmpty) await _readTimeBox.putAll(writes);
       if (updatedDays > 0) {
         await _trimReadTimeIdentities();
         await _readTimeBox.flush();

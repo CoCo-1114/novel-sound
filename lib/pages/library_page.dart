@@ -16,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/media_item.dart';
 import '../models/shelf_categories.dart';
 import '../models/shelf_identity.dart';
@@ -1243,7 +1244,7 @@ class _LibraryPageState extends State<LibraryPage>
               enabled: !_editing,
               child: _tab == _cachedTabIndex
                   ? _cachedView()
-                  : RefreshIndicator(
+                  : AppRefreshIndicator(
                       onRefresh: () async {
                         await _refreshUpdates(force: true);
                         await MultiDeviceSyncService.instance.sync();

@@ -89,15 +89,19 @@ extension _ReaderPageIdeas on _ReaderPageState {
       // for the network behind its back.
       return;
     }
-    // Only the production path asks the server for the switch; an injected
-    // loader is authoritative and must not pay an extra round trip.
+    // An upgrade also fetches paragraph IDs. Remember it before awaiting ideas
+    // or page turns: a fast offline failure can already have left the map.
+    final upgrading = _chapterRefreshes.containsKey(chapter.itemId);
     ChapterIdeas? result;
     var failed = false;
     try {
+      // Only the production path asks the server for the switch; an injected
+      // loader is authoritative and must not pay an extra round trip.
       if (loader == null && !await _commentsAllowedByServer()) return;
       if (!mounted || generation != _loadGeneration) return;
       final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
       result = ideas;
+      await _waitForPageTurns(generation);
       if (!mounted || generation != _loadGeneration) return;
       if (!_paragraphCommentsEnabled) return;
       if (chapter.itemId != _chapters[_index].itemId) return;
@@ -111,12 +115,6 @@ extension _ReaderPageIdeas on _ReaderPageState {
       while (_ideasCache.length > 12) {
         _ideasCache.remove(_ideasCache.keys.first);
       }
-      if (_chapterTurnRequest != null) {
-        // A boundary animation is mid-flight. Re-measuring the layout now
-        // would swallow it; the result is applied when the turn completes.
-        _pendingTurnIdeas = ideas;
-        return;
-      }
       _setState(() {
         _ideas = ideas;
         ++_ideasRevision;
@@ -124,7 +122,8 @@ extension _ReaderPageIdeas on _ReaderPageState {
       // Note: Old image-aware caches can still lack paragraph ids. Refresh
       // only when ideas need them; never fabricate ids from display order.
       // .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
-      if (!_chapterContent.paragraphIdsChecked &&
+      if (!upgrading &&
+          !_chapterContent.paragraphIdsChecked &&
           ideas.paragraphs.any((paragraph) => paragraph.showsBubble)) {
         unawaited(_refreshCachedChapter(chapter));
       }

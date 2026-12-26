@@ -291,7 +291,7 @@ class LegadoReaderBridge {
       return true;
     }
     if (resume && ModalRoute.isCurrentOf(context) != true) return true;
-    if (resume) {
+    if (resume && !source.needsBookInitialization) {
       // A warm directory (memory or disk) lets Shelf/History skip the detail
       // page and its network round-trips entirely. Fall back to the detail
       // page on a miss or when there is no saved reading position.

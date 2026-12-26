@@ -184,8 +184,9 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
                 key,
               )).isNotEmpty;
             },
-            loadCatalog: (_) => BookExportSourceResolver.loadCatalog(
+            loadCatalog: (range) => BookExportSourceResolver.loadCatalog(
               item: entry.item,
+              refreshDirectory: range.mode == BookExportRangeMode.all,
               cacheStore: _cachedLibrary.novels,
             ),
           ),

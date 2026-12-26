@@ -100,6 +100,20 @@ class LegadoBookSource {
         .toList(growable: false);
   }
 
+  // Detail scripts can populate per-source state used by the chapter loader.
+  // Replay them even if the directory itself is already available.
+  bool get needsBookInitialization {
+    final rule = ruleBookInfo;
+    if (rule == null) return false;
+    return rule.init.trim().isNotEmpty ||
+        rule.toJson().values.whereType<String>().any(
+          (value) =>
+              value.contains('@js:') ||
+              value.toLowerCase().contains('<js>') ||
+              value.contains('{{'),
+        );
+  }
+
   bool get supportsSearch =>
       searchUrl.trim().isNotEmpty &&
       (ruleSearch?.bookList.trim().isNotEmpty ?? false);

@@ -141,7 +141,8 @@ class LegadoBookService {
     http.Client? client,
     LegadoSourceStore? store,
     this.tocCacheDirectoryProvider,
-  }) : _http = LegadoHttpClient(client: client, store: store) {
+  }) : _store = store ?? LegadoSourceStore.instance,
+       _http = LegadoHttpClient(client: client, store: store) {
     _js = LegadoJsEngine(httpClient: _http, store: store);
     _rules = LegadoRuleEngine(jsEngine: _js);
   }
@@ -161,8 +162,12 @@ class LegadoBookService {
   final Map<String, ({List<LegadoChapterItem> chapters, DateTime cachedAt})>
   _tocCache = {};
   Future<Directory?>? _tocCacheDirFuture;
+  // Detail scripts share a source-level JS session. A directory remains useful
+  // offline, but cannot by itself authorize reuse of another book's session.
+  final _initializedBookUrls = <String, String>{};
 
   final Future<Directory?> Function()? tocCacheDirectoryProvider;
+  final LegadoSourceStore _store;
   final LegadoHttpClient _http;
   late final LegadoJsEngine _js;
   late final LegadoRuleEngine _rules;
@@ -172,13 +177,18 @@ class LegadoBookService {
 
   void close() {
     _tocCache.clear();
+    _initializedBookUrls.clear();
     _tocCacheDirFuture = null;
     _http.close();
   }
 
-  String _tocCacheKey(LegadoBookSource source, LegadoBookItem book) {
+  Future<String> _tocCacheKey(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async {
     // TOC rules can read book metadata even when several books use one URL.
     // Include all extraction/pagination rules as well as the shared JS context.
+    final variable = await _store.getSourceVariable(source.sourceKey);
     final inputs = [
       source.sourceKey,
       book.scopedBookId,
@@ -187,6 +197,7 @@ class LegadoBookService {
       book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl,
       book.lastChapter,
       source.ruleToc?.toJson(),
+      if (variable.isNotEmpty) variable,
       source.jsLib,
       source.header,
     ];
@@ -211,7 +222,7 @@ class LegadoBookService {
     LegadoBookItem book,
   ) async {
     if (source.ruleToc?.chapterList.trim().isNotEmpty != true) return null;
-    return _readCachedToc(_tocCacheKey(source, book));
+    return _readCachedToc(await _tocCacheKey(source, book));
   }
 
   Future<List<LegadoChapterItem>?> _readCachedToc(String cacheKey) async {
@@ -639,6 +650,8 @@ class LegadoBookService {
   ) async {
     final rule = source.ruleBookInfo;
     if (rule == null) return book;
+    final requiresSetup = source.needsBookInitialization;
+    if (requiresSetup) _initializedBookUrls.remove(source.sourceKey);
 
     final ctx = LegadoJsContext(
       source: source,
@@ -683,7 +696,7 @@ class LegadoBookService {
       }
     }
 
-    return book.copyWith(
+    final info = book.copyWith(
       name: await safeEval(rule.name),
       author: await safeEval(rule.author),
       intro: await safeEval(rule.intro),
@@ -693,6 +706,8 @@ class LegadoBookService {
       wordCount: await safeEval(rule.wordCount),
       tocUrl: await safeEval(rule.tocUrl, isUrl: true),
     );
+    if (requiresSetup) _initializedBookUrls[source.sourceKey] = book.bookUrl;
+    return info;
   }
 
   /// Fetch full chapter directory (`ruleToc`), following `nextTocUrl`
@@ -701,9 +716,18 @@ class LegadoBookService {
     LegadoBookSource source,
     LegadoBookItem book,
   ) async {
-    final cacheKey = _tocCacheKey(source, book);
-    final cached = await _readCachedToc(cacheKey);
+    final cached = await cachedToc(source, book);
     if (cached != null) return cached;
+    return refreshToc(source, book);
+  }
+
+  /// Explicit refresh always contacts the source and replaces both cache tiers
+  /// only after a non-empty directory has been obtained.
+  Future<List<LegadoChapterItem>> refreshToc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async {
+    final cacheKey = await _tocCacheKey(source, book);
     final chapters = await _fetchToc(source, book);
     if (chapters.isNotEmpty) {
       _rememberToc(cacheKey, chapters);
@@ -820,6 +844,13 @@ class LegadoBookService {
       throw StateError('书源「${source.bookSourceName}」未配置正文规则');
     }
 
+    // Offline text is served by the chapter cache before reaching here. For
+    // an online miss, never execute a script with stale source state.
+    final requiresSetup = source.needsBookInitialization;
+    bool contextChanged() =>
+        requiresSetup && _initializedBookUrls[source.sourceKey] != book.bookUrl;
+    if (contextChanged()) await bookInfo(source, book);
+
     final visited = <String>{};
     final parts = <String>[];
     String? nextUrl = chapter.url;
@@ -894,6 +925,7 @@ class LegadoBookService {
       }
     }
 
+    if (contextChanged()) throw StateError('书源已切换书籍，请重新加载章节');
     var fullText = parts.join('\n');
     if (rule.replaceRegex.trim().isNotEmpty) {
       fullText = _applyReplaceRegex(fullText, rule.replaceRegex);

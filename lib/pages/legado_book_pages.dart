@@ -1065,10 +1065,14 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
         info = await service.bookInfo(widget.source, initial);
       } catch (_) {
         if (!mounted) return;
-        if (initial.tocUrl.trim().isEmpty) rethrow;
-        // A remembered directory is still usable when the detail request fails.
-        offline = await service.toc(widget.source, initial);
-        if (offline.isEmpty) rethrow;
+        // Some sources use the book URL itself as the directory. On a detail
+        // failure only reuse a saved directory there, never retry the same URL.
+        offline =
+            initial.tocUrl.trim().isEmpty ||
+                widget.source.needsBookInitialization
+            ? await service.cachedToc(widget.source, initial)
+            : await service.toc(widget.source, initial);
+        if (offline == null || offline.isEmpty) rethrow;
         info = initial;
       }
       if (!mounted) return;

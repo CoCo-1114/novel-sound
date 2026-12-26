@@ -413,10 +413,13 @@ class BookExportSourceResolver {
       }
       if (legadoBook != null && legadoSource != null) {
         try {
-          final toc = await LegadoBookService.instance.toc(
-            legadoSource,
-            legadoBook,
-          );
+          final service = LegadoBookService.instance;
+          if (legadoSource.needsBookInitialization) {
+            legadoBook = await service.bookInfo(legadoSource, legadoBook);
+          }
+          final toc = refreshDirectory
+              ? await service.refreshToc(legadoSource, legadoBook)
+              : await service.toc(legadoSource, legadoBook);
           legadoChapterMap = {for (final c in toc) c.chapterId: c};
           chapters ??= [
             for (final c in toc)

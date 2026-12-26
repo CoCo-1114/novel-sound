@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -370,6 +372,104 @@ void main() {
       expect(find.text(_chapters.first.title), findsOneWidget);
     });
   }
+
+  testWidgets('书籍地址兼作目录时，详情请求失败可显示上次保存的目录', (tester) async {
+    final service = _DeferredService();
+    addTearDown(service.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoBookDetailPage(
+          source: _source,
+          book: _book,
+          service: service,
+        ),
+      ),
+    );
+    service.info.completeError(StateError('offline'));
+    await tester.pumpAndSettle();
+    expect(service.requests, 0);
+    expect(find.text(_chapters.first.title), findsOneWidget);
+  });
+
+  testWidgets('同源切书后续读，命中目录也应先恢复详情脚本状态', (tester) async {
+    final source = _source.copyWith(
+      ruleBookInfo: const LegadoBookInfoRule(
+        init:
+            '@js:(function(){cache.put("selected", book.name);return result;})()',
+      ),
+      ruleToc: const LegadoTocRule(
+        chapterList: r'$.rows[*]',
+        chapterName: r'$.title',
+        chapterUrl: r'$.url',
+      ),
+      ruleContent: const LegadoContentRule(
+        content: '@js:cache.get("selected") + " body"',
+      ),
+    );
+    final a = _book.copyWith(
+      name: 'Book A',
+      tocUrl: 'https://legado-resume.example.test/toc',
+    );
+    const b = LegadoBookItem(
+      sourceUrl: 'https://legado-resume.example.test',
+      sourceName: '恢复进度测试源',
+      bookUrl: 'https://legado-resume.example.test/book/2',
+      name: 'Book B',
+    );
+    final requests = <String>[];
+    final service = LegadoBookService(
+      client: MockClient((r) async {
+        requests.add(r.url.path);
+        return http.Response(
+          r.url.path == '/toc'
+              ? '{"rows":[{"title":"Chapter","url":"/book/1/chapter/19"}]}'
+              : '{}',
+          200,
+        );
+      }),
+      tocCacheDirectoryProvider: () async => null,
+    );
+    addTearDown(service.close);
+    await LegadoSourceStore.instance.upsertAll([source]);
+    await LegadoReaderBridge.rememberBook(source, a);
+    await service.bookInfo(source, a);
+    final chapters = await service.toc(source, a);
+    expect(chapters.single.chapterId, _chapters[19].chapterId);
+    await service.bookInfo(source, b);
+    requests.clear();
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () => unawaited(
+                LegadoReaderBridge.openFromShelfOrHistory(
+                  ctx,
+                  LegadoReaderBridge.toShelfMediaItem(source, a),
+                  resume: true,
+                  service: service,
+                ),
+              ),
+              child: const Text('续读'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('续读'));
+    await pumpReaderAndSettle(tester);
+    expect(requests.first, '/book/1');
+    expect(requests, isNot(contains('/toc')));
+    expect(
+      find.textContaining('Book A body', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Book B body', findRichText: true),
+      findsNothing,
+    );
+  });
 
   testWidgets('续读等待缓存期间进入其他页面，应保留新页面', (tester) async {
     final service = _DelayedCache();

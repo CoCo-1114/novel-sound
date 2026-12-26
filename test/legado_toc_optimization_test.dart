@@ -11,6 +11,7 @@ import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_http_client.dart';
 import 'package:fqapp/services/legado_js_engine.dart';
 import 'package:fqapp/services/legado_rule_engine.dart';
+import 'package:fqapp/services/legado_source_store.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -83,6 +84,81 @@ void main() {
       expect(
         (await svc.toc(updated, other)).single.url,
         endsWith('/book/2/ch'),
+      );
+    });
+
+    test('书源变量改变时不能沿用内存或磁盘中的旧线路', () async {
+      final dir = await Directory.systemTemp.createTemp('legado-mirror-');
+      addTearDown(() => dir.delete(recursive: true));
+      final service = LegadoBookService(
+        client: MockClient((_) async => http.Response(body, 200)),
+        tocCacheDirectoryProvider: () async => dir,
+      );
+      addTearDown(service.close);
+      final dynamicSource = source.copyWith(
+        ruleToc: const LegadoTocRule(
+          chapterList: r'$.rows[*]',
+          chapterName: r'$.title',
+          chapterUrl:
+              '@js:"https://mirror.test/" + source.getVariable() + "/1"',
+        ),
+      );
+      final store = LegadoSourceStore.instance;
+      addTearDown(store.resetForTest);
+      await store.setSourceVariable(source.sourceKey, 'east');
+      expect(
+        (await service.toc(dynamicSource, book)).single.url,
+        endsWith('/east/1'),
+      );
+      await store.setSourceVariable(source.sourceKey, 'west');
+      expect(await service.cachedToc(dynamicSource, book), isNull);
+      expect(
+        (await service.toc(dynamicSource, book)).single.url,
+        endsWith('/west/1'),
+      );
+    });
+
+    test('同来源的详情初始化失败时，不能用另一本书的脚本状态拉取正文', () async {
+      final scripted = source.copyWith(
+        ruleBookInfo: const LegadoBookInfoRule(
+          init:
+              '@js:(function(){cache.put("current",book.name);return result;})()',
+        ),
+        ruleContent: const LegadoContentRule(
+          content: '@js:cache.get("current")',
+        ),
+      );
+      const another = LegadoBookItem(
+        sourceUrl: 'https://row.example.test',
+        sourceName: '测试',
+        bookUrl: 'https://row.example.test/book/2',
+        name: 'Another',
+      );
+      var offline = false;
+      var contentRequests = 0;
+      final service = LegadoBookService(
+        client: MockClient((request) async {
+          if (request.url.path == '/book/1' && offline) {
+            throw StateError('offline');
+          }
+          if (request.url.path == '/ch/1') contentRequests++;
+          return http.Response(body, 200);
+        }),
+      );
+      addTearDown(service.close);
+      await service.bookInfo(scripted, book);
+      final chapter = (await service.toc(scripted, book)).single;
+      await service.bookInfo(scripted, another);
+      offline = true;
+      await expectLater(
+        service.content(scripted, book, chapter),
+        throwsStateError,
+      );
+      expect(contentRequests, 0);
+      offline = false;
+      expect(
+        (await service.content(scripted, book, chapter)).rawText,
+        book.name,
       );
     });
 

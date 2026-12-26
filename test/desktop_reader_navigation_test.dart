@@ -96,8 +96,9 @@ void main() {
               final target = i == 75 ? '云海${chapter.itemId}' : '';
               return '<p idx="$i">第 $i 段，清晨的风从窗边吹来。远处的街道传来一阵清脆的铃声。$target</p>';
             }).join();
-            return parseChapterContent('<article>$body</article>')
-                .toCacheText();
+            return parseChapterContent(
+              '<article>$body</article>',
+            ).toCacheText();
           },
           ideasLoader: loadIdeas ?? (_) async => ideas,
           commentResolver: (chapter, paragraph, cursor) async {

@@ -190,36 +190,39 @@ void main() {
   });
 
   group('bubble variant gating', () {
-    test('plain for ordinary comments, checkmark for many users, nib for the author', () {
-      // Build the three buckets directly through the parsed payload.
-      final parsed = ChapterIdeas.fromPayload(const {
-        'code': 0,
-        'data': {
+    test(
+      'plain for ordinary comments, checkmark for many users, nib for the author',
+      () {
+        // Build the three buckets directly through the parsed payload.
+        final parsed = ChapterIdeas.fromPayload(const {
+          'code': 0,
           'data': {
-            '0': {'count': 5, 'user_count': 0, 'is_author_comment': false},
-            '1': {'count': 5, 'user_count': 3, 'is_author_comment': false},
-            '2': {'count': 5, 'user_count': 0, 'is_author_comment': true},
+            'data': {
+              '0': {'count': 5, 'user_count': 0, 'is_author_comment': false},
+              '1': {'count': 5, 'user_count': 3, 'is_author_comment': false},
+              '2': {'count': 5, 'user_count': 0, 'is_author_comment': true},
+            },
           },
-        },
-      });
-      expect(
-        parsed.forParagraph(0)!.bubbleVariant,
-        ParagraphBubbleVariant.plain,
-      );
-      expect(
-        parsed.forParagraph(1)!.bubbleVariant,
-        ParagraphBubbleVariant.users,
-      );
-      expect(
-        parsed.forParagraph(2)!.bubbleVariant,
-        ParagraphBubbleVariant.author,
-      );
-      expect(parsed.bubbleVariants, {
-        0: ParagraphBubbleVariant.plain,
-        1: ParagraphBubbleVariant.users,
-        2: ParagraphBubbleVariant.author,
-      });
-    });
+        });
+        expect(
+          parsed.forParagraph(0)!.bubbleVariant,
+          ParagraphBubbleVariant.plain,
+        );
+        expect(
+          parsed.forParagraph(1)!.bubbleVariant,
+          ParagraphBubbleVariant.users,
+        );
+        expect(
+          parsed.forParagraph(2)!.bubbleVariant,
+          ParagraphBubbleVariant.author,
+        );
+        expect(parsed.bubbleVariants, {
+          0: ParagraphBubbleVariant.plain,
+          1: ParagraphBubbleVariant.users,
+          2: ParagraphBubbleVariant.author,
+        });
+      },
+    );
   });
 
   group('bubble label', () {
@@ -326,7 +329,8 @@ void main() {
       expect(
         alphaAt(centreX.round(), boxTop + 6),
         lessThan(32),
-        reason: 'inside the bubble body, above the glyph, must stay near-transparent',
+        reason:
+            'inside the bubble body, above the glyph, must stay near-transparent',
       );
 
       // The mask is mostly transparent (15.8% opaque); a filled bubble would

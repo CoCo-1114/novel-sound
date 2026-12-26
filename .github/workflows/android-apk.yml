@@ -103,14 +103,12 @@ jobs:
       # EMPTY and the gate silently passes on every branch and PR build. Worse,
       # `fetch-tags: true` does not fix it: actions/checkout still passes
       # --depth=1, and a shallow fetch with --tags resolves only the tags
-      # reachable from the fetched tip. An explicit fetch is what actually
-      # materialises the historical tags (verified: 0 tags after a depth-1
-      # --no-tags clone, 8 after `git fetch --tags`). The full .git is 14 MB,
-      # so fetching tags costs seconds.
+      # reachable from the fetched tip. Request the tags explicitly. Only their
+      # names are needed, so omit historical trees, blobs and parent commits.
       - name: Fetch version tags for the monotonicity gate
         working-directory: app
         run: |
-          git fetch --tags --force origin '+refs/tags/v*:refs/tags/v*' \
+          git fetch --tags --force --depth=1 --filter=tree:0 origin '+refs/tags/v*:refs/tags/v*' \
             || git fetch --tags --force origin
           count="$(git tag --list 'v*' | wc -l)"
           if [ "$count" -eq 0 ]; then

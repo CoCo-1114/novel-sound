@@ -249,6 +249,7 @@ extension _ReaderToc on _ReaderPageState {
         currentTextOffset: currentSourceOffset,
         readerStore: _readerStore,
         bookmarkStore: _bookmarkStore,
+        underlineStore: widget.underlineStore,
       );
       if (!mounted) return;
       final order = ReaderChapterOrder.instance;

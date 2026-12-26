@@ -567,6 +567,57 @@ void main() {
       );
     }
 
+    for (final needsUpgrade in [true, false]) {
+      testWidgets(
+        needsUpgrade
+            ? 'late ideas do not retry a failed cache upgrade'
+            : 'late ideas refresh a current cache missing only paragraph ids',
+        (tester) async {
+          final cache = MemoryChapterCache();
+          final old = needsUpgrade
+              ? _legacyCache()
+              : ChapterContent.fromPlainText(
+                  '第一段话。\n第二段话。\n第三段话。',
+                  illustrationsChecked: true,
+                ).toCacheText();
+          cache.content['book'] = {'c1': old};
+          final ideas = Completer<ChapterIdeas>();
+          final requests = <String>[];
+          await pumpReaderWidget(
+            tester,
+            MaterialApp(
+              home: ReaderPage(
+                bookId: 'book',
+                title: '测试书',
+                chapters: _chapters,
+                startIndex: 0,
+                readerStore: MemoryReaderStore(),
+                chapterCache: cache,
+                chapterLoader: (chapter) async {
+                  requests.add(chapter.itemId);
+                  throw Exception('offline');
+                },
+                ideasLoader: (_) => ideas.future,
+                commentResolver: (_, _, _) async => const BookCommentPage(),
+              ),
+            ),
+          );
+          await pumpReaderAndSettle(tester);
+          expect(requests, needsUpgrade ? ['c1'] : isEmpty);
+
+          ideas.complete(_ideas());
+          await pumpReaderAndSettle(tester);
+          expect(requests, ['c1']);
+          expect(cache.content['book']!['c1'], old);
+          expect(
+            find.textContaining('第一段话。', findRichText: true),
+            findsOneWidget,
+          );
+          expect(find.byType(ReaderParagraphBubble), findsNothing);
+        },
+      );
+    }
+
     testWidgets('draws bubbles in scroll mode too', (tester) async {
       await pumpReader(tester, ideas: _ideas(), mode: ReaderPageMode.scroll);
       expect(find.text('42'), findsOneWidget);

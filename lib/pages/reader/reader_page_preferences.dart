@@ -10,6 +10,12 @@ extension _ReaderPagePreferences on _ReaderPageState {
 
   bool get _paged => _effectivePageMode == ReaderPageMode.paged;
 
+  // Both settings and auto-read can remove the pager that would complete
+  // a chapter turn. A later return to paging must not replay it.
+  void _cancelTurnIfScrolling() {
+    if (!_paged) _chapterTurnRequest = null;
+  }
+
   bool get _ownsDesktopShell =>
       isWindowsDesktop &&
       mounted &&
@@ -366,11 +372,6 @@ extension _ReaderPagePreferences on _ReaderPageState {
     return image;
   }
 
-  Future<void> _deleteBackgroundImage(String path) async {
-    await _savePreferences();
-    await _device.deleteBackgroundImage(path);
-  }
-
   Future<void> _savePreferences({bool applyKeepScreenOn = true}) async {
     if (applyKeepScreenOn) {
       _syncKeepLight();
@@ -645,6 +646,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _setState(() {
       if (joinChanged) _chapterLayout = null;
       _preferences = preferences.normalized();
+      _cancelTurnIfScrolling();
       if (_preferences.themePreset != ReaderThemePreset.dark) {
         _dayTheme = _preferences.themePreset;
       }
@@ -653,7 +655,6 @@ extension _ReaderPagePreferences on _ReaderPageState {
       if (commentsChanged && !_preferences.showParagraphBubbles) {
         // 段评开关关闭：丢掉已加载段评和预取缓存，加载/预取/重排分支随开关跳过。
         _ideas = ChapterIdeas.empty;
-        _pendingTurnIdeas = null;
         _ideasCache.clear();
         ++_ideasRevision;
       }
@@ -712,8 +713,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         initialValue: _preferences,
         onChanged: _previewPreferences,
         onPickFont: _pickFont,
-        onPickBackgroundImage: _pickBackgroundImage,
-        onDeleteBackgroundImage: _deleteBackgroundImage,
+        onSaveBackground: () => _savePreferences(applyKeepScreenOn: false),
         deviceAvailable: _deviceAvailable,
         systemBrightness: _deviceStatus.systemBrightness,
         onBrightness: _changeBrightness,
@@ -824,12 +824,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     final nextPreset = _preferences.themePreset == ReaderThemePreset.dark
         ? _dayTheme
         : ReaderThemePreset.dark;
-    _previewPreferences(
-      _preferences.copyWith(
-        themePreset: nextPreset,
-        clearCustomBackground: true,
-      ),
-    );
+    _previewPreferences(_preferences.switchReaderMode(nextPreset));
     unawaited(_savePreferences());
   }
 
@@ -854,7 +849,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
             readingOrder: _chapters,
             currentIndex: _index,
             cache: _diskCache,
-            loader: _fetchChapter,
+            loader: (chapter) => _fetchChapter(chapter, forDownload: true),
             onContentAvailable: _onChapterContentAvailable,
             shell: ChapterCacheShell.reader,
             readerPreset: preset,

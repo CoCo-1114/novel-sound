@@ -2,6 +2,26 @@ part of '../reader_page.dart';
 
 /// The scrolling reader body and its overlays.
 extension _ReaderPageContent on _ReaderPageState {
+  // The first frame and the pager must agree on whether this turn animates.
+  // System motion preferences affect reader controls, not explicit page turns.
+  ({ReaderPageTurnStyle style, bool instantSwipe}) _pageTurnFor(
+    ReaderThemePreset preset,
+  ) {
+    final style = _preferences.pageTurnStyle;
+    // A custom palette can mask the saved e-ink preset for shader effects.
+    final eink =
+        preset.isEink ||
+        (style.usesPageShader && _preferences.themePreset.isEink);
+    final instantSwipe = einkEffectiveInstantSwipe(
+      eink: eink,
+      instantSwipeTurn: _preferences.instantSwipeTurn,
+    );
+    return (
+      style: instantSwipe ? ReaderPageTurnStyle.none : style,
+      instantSwipe: instantSwipe,
+    );
+  }
+
   Widget _buildContent(ReaderThemePreset preset, EdgeInsets windowPadding) {
     final epubWindow = _epubPreparedWindow;
     if (_nativeEpub && _loading && epubWindow != null) {
@@ -93,18 +113,12 @@ extension _ReaderPageContent on _ReaderPageState {
             ),
           );
         }
-        // A global custom palette can replace the layout's display preset.
-        // The saved e-ink choice must still suppress ripple and allow swipes.
-        // 系统的无障碍/关闭动画/减弱动态效果不再降级翻页动效。
-        final suppressRipple =
-            _preferences.pageTurnStyle.usesPageShader &&
-            (_preferences.themePreset == ReaderThemePreset.eink ||
-                preset.isEink);
         if (_nativeEpub) {
           return _withEpubLayoutNotice(
             _buildEpubContent(layout, preset, windowPadding),
           );
         }
+        final pageTurn = _pageTurnFor(preset);
         final scope = _marksScopeFor(preset, layout);
         // 桌面端用鼠标中键定位到点中的那一句。Listener 读原始指针事件，
         // 不参与手势竞技场，所以和翻页、长按、选词都不冲突；移动端没有中键，
@@ -203,19 +217,8 @@ extension _ReaderPageContent on _ReaderPageState {
                                     .paletteOf(context)
                                     .accentColor,
                                 pageBackgroundBuilder: _buildPageBackground,
-                                // 墨水屏强制零动画翻页：动画帧在墨水屏上全是残影。
-                                // turnStyle == none 时章节边界动画也随之跳过。
-                                instantSwipe: einkEffectiveInstantSwipe(
-                                  eink:
-                                      einkModeNotifier.value || suppressRipple,
-                                  instantSwipeTurn:
-                                      _preferences.instantSwipeTurn,
-                                ),
-                                turnStyle:
-                                    _preferences.instantSwipeTurn ||
-                                        suppressRipple
-                                    ? ReaderPageTurnStyle.none
-                                    : _preferences.pageTurnStyle,
+                                instantSwipe: pageTurn.instantSwipe,
+                                turnStyle: pageTurn.style,
                                 backgroundColor: _effectiveBackgroundColor,
                                 bookmarkedPages: AppUiScope.isClassic(context)
                                     ? _bookmarkedPagesFor(layout)
@@ -302,6 +305,8 @@ extension _ReaderPageContent on _ReaderPageState {
         child: Stack(
           fit: StackFit.expand,
           children: [
+            // Filter the paper as well as the text, just like the live page.
+            ColoredBox(color: _contentBackgroundColor),
             ReaderPageContent(
               page: chapterTurn.page,
               spec: chapterTurn.spec,

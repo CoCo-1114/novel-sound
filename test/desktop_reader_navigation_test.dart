@@ -20,6 +20,7 @@ import 'package:fqapp/widgets/reader/reader_ideas_panel.dart';
 import 'package:fqapp/widgets/reader/reader_ideas_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_status_bar.dart';
 import 'support/fakes.dart';
 
 void main() {
@@ -310,6 +311,30 @@ void main() {
       expect(page(t).pageIndex, start);
     },
   );
+
+  testWidgets('固定桌面底栏时跨章翻页的页脚留在底栏上方', (t) async {
+    await open(t, chapterSeek: true, short: true);
+    final dock = key('desktop-reader-dock');
+    final status = find.byType(ReaderStatusBar);
+    final bottom = t.getRect(dock).top;
+    expect(t.getRect(status).bottom, bottom);
+    final turn = t
+        .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+        .turnPage(1);
+    final overlay = key('reader-full-page-turn-overlay');
+    final footers = find.descendant(of: overlay, matching: status);
+    for (var i = 0; i < 10 && footers.evaluate().length < 2; i++) {
+      await t.pump(const Duration(milliseconds: 40));
+    }
+    expect(footers, findsNWidgets(2));
+    for (final footer in [footers.first, footers.last]) {
+      expect(t.getRect(footer).bottom, bottom);
+    }
+    await pumpReaderAndSettle(t);
+    await turn;
+    expect(chapter(t), 1);
+    expect(t.getRect(status).bottom, bottom);
+  });
 
   testWidgets('全书进度条只记录松手后的跨章跳转，能回到原页再前进', (t) async {
     await open(t, chapterSeek: true);

@@ -710,40 +710,22 @@ class ReaderChapterLayoutBuilder {
       '_removeSameTitle',
       true,
     );
-    final body = removeSameTitle ? source.withoutLeadingTitle(title) : source;
-    // AI 快照和书源段评始终剔除开头的同标题正文段；关闭「移除重复标题」时该段仍
-    // 显示在布局里，但跳转和段评映射必须依旧跳过它，否则段落下标会错位一段。
+    _body = source.readingBody(title, removeSameTitle: removeSameTitle);
+    // AI snapshots and ordinal comments skip the title even if it is visible.
     if (!removeSameTitle) {
-      if (title.trim().isNotEmpty) {
-        for (var i = 0; i < source.blocks.length; i++) {
-          final block = source.blocks[i];
-          if (block is! ChapterParagraph || block.isImageCaption) continue;
-          if (chapterTitlesMatch(block.text, title)) {
-            _duplicateTitleElementIndex = i + 1;
-          }
-          break;
-        }
-      }
+      final duplicate = source.leadingTitleIndex(title);
+      if (duplicate != null) _duplicateTitleElementIndex = duplicate + 1;
     }
-    _sourceIndices = {
-      for (var i = 0; i < source.blocks.length; i++) source.blocks[i]: i,
-    };
     _legacyText = [
       if (title.isNotEmpty) title,
-      ...splitChapterParagraphs(body.legacyText),
+      ...splitChapterParagraphs(_body.legacyText),
     ].join('\n');
     final effectiveTitle = replacement?.displayTitle ?? title;
-    _elements = [ChapterParagraph(title), ...body.blocks];
+    _elements = [ChapterParagraph(title), ..._body.blocks];
     _display = [
-      for (var i = 0; i < _elements.length; i++)
-        i == 0
-            ? ChapterParagraph(effectiveTitle)
-            : (_sourceIndices[_elements[i]] == null
-                  ? _elements[i]
-                  : replacement
-                            ?.content
-                            .blocks[_sourceIndices[_elements[i]]!] ??
-                        _elements[i]),
+      ChapterParagraph(effectiveTitle),
+      for (final (i, block) in _body.blocks.indexed)
+        replacement?.content.blocks[_body.sourceIndex(i)] ?? block,
     ];
     final ruleContexts = <int, ({String text, int start})>{
       0: (text: effectiveTitle, start: 0),
@@ -801,7 +783,7 @@ class ReaderChapterLayoutBuilder {
   /// their body ordinal for paragraph-comment bubbles (text-only sources).
   final bool ordinalParagraphIdeas;
 
-  late final Map<ChapterBlock, int> _sourceIndices;
+  late final ChapterBody _body;
   final List<_SourceBlock> _sourceBlocks = <_SourceBlock>[];
   late final String _legacyText;
   late final List<ChapterBlock> _elements;
@@ -848,12 +830,14 @@ class ReaderChapterLayoutBuilder {
       final elementIndex = _elementIndex;
       final element = _elements[elementIndex];
       final sourceText = element.readerText;
-      final originalIndex = _sourceIndices[element];
-      final transformed = elementIndex == 0
-          ? _display[0]
-          : (originalIndex == null
-                ? element
-                : replacement?.content.blocks[originalIndex] ?? element);
+      final bodyIndex = elementIndex - 1;
+      final originalIndex = elementIndex == 0
+          ? null
+          : _body.sourceIndex(bodyIndex);
+      final gap = _body.sourceGapBefore(bodyIndex);
+      _sourceOffset += gap;
+      _legacyCursor = math.min(_legacyCursor + gap, _legacyText.length);
+      final transformed = _display[elementIndex];
       final text = transformed.readerText;
       _sourceBlocks.add(
         _SourceBlock(
@@ -911,14 +895,12 @@ class ReaderChapterLayoutBuilder {
       if (elementIndex == _duplicateTitleElementIndex) {
         _snapshotTitleBlockIndex = blockIndex;
       }
-      // The title is block 0 and is not an editable paragraph, so the ordinal
-      // used for identity starts at the first body paragraph. The title itself
-      // must not take a textId: its ordinal fallback would be -(-1 + 1) = 0,
-      // colliding with an upstream idx="0" on the first body paragraph.
+      // The synthetic title never has an ID. Body IDs use the original
+      // stored ordinal, independent of generated images and hidden variants.
       final textId = element is ChapterParagraph && elementIndex > 0
           ? paragraphUnderlineId(
               paraIndex: paraIndex,
-              blockIndex: elementIndex - 1,
+              blockIndex: _body.storedIndex(bodyIndex),
             )
           : null;
       final underlined =
@@ -1413,6 +1395,9 @@ class ReaderChapterLayout {
         _sourceBlocks.length,
         (i) => _sourceBlocks[i].displayStart <= offset,
       )];
+
+  int? sourceIndexForDisplay(int offset) =>
+      _sourceBlockAtDisplayOffset(offset).sourceIndex;
 
   int sourceOffsetForDisplay(
     int offset, {

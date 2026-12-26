@@ -872,18 +872,10 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     }
     final chapterId = _chapter.itemId;
     final original = _chapterContent;
-    final body = original.withoutLeadingTitle(_chapter.title).blocks;
-    final bodyIndex = body.indexWhere(
-      (element) =>
-          element is ChapterParagraph &&
-          paragraphUnderlineId(
-                paraIndex: element.paraIndex,
-                blockIndex: body.indexOf(element),
-              ) ==
-              block.textId,
-    );
-    if (bodyIndex < 0) return;
-    final paragraph = body[bodyIndex] as ChapterParagraph;
+    final index = layout.sourceIndexForDisplay(block.start);
+    if (index == null || index >= original.blocks.length) return;
+    final paragraph = original.blocks[index];
+    if (paragraph is! ChapterParagraph) return;
     final text = await showAiTextInputDialog(
       context,
       title: '编辑正文段落',
@@ -901,8 +893,6 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       return;
     }
     final blocks = original.blocks.toList();
-    final index = blocks.indexOf(paragraph);
-    if (index < 0) return;
     blocks[index] = ChapterParagraph(
       text,
       paraIndex: paragraph.paraIndex,

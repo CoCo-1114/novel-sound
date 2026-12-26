@@ -57,6 +57,7 @@ final _titleSymbols = RegExp(
 final _chapterOrdinalPattern = RegExp(
   r'^第([0-9零〇○一二两三四五六七八九十百千万廿卅]+)([章节回卷集部篇])',
 );
+final _chapterOrdinalUnitPattern = RegExp(r'[十百千万廿卅]');
 const _chineseOrdinalDigits = {
   '零': 0,
   '〇': 0,
@@ -74,19 +75,23 @@ const _chineseOrdinalDigits = {
 };
 const _chineseOrdinalUnits = {'十': 10, '百': 100, '千': 1000, '万': 10000};
 
-/// Canonical key for comparing a catalogue title with the leading title
-/// paragraph kept by many upstream sources. Sources frequently disagree on
-/// numbering style ("第21章 圣洞（上）" vs "第二十一章 圣洞（上）") and
-/// punctuation, so whitespace, symbols and Arabic/Chinese ordinals are folded.
+/// The original whitespace-only comparison defines saved reader positions.
+bool chapterTitlesMatchExactly(String a, String b) {
+  final key = a.replaceAll(_titleSpaces, '');
+  return key.isNotEmpty && key == b.replaceAll(_titleSpaces, '');
+}
+
+/// Only a numbered heading may ignore punctuation and numbering style.
+/// In particular, the first line of dialogue can repeat an ordinary title.
 String chapterTitleKey(String title) {
-  final normalized = _toAsciiDigits(
-    title,
-  ).replaceAll(_titleSymbols, '').toLowerCase();
-  if (normalized.isEmpty) return '';
-  return normalized.replaceFirstMapped(_chapterOrdinalPattern, (match) {
-    final number = _parseChapterOrdinal(match[1]!);
-    return number == null ? match[0]! : '第$number${match[2]}';
-  });
+  final compact = title.replaceAll(_titleSpaces, '');
+  final normalized = _toAsciiDigits(compact);
+  final match = _chapterOrdinalPattern.firstMatch(normalized);
+  if (match == null) return compact;
+  final number = _parseChapterOrdinal(match[1]!);
+  if (number == null) return compact;
+  final suffix = normalized.substring(match.end).replaceAll(_titleSymbols, '');
+  return '第$number${match[2]}${suffix.toLowerCase()}';
 }
 
 /// Whether [a] and [b] refer to the same chapter heading after folding
@@ -111,8 +116,13 @@ String _toAsciiDigits(String value) {
 }
 
 int? _parseChapterOrdinal(String raw) {
-  if (RegExp(r'^\d+$').hasMatch(raw)) {
-    final value = int.tryParse(raw);
+  // Without units 二〇二五 is a sequence of decimal digits.
+  if (!_chapterOrdinalUnitPattern.hasMatch(raw)) {
+    final digits = StringBuffer();
+    for (final char in raw.split('')) {
+      digits.write(_chineseOrdinalDigits[char] ?? char);
+    }
+    final value = int.tryParse(digits.toString());
     return value != null && value > 0 ? value : null;
   }
   var total = 0;
@@ -270,6 +280,40 @@ List<ChapterBlkSpan> _remapBlkSpans(
   return spans;
 }
 
+/// Maps visible body blocks to their original content and saved positions.
+/// A variant heading newly hidden by ordinal matching still occupies its old
+/// slot in paragraph IDs, range marks and progress. Exact duplicates never did.
+class ChapterBody {
+  ChapterBody._(this._source, this.hiddenTitleIndex, this._preservedLength);
+
+  final ChapterContent _source;
+  final int? hiddenTitleIndex;
+  final int _preservedLength;
+
+  late final List<ChapterBlock> blocks = hiddenTitleIndex == null
+      ? _source.blocks
+      : List.unmodifiable([..._source.blocks]..removeAt(hiddenTitleIndex!));
+
+  int sourceIndex(int index) =>
+      hiddenTitleIndex != null && index >= hiddenTitleIndex!
+      ? index + 1
+      : index;
+
+  int storedIndex(int index) =>
+      _preservedLength == 0 ? index : sourceIndex(index);
+
+  int sourceGapBefore(int index) =>
+      index == hiddenTitleIndex ? _preservedLength : 0;
+
+  String get legacyText => hiddenTitleIndex == null || _preservedLength > 0
+      ? _source.legacyText
+      : _dropLeadingTitleParagraph(
+          _source.legacyText,
+          _source.blocks,
+          hiddenTitleIndex!,
+        );
+}
+
 // Note: 图文缓存、旧文字锚点迁移与原始 HTML 来源见
 // .agents/notes/implemented/bug-fix/2026-09-10-reader-illustrations.md
 class ChapterContent {
@@ -367,32 +411,36 @@ class ChapterContent {
       !illustrationsChecked ||
       (refreshImageUrls && needsImageRefresh(now: now));
 
+  /// Only the first ordinary paragraph is eligible, even when media or
+  /// captions precede it. Later occurrences of the title belong to the body.
+  int? leadingTitleIndex(String title, {bool exactOnly = false}) {
+    if (title.trim().isEmpty) return null;
+    for (final (i, block) in blocks.indexed) {
+      if (block is! ChapterParagraph || block.isImageCaption) continue;
+      final matches = exactOnly
+          ? chapterTitlesMatchExactly(block.text, title)
+          : chapterTitlesMatch(block.text, title);
+      return matches ? i : null;
+    }
+    return null;
+  }
+
+  ChapterBody readingBody(String title, {bool removeSameTitle = true}) {
+    final index = removeSameTitle ? leadingTitleIndex(title) : null;
+    if (index == null) return ChapterBody._(this, null, 0);
+    final text = blocks[index].readerText;
+    final preserved = chapterTitlesMatchExactly(text, title)
+        ? 0
+        : text.length + 1;
+    return ChapterBody._(this, index, preserved);
+  }
+
   ChapterContent withoutLeadingTitle(String title) {
-    final wanted = chapterTitleKey(title);
-    // The upstream title is the first ordinary paragraph; image-alt captions
-    // and standalone image blocks may precede it without shifting the match.
-    // Only that leading paragraph is removed, never a later body paragraph
-    // that happens to repeat the title (kept contract).
-    var candidate = -1;
-    for (var i = 0; i < blocks.length; i++) {
-      final block = blocks[i];
-      if (block is! ChapterParagraph) continue;
-      if (block.isImageCaption) continue;
-      candidate = i;
-      break;
-    }
-    final body = [...blocks];
-    var legacy = legacyText;
-    if (candidate >= 0 &&
-        wanted.isNotEmpty &&
-        chapterTitleKey((blocks[candidate] as ChapterParagraph).text) ==
-            wanted) {
-      body.removeAt(candidate);
-      legacy = _dropLeadingTitleParagraph(legacyText, blocks, candidate);
-    }
+    final index = leadingTitleIndex(title);
+    if (index == null) return this;
     return ChapterContent(
-      blocks: body,
-      legacyText: legacy,
+      blocks: [...blocks]..removeAt(index),
+      legacyText: _dropLeadingTitleParagraph(legacyText, blocks, index),
       illustrationsChecked: illustrationsChecked,
       paragraphIdsChecked: paragraphIdsChecked,
       timelineChecked: timelineChecked,

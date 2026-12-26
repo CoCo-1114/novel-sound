@@ -196,6 +196,19 @@ void main() {
     },
   );
 
+  test('与章名相似的对白仍是正文', () {
+    final content = ChapterContent.fromPlainText('“再见！”');
+    expect(content.withoutLeadingTitle('再见').isEmpty, isFalse);
+  });
+
+  test('逐位中文章号不能只比较最后一位', () {
+    final content = ChapterContent.fromPlainText('第二〇二五章');
+    expect(content.withoutLeadingTitle('第5章').isEmpty, isFalse);
+    expect(chapterTitlesMatch('第二〇二五章', '第2025章'), isTrue);
+    expect(chapterTitlesMatch('第二零二五章', '第２０２５章'), isTrue);
+    expect(chapterTitlesMatch('第2.5章', '第25章'), isFalse);
+  });
+
   test(
     'leading chapter title variants fold Arabic/Chinese ordinals and punctuation',
     () {

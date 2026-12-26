@@ -318,10 +318,12 @@ class _TxtChapter {
 
   List<({String text, int offset, int raw})> _blocks() {
     final paragraphs = splitChapterParagraphs(text);
-    final body = removeSameTitle
-        ? splitChapterParagraphs(text, chapterTitle: title)
-        : paragraphs;
-    final heading = body.length != paragraphs.length;
+    // Preserve the numbering and offsets used by existing marks.
+    final heading =
+        removeSameTitle &&
+        paragraphs.isNotEmpty &&
+        chapterTitlesMatchExactly(paragraphs.first, title);
+    final body = heading ? paragraphs.skip(1) : paragraphs;
     final normalized = sanitizeTxtForDisplay(text).replaceAll('\u00a0', ' ');
     final lines = <({String text, int offset, int raw})>[
       (text: title, offset: 0, raw: heading ? start : -1),

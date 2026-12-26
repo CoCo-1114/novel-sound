@@ -1407,6 +1407,38 @@ void main() {
     },
   );
 
+  testWidgets('朗读跳过异体标题，正文高亮保留原来的字符位置', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    const title = '第21章 圣洞';
+    const heading = '第二十一章 圣洞';
+    final playback = session(chapterTitle: title, text: '$heading\n第一句。第二句。');
+    try {
+      playback.start();
+      await tester.pump();
+      expect(spoken().map((c) => (c.arguments as Map)['text']), [
+        '$title\n',
+        '第一句。',
+      ]);
+      final id = (spoken().first.arguments as Map)['id'];
+      await event({'type': 'start', 'id': id});
+      await event({'type': 'done', 'id': id});
+      await tester.pump();
+      final spokenStart = '$title\n'.length;
+      final sourceStart = '$title\n$heading\n'.length;
+      expect(ListeningSession.instance.sentenceRange, (
+        start: spokenStart,
+        end: spokenStart + 4,
+      ));
+      expect(ListeningSession.instance.sentenceSourceRange, (
+        start: sourceStart,
+        end: sourceStart + 4,
+      ));
+    } finally {
+      await playback.close();
+      await tester.pump();
+    }
+  });
+
   testWidgets('one utterance per sentence drives the highlight', (
     tester,
   ) async {

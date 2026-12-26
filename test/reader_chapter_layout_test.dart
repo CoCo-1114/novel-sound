@@ -41,9 +41,68 @@ void main() {
           (title, 2, null),
         ],
       );
+      expect(layout.blocks.singleWhere((b) => b.textId == -2).text, '甲');
       expect(layout.blocks.every((block) => block.paraIndex == null), isTrue);
     });
   }
+
+  test('隐藏异体标题不改变旧划线和正文偏移，精确匹配仍沿用原编号', () {
+    const title = '第21章 圣洞';
+    for (final heading in ['第二十一章 圣洞', '第 21 章 圣洞']) {
+      final variant = heading.startsWith('第二');
+      final id = variant ? -2 : -1;
+      final start = title.length + 1 + (variant ? heading.length + 1 : 0);
+      final layout = _layout(
+        title: title,
+        content: ChapterContent.fromPlainText('$heading\n甲\n乙'),
+        underlinedParagraphs: {id},
+      );
+      expect(layout.blocks.map((b) => b.text), [title, '甲', '乙']);
+      final marked = layout.blocks.singleWhere((block) => block.underlined);
+      expect(marked.textId, id);
+      expect(marked.text, '甲');
+      expect(layout.sourceIndexForDisplay(marked.start), 1);
+      expect(layout.sourceOffsetForDisplay(marked.start), start);
+      expect(layout.displayOffsetForSource(start), marked.start);
+      expect(layout.sourceTextInRange(start, start + 1), '甲');
+      expect(layout.legacyOffsetForText(marked.start), start);
+      expect(layout.offsetFromLegacyText(start), marked.start);
+    }
+  });
+
+  test('封面和图注之后的异体标题只为后续正文保留编号和偏移', () {
+    const title = '第21章';
+    const heading = '第二十一章';
+    final content = ChapterContent(
+      blocks: const [
+        ChapterImage(url: 'https://example.test/cover'),
+        ChapterParagraph('图注', isImageCaption: true),
+        ChapterParagraph(heading),
+        ChapterParagraph('甲'),
+        ChapterParagraph('乙', paraIndex: 42),
+      ],
+    );
+    final layout = _layout(title: title, content: content);
+    final caption = layout.blocks.singleWhere((b) => b.text == '图注');
+    final first = layout.blocks.singleWhere((b) => b.text == '甲');
+    expect(caption.textId, -2);
+    expect(first.textId, -4);
+    expect(layout.blocks.last.textId, 42);
+    expect(
+      layout.sourceOffsetForDisplay(caption.start),
+      '$title\n\uFFFC\n'.length,
+    );
+    expect(
+      layout.sourceOffsetForDisplay(first.start),
+      '$title\n\uFFFC\n图注\n$heading\n'.length,
+    );
+    final snapshot = AiChapterSnapshotBuilder.fromContent(content, title);
+    final location = layout.snapshotLocationForDisplayOffset(
+      first.start,
+      snapshot,
+    );
+    expect(snapshot.paragraphs[location!.paragraph], '甲');
+  });
 
   test('display selection maps to the AI snapshot without the title shift', () {
     final content = ChapterContent(

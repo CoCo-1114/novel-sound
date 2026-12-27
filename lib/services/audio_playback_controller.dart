@@ -67,6 +67,7 @@ class _AudioPlaybackController extends ChangeNotifier
   Duration _checkpoint = Duration.zero;
   int _generation = 0;
   int _seekGeneration = 0;
+  ({NativePlayer player, Future<void> done})? _activeSeek;
   Completer<void>? _trackCancellation;
   static const _trackRetryAttempts = 3;
   static const _trackRetryDelay = Duration(milliseconds: 200);
@@ -169,6 +170,8 @@ class _AudioPlaybackController extends ChangeNotifier
 
   /// 当前字幕轨是否由本地估算生成（服务端没有文稿时的兜底）。
   bool _subtitlesEstimated = false;
+  ({int generation, CachedAudioChapter? recognize, bool serverAnswered})?
+  _missingSubtitles;
 
   /// 听书 → 正文的同步映射（官方 AudioTimePoint）。驱动阅读页的朗读高亮。
   ///
@@ -459,6 +462,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _autoSpeechTimer?.cancel();
     _autoSpeechEligible = false;
     _transcriptComplete = false;
+    _missingSubtitles = null;
     _transcription.cancel();
     _transcription.status.value = '';
     final cancellation = _trackCancellation;
@@ -565,8 +569,19 @@ class _AudioPlaybackController extends ChangeNotifier
     return matched < 0 ? null : matched;
   }
 
-  Future<void> _startOrdered() async {
+  Future<void> _startOrdered([Future<Map<String, dynamic>?>? history]) async {
     try {
+      // Use the same snapshot for source choice, settings and resume, scoped
+      // to this startup only. A fallback to another book takes a new snapshot.
+      history ??= _history.load(_bookId).catchError((Object _) => null);
+      _settingsReady = _prepareSettings(
+        history,
+        forceToneId: _resolvedInitialTone,
+      );
+      if (_chapters.isEmpty) {
+        _update(() => _loading = false);
+        return;
+      }
       await ReaderChapterOrder.instance.load();
       if (_closed) return;
       final chapterId = _chapters[_index].itemId;
@@ -588,6 +603,7 @@ class _AudioPlaybackController extends ChangeNotifier
             request.startParagraph == null &&
             request.startFraction == null,
         autoplay: request.autoplay,
+        initialHistory: history,
         position: _resolvedStartPosition,
         paragraph: _resolvedStartParagraph,
         fraction: _resolvedStartFraction,
@@ -634,13 +650,13 @@ class _AudioPlaybackController extends ChangeNotifier
     _syncListenClock();
   }
 
-  Future<void> _prepareSettings({
+  Future<void> _prepareSettings(
+    Future<Map<String, dynamic>?> history, {
     String? forceToneId,
     bool initializeFromHistory = true,
   }) async {
     final generation = ++_settingsGeneration;
     await AudioPreferences.instance.load();
-    final history = _history.load(_bookId).catchError((Object _) => null);
     final voices = () async {
       try {
         return await (request.voicesLoader?.call() ??
@@ -669,14 +685,18 @@ class _AudioPlaybackController extends ChangeNotifier
     final bookSettings = await AudioPreferences.instance.bookPlayback(
       request.bookId,
     );
-    final available = await voices;
+    // The source was already validated. Late discovery can supply labels
+    // without changing the chosen tone or delaying playback.
+    final resolvedSource = _resolvedStartSource != null;
+    final available = resolvedSource ? const <AudioVoice>[] : await voices;
     if (_closed || generation != _settingsGeneration) return;
-    final byId = <String, AudioVoice>{'0': _defaultVoice};
-    for (final voice in available) {
-      if (voice.id.trim().isNotEmpty && voice.label.trim().isNotEmpty) {
-        byId[voice.id] = voice;
-      }
-    }
+    Map<String, AudioVoice> indexVoices(List<AudioVoice> voices) => {
+      '0': _defaultVoice,
+      for (final voice in voices)
+        if (voice.id.trim().isNotEmpty && voice.label.trim().isNotEmpty)
+          voice.id: voice,
+    };
+    final byId = indexVoices(available);
     final savedTone = saved?['requestedToneId'] ?? saved?['toneId'];
     final savedRate = saved?['rate'];
     final initialTone = _resolvedInitialTone?.trim();
@@ -762,6 +782,17 @@ class _AudioPlaybackController extends ChangeNotifier
       _inShelf = _resolveShelf(saved);
     });
     _publishMoreState();
+    if (resolvedSource) {
+      unawaited(
+        voices.then((available) {
+          if (_closed || generation != _settingsGeneration) return;
+          final labels = indexVoices(available);
+          _mergeToneVoices(_extras, labels);
+          _update(() => _voices = List.unmodifiable(labels.values));
+          _publishMoreState();
+        }),
+      );
+    }
     unawaited(_publishExtras(extras, generation));
   }
 
@@ -1337,6 +1368,7 @@ class _AudioPlaybackController extends ChangeNotifier
   Future<void> _openChapter(
     int index, {
     bool restoreHistory = false,
+    Future<Map<String, dynamic>?>? initialHistory,
     Duration? position,
     ({int? paraIndex, int ordinal})? paragraph,
     double? fraction,
@@ -1379,7 +1411,16 @@ class _AudioPlaybackController extends ChangeNotifier
     _saveTimer?.cancel();
     _listenTime.stop();
     if (persistCurrent) unawaited(_persistProgress());
+    // At a native end-of-stream there is no audio left to silence. A warmed
+    // Android player can take over while the completed player is released.
+    // Manual skips and skip-outro still need the normal pause/release barrier.
+    final ended =
+        automaticAdvance &&
+        isAndroidPlatform &&
+        !_skipOutroFired &&
+        _player?.completed == true;
     final released = _releasePlayer(
+      ended: ended,
       preserveMediaIntent:
           isIOSPlatform && (automaticAdvance || automaticRetry),
     );
@@ -1421,7 +1462,7 @@ class _AudioPlaybackController extends ChangeNotifier
       Map<String, dynamic>? saved;
       if (restoreHistory) {
         try {
-          saved = await _history.load(_bookId);
+          saved = await (initialHistory ?? _history.load(_bookId));
         } catch (_) {
           // Listening can still start when local storage is unavailable.
         }
@@ -1451,9 +1492,6 @@ class _AudioPlaybackController extends ChangeNotifier
       final savedDuration = sameChapter
           ? _savedDuration(saved?['duration'])
           : Duration.zero;
-      // A position handed in from outside is a deliberate start point, not a
-      // resume: the chapter's saved "played to the end" state must not turn it
-      // into a replay-from-zero or a skip to the next chapter.
       // A start position handed in from outside is a deliberate new start, not
       // a resume: a chapter saved as "played to the end" must not turn it into
       // a replay-from-zero on the next play tap, nor skip to the next chapter.
@@ -1478,7 +1516,6 @@ class _AudioPlaybackController extends ChangeNotifier
         _discardNextAudio();
       }
       final prepared = await claimed?.ready;
-      if (claimed != null) await released;
       if (!_current(generation)) return;
       final warmedPlayer = claimed?.player;
       if (!refreshSource) _toneAttempts = {...?claimed?.attempts};
@@ -1507,7 +1544,7 @@ class _AudioPlaybackController extends ChangeNotifier
       _stalls = 0;
       _toneSwitchedForChapter =
           lookupTone != '0' && source.toneId != lookupTone;
-      await released;
+      if (!reuse || !ended) await released;
       if (!_current(generation)) return;
       final player = candidate = reuse
           ? warmedPlayer
@@ -1515,7 +1552,22 @@ class _AudioPlaybackController extends ChangeNotifier
       if (reuse) claimed = null;
       player.iosMediaOwner = _mediaOwner;
       _player = player;
-      if (!reuse) await player.create(source.url, source.keyHex);
+      if (!reuse) {
+        // Media3 can prepare the correct range directly. Other backends and
+        // unresolved paragraph anchors still use the normal seek below.
+        final initial =
+            isAndroidPlatform &&
+                paragraph == null &&
+                fraction == null &&
+                !wasCompleted &&
+                resume > Duration.zero
+            ? _boundedPosition(
+                resume,
+                source.duration ?? Duration.zero,
+              ).inMilliseconds
+            : null;
+        await player.create(source.url, source.keyHex, startMs: initial);
+      }
       if (!_current(generation, player)) {
         await player.dispose();
         return;
@@ -1597,7 +1649,8 @@ class _AudioPlaybackController extends ChangeNotifier
               !refreshSource
           ? generation
           : null;
-      if (restoredPosition > Duration.zero) {
+      if (restoredPosition > Duration.zero &&
+          player.position != restoredPosition) {
         AppLog.d(
           'audio',
           'event=seek generation=$generation '
@@ -1732,7 +1785,6 @@ class _AudioPlaybackController extends ChangeNotifier
         ..addAll(alternatives)
         ..addAll(untried);
     }
-    AppLog.d('audio', 'event=source origin=network refresh=$refresh');
     ApiException? unavailable;
     for (final tone in candidates) {
       final previouslyTried = refresh && (attempts?.contains(tone) ?? false);
@@ -1752,6 +1804,9 @@ class _AudioPlaybackController extends ChangeNotifier
             fixedToneId != null &&
             (bookId != request.bookId || tone != fixedToneId)) {
           throw StateError('该章节未缓存');
+        }
+        if (loader == null) {
+          AppLog.d('audio', 'event=source origin=network refresh=$refresh');
         }
         final source = await (loader == null
             ? _fetchSource(bookId, itemId, tone, prefetch: prefetch)
@@ -1847,6 +1902,7 @@ class _AudioPlaybackController extends ChangeNotifier
     String toneId,
     Future<void> cancel, {
     ({Duration target, int seek})? resumeAnchor,
+    Future<SubtitleTrack>? firstAttempt,
   }) async {
     var track = SubtitleTrack.empty;
     var serverAnswered = false;
@@ -1854,7 +1910,9 @@ class _AudioPlaybackController extends ChangeNotifier
     for (var attempt = 0; attempt < _trackRetryAttempts; attempt++) {
       if (!_current(generation)) return;
       try {
-        track = await _loadSubtitles(itemId, toneId, cancel: cancel);
+        track = await (attempt == 0 && firstAttempt != null
+            ? firstAttempt
+            : _loadSubtitles(itemId, toneId, cancel: cancel));
         serverAnswered = true;
         break;
       } catch (error) {
@@ -1880,26 +1938,6 @@ class _AudioPlaybackController extends ChangeNotifier
         _transcriptComplete = estimated;
       }
     }
-    if (track.isEmpty) {
-      // The server track may be genuinely unavailable or exhausted its retry
-      // budget. Keep the existing local synthesis fallback either way.
-      try {
-        final synthesisRequest = BackendRequest();
-        unawaited(cancel.then((_) => synthesisRequest.cancel()));
-        final synth = await ApiClient.instance.withCancellation(
-          synthesisRequest,
-          () => _synthesizeSubtitles(this, itemId, generation: generation),
-        );
-        if (synth != null && synth.isNotEmpty) {
-          track = synth;
-          estimated = true;
-        }
-      } catch (_) {
-        // Synthesis is optional decoration and must not escape this detached
-        // request after the server track has reached its terminal state.
-      }
-    }
-    if (!_current(generation)) return;
     _subtitlesRecoveryPending = recoverableFailure;
     if (track.isNotEmpty && !estimated) {
       _autoSpeechEligible = false;
@@ -1927,23 +1965,17 @@ class _AudioPlaybackController extends ChangeNotifier
       }
     }
     _detectRepeats();
+    _missingSubtitles = track.isEmpty
+        ? (
+            generation: generation,
+            recognize: local,
+            serverAnswered: serverAnswered,
+          )
+        : null;
+    _tryEstimateSubtitles(this, generation);
     _publishReadAlong();
     _publishListeningSession(playing: _player?.playing ?? false);
     _scheduleTrackRecovery(this);
-    _autoSpeechEligible =
-        serverAnswered &&
-        track.isEmpty &&
-        OfflineTranscript.isSupported() &&
-        (local == null
-            ? _player?.transcriptPlayerId != null
-            : local.keyHex.isEmpty);
-    if (_autoSpeechEligible) {
-      if (local != null) {
-        unawaited(_recognizeLocal(generation, local, automatic: true));
-      } else {
-        _scheduleAutoSpeech();
-      }
-    }
   }
 
   /// Loads the 听书 → 正文 mapping for a chapter and publishes it if the
@@ -1977,6 +2009,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _timeTrackRecoveryPending = recoverableFailure;
     _timeTrack = track;
     _timeTrackReady = true;
+    _tryEstimateSubtitles(this, generation);
     _publishReadAlong();
     _publishListeningSession(playing: _player?.playing ?? false);
     _scheduleTrackRecovery(this);
@@ -2258,6 +2291,7 @@ class _AudioPlaybackController extends ChangeNotifier
           _duration = duration;
           _position.value = _boundedPosition(_position.value, duration);
         });
+        _tryEstimateSubtitles(this, generation);
         _publishReadAlong();
         // 总时长是系统媒体卡片两侧时间的来源，一拿到就得同步一次。
         _detectRepeats();
@@ -2313,6 +2347,9 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   void _syncListenClock() {
+    if (_missingSubtitles?.generation == _generation) {
+      _tryEstimateSubtitles(this, _generation);
+    }
     final player = _player;
     if (_wantPlay &&
         !_completed &&
@@ -2402,7 +2439,10 @@ class _AudioPlaybackController extends ChangeNotifier
     }, listenedSeconds: seconds);
   }
 
-  Future<void> _releasePlayer({bool preserveMediaIntent = false}) {
+  Future<void> _releasePlayer({
+    bool preserveMediaIntent = false,
+    bool ended = false,
+  }) {
     final player = _player;
     _player = null;
     _activeIndex = null;
@@ -2412,6 +2452,17 @@ class _AudioPlaybackController extends ChangeNotifier
       for (final sub in _subscriptions) sub.cancel().catchError((Object _) {}),
     ];
     _subscriptions.clear();
+    if (ended && player != null) {
+      // Retire the finished player synchronously before starting its successor.
+      // Native EOS needs no pause. Keep teardown in the close barrier so a
+      // later manual switch or session close still waits for all releases.
+      _releases = Future.wait<void>([
+        _releases,
+        ...cancellations,
+        Future<void>.sync(player.dispose).catchError((Object _) {}),
+      ]).then((_) {});
+      return _releases;
+    }
     _releases = _releases.then((_) async {
       await Future.wait(cancellations);
       if (player == null) return;
@@ -2688,7 +2739,24 @@ class _AudioPlaybackController extends ChangeNotifier
     _seekPreview.value = target.inMilliseconds.toDouble();
     _publishReadAlong();
     try {
-      await player.seek(target);
+      // While a native seek is in flight only the most recent queued target
+      // matters. A different player must never wait for the retired one.
+      final running = _activeSeek;
+      if (running != null && identical(running.player, player)) {
+        await running.done;
+        if (seekGeneration != _seekGeneration ||
+            !_current(generation, player)) {
+          return;
+        }
+      }
+      final operation = player.seek(target);
+      final done = operation.catchError((Object _) {});
+      _activeSeek = (player: player, done: done);
+      try {
+        await operation;
+      } finally {
+        if (identical(_activeSeek?.done, done)) _activeSeek = null;
+      }
       if (!_current(generation, player) || seekGeneration != _seekGeneration) {
         return;
       }
@@ -2719,6 +2787,9 @@ class _AudioPlaybackController extends ChangeNotifier
       }
       _syncForeground(seeked: true);
     } catch (error) {
+      if (seekGeneration != _seekGeneration || !_current(generation, player)) {
+        return;
+      }
       _fail(error, generation);
     }
   }

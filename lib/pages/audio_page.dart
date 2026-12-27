@@ -231,6 +231,9 @@ class AudioPage extends StatefulWidget {
   /// 测试可以注入一份 [ChapterContent]，不让页面偷偷联网。
   final ChapterContentLoader? contentLoader;
 
+  /// 下载管理只读取该书已缓存的正文。纯音频下载仍可照常播放。
+  final ChapterCache? offlineTextCache;
+
   /// Current-chapter opening excerpt shown under the cover, mirroring the
   /// official listening page. Defaults to `/chapters/summary`.
   final Future<String?> Function(String itemId)? excerptLoader;
@@ -269,6 +272,7 @@ class AudioPage extends StatefulWidget {
     this.subtitleLoader,
     this.timePointLoader,
     this.contentLoader,
+    this.offlineTextCache,
     this.excerptLoader,
     this.directoryLoader,
     this.downloadStore,
@@ -1028,15 +1032,41 @@ class _AudioPageState extends State<AudioPage> {
   /// their subtitle view; their chapter numbers cannot map a different book.
   Future<void> _showReadAlong() async {
     if (c._closed || c._chapters.isEmpty) return;
-    if (c._mode == 'tts' && c._ttsBookId == c._bookId && !c._offline) {
+    final bookId = c._bookId;
+    final cache =
+        c._offline &&
+            c.subtitlesEstimated &&
+            c._subtitles is! RecognizedTranscript &&
+            bookId == c.request.bookId
+        ? c.request.offlineTextCache
+        : null;
+    if (c._mode == 'tts' &&
+        c._ttsBookId == bookId &&
+        (!c._offline || cache != null)) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ReaderPage(
-            bookId: c._bookId,
+            bookId: bookId,
             title: c._title,
             cover: c._cover,
             chapters: c._sourceChapters,
             startIndex: c._canonicalIndex,
+            localOnly: cache != null,
+            canRefreshChapter: cache == null ? null : false,
+            readerStore: c.request.historyStore,
+            chapterCache: cache,
+            chapterLoader: cache == null
+                ? null
+                : (chapter) async {
+                    final text = await cache.read(
+                      bookId: bookId,
+                      chapterId: chapter.itemId,
+                    );
+                    if (text == null || text.isEmpty) {
+                      throw StateError('本章正文未缓存');
+                    }
+                    return text;
+                  },
           ),
         ),
       );

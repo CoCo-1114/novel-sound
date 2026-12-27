@@ -544,6 +544,39 @@ void main() {
     expect(tester.getRect(pill).right, closeTo(sliderRect.right, 0.6));
   });
 
+  testWidgets('scaled hour labels follow the measured width of the pill', (
+    tester,
+  ) async {
+    for (final seconds in [0, 1800, 7200]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+            child: Scaffold(
+              body: SizedBox(
+                width: 520,
+                child: AudioTimeSeekRow(
+                  real: true,
+                  position: Duration(seconds: seconds),
+                  duration: const Duration(hours: 2),
+                  onChanged: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final track = tester.getRect(find.byKey(const ValueKey('audio-seek')));
+      final pill = tester.getRect(find.byKey(const Key('audio-time-pill')));
+      final center = (track.left + track.width * seconds / 7200).clamp(
+        track.left + pill.width / 2,
+        track.right - pill.width / 2,
+      );
+      expect(pill.center.dx, closeTo(center, 0.1));
+      expect(pill.center.dy, closeTo(track.center.dy, 0.1));
+    }
+  });
+
   testWidgets('the transport row follows the 48/34/26/40 mockup', (
     tester,
   ) async {

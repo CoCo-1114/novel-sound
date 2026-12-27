@@ -137,18 +137,27 @@ void main() {
             ),
           ),
         );
+        final ready = _loadedLongChapterText(mode);
         final clock = Stopwatch()..start();
-        while (find.textContaining('第 1 段').evaluate().isEmpty) {
+        while (ready.evaluate().isEmpty) {
           if (clock.elapsed > const Duration(seconds: 10)) {
             throw TimeoutException('Package image reader did not load: $mode');
           }
           await Future<void>.delayed(Duration.zero);
           await tester.pump();
         }
+        // ThemeBackdrop requests a width-specific decode. Wait for that exact
+        // image provider before sampling the composited page.
+        final image = find
+            .descendant(
+              of: find.byKey(const ValueKey('theme-static-backdrop')),
+              matching: find.byType(Image),
+            )
+            .first;
         await precacheImage(
-          FileImage(File(path)),
-          tester.element(find.byType(ReaderPage)),
-        );
+          tester.widget<Image>(image).image,
+          tester.element(image),
+        ).timeout(const Duration(seconds: 10));
       });
       await tester.pump(const Duration(milliseconds: 100));
       final boundary = tester.renderObject<RenderRepaintBoundary>(
@@ -221,8 +230,9 @@ void main() {
             ),
           ),
         );
+        final ready = _loadedLongChapterText(ReaderPageMode.paged);
         final clock = Stopwatch()..start();
-        while (find.textContaining('第 1 段').evaluate().isEmpty) {
+        while (ready.evaluate().isEmpty) {
           if (clock.elapsed > const Duration(seconds: 10)) {
             throw TimeoutException(
               'Reader image with partial opacity did not load',
@@ -1459,8 +1469,10 @@ void main() {
       }))!;
     }
 
-    Future<void> pumpMode(
+    Future<void> mountBackground(
       ReaderPageMode mode, {
+      required Finder ready,
+      ChapterTextLoader loader = _longChapterLoader,
       ReaderScrollChapterMode scrollMode = ReaderScrollChapterMode.joined,
       ReaderPageTurnStyle turnStyle = ReaderPageTurnStyle.slide,
     }) async {
@@ -1484,11 +1496,11 @@ void main() {
         await tester.pumpWidget(
           RepaintBoundary(
             key: const ValueKey('reader-custom-background-capture'),
-            child: _readerApp(chapterLoader: _longChapterLoader),
+            child: _readerApp(chapterLoader: loader),
           ),
         );
         final clock = Stopwatch()..start();
-        while (find.textContaining('第 1 段').evaluate().isEmpty) {
+        while (ready.evaluate().isEmpty) {
           if (clock.elapsed > const Duration(seconds: 10)) {
             throw TimeoutException(
               'Reader did not finish loading $mode content',
@@ -1500,7 +1512,19 @@ void main() {
         await _precacheReaderImage(tester, imagePath);
       });
       await tester.pump(const Duration(milliseconds: 100));
+    }
 
+    Future<void> pumpMode(
+      ReaderPageMode mode, {
+      ReaderScrollChapterMode scrollMode = ReaderScrollChapterMode.joined,
+      ReaderPageTurnStyle turnStyle = ReaderPageTurnStyle.slide,
+    }) async {
+      await mountBackground(
+        mode,
+        ready: _loadedLongChapterText(mode),
+        scrollMode: scrollMode,
+        turnStyle: turnStyle,
+      );
       final preferences = await ReaderPreferences.load();
       final dynamic readerState = tester.state(find.byType(ReaderPage));
       final ReaderPreferences currentPreferences = readerState.debugPreferences;
@@ -1564,6 +1588,23 @@ void main() {
         matching: find.byType(PageView),
       ),
     );
+
+    // Sample the preview separately while the remaining pages are measuring.
+    final preview = find.byKey(const ValueKey('reader-first-page-preview'));
+    await mountBackground(
+      ReaderPageMode.paged,
+      ready: preview,
+      loader: (chapter) async =>
+          List.filled(8, await _longChapterLoader(chapter)).join('\n\n'),
+    );
+    expect(preview, findsOneWidget);
+    expect(find.byType(ReaderPagedView), findsNothing);
+    expect(await centerPixel(captureName: 'reader-first-page-preview'), [
+      0,
+      220,
+      255,
+      255,
+    ]);
 
     for (final turnStyle in [
       ReaderPageTurnStyle.slide,
@@ -1808,6 +1849,15 @@ RenderParagraph _paragraphRender(WidgetTester tester, Finder paragraph) =>
     tester.renderObject<RenderParagraph>(
       find.descendant(of: paragraph, matching: find.byType(RichText)),
     );
+
+// The first paragraph also appears in the read-only preview, before the
+// interactive pager and its page-turn background have mounted.
+Finder _loadedLongChapterText(ReaderPageMode mode) {
+  final first = find.textContaining('第 1 段');
+  return mode == ReaderPageMode.paged
+      ? find.descendant(of: find.byType(ReaderPagedView), matching: first)
+      : first;
+}
 
 Future<void> _precacheReaderImage(WidgetTester tester, String path) async {
   // Image.file uses cacheWidth. A bare FileImage has a different cache key

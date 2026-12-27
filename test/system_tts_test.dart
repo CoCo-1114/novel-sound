@@ -15,6 +15,8 @@ import 'package:fqapp/services/reader_epub_document.dart';
 import 'package:fqapp/services/reader_chapter_order.dart';
 import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/desktop_platform.dart';
+import 'package:fqapp/services/desktop_listening_volume.dart';
+import 'package:fqapp/widgets/audio/desktop_listening_volume_button.dart';
 import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
@@ -161,6 +163,67 @@ void main() {
     beforePlay: gate ?? () async {},
     onStop: () {},
   );
+
+  for (final (actual, muted) in [(.23, false), (.23, true), (null, false)]) {
+    testWidgets(
+      'Linux speech restores its initial gain ($actual, muted=$muted)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        DesktopListeningVolume.resetForTest();
+        addTearDown(DesktopListeningVolume.resetForTest);
+        messenger.setMockMethodCallHandler(_methods, (call) async {
+          calls.add(call);
+          if (call.method == 'initialize') return 4000;
+          if (call.method == 'getPlaybackSettings' && actual != null) {
+            return {'volume': actual};
+          }
+          return null;
+        });
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        if (muted) DesktopListeningVolume.select(0);
+        final playback = session();
+        try {
+          playback.start();
+          await tester.pump();
+          expect(playback.initialListeningVolume, actual ?? .5);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: DesktopListeningVolumeButton(
+                  initialVolume: playback.initialListeningVolume,
+                  apply: playback.applyListeningVolume,
+                ),
+              ),
+            ),
+          );
+          final speaker = find.byKey(const ValueKey('desktop-volume-button'));
+          if (!muted) {
+            await tester.tap(speaker);
+            await tester.pump();
+          }
+          await tester.tap(speaker);
+          await tester.pump();
+          expect(
+            calls
+                .where((c) => c.method == 'setVolume')
+                .map((c) => c.arguments['volume']),
+            [0.0, actual ?? .5],
+          );
+          await tester.pump(const Duration(milliseconds: 450));
+          expect(DesktopListeningVolume.level.value, 1);
+          expect(DesktopListeningVolume.hasSelection, isFalse);
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.containsKey(DesktopListeningVolume.key), isFalse);
+        } finally {
+          await playback.close();
+          await tester.pump(const Duration(milliseconds: 450));
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  }
 
   testWidgets(
     'saving rules closes a running system session and clears highlight',

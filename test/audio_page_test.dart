@@ -50,6 +50,10 @@ void main() {
     await _flush(tester);
     expect(player.level, 0.0);
     expect(advertised.last, 0.0);
+    await tester.tap(find.byKey(const ValueKey('desktop-volume-button')));
+    await _flush(tester);
+    expect(player.level, 1.0);
+    expect(advertised.last, 1.0);
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets(

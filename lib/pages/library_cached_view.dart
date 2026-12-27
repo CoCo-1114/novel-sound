@@ -69,11 +69,13 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       !_deleting.contains(entry.key) && entry.firstCachedIndex >= 0;
 
   void _endSelection() {
+    if (_selecting) _backCoordinator?.resetExit();
     _selecting = false;
     _selected.clear();
   }
 
   void _toggleSelection(CachedContent entry) {
+    if (!_selecting) _backCoordinator?.resetExit();
     setState(() {
       _selecting = true;
       if (!_selected.add(entry.key)) _selected.remove(entry.key);

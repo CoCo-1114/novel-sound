@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_lock_service.dart';
+import 'android_back_guard.dart';
 
 /// Covers the whole application above the root Navigator so a locked route is
 /// not painted into the first frame or a recent-task snapshot.
@@ -131,11 +132,18 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (!_ready || _service.status == AppLockStatus.loading) {
-      return _statusSurface(context, '正在检查应用锁…', showRetry: false);
-    }
-    if (_service.status == AppLockStatus.unavailable) {
-      return _statusSurface(context, '安全存储暂时不可用，应用内容已锁定。', showRetry: true);
+    final loading = !_ready || _service.status == AppLockStatus.loading;
+    if (loading || _service.status == AppLockStatus.unavailable) {
+      final status = _statusSurface(
+        context,
+        loading ? '正在检查应用锁…' : '安全存储暂时不可用，应用内容已锁定。',
+        showRetry: !loading,
+      );
+      if (ModalRoute.of(context) != null) return status;
+      return AndroidBackGuard.beforeNavigation(
+        key: ValueKey(_service.status),
+        child: status,
+      );
     }
     if (!_locked) return widget.child;
 
@@ -154,7 +162,9 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
             ),
           ),
         ),
-        _lockSurface(context),
+        // The private Navigator's overlay is offstage and is a sibling of
+        // the PIN field. Text selection needs its own overlay above the lock.
+        Overlay.wrap(child: _lockSurface(context)),
       ],
     );
   }

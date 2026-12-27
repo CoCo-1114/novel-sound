@@ -111,6 +111,7 @@ import 'widgets/lazy_indexed_stack.dart';
 import 'widgets/app_ui/app_ui_scope.dart';
 import 'widgets/app_lock_gate.dart';
 import 'widgets/dock_auto_hide.dart';
+import 'widgets/android_back_guard.dart';
 import 'widgets/root_back_coordinator.dart';
 import 'widgets/shell_dock.dart';
 import 'widgets/shell_dock_spacing.dart';
@@ -521,6 +522,7 @@ class _FqAppState extends State<FqApp> {
     defaultBottomInset: isWindowsDesktop ? 0 : 72,
   );
   final _desktopRoutes = DesktopRouteObserver();
+  final _androidBack = RootBackCoordinatorController();
   final _systemInsets = SystemBottomInsetController();
   // Desktop fullscreen reparents the content; keep the playback owner alive.
   final _audioScopeKey = GlobalKey();
@@ -602,6 +604,7 @@ class _FqAppState extends State<FqApp> {
                         _audioRoutes,
                         _aiTaskRoutes,
                         if (isWindowsDesktop) _desktopRoutes,
+                        if (isAndroidPlatform) _androidBack,
                       ],
                       builder: (context, child) {
                         final palette = HomePalette.of(context);
@@ -715,12 +718,17 @@ class _FqAppState extends State<FqApp> {
                         AppLocalizations.delegate,
                         ...GlobalMaterialLocalizations.delegates,
                       ],
-                      home: AppBootstrap(
-                        backendStarter:
-                            widget.backendStarter ??
-                            BackendService.instance.start,
-                        initializer: _initializeData,
-                        child: RootShell(backendStarter: widget.backendStarter),
+                      home: AndroidBackGuard(
+                        controller: _androidBack,
+                        child: AppBootstrap(
+                          backendStarter:
+                              widget.backendStarter ??
+                              BackendService.instance.start,
+                          initializer: _initializeData,
+                          child: RootShell(
+                            backendStarter: widget.backendStarter,
+                          ),
+                        ),
                       ),
                     );
                   },
@@ -791,6 +799,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
 
   Future<void> _initialize() async {
     if (_initializing || _ready) return;
+    RootBackCoordinator.maybeOf(context)?.resetExit();
     setState(() {
       _initializing = true;
       _failed = false;
@@ -806,6 +815,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
     try {
       await (widget.initializer ?? _initializeLocalData)();
       if (mounted) {
+        RootBackCoordinator.maybeOf(context)?.resetExit();
         setState(() => _ready = true);
         final warning = WindowsHiveDataMigration.takePendingUserWarning();
         if (warning != null) {
@@ -829,6 +839,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
         stack: stack,
       );
       if (mounted) {
+        RootBackCoordinator.maybeOf(context)?.resetExit();
         setState(() {
           _failed = true;
           _failedStage = failure?.stage;
@@ -987,17 +998,11 @@ class RootShell extends StatefulWidget {
   final Future<void> Function()? backendStarter;
 
   @visibleForTesting
-  final DateTime Function()? now;
-  @visibleForTesting
-  final VoidCallback? onExitApp;
-  @visibleForTesting
   final Future<bool> Function(BuildContext context)? autoOpenLastReadLauncher;
 
   const RootShell({
     super.key,
     this.backendStarter,
-    this.now,
-    this.onExitApp,
     this.autoOpenLastReadLauncher,
   });
 
@@ -1006,14 +1011,12 @@ class RootShell extends StatefulWidget {
 }
 
 class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
-  static const _exitBackWindow = Duration(seconds: 2);
-
   late int _index = StartupPreferences.instance.resolveDefaultPage().tabIndex;
   bool _legacyNoticeScheduled = false;
   bool _autoOpenLastReadScheduled = false;
-  DateTime? _lastBackPressedAt;
-  final RootBackCoordinatorController _backCoordinator =
-      RootBackCoordinatorController();
+  RootBackCoordinatorController? _backCoordinator;
+
+  bool _switchingTabs() => _premount != null || _pageMotion.isAnimating;
 
   /// 页面滑动过渡动画：dock 点击 / 拖动松手 / 页面回调统一经 [_selectTab]
   /// 驱动。页面用 Stack + Transform.translate 按动画值平移（与 PageView
@@ -1098,13 +1101,13 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   /// 分类栏会自己重新吸住。
   void _selectTab(int index) {
     if (!_tabs.contains(index)) return;
+    _backCoordinator?.resetExit();
     if (index == _index && _premount != null) {
       ++_premountGeneration;
       setState(() => _premount = null);
       shellVisibleTab.value = index;
       return;
     }
-    _lastBackPressedAt = null;
     // 切 tab 是「回到入口」的明确动作：dock 收起时用户够不到它，必须在
     // 这类操作里无条件露出（与 DockAutoHide.reveal 的约定一致）。
     _dockAutoHide.reveal();
@@ -1279,32 +1282,6 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     });
   }
 
-  void _onRootPopInvoked(bool didPop, Object? _) {
-    if (didPop || !isAndroidPlatform) return;
-    if (_backCoordinator.shouldYield()) {
-      _lastBackPressedAt = null;
-      return;
-    }
-    final now = (widget.now ?? DateTime.now)();
-    final previous = _lastBackPressedAt;
-    if (previous != null && now.difference(previous) <= _exitBackWindow) {
-      _lastBackPressedAt = null;
-      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-      (widget.onExitApp ?? SystemNavigator.pop)();
-      return;
-    }
-    _lastBackPressedAt = now;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(
-      const SnackBar(
-        key: ValueKey('root-exit-confirm-snackbar'),
-        content: Text('再按一次退出应用'),
-        duration: _exitBackWindow,
-      ),
-    );
-  }
-
   void _onDramaChromeChanged() {
     if (mounted) setState(() {});
   }
@@ -1322,6 +1299,12 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     // 子路由（详情页等）pop 回 RootShell 时把 dock 强制露出：离开前 dock
     // 可能已被滚动手势收起，但用户直觉上认为「回到入口页 dock 应该可见」。
     _dockReveal.attach(context);
+    final coordinator = RootBackCoordinator.maybeOf(context);
+    if (_backCoordinator != coordinator) {
+      _backCoordinator?.removeBlocker(_switchingTabs);
+      _backCoordinator = coordinator;
+      _backCoordinator?.addBlocker(_switchingTabs);
+    }
   }
 
   /// 壳层 body 冒泡上来的用户拖动 → 底栏收起/露出。
@@ -1339,6 +1322,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
 
   void _onNavigationChanged() {
     if (!mounted) return;
+    _backCoordinator?.resetExit();
     final tabs = ShellLayoutStore.instance.value.visibleIds(
       DramaFeaturePreferences.visible,
     );
@@ -1381,6 +1365,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   }
 
   Future<void> _startBackend() async {
+    _backCoordinator?.resetExit();
     setState(() {
       _backendError = null;
     });
@@ -1401,6 +1386,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       if (mounted) _scheduleLegacyUiNotice();
     } catch (e) {
       if (mounted) {
+        _backCoordinator?.resetExit();
         setState(() {
           _backendError = '$e';
         });
@@ -1451,6 +1437,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   }
 
   Future<void> _resetProxyAndRetry() async {
+    _backCoordinator?.resetExit();
     setState(() => _backendError = null);
     try {
       await NetworkProxyPreferences.instance.save(const NetworkProxyConfig());
@@ -1470,6 +1457,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     DramaFeaturePreferences.visibility.removeListener(_onNavigationChanged);
     ShellLayoutStore.instance.removeListener(_onNavigationChanged);
     desktopTab.removeListener(_desktopSelectionChanged);
+    _backCoordinator?.removeBlocker(_switchingTabs);
     _dockReveal.detach();
     _homeScroll.dispose();
     _dockAutoHide.dispose();
@@ -1533,148 +1521,140 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     // light / dark 两套预设都把它写成纯黑底 + 白图标，浅色页面下会在最底部
     // 留一条突兀的黑带；短剧只有视频流（推荐）背后是视频，仍用黑。
     final lightSystemIcons = dramaOnVideo || isDark;
-    return RootBackCoordinator(
-      controller: _backCoordinator,
-      child: PopScope<Object?>(
-        canPop: !isAndroidPlatform,
-        onPopInvokedWithResult: _onRootPopInvoked,
-        child: Scaffold(
-          extendBody: true,
-          // 状态栏图标亮度挂在壳层、按选中 tab 切换：短剧页是黑底视频流（官方
-          // SeriesMallFragment 的透明顶栏直接压在 feed 上），深色图标在黑底上
-          // 整条状态栏都看不见，必须浅色；其余三页浅色底用深色。样式放壳层而不是
-          // 各页内部，是因为 IndexedStack 里未选中的页不参与绘制，页内
-          // AnnotatedRegion 切走后会残留上一个页的样式。
-          body: AnnotatedRegion<SystemUiOverlayStyle>(
-            value:
-                (lightSystemIcons
-                        ? SystemUiOverlayStyle.light
-                        : SystemUiOverlayStyle.dark)
-                    .copyWith(
-                      // 状态栏显式铺成画布色：透明状态栏在 Android 10+ 会被系统
-                      // 叠一层对比度黑纱，奶白画布会被压成灰带。短剧视频流仍透明。
-                      statusBarColor: dramaOnVideo
-                          ? Colors.transparent
-                          : palette.canvas,
-                      systemNavigationBarColor: dramaOnVideo
-                          ? Colors.black
-                          : (!tablet && palette.isMinimal
-                                ? palette.surface
-                                : palette.canvas),
-                      systemNavigationBarDividerColor: dramaOnVideo
-                          ? Colors.black
-                          : (!tablet && palette.isMinimal
-                                ? palette.surface
-                                : palette.canvas),
-                      systemNavigationBarIconBrightness: lightSystemIcons
-                          ? Brightness.light
-                          : Brightness.dark,
-                    ),
-            // 底栏滚动自动隐藏（对齐 PiliPlus）：把用户拖动方向递送给控制器。
-            // 弹层与上层路由不在本壳层子树、通知不会经过这里，不会被误触发。
-            child: Row(
-              children: [
-                if (tablet)
-                  TabletNavigation(
-                    selected: _index,
-                    onSelected: _selectTab,
-                    showDrama: showDrama,
-                    layout: layout,
-                  ),
-                Expanded(
-                  key: const ValueKey('root-tab-content'),
-                  child: ClipRect(
-                    child: NotificationListener<UserScrollNotification>(
-                      onNotification: _onShellUserScroll,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final width = constraints.maxWidth;
-                          return AnimatedBuilder(
-                            animation: _pageMotion,
-                            builder: (context, _) {
-                              final page = _currentPage();
-                              return Stack(
-                                key: const ValueKey('root-page-stack'),
-                                fit: StackFit.expand,
-                                children: [
-                                  for (var i = 0; i < 4; i++)
-                                    if (_visitedTabs.contains(i))
-                                      KeyedSubtree(
-                                        key: ValueKey('root-tab-$i'),
-                                        child: Offstage(
-                                          key: ValueKey('root-tab-offstage-$i'),
-                                          // 静止时只显示当前页；预挂载帧额外显示目标页
-                                          // （Transform 放在屏外，完成 layout 但不显示）；
-                                          // 动画中显示视口范围内的页（旧页滑出 + 新页滑入）。
-                                          offstage:
-                                              !(i == _index ||
-                                                  i == _premount ||
-                                                  (_pageMotion.isAnimating &&
-                                                      _tabs.contains(i) &&
-                                                      (_tabs.indexOf(i) - page)
-                                                              .abs() <
-                                                          1)),
-                                          child: Transform.translate(
-                                            offset: Offset(
-                                              (_tabs.indexOf(i) - page) * width,
-                                              0,
-                                            ),
-                                            // RepaintBoundary 把页面内容缓存为独立图层：
-                                            // 动画期间 Transform 只移动图层（GPU 合成），
-                                            // 不触发页面内容的逐帧 repaint。
-                                            child: RepaintBoundary(
-                                              child: TickerMode(
-                                                enabled: i == _index,
-                                                child: ShellDockSpacing(
-                                                  gap: tablet
-                                                      ? 0
-                                                      : layout.bottomInset,
-                                                  child: _tabChild(i),
-                                                ),
-                                              ),
+    return Scaffold(
+      extendBody: true,
+      // 状态栏图标亮度挂在壳层、按选中 tab 切换：短剧页是黑底视频流（官方
+      // SeriesMallFragment 的透明顶栏直接压在 feed 上），深色图标在黑底上
+      // 整条状态栏都看不见，必须浅色；其余三页浅色底用深色。样式放壳层而不是
+      // 各页内部，是因为 IndexedStack 里未选中的页不参与绘制，页内
+      // AnnotatedRegion 切走后会残留上一个页的样式。
+      body: AnnotatedRegion<SystemUiOverlayStyle>(
+        value:
+            (lightSystemIcons
+                    ? SystemUiOverlayStyle.light
+                    : SystemUiOverlayStyle.dark)
+                .copyWith(
+                  // 状态栏显式铺成画布色：透明状态栏在 Android 10+ 会被系统
+                  // 叠一层对比度黑纱，奶白画布会被压成灰带。短剧视频流仍透明。
+                  statusBarColor: dramaOnVideo
+                      ? Colors.transparent
+                      : palette.canvas,
+                  systemNavigationBarColor: dramaOnVideo
+                      ? Colors.black
+                      : (!tablet && palette.isMinimal
+                            ? palette.surface
+                            : palette.canvas),
+                  systemNavigationBarDividerColor: dramaOnVideo
+                      ? Colors.black
+                      : (!tablet && palette.isMinimal
+                            ? palette.surface
+                            : palette.canvas),
+                  systemNavigationBarIconBrightness: lightSystemIcons
+                      ? Brightness.light
+                      : Brightness.dark,
+                ),
+        // 底栏滚动自动隐藏（对齐 PiliPlus）：把用户拖动方向递送给控制器。
+        // 弹层与上层路由不在本壳层子树、通知不会经过这里，不会被误触发。
+        child: Row(
+          children: [
+            if (tablet)
+              TabletNavigation(
+                selected: _index,
+                onSelected: _selectTab,
+                showDrama: showDrama,
+                layout: layout,
+              ),
+            Expanded(
+              key: const ValueKey('root-tab-content'),
+              child: ClipRect(
+                child: NotificationListener<UserScrollNotification>(
+                  onNotification: _onShellUserScroll,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final width = constraints.maxWidth;
+                      return AnimatedBuilder(
+                        animation: _pageMotion,
+                        builder: (context, _) {
+                          final page = _currentPage();
+                          return Stack(
+                            key: const ValueKey('root-page-stack'),
+                            fit: StackFit.expand,
+                            children: [
+                              for (var i = 0; i < 4; i++)
+                                if (_visitedTabs.contains(i))
+                                  KeyedSubtree(
+                                    key: ValueKey('root-tab-$i'),
+                                    child: Offstage(
+                                      key: ValueKey('root-tab-offstage-$i'),
+                                      // 静止时只显示当前页；预挂载帧额外显示目标页
+                                      // （Transform 放在屏外，完成 layout 但不显示）；
+                                      // 动画中显示视口范围内的页（旧页滑出 + 新页滑入）。
+                                      offstage:
+                                          !(i == _index ||
+                                              i == _premount ||
+                                              (_pageMotion.isAnimating &&
+                                                  _tabs.contains(i) &&
+                                                  (_tabs.indexOf(i) - page)
+                                                          .abs() <
+                                                      1)),
+                                      child: Transform.translate(
+                                        offset: Offset(
+                                          (_tabs.indexOf(i) - page) * width,
+                                          0,
+                                        ),
+                                        // RepaintBoundary 把页面内容缓存为独立图层：
+                                        // 动画期间 Transform 只移动图层（GPU 合成），
+                                        // 不触发页面内容的逐帧 repaint。
+                                        child: RepaintBoundary(
+                                          child: TickerMode(
+                                            enabled: i == _index,
+                                            child: ShellDockSpacing(
+                                              gap: tablet
+                                                  ? 0
+                                                  : layout.bottomInset,
+                                              child: _tabChild(i),
                                             ),
                                           ),
                                         ),
                                       ),
-                                ],
-                              );
-                            },
+                                    ),
+                                  ),
+                            ],
                           );
                         },
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ),
-              ],
+              ),
             ),
-          ),
-          // 上游 Wenku8 GlassDock：胶囊、拖动预览和液态玻璃选中区；短剧视频流
-          // 与 OLED 纯黑下改用同色静态底板，不对每帧变化的画面做实时折射。
-          //
-          // DockAutoHideSlide 把底栏包成“下滚收起 / 上滑露出”（PiliPlus 同参：
-          // 500ms 强调三段曲线）。收起只平移不改变槽位高度（extendBody 下内容
-          // 本来就画在 dock 下方），滚动位置与安全区都不因它变化。
-          bottomNavigationBar: tablet || (_index == 2 && _libraryEditing)
-              ? null
-              : DockAutoHideSlide(
-                  hide: _dockAutoHide,
-                  // 墨水屏已通过 disabledProbe 完全禁用收起；此处只保证进入 eink 时
-                  // reveal 回正的过渡零帧落位，不跑 500ms 残影。
-                  reduceMotion:
-                      einkModeNotifier.value || usesSoftwareGpuRendering,
-                  child: ShellDock(
-                    selectedIndex: _index,
-                    onSelected: _selectTab,
-                    overVideo: dramaOnVideo,
-                    staticMaterial: shellDockStaticMaterial(
-                      overVideo: dramaOnVideo,
-                    ),
-                    showDrama: showDrama,
-                    layout: layout,
-                  ),
-                ),
+          ],
         ),
       ),
+      // 上游 Wenku8 GlassDock：胶囊、拖动预览和液态玻璃选中区；短剧视频流
+      // 与 OLED 纯黑下改用同色静态底板，不对每帧变化的画面做实时折射。
+      //
+      // DockAutoHideSlide 把底栏包成“下滚收起 / 上滑露出”（PiliPlus 同参：
+      // 500ms 强调三段曲线）。收起只平移不改变槽位高度（extendBody 下内容
+      // 本来就画在 dock 下方），滚动位置与安全区都不因它变化。
+      bottomNavigationBar: tablet || (_index == 2 && _libraryEditing)
+          ? null
+          : DockAutoHideSlide(
+              hide: _dockAutoHide,
+              // 墨水屏已通过 disabledProbe 完全禁用收起；此处只保证进入 eink 时
+              // reveal 回正的过渡零帧落位，不跑 500ms 残影。
+              reduceMotion: einkModeNotifier.value || usesSoftwareGpuRendering,
+              child: ShellDock(
+                selectedIndex: _index,
+                onSelected: _selectTab,
+                overVideo: dramaOnVideo,
+                staticMaterial: shellDockStaticMaterial(
+                  overVideo: dramaOnVideo,
+                ),
+                showDrama: showDrama,
+                layout: layout,
+              ),
+            ),
     );
   }
 

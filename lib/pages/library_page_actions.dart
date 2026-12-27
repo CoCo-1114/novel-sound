@@ -46,6 +46,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   void _selectTab(int tab) {
     if (tab == _tab || tab < 0 || tab >= _tabTitles.length) return;
+    _backCoordinator?.resetExit();
     setState(() {
       _tab = tab;
       // 编辑态与选中集合属于当前 tab，切 tab 时回到浏览态。

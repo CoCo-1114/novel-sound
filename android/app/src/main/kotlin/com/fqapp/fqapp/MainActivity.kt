@@ -137,6 +137,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        logNavigation("destroy")
         sleepShake.onCancel(null)
         displayListener?.let { listener ->
             try {
@@ -446,8 +447,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun logNavigation(event: String) {
+        android.util.Log.i("navigation", "$event finishing=$isFinishing changingConfig=$isChangingConfigurations")
+    }
+
     override fun onResume() {
         super.onResume()
+        logNavigation("resume")
         isResumed = true
         // Promotion permission can change while a chapter is still in flight.
         if (Build.VERSION.SDK_INT >= 36) AiRequestServiceRegistry.refreshNotification()
@@ -457,8 +463,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        logNavigation("pause")
         isResumed = false
         super.onPause()
+    }
+
+    override fun onStop() {
+        logNavigation("stop")
+        super.onStop()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent?): Boolean {

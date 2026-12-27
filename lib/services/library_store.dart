@@ -973,13 +973,16 @@ class LibraryStore implements ReaderStore {
     // Records written by an older version can exist before init's migration
     // or before their first save. Normalize their statistics immediately.
     for (final key in _histBox.keys) {
-      final record = _historyRecord(_histBox.get(key), id: key.toString());
-      if (record == null) continue;
-      final target = _legacyMediaKey(record);
-      if (target == null) continue;
-      final id = record['id'] as String;
+      if (out.isEmpty) break;
+      // Keep Hive's key order: a previous legacy row may have just added
+      // this ID. Only load history for IDs with time left to reassign.
+      final id = key.toString();
       final remaining = out[id];
-      if (remaining == null) continue;
+      if (remaining == null || id.isEmpty) continue;
+      final raw = _histBox.get(key);
+      if (raw is! Map) continue;
+      final target = _legacyMediaKey(raw, id: id);
+      if (target == null) continue;
       final days = Map<String, double>.from(remaining);
       _subtractDays(days, _newReadTime(_readTimeBox.get(id)));
       _addDays(out, target, days);
@@ -1083,12 +1086,12 @@ class LibraryStore implements ReaderStore {
   static num _historyTime(Map<String, dynamic> record) =>
       (record['time'] as num?) ?? 0;
 
-  static String? _legacyMediaKey(Map<String, dynamic> record) {
+  static String? _legacyMediaKey(Map<dynamic, dynamic> record, {String? id}) {
     final kind = record['kind'];
     if (record['contentId'] != null || (kind != 'audio' && kind != 'manga')) {
       return null;
     }
-    return '$kind:${record['id']}';
+    return '$kind:${id ?? record['id']}';
   }
 
   Future<void> _preserveLegacyMedia(Map<String, dynamic> record) {

@@ -35,15 +35,14 @@ def load(page, case, query=""):
 
 
 def check_ink(page, label, marked, spread=False):
-    # Threshold channels instead of comparing golden screenshots. The
-    # #d91333 marker is independent of font rasterization, DPR and hinting.
+    # Compare red dominance, not absolute RGB cutoffs. LCD antialiasing
+    # gives dark control text orange fringes on some Linux runners. The
+    # #d91333 probe exceeds both other channels by at least 166 levels.
     raw = page.screenshot()
     picture = Image.open(io.BytesIO(raw)).convert("RGB")
     red, green, blue = picture.split()
-    ink = ImageChops.multiply(
-        red.point(lambda v: 255 if v > 145 else 0),
-        ImageChops.lighter(green, blue).point(lambda v: 255 if v < 125 else 0),
-    )
+    dominance = ImageChops.subtract(red, ImageChops.lighter(green, blue))
+    ink = dominance.point(lambda v: 255 if v > 100 else 0)
     bounds = ink.getbbox()
     # Require ink on the source page too: a missing asset cannot pass.
     in_gutter = spread and bounds and bounds[0] < picture.width / 2
@@ -70,7 +69,9 @@ def columns(page, query):
 def main():
     with sync_playwright() as playwright:
         chrome = shutil.which("google-chrome") or shutil.which("chromium")
-        browser = playwright.chromium.launch(executable_path=chrome)
+        browser = playwright.chromium.launch(
+            executable_path=chrome, args=["--disable-lcd-text"]
+        )
         for width, height, density in [(360, 720, 2), (393, 873, 1.5), (782, 664, 1)]:
             page = browser.new_page(
                 viewport={"width": width, "height": height}, device_scale_factor=density,

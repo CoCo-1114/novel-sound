@@ -1783,7 +1783,7 @@ class ApiClient {
         final payload = _decodeEnvelope(
           status,
           bytes,
-          strictChapter: chapterTitle != null,
+          strictChapter: chapterTitle != null || !allowPlainTextFallback,
         );
         final data = payload['data'];
         // Older backends return code=0 with ciphertext still in content.
@@ -1803,11 +1803,18 @@ class ApiClient {
         );
         // Test the same display blocks as the reader, without stripping the
         // title from the returned content (layout and cache still need it).
-        if (chapterTitle != null &&
-            content.withoutLeadingTitle(chapterTitle).isEmpty) {
+        if (content.isEmpty ||
+            (chapterTitle != null &&
+                content.withoutLeadingTitle(chapterTitle).isEmpty)) {
+          // Downloads skip gaps only after an explicit success. The reader
+          // can still retry a title-only response on the plain-text route.
+          if (!allowPlainTextFallback &&
+              payload['code'] != 0 &&
+              payload['code'] != 200) {
+            throw const ApiException('正文为空');
+          }
           throw const EmptyChapterException();
         }
-        if (content.isEmpty) throw const ApiException('正文为空');
         return content;
       });
     } on Exception catch (error) {

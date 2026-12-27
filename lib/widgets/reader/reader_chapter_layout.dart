@@ -354,6 +354,7 @@ class ReaderContentBlock {
   final TextAlign align;
   final List<ReaderTextLine> lines;
   final ChapterImage? illustration;
+  final ({Widget child, double height})? imageBubble;
   final ChapterCodeBlock? code;
   final ChapterTableBlock? table;
   final String? documentText;
@@ -422,6 +423,7 @@ class ReaderContentBlock {
     required this.align,
     required this.lines,
     this.illustration,
+    this.imageBubble,
     this.code,
     this.table,
     this.documentText,
@@ -698,6 +700,7 @@ class ReaderChapterLayoutBuilder {
     this.replacement,
     this.illustrationScope,
     this.paragraphBubbles = const {},
+    bool allowImageBubbles = true,
     this.paragraphBubbleVariants = const {},
     this.underlinedParagraphs = const {},
     this.paragraphUnderlineColors = const {},
@@ -708,6 +711,25 @@ class ReaderChapterLayoutBuilder {
     this.ordinalParagraphIdeas = false,
   }) {
     final source = replacement?.source ?? content;
+    // Never give an image an explicit text id or a duplicate cache id.
+    if (allowImageBubbles &&
+        bubbleBuilder != null &&
+        paragraphBubbles.keys.any((id) => id >= ChapterImage.firstIdeaIndex)) {
+      final seen = <int>{};
+      for (final block in source.blocks) {
+        final id = switch (block) {
+          ChapterImage() => block.ideaIndex,
+          ChapterParagraph() => block.paraIndex,
+          _ => null,
+        };
+        if (id == null || id < ChapterImage.firstIdeaIndex) continue;
+        if (!seen.add(id)) {
+          _imageIds.remove(id);
+        } else if (block is ChapterImage) {
+          _imageIds.add(id);
+        }
+      }
+    }
     final removeSameTitle = spec.preferences.style.flag(
       '_removeSameTitle',
       true,
@@ -768,6 +790,7 @@ class ReaderChapterLayoutBuilder {
   final TextReplacementResult? replacement;
   final ChapterIllustrationScope? illustrationScope;
   final Map<int, int> paragraphBubbles;
+  final _imageIds = <int>{};
   final Map<int, ParagraphBubbleVariant> paragraphBubbleVariants;
   final Set<int> underlinedParagraphs;
   final Map<int, Color> paragraphUnderlineColors;
@@ -898,7 +921,10 @@ class ReaderChapterLayoutBuilder {
               elementIndex != _duplicateTitleElementIndex
           ? _commentOrdinal++
           : null;
-      final bubbleParaIndex = paraIndex ?? commentOrdinal;
+      final bubbleParaIndex =
+          element is ChapterImage && _imageIds.contains(element.ideaIndex)
+          ? element.ideaIndex
+          : paraIndex ?? commentOrdinal;
       final startMs = element is ChapterParagraph ? element.startMs : null;
       final blkSpans = element is ChapterParagraph
           ? element.blkSpans
@@ -938,6 +964,9 @@ class ReaderChapterLayoutBuilder {
       final block = element is ChapterImage
           ? ReaderChapterLayout._measureImage(
               element,
+              bubble: bubble,
+              bubbleCount: bubbleCount,
+              bubbleVariant: bubbleVariant,
               index: blockIndex,
               start: _offset,
               legacyStart: legacyStart,
@@ -1091,7 +1120,24 @@ ReaderContentBlock _restyleReaderBlock(
   bubbleBuilder,
   Map<ReaderHighlightRule, ReaderHighlightRule>? ruleRemap,
 }) {
-  if (block.isImage || block.isTable) return block;
+  if (block.isImage) {
+    if (block.imageBubble == null || bubbleBuilder == null) return block;
+    final image = block.illustration!;
+    final variant = block.bubbleVariant!;
+    return ReaderChapterLayout._measureImage(
+      image,
+      index: block.index,
+      start: block.start,
+      legacyStart: block.legacyStart,
+      top: block.top,
+      spec: next,
+      illustrationScope: block.illustrationScope,
+      bubble: bubbleBuilder(image.ideaIndex!, block.bubbleCount!, variant),
+      bubbleCount: block.bubbleCount,
+      bubbleVariant: variant,
+    );
+  }
+  if (block.isTable) return block;
   final title = block.isTitle;
   final newDefaultUnderline =
       next.preferences.themePreset.selectionUnderlineColor;
@@ -2268,6 +2314,9 @@ class ReaderChapterLayout {
     required double top,
     required ReaderLayoutSpec spec,
     double heightFraction = 1,
+    Widget? bubble,
+    int? bubbleCount,
+    ParagraphBubbleVariant? bubbleVariant,
     required ChapterIllustrationScope? illustrationScope,
   }) {
     final ratio = image.aspectRatio;
@@ -2276,9 +2325,21 @@ class ReaderChapterLayout {
         : 3 / 4;
     // Reserve the full slot before loading. A decoded image never repaginates
     // the chapter or shifts saved text, and a tall image stays on one page.
+    // Keep the picture and its own tap target on one page. Do not overlay
+    // the viewer/retry controls or create a separate text/selection offset.
+    final footer = bubble == null
+        ? 0.0
+        : math.min(
+            spec.pageHeight / 2,
+            ReaderBubbleMetrics.forFontSize(
+                  spec.textScaler.scale(spec.bodyStyle.fontSize!),
+                  variant: bubbleVariant!,
+                ).configured().height +
+                4,
+          );
     final height = math.min(
       spec.pageHeight * heightFraction,
-      spec.width / usableRatio,
+      spec.width / usableRatio + footer,
     );
     return ReaderContentBlock(
       index: index,
@@ -2291,6 +2352,9 @@ class ReaderChapterLayout {
       align: TextAlign.center,
       lines: [ReaderTextLine(0, 1, 0, height)],
       illustration: image,
+      imageBubble: bubble == null ? null : (child: bubble, height: footer),
+      bubbleCount: bubbleCount,
+      bubbleVariant: bubble == null ? null : bubbleVariant,
       illustrationScope: illustrationScope,
     );
   }
@@ -2773,17 +2837,30 @@ class ReaderBlockContent extends StatelessWidget {
     final image = block.illustration;
     if (image != null) {
       final scope = block.illustrationScope;
-      if (scope != null && imageProviderFactory == null) {
-        return ReaderDownloadedIllustration(
-          key: ValueKey('reader-illustration-${block.index}'),
-          image: image,
-          scope: scope,
-        );
-      }
-      return ReaderIllustration(
-        key: ValueKey('reader-illustration-${block.index}'),
-        image: image,
-        providerFactory: imageProviderFactory,
+      final key = ValueKey('reader-illustration-${block.index}');
+      final picture = scope != null && imageProviderFactory == null
+          ? ReaderDownloadedIllustration(key: key, image: image, scope: scope)
+          : ReaderIllustration(
+              key: key,
+              image: image,
+              providerFactory: imageProviderFactory,
+            );
+      final footer = block.imageBubble;
+      if (footer == null) return picture;
+      final width =
+          (block.height - footer.height) * (image.aspectRatio ?? 3 / 4);
+      return Column(
+        children: [
+          Expanded(child: picture),
+          SizedBox(
+            height: footer.height,
+            width: math.max(48, width),
+            child: Align(
+              alignment: Alignment.bottomRight,
+              child: FittedBox(fit: BoxFit.scaleDown, child: footer.child),
+            ),
+          ),
+        ],
       );
     }
     Widget text = ReaderBlockText(

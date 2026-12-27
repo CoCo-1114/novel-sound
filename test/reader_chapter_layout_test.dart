@@ -150,6 +150,84 @@ void main() {
     expect(snapshot.paragraphs[location!.paragraph], '甲');
   });
 
+  test('only a unique source image id may bind a discussion', () {
+    const a = ChapterImage(url: 'https://images.test/a', ideaIndex: 20000);
+    const b = ChapterImage(url: 'https://images.test/b', ideaIndex: 20001);
+    const c = ChapterImage(url: 'https://images.test/c', ideaIndex: 20002);
+    final calls = <int>[];
+    final layout = ReaderChapterLayout(
+      title: '标题',
+      spec: _layout().spec,
+      content: ChapterContent(
+        blocks: const [
+          ChapterParagraph('正文', paraIndex: 20000),
+          a,
+          b,
+          b,
+          c,
+          ChapterImage(url: 'https://images.test/inline'),
+        ],
+      ),
+      inlineImages: const {
+        0: [c],
+      },
+      paragraphBubbles: const {20000: 4, 20001: 9, 20002: 6},
+      bubbleBuilder: (id, count, variant) {
+        calls.add(id);
+        return Text('$count');
+      },
+    );
+    expect(calls, [20000, 20002]);
+    final pictures = layout.blocks.where((b) => b.isImage);
+    expect(
+      pictures.where((b) => b.imageBubble != null).single.illustration,
+      same(c),
+    );
+    expect(
+      pictures.every((b) => b.paraIndex == null && b.textId == null),
+      isTrue,
+    );
+  });
+
+  test('tall picture keeps its bubble on one page and preserves offsets', () {
+    final content = ChapterContent(
+      blocks: const [
+        ChapterImage(
+          url: 'https://images.test/a',
+          width: 30,
+          height: 500,
+          ideaIndex: 20000,
+        ),
+        ChapterParagraph('下一段', paraIndex: 7),
+      ],
+    );
+    final original = _layout(content: content);
+    final layout = ReaderChapterLayout(
+      title: '第一章 山间来信',
+      content: content,
+      spec: original.spec,
+      paragraphBubbles: const {20000: 17},
+      bubbleBuilder: (id, count, variant) => Text('$count'),
+    );
+    final dark = _layout(
+      content: content,
+      preferences: const ReaderPreferences(
+        fontSize: 18,
+        titleSize: 20,
+        themePreset: ReaderThemePreset.dark,
+      ),
+    ).spec;
+    expect(original.blocks[1].imageBubble, isNull);
+    for (final value in [layout, layout.withVisualSpec(dark)]) {
+      final image = value.blocks[1];
+      expect(image.imageBubble, isNotNull);
+      expect(image.height, value.spec.pageHeight);
+      expect(image.lines, hasLength(1));
+      expect(value.blocks.last.start, original.blocks.last.start);
+      expect(value.blocks.last.paraIndex, 7);
+    }
+  });
+
   test('display selection maps to the AI snapshot without the title shift', () {
     final content = ChapterContent(
       blocks: const [ChapterParagraph('第一段。'), ChapterParagraph('第二段。')],

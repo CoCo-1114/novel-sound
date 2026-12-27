@@ -48,8 +48,6 @@ const _hiddenTags = {
   'noscript',
   'title',
 };
-final _lineBreaks = RegExp(r'\r\n?|[\u0085\u2028\u2029]');
-final _edgeMarkers = RegExp(r'^[\u200B\uFEFF]+|[\u200B\uFEFF]+$');
 final _titleSpaces = RegExp(r'\s+');
 
 /// Inline content markers that are data for other pages, never 正文. The
@@ -205,16 +203,19 @@ class ChapterContent {
   factory ChapterContent.fromPlainText(
     String text, {
     bool illustrationsChecked = false,
-  }) => ChapterContent(
-    blocks: [for (final p in splitChapterParagraphs(text)) ChapterParagraph(p)],
-    legacyText: splitChapterParagraphs(text).join('\n'),
-    illustrationsChecked: illustrationsChecked,
-    paragraphIdsChecked: false,
-    // Plain text carries no markup, so nothing here has been examined for a
-    // timeline yet; a later illustrated fetch may still supply one.
-    timelineChecked: false,
-    blockTypesChecked: illustrationsChecked,
-  );
+  }) {
+    final paragraphs = splitChapterParagraphs(text);
+    return ChapterContent(
+      blocks: [for (final p in paragraphs) ChapterParagraph(p)],
+      legacyText: paragraphs.join('\n'),
+      illustrationsChecked: illustrationsChecked,
+      paragraphIdsChecked: false,
+      // Plain text carries no markup, so nothing here has been examined for a
+      // timeline yet; a later illustrated fetch may still supply one.
+      timelineChecked: false,
+      blockTypesChecked: illustrationsChecked,
+    );
+  }
 
   bool get isEmpty => blocks.isEmpty;
   bool get hasImages => blocks.any((block) => block is ChapterImage);
@@ -886,13 +887,35 @@ String normalizeChapterText(
 /// Soft line wrapping and the two-character first-line indent are display
 /// concerns, so cached text keeps its content and internal spacing intact.
 List<String> splitChapterParagraphs(String text, {String chapterTitle = ''}) {
-  final paragraphs = sanitizeTxtForDisplay(text)
-      .replaceAll(_lineBreaks, '\n')
-      .replaceAll('\u00A0', ' ')
-      .split('\n')
-      .map((line) => line.trim().replaceAll(_edgeMarkers, '').trim())
-      .where((line) => line.isNotEmpty)
-      .toList();
+  final paragraphs = <String>[];
+  var start = 0;
+  var needsCleanup = false;
+  for (var i = 0; i <= text.length; i++) {
+    // Treat end of input as a final line break. Empty lines are discarded,
+    // so CR followed by LF also produces just one paragraph boundary.
+    final unit = i == text.length ? 0x0a : text.codeUnitAt(i);
+    if (unit != 0x0a &&
+        unit != 0x0d &&
+        unit != 0x85 &&
+        unit != 0x2028 &&
+        unit != 0x2029) {
+      // Only C0, DEL, C1, NBSP and BOM can require display substitutions.
+      if (unit < 0x20 || (unit >= 0x7f && unit <= 0xa0) || unit == 0xfeff) {
+        needsCleanup = true;
+      }
+      continue;
+    }
+    if (i > start) {
+      var line = text.substring(start, i);
+      if (needsCleanup) {
+        line = sanitizeTxtForDisplay(line).replaceAll('\u00a0', ' ');
+      }
+      final paragraph = _trimParagraph(line);
+      if (paragraph.isNotEmpty) paragraphs.add(paragraph);
+    }
+    start = i + 1;
+    needsCleanup = false;
+  }
   if (chapterTitle.trim().isNotEmpty &&
       paragraphs.isNotEmpty &&
       paragraphs.first.replaceAll(_titleSpaces, '') ==
@@ -900,4 +923,21 @@ List<String> splitChapterParagraphs(String text, {String chapterTitle = ''}) {
     paragraphs.removeAt(0);
   }
   return List.unmodifiable(paragraphs);
+}
+
+// The display sanitizer maps BOM and unsafe controls to U+200B. Remove one
+// run of these markers at each end, then trim newly exposed whitespace once.
+// Repeating to a fixed point would change legacy text offsets.
+String _trimParagraph(String line) {
+  final text = line.trim();
+  var start = 0;
+  var end = text.length;
+  while (start < end && text.codeUnitAt(start) == 0x200b) {
+    start++;
+  }
+  while (end > start && text.codeUnitAt(end - 1) == 0x200b) {
+    end--;
+  }
+  if (start == 0 && end == text.length) return text;
+  return text.substring(start, end).trim();
 }

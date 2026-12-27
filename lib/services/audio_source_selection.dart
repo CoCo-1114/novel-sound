@@ -16,11 +16,116 @@ class AudioSourceSelectionResult {
   final String chapterId;
   final String landingMode;
   final Duration position;
-  bool get mapped => landingMode == 'text_range' || landingMode == 'paragraph';
+  bool get mapped =>
+      landingMode == 'text_range' ||
+      landingMode == 'paragraph' ||
+      landingMode == 'subtitle';
 }
 
 typedef _TextAudioAnchor = ({String chapterId, int paragraph, int offset});
 typedef _AudioLanding = ({Duration position, String mode});
+
+// 同章的两个音色可能没有正文时间点，仍有逐句字幕。重复台词只有在
+// 前后文也能唯一确定时才采用，避免把后半章的对话定位到第一次出现处。
+int? _matchingCueStart(SubtitleTrack from, Duration at, SubtitleTrack to) {
+  final index = from.indexAt(at);
+  if (index < 0 || to.isEmpty) return null;
+  final text = from.cues[index].text;
+  if (text.isEmpty) return null;
+  String? line(SubtitleTrack track, int i) =>
+      i < 0 ? null : track.cues.elementAtOrNull(i)?.text;
+
+  final before = line(from, index - 1), after = line(from, index + 1);
+  bool contextMatches(SubtitleTrack track, int i) =>
+      before == line(track, i - 1) && after == line(track, i + 1);
+
+  var repeated = false;
+  for (var i = 0; i < from.cues.length; i++) {
+    if (i != index && from.cues[i].text == text) {
+      if (contextMatches(from, i)) return null;
+      repeated = true;
+    }
+  }
+  int? match, contextual;
+  for (var i = 0; i < to.cues.length; i++) {
+    final cue = to.cues[i];
+    if (cue.text != text) continue;
+    if (match != null) repeated = true;
+    match = cue.startMs;
+    if (!contextMatches(to, i)) continue;
+    if (contextual != null) return null;
+    contextual = cue.startMs;
+  }
+  if (repeated || match != null) return repeated ? contextual : match;
+
+  // Some voices divide one sentence into two cues. Require the entire
+  // sentence on both sides, starting and ending at real cue boundaries.
+  // Never pick an occurrence by proximity or a shared prefix.
+  if (text.length > 256) return null;
+  int? grouped(String sentence) {
+    if (sentence.length < 8) return null;
+    final target = _uniqueCueBoundary(to, sentence);
+    if (target == null || _uniqueCueBoundary(from, sentence) != index) {
+      return null;
+    }
+    return to.cues[target].startMs;
+  }
+
+  final split = grouped(text);
+  if (after == null || after.isEmpty || text.length + after.length > 256) {
+    return split;
+  }
+  final merged = grouped(text + after);
+  if (split != null && merged != null && split != merged) return null;
+  return split ?? merged;
+}
+
+// Compare without joining every adjacent pair in a long chapter.
+int? _uniqueCueBoundary(SubtitleTrack track, String sentence) {
+  int? found;
+  for (var i = 0; i < track.cues.length; i++) {
+    final first = track.cues[i].text;
+    if (first.isEmpty || !sentence.startsWith(first)) continue;
+    if (first.length < sentence.length) {
+      final second = track.cues.elementAtOrNull(i + 1)?.text;
+      if (second == null ||
+          first.length + second.length != sentence.length ||
+          !sentence.startsWith(second, first.length)) {
+        continue;
+      }
+    }
+    if (found != null) return null;
+    found = i;
+  }
+  return found;
+}
+
+_AudioLanding _sameChapterLanding(
+  SubtitleTrack from,
+  SubtitleTrack to,
+  Duration position,
+  Duration oldDuration,
+  Duration newDuration,
+) {
+  final ms = _matchingCueStart(from, position, to);
+  if (ms != null &&
+      ms >= 0 &&
+      (newDuration <= Duration.zero || ms < newDuration.inMilliseconds)) {
+    return (position: Duration(milliseconds: ms), mode: 'subtitle');
+  }
+  // The two voices need not read at the same rate. Scale only within the
+  // same chapter, and keep estimates distinct from a confirmed text match.
+  if (oldDuration.inMilliseconds > 0) {
+    final estimate = _AudioPlaybackController._estimatedFromFraction(
+      position.inMilliseconds / oldDuration.inMilliseconds,
+      newDuration,
+    );
+    if (estimate != null) {
+      return (position: estimate, mode: 'chapter_fraction');
+    }
+  }
+  return (position: position, mode: 'elapsed');
+}
 
 class _AudioSelectionTransaction {
   _AudioSelectionTransaction(this.generation, this.oldPlayer);
@@ -30,8 +135,10 @@ class _AudioSelectionTransaction {
   final subscriptions = <StreamSubscription<dynamic>>[];
   final ready = Completer<void>();
   final cancelled = Completer<void>();
+  Future<SubtitleTrack>? firstSubtitles;
   Object? error;
   bool installed = false;
+  bool carriesPausedSeek = false;
   bool finishing = false;
   bool preferenceSaved = false;
   Duration baseline = Duration.zero;
@@ -49,6 +156,25 @@ class _AudioSelectionTransaction {
 
   void paused() {
     if (!ready.isCompleted) ready.complete();
+  }
+
+  // Android acknowledges create immediately after prepare(). Keep the old
+  // voice audible until STATE_READY, or abandon the wait on pause/error.
+  Future<void> waitForBuffer(NativePlayer candidate) async {
+    if (!candidate.buffering) return;
+    final buffered = Completer<void>();
+    final sub = candidate.bufferingStream.listen((value) {
+      if (!value && !buffered.isCompleted) buffered.complete();
+    });
+    try {
+      await Future.any([
+        buffered.future,
+        ready.future,
+        cancelled.future,
+      ]).timeout(const Duration(seconds: 1), onTimeout: () {});
+    } finally {
+      await sub.cancel();
+    }
   }
 
   Future<void> cancelSubscriptions() async {
@@ -638,10 +764,29 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         position: _player!.position,
       );
     }
-    // Keep one proven fallback. A second choice replaces a paused unproven
-    // target only after its retained fallback has been restored.
-    if (_stagedSelection?.installed == true) {
-      await _rollbackSourceSelection(_stagedSelection!, resume: false);
+    // Rolling back an unplayed voice restores the proven decoder, but a
+    // paused seek belongs to the timeline the user just saw.
+    final staged = _stagedSelection;
+    final pausedSeek =
+        staged != null &&
+            staged.installed &&
+            !_wantPlay &&
+            !_completed &&
+            _mode == 'tts' &&
+            choice.kind == AudioSourceKind.intelligent &&
+            choice.bookId == _bookId &&
+            _activeIndex == _index &&
+            (staged.carriesPausedSeek || _position.value != staged.baseline)
+        ? (
+            chapter: _chapters[_index].itemId,
+            position: _position.value,
+            duration: _duration,
+            anchor: _captureTextAnchor(_position.value),
+            subtitles: _subtitlesEstimated ? SubtitleTrack.empty : _subtitles,
+          )
+        : null;
+    if (staged != null && staged.installed) {
+      await _rollbackSourceSelection(staged, resume: false);
     }
     final transaction = _AudioSelectionTransaction(_generation, _player);
     _stagedSelection = transaction;
@@ -669,63 +814,154 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         choice.bookId,
         directory,
       );
-      var anchor = _captureTextAnchor(_resumePosition);
-      final index = _selectionChapter(ordered, anchor);
+      final currentAnchor = _captureTextAnchor(_resumePosition);
+      final index = _selectionChapter(ordered, currentAnchor);
       final chapterId = ordered[index].itemId;
       final currentChapterId = _chapters.isEmpty
           ? null
           : _chapters[_index].itemId;
       final currentChapterCompleted =
           _completed && currentChapterId == chapterId;
-      var saved = await _history
-          .load(choice.bookId)
-          .catchError((Object _) => null);
+      // Only a live, unfinished TTS chapter supersedes the target's history.
+      final sameChapterVoice =
+          choice.kind == AudioSourceKind.intelligent &&
+          _mode == 'tts' &&
+          choice.bookId == _bookId &&
+          chapterId == currentChapterId &&
+          _activeIndex == _index &&
+          transaction.oldPlayer != null &&
+          !currentChapterCompleted;
+      final seek = sameChapterVoice && pausedSeek?.chapter == chapterId
+          ? pausedSeek
+          : null;
+      transaction.carriesPausedSeek = seek != null;
+      final anchor = seek == null ? currentAnchor : seek.anchor;
+      final fromSubtitles =
+          seek?.subtitles ??
+          (_subtitlesEstimated ? SubtitleTrack.empty : _subtitles);
+      final saved = sameChapterVoice
+          ? null
+          : await _history.load(choice.bookId).catchError((Object _) => null);
       final source = await _selectionSource(choice, chapterId);
       if (!current()) throw StateError('声音切换已取消');
       _AudioPlaybackController._validateAudioSource(source, chapterId);
       final track = await _selectionTrack(choice, chapterId, source.toneId);
       if (!current()) throw StateError('声音切换已取消');
       if (isIOSPlatform && !_appActive) throw StateError('请回到前台切换声音');
+      // Move the normal first subtitle request forward while the old voice
+      // still plays. A slow response can still populate the new player later.
+      var targetSubtitles = SubtitleTrack.empty;
+      if (sameChapterVoice &&
+          (anchor == null || track.isEmpty) &&
+          fromSubtitles.isNotEmpty) {
+        // Rolling back an unplayed voice restores the original decoder's
+        // track too. Reuse it only for that exact chapter and voice. A second
+        // fetch can time out and turn a known sentence into a percentage.
+        final returningToOriginal =
+            seek != null &&
+            source.toneId == _toneId &&
+            !_subtitlesEstimated &&
+            _subtitles.isNotEmpty;
+        final first = transaction.firstSubtitles = returningToOriginal
+            ? Future.value(_subtitles)
+            : Future.sync(
+                () => _loadSubtitles(
+                  chapterId,
+                  source.toneId,
+                  cancel: transaction.cancelled.future,
+                ),
+              );
+        try {
+          targetSubtitles = await first.timeout(const Duration(seconds: 1));
+        } catch (_) {
+          // _refreshSubtitles owns the original request and its retry budget.
+        }
+        if (!current()) throw StateError('声音切换已取消');
+      }
+
+      _AudioLanding resolveLanding(Duration duration, Duration oldPosition) {
+        final anchor = seek == null
+            ? _captureTextAnchor(oldPosition)
+            : seek.anchor;
+        var landing = _selectionLanding(
+          track,
+          anchor,
+          saved,
+          ordered,
+          index,
+          targetToneId: source.toneId,
+        );
+        if (sameChapterVoice &&
+            landing.mode == 'chapter_start' &&
+            oldPosition > Duration.zero) {
+          landing = _sameChapterLanding(
+            fromSubtitles,
+            targetSubtitles,
+            oldPosition,
+            seek?.duration ?? _duration,
+            duration,
+          );
+        }
+        landing = (
+          position: _AudioPlaybackController._boundedPosition(
+            landing.position,
+            duration,
+          ),
+          mode: landing.mode,
+        );
+        if (currentChapterCompleted && landing.mode == 'chapter_start') {
+          landing = (position: duration, mode: 'completed_current');
+        }
+        return landing;
+      }
+
+      // Prepare the new decoder at a verified sentence while the previous
+      // voice is audible. Re-evaluate after pausing in case it crossed a cue.
+      final initial = isAndroidPlatform && sameChapterVoice
+          ? resolveLanding(
+              source.duration ?? Duration.zero,
+              seek?.position ?? _resumePosition,
+            )
+          : null;
+      final startMs =
+          initial != null &&
+              (initial.mode == 'subtitle' ||
+                  initial.mode == 'text_range' ||
+                  initial.mode == 'paragraph') &&
+              initial.position > Duration.zero
+          ? initial.position.inMilliseconds
+          : null;
       final player = transaction.player =
           request.playerFactory?.call() ?? NativePlayer(audioOnly: true);
       player.iosMediaOwner = _mediaOwner;
       transaction.subscriptions.add(
         player.errorStream.listen(transaction.fail),
       );
-      await player.create(source.url, source.keyHex);
+      await player.create(source.url, source.keyHex, startMs: startMs);
       if (!current()) throw StateError('声音切换已取消');
       if (player.lastError case final error?) throw error;
       if (transaction.error case final error?) throw error;
       await player.setRate(_rate);
       if (!current()) throw StateError('声音切换已取消');
+      if (startMs != null && _wantPlay && transaction.oldPlayer!.playing) {
+        await transaction.waitForBuffer(player);
+        if (!current()) throw StateError('声音切换已取消');
+        if (player.lastError case final error?) throw error;
+        if (transaction.error case final error?) throw error;
+      }
       // Freeze the old source only when the candidate is configured. Position
       // can advance during network preparation, so capture the anchor again.
       await transaction.oldPlayer?.pause();
       if (!current()) throw StateError('声音切换已取消');
-      anchor = _captureTextAnchor(_resumePosition);
-      var landing = _selectionLanding(
-        track,
-        anchor,
-        saved,
-        ordered,
-        index,
-        targetToneId: source.toneId,
-      );
       final duration = player.duration > Duration.zero
           ? player.duration
           : source.duration ?? Duration.zero;
-      landing = (
-        position: _AudioPlaybackController._boundedPosition(
-          landing.position,
-          duration,
-        ),
-        mode: landing.mode,
-      );
-      if (currentChapterCompleted && landing.mode == 'chapter_start') {
-        landing = (position: duration, mode: 'completed_current');
-      }
+      final oldPosition = seek?.position ?? _resumePosition;
+      final landing = resolveLanding(duration, oldPosition);
       transaction.baseline = landing.position;
-      await player.seek(landing.position);
+      if (player.position != landing.position) {
+        await player.seek(landing.position);
+      }
       if (!current()) throw StateError('声音切换已取消');
       if (player.lastError case final error?) throw error;
       if (transaction.error case final error?) throw error;
@@ -799,6 +1035,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         'event=source_selected '
             'source_book=${request.bookId} target_book=$_bookId '
             'target_tone=$_toneId chapter=$chapterId mode=${landing.mode} '
+            'from_ms=${oldPosition.inMilliseconds} '
             'position_ms=${landing.position.inMilliseconds}',
       );
       if (remember) {
@@ -960,13 +1197,14 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     });
     unawaited(_loadExcerpt(ordered[index].itemId));
     unawaited(_publishExtras(_loadExtrasSafely(), _settingsGeneration));
-    final cancellation = _trackCancellation = Completer<void>();
+    final cancellation = _trackCancellation = transaction.cancelled;
     unawaited(
       _refreshSubtitles(
         generation,
         ordered[index].itemId,
         source.toneId,
         cancellation.future,
+        firstAttempt: transaction.firstSubtitles,
       ),
     );
   }

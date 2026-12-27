@@ -90,6 +90,7 @@ private class ReaderEpubView(
         val epoch: Long, val section: Int, val key: String, val revision: Any,
         val html: String, val projection: JSONObject, val offset: Int,
         val chapterId: String = "", val decorations: JSONArray = JSONArray(),
+        val hasPrevious: Boolean? = null, val hasNext: Boolean? = null,
     )
     private data class PreparedWindow(
         val epoch: Long, val documents: List<Prepared>, val activeKey: String,
@@ -259,7 +260,9 @@ private class ReaderEpubView(
         section = nextSection; ready = false; layoutRevision = 0; lastPosition = null
         latestDecorations.clear(); preparedWindow = null; allowedPrivateAssets = assets
         val current = Prepared(++epoch, section, value.getString("docKey"), value.opt("contentRevision") ?: 0,
-            withViewport(value.getString("html")), projection, value.optInt("offset", 0))
+            withViewport(value.getString("html")), projection, value.optInt("offset", 0),
+            hasPrevious = value.opt("hasPrevious") as? Boolean,
+            hasNext = value.opt("hasNext") as? Boolean)
         prepared = current
         prepareResult = result
         prepareTimeout = Runnable { if (prepared === current && prepareResult != null) failPending("PREPARE_TIMEOUT", "EPUB 排版超时") }.also { handler.postDelayed(it, 30000) }
@@ -447,7 +450,8 @@ private class ReaderEpubView(
     private fun hasContinuation(direction: Int, current: Prepared): Boolean {
         val window = preparedWindow
         return readerEpubHasContinuation(
-            direction, window != null, window?.hasPrevious == true, window?.hasNext == true,
+            direction, window != null || (current.hasPrevious != null && current.hasNext != null),
+            window?.hasPrevious ?: (current.hasPrevious == true), window?.hasNext ?: (current.hasNext == true),
             current.section, sections.size,
         )
     }

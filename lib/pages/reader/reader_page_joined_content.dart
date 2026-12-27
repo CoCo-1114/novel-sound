@@ -81,8 +81,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
         ensureActive();
         if (snapshotChanged()) continue;
         final content = ChapterContent.fromCacheText(loaded.text);
-        if (!_nativeEpub &&
-            content.withoutLeadingTitle(chapter.title).isEmpty) {
+        if (_missingChapterBody(chapter, content)) {
           throw ApiException('正文为空');
         }
         await _replacementStore.load();

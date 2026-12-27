@@ -672,7 +672,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           _chapterCache[chapter.itemId] ??
           loaded.text;
       final content = _parsedChapterBody(chapter, text);
-      if (!_nativeEpub && content.withoutLeadingTitle(chapter.title).isEmpty) {
+      if (_missingChapterBody(chapter, content)) {
         throw const EmptyChapterException();
       }
       final replacement = await _replaceContent(content, chapter.title);
@@ -899,6 +899,18 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     return _chapterText(chapter, readDiskCache: false);
   }
 
+  bool _missingChapterBody(Chapter chapter, ChapterContent content) {
+    final document = _epubDocument;
+    // EPUB preparation has already checked the original DOM. A title page
+    // can contain just a heading, and SVG need not have a plain-text block.
+    if (document != null &&
+        !document.placeholders.contains(chapter.itemId) &&
+        (_nativeEpub || !content.isEmpty)) {
+      return false;
+    }
+    return content.withoutLeadingTitle(chapter.title).isEmpty;
+  }
+
   Future<String> _fetchChapter(
     Chapter chapter, {
     bool forDownload = false,
@@ -947,7 +959,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           ? ChapterContent.fromCacheText(text)
           : ChapterContent.fromPlainText(text, illustrationsChecked: true);
     }
-    if (content.withoutLeadingTitle(chapter.title).isEmpty) {
+    if (_missingChapterBody(chapter, content)) {
       throw const EmptyChapterException();
     }
     return content.toCacheText();

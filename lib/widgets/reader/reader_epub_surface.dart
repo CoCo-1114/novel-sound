@@ -269,6 +269,8 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       else
         [widget.docKey, widget.contentRevision],
       widget.privateAssets,
+      widget.hasPrevious,
+      widget.hasNext,
     ]);
     final decorationsKey = jsonEncode(
       joined
@@ -311,9 +313,9 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
           'viewportY': widget.initialViewportY,
         },
         'documents': widget.windowDocuments,
-        'hasPrevious': widget.hasPrevious,
-        'hasNext': widget.hasNext,
       },
+      'hasPrevious': widget.hasPrevious,
+      'hasNext': widget.hasNext,
     };
     if (prepare) {
       if (joined) {

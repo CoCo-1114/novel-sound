@@ -64,7 +64,7 @@ class _OutlineEntry {
 /// Publisher chapters overlay the immutable spine. One section can own many
 /// ranges and a range may continue through additional unlisted resources.
 class EpubChapterIndex {
-  static const version = 2;
+  static const version = 3;
   final EpubChapterIndex? _original;
   EpubChapterIndex._(this.roots, [this._original]) {
     void add(ReaderEpubNavigationNode n) {

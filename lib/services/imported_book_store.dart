@@ -140,6 +140,7 @@ class ImportedBook {
     if (sourceByteLength != null) 'sourceByteLength': sourceByteLength,
     if (sourceFileName != null) 'sourceFileName': sourceFileName,
     if (epubChapterCount != null) 'epubChapterCount': epubChapterCount,
+    if (format == 'epub') 'epubOutlineVersion': EpubChapterIndex.version,
     'chapters': [
       for (var index = 0; index < chapters.length; index++)
         {
@@ -801,7 +802,7 @@ class ImportedBookStore {
         sourceSha256: sourceSha256,
         sourceByteLength: byteLength,
         sourceFileName: fileName,
-        epubChapterCount: parsed.epub?.outline?.count,
+        epubChapterCount: parsed.epub?.directoryCount,
         chapters: chapters,
         chapterFiles: files,
       );
@@ -1010,6 +1011,26 @@ class ImportedBookStore {
     try {
       final raw = jsonDecode(await manifest.readAsString(encoding: utf8));
       if (raw is! Map) return null;
+      // Existing imports retain book.json and the original file coordinates.
+      // Use only a derived index for this exact source after its first reopen.
+      if (raw['format'] == 'epub' &&
+          raw['epubOutlineVersion'] != EpubChapterIndex.version &&
+          raw['sourceSha256'] is String) {
+        final cache = File(
+          '${manifest.parent.path}/epub-document-v2/outline-v${EpubChapterIndex.version}.json',
+        );
+        try {
+          if (await cache.exists()) {
+            final index = jsonDecode(await cache.readAsString()) as Map;
+            if (index['sourceHash'] == raw['sourceSha256'] &&
+                index['directoryCount'] is int) {
+              raw['epubChapterCount'] = index['directoryCount'];
+            }
+          }
+        } catch (_) {
+          // A damaged derived index is rebuilt when opening the book.
+        }
+      }
       return _importedBookFromManifest(
         raw,
         expectedId: id,
@@ -1474,6 +1495,7 @@ ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
   final chapters = <ParsedBookChapter>[];
   final sections = <ParsedReaderEpubSection>[];
   final sectionText = <EpubSectionText>[];
+  final placeholders = <int>[];
   final guide = <String, String>{
     for (final ref in elements.where((e) => e.localName == 'reference'))
       if (ref.getAttribute('href') != null)
@@ -1520,12 +1542,21 @@ ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
     final chapterTitle = heading.isEmpty ? '第${chapters.length + 1}章' : heading;
     final cache = content.toCacheText();
     final fileName = path.split('/').last.toLowerCase();
+    final placeholder = _isEpubPlaceholder(
+      body,
+      content,
+      heading,
+      fileName,
+      guide[path],
+    );
+    if (placeholder) placeholders.add(sections.length);
     sectionText.add(
       EpubSectionText(
         content,
         chapterTitle,
         anchors,
         exclude:
+            placeholder ||
             spine[spineIndex].getAttribute('linear') == 'no' ||
             guide[path] == 'toc' ||
             item.properties.contains('nav') ||
@@ -1582,8 +1613,65 @@ ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
       sections: sections,
       navigation: navigation,
       outline: EpubChapterIndex.build(navigation, sectionText, sections),
+      placeholders: placeholders,
     ),
   );
+}
+
+// Do not infer readability from word counts. A full-page illustration, a
+// semantic title page or a short copyright notice can legitimately have none.
+bool _isEpubPlaceholder(
+  html_dom.Element body,
+  ChapterContent content,
+  String heading,
+  String fileName,
+  String? guideType,
+) {
+  if (!content.isEmpty &&
+      (heading.isEmpty ||
+          content.blocks.length > 1 ||
+          !content.withoutLeadingTitle(heading).isEmpty)) {
+    return false;
+  }
+  if (body.querySelector('img,svg,picture,math,object,video,audio,canvas') !=
+          null ||
+      [body, ...body.querySelectorAll('[style]')].any(
+        (element) => RegExp(
+          r'background(?:-image)?\s*:[^;]*url\(',
+          caseSensitive: false,
+        ).hasMatch(element.attributes['style'] ?? ''),
+      )) {
+    return false;
+  }
+  if (content.isEmpty) return true;
+  // A heading with no body may be a volume separator. Keep explicitly marked
+  // front matter even when the only printable line is the title itself.
+  const special = {
+    'titlepage',
+    'title-page',
+    'cover',
+    'copyright-page',
+    'copyright',
+    'halftitlepage',
+  };
+  if (special.contains(guideType) ||
+      special.contains(fileName.split('.').first) ||
+      const {'封面', '扉页', '题名页', '版权页'}.contains(heading.trim())) {
+    return false;
+  }
+  for (final element in [
+    body,
+    ...body.querySelectorAll('[role], [epub\\:type]'),
+  ]) {
+    final types = _propertyTokens(element.attributes['epub:type']);
+    if (types.any(special.contains) ||
+        special.contains(
+          element.attributes['role']?.replaceFirst('doc-', ''),
+        )) {
+      return false;
+    }
+  }
+  return true;
 }
 
 List<ReaderEpubNavigationNode> _parseEpubNavigation({

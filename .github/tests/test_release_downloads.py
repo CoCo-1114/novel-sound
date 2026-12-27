@@ -21,7 +21,7 @@ class ReleaseDownloads(unittest.TestCase):
         paths = checkout.split("          sparse-checkout: |\n", 1)[1].split(
             "\n          sparse-checkout-cone-mode:", 1
         )[0]
-        self.assertEqual(paths.split(), ["/pubspec.yaml", "/windows/portable/"])
+        self.assertEqual(paths.split(), ["/pubspec.yaml", "/windows/portable/", "/scripts/android_update_metadata.py", "/scripts/publish_release.py", "/test/publish_release_test.py"])
 
     def test_all_downloads_start_and_finish_even_if_one_fails(self):
         step = WORKFLOW.split("      - name: Download build artifacts\n", 1)[1]

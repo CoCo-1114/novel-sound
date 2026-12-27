@@ -28,6 +28,7 @@ on:
       - 'scripts/run_rust_host_tests.ps1'
       - 'scripts/check_native_alignment.cjs'
       - 'scripts/prepare_core.cjs'
+      - 'scripts/ci_plugin_host.sh'
       - 'scripts/check_line_budget.sh'
       - 'scripts/format_all.cjs'
       - 'scripts/format_all.sh'
@@ -82,19 +83,22 @@ env:
   # kotlin.incremental is forced back on: gradle.properties disables it to dodge
   # a Windows file-locking bug ("Could not close incremental caches"), and CI is
   # Linux-only. A system property overrides the gradle.properties entry.
-  GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m" -Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false -Dkotlin.incremental=true'
+  # Let Gradle schedule independent plugin modules concurrently within
+  # the existing two-worker cap. Keep the project's 4 GiB heap for R8.
+  GRADLE_OPTS: '-Dorg.gradle.workers.max=2 -Dorg.gradle.parallel=true -Dkotlin.incremental=true'
   CMAKE_BUILD_PARALLEL_LEVEL: '2'
 
 jobs:
   apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    defaults:
+    defaults: &android_defaults
       run:
         shell: bash
         working-directory: app
     steps:
-      - name: Check out app source
+      - &app_checkout
+        name: Check out app source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: app
@@ -152,35 +156,17 @@ jobs:
       # Gradle User Home cache, and setup-java's own Gradle cache would fight
       # it (the setup-gradle docs tell you to avoid running both). setup-java
       # now only provisions the JDK.
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - &android_java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           problem-matcher: true
           distribution: temurin
           java-version: '17'
 
-      # Gradle's first-party action. Compared with setup-java's dependency-only
-      # cache it also restores the local build cache (caches/build-cache-1) and
-      # the compiled build scripts / transformed jars, which is what actually
-      # makes the second and later `flutter build apk` runs cheap. The release
-      # build reuses every cacheable task output (R8, resource shrink, CMake
-      # objects for shortplay_crypto) instead of redoing them.
-      # Cache writes are limited to master by default; PRs read only, which is
-      # the behaviour we want for a public repo's cache budget.
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@07d1f8453baaff67fb503883367f8b13e6158a54 # v6.4.0
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &android_node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          # 停用整包 Flutter SDK 缓存（单份 1.6 GB），只保留 pub 缓存，
-          # 避免挤爆仓库 10 GiB Actions Cache 配额导致 Gradle / NDK 被驱逐。
-          cache: false
-          pub-cache: true
 
       # Only the components the runner image lacks are downloaded. The
       # ubuntu-24.04 image already ships build-tools 36.0.0, platforms;android-36
@@ -196,21 +182,24 @@ jobs:
       # (actions/cache then refused to save -- "Path(s) specified in the action
       # for caching do(es) not exist" -- so these caches never worked at all).
       # This is the path actions/runner-images documents for ubuntu-24.04.
-      - name: Cache the pinned NDK
+      - &android_ndk
+        name: Cache the pinned NDK
         id: ndk-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /usr/local/lib/android/sdk/ndk/${{ env.NDK_VERSION }}
           key: android-ndk-${{ env.NDK_VERSION }}-${{ runner.os }}
 
-      - name: Cache the pinned CMake
+      - &android_cmake
+        name: Cache the pinned CMake
         id: cmake-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /usr/local/lib/android/sdk/cmake/${{ env.CMAKE_VERSION }}
           key: android-cmake-${{ env.CMAKE_VERSION }}-${{ runner.os }}
 
-      - name: Install the missing Android SDK components
+      - &android_sdk
+        name: Install the missing Android SDK components
         run: |
           sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           "$sdkmanager_bin" --licenses < <(yes) > /dev/null
@@ -230,6 +219,69 @@ jobs:
               "$NDK_VERSION" "$CMAKE_VERSION"
           fi
           printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$NDK_VERSION" >> "$GITHUB_ENV"
+
+      # Cargo builds in native/plugin_host/target and stages only the three
+      # plugin libraries. Overlap that work with Gradle and Flutter setup.
+      # A later step must observe a successful exit before restoring signing.
+      - name: Start WASM plugin host build
+        run: bash scripts/ci_plugin_host.sh android
+
+      # Restore dependencies, transformed jars and compiled build scripts.
+      # The default setup-gradle policy keeps PRs read-only.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@07d1f8453baaff67fb503883367f8b13e6158a54 # v6.4.0
+
+      # One immutable snapshot per PR and toolchain. Gradle still checks the
+      # input fingerprint of every task. Never upload the working cache.
+      - name: Restore PR plugin compilation snapshot
+        if: github.event_name == 'pull_request'
+        id: plugin-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/plugin-snapshot
+          key: android-plugin-v1-${{ github.event.pull_request.number }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/android/settings.gradle.kts') }}
+
+      - name: Enable isolated PR Gradle task cache
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir "$RUNNER_TEMP/task-cache"
+          if [[ -d "$RUNNER_TEMP/plugin-snapshot" ]]; then
+            cp -r "$RUNNER_TEMP/plugin-snapshot/." "$RUNNER_TEMP/task-cache/"
+          fi
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cat > "$init_dir/ci-plugin-cache.gradle" <<'GRADLE'
+          gradle.settingsEvaluated { settings ->
+              settings.buildCache.local.directory = new File(System.getenv('RUNNER_TEMP'), 'task-cache')
+          }
+          gradle.beforeProject { project ->
+              if (project.path == ':app') {
+                  project.tasks.configureEach { task ->
+                      task.outputs.doNotCacheIf('Exclude all app and signing outputs') { true }
+                  }
+              }
+          }
+          gradle.taskGraph.afterTask { task, state ->
+              if (state.skipMessage == 'FROM-CACHE' &&
+                  task.name in ['compileKotlin', 'compileReleaseKotlin', 'compileReleaseJavaWithJavac']) {
+                  println("CI Gradle FROM-CACHE ${task.path}")
+              }
+          }
+          GRADLE
+          echo "GRADLE_OPTS=$GRADLE_OPTS -Dorg.gradle.caching=true" >> "$GITHUB_ENV"
+
+      - &android_flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          # Keep the 1.6 GiB SDK out of the shared Gradle / NDK cache budget.
+          cache: false
+          pub-cache: true
+
+      - &configure_android
+        name: Configure Flutter for Android
+        run: |
           flutter config --android-sdk "$ANDROID_HOME" --no-analytics
 
       - name: Check the Web assets, audio diagnostics, precompiled core contract, and media fixture
@@ -241,23 +293,21 @@ jobs:
           test/check_so_freshness_test.cjs
           test/make_test_media_test.cjs
 
-      - name: Resolve Dart package dependencies
+      - &locked_pub_get
+        name: Resolve Dart package dependencies
         run: flutter pub get --enforce-lockfile
 
       - name: Stage checked-in Android core binaries
         run: node scripts/prepare_core.cjs --stage-android
 
-      - name: Build and stage open-source WASM plugin host (libfq_plugin_host.so)
+      - name: Require successful WASM plugin host build for all three ABIs
+        timeout-minutes: 10
         run: |
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-          node scripts/build_plugin_host.cjs --android
+          bash scripts/ci_plugin_host.sh wait
           for abi in arm64-v8a armeabi-v7a x86_64; do
             test -s "android/app/src/main/jniLibs/$abi/libfq_plugin_host.so"
             ls -lh "android/app/src/main/jniLibs/$abi/libfq_plugin_host.so"
           done
-
-      - name: Host FFI integration tests (Dart -> FRB -> precompiled core, mock upstream)
-        run: bash scripts/run_rust_host_tests.sh
 
       - name: Check the Android Rust core libraries
         run: |
@@ -374,23 +424,10 @@ jobs:
           printf 'has_release_signing=true\n' >> "$GITHUB_OUTPUT"
           printf 'Verified release signing certificate: %s\n' "$actual_signer"
 
-      # Analysis/tests now live in the `dart-gate` job, which runs in parallel
-      # with this one. Two reasons it moved out:
-      #   1. It is the single largest step (~5.5 min of a ~14 min run) and it
-      #      shares no inputs with the native/Gradle build,
-      #      so running it inside this job serialised work that can overlap.
-      #   2. `flutter test` registers the dev-only integration_test plugin, so
-      #      this release build had to re-resolve packages afterwards to keep
-      #      that module out of release registration. With the tests in another
-      #      job that hazard no longer exists on this path.
-      # The trade-off is one extra Flutter SDK install on the gate's runner;
-      # the pub get below still has to run because the release build needs the
-      # resolved package config and the regenerated plugin registrant.
       - name: Compile release APKs (ARM64 + ARMv7)
         # --split-per-abi produces one APK per ABI (app-arm64-v8a-release.apk,
         # app-armeabi-v7a-release.apk) instead of a fat APK, so a 32-bit
         # device does not download the ARM64 native libraries and vice versa.
-        # Keep pub enabled to regenerate the release plugin registrant after tests.
         env:
           FQAPP_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'preview') || 'ci' }}
           FQAPP_ANDROID_UPDATES: ${{ github.repository == 'ch6vip/novel-sound' && steps.signing.outputs.has_release_signing == 'true' && github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/master') }}
@@ -421,9 +458,46 @@ jobs:
             --dart-define="FQAPP_BUILD_REPOSITORY=$GITHUB_REPOSITORY" \
             --dart-define="FQAPP_VPS_HMAC_SECRET=$FQAPP_VPS_HMAC_SECRET"
 
-      - name: Test Android runtime boundaries
-        working-directory: app/android
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2
+      # Gradle 9.5 writes a METADATA record first in each cache archive.
+      # Export only known plugin compiler outputs, excluding all transforms,
+      # app tasks, Flutter assets, tests, signing material and APKs.
+      - name: Select up to 32 MiB of plugin compiler outputs
+        if: github.event_name == 'pull_request' && steps.plugin-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, shutil, tarfile
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          out = root / 'plugin-snapshot'
+          plugins = {
+              'connectivity_plus', 'file_selector_android', 'flutter_secure_storage',
+              'integration_test', 'jni', 'jni_flutter', 'media_kit_video',
+              'package_info_plus', 'shared_preferences_android', 'sqflite_android',
+              'url_launcher_android', 'wakelock_plus',
+          }
+          allowed = {':gradle:compileKotlin'} | {
+              f':{plugin}:compileRelease{language}' for plugin in plugins
+              for language in ('Kotlin', 'JavaWithJavac')
+          }
+          size = 0
+          for entry in (root / 'task-cache').iterdir():
+              if not re.fullmatch('[a-f0-9]{32}', entry.name) or not entry.is_file():
+                  continue
+              if size + entry.stat().st_size > 32 * 1024 * 1024:
+                  continue
+              with tarfile.open(entry, 'r|*') as archive:
+                  first = archive.next()
+                  if not first or first.name != 'METADATA' or not first.isfile():
+                      continue
+                  metadata = archive.extractfile(first).read(4096).decode('latin1')
+              task = next((line[9:] for line in metadata.splitlines() if line.startswith('identity=')), '')
+              task = task.replace(r'\:', ':')
+              if task in allowed:
+                  out.mkdir(exist_ok=True)
+                  shutil.copyfile(entry, out / entry.name)
+                  size += entry.stat().st_size
+                  print('Selected', task)
+          print('Plugin snapshot bytes:', size)
+          PY
 
       - name: Verify APK contents, signing, and 16 KiB alignment
         env:
@@ -611,20 +685,54 @@ jobs:
         if: always()
         run: rm -f -- "$RUNNER_TEMP/fqapp-release.jks"
 
+  # These two checks do not consume a signed APK. Run them on a separate
+  # checkout so test plugin registration cannot affect the release build.
+  # The release resolver requires success of this entire workflow.
+  android-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults: *android_defaults
+    steps:
+      - *app_checkout
+      - *android_java
+      - *android_node
+      - *android_ndk
+      - *android_cmake
+      - *android_sdk
+      - name: Restore Gradle dependencies
+        uses: gradle/actions/setup-gradle@07d1f8453baaff67fb503883367f8b13e6158a54 # v6.4.0
+        with:
+          cache-read-only: true
+      - *android_flutter
+      - *configure_android
+      - *locked_pub_get
+
+      - name: Host FFI integration tests (Dart -> FRB -> precompiled core, mock upstream)
+        run: bash scripts/run_rust_host_tests.sh
+
+      # The Gradle wrapper is gitignored. Have the same Flutter SDK generate
+      # it and local.properties before invoking the original JVM test task.
+      - name: Generate Android build files for JVM tests
+        run: flutter build apk --config-only --release --target-platform android-arm,android-arm64 --split-per-abi
+
+      - name: Test Android runtime boundaries
+        working-directory: app/android
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2
+
   # The Dart gate used to be four steps inside `apk`. It has no dependency on
   # the Android toolchain, the NDK or Gradle -- only the checked-in core,
   # Flutter SDK and resolved package config -- so it runs here in
   # parallel and drops ~5.5 minutes off the wall clock of the apk job.
   #
-  # It is NOT a reduced suite: the four round-robin shards dynamically partition
+  # It is NOT a reduced suite: the round-robin shards dynamically partition
   # every test/**/*_test.dart file (guarded for exact union equality, no skips
   # or duplicates), covering the same full run as `scripts/test_quick.sh --all`.
   dart-gate:
-    name: dart-gate (shard ${{ matrix.shard }}/4)
+    name: dart-gate (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -681,12 +789,12 @@ jobs:
         continue-on-error: true
         run: bash scripts/check_line_budget.sh
 
-      # 动态按轮询将 test/ 下全部 *_test.dart 分入 4 片，并断言 4 片并集与
+      # 动态按轮询将 test/ 下全部 *_test.dart 分片，并断言所有分片的并集与
       # 全量文件完全一致（无重复、无遗漏），确保新增测试文件不会悄悄漏跑。
       - name: Select and verify test shard
         env:
           SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_TOTAL: '4'
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
           python3 - <<'PY'
           import os
@@ -751,6 +859,6 @@ jobs:
           SHARD_INDEX: ${{ matrix.shard }}
         run: |
           mapfile -d '' -t shard_files < "$RUNNER_TEMP/dart-test-shard-${SHARD_INDEX}.nul"
-          printf 'Running shard %s/4 (%d test files)...\n' "$SHARD_INDEX" "${#shard_files[@]}"
+          printf 'Running shard %s (%d test files)...\n' "$SHARD_INDEX" "${#shard_files[@]}"
           test "${#shard_files[@]}" -gt 0
           flutter test --no-pub --concurrency=4 --reporter compact "${shard_files[@]}"

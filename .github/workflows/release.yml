@@ -201,6 +201,7 @@ jobs:
                   'scripts/run_rust_host_tests.ps1',
                   'scripts/check_native_alignment.cjs',
                   'scripts/prepare_core.cjs',
+                  'scripts/ci_plugin_host.sh',
                   'scripts/check_line_budget.sh',
                   'scripts/format_all.cjs',
                   'scripts/format_all.sh',

@@ -107,6 +107,17 @@ extension _ReaderPageContent on _ReaderPageState {
           if (turn != null) {
             return _buildChapterTurnHold(turn, preset);
           }
+          final job = _foregroundLayoutJob;
+          if (job != null &&
+              _paged &&
+              _needsRestore &&
+              _savedPosition == null &&
+              !_requestedStartAtEnd &&
+              _settingsPreviewSourceOffset == null &&
+              previous == null &&
+              job.spec.sameVisual(_readerLayoutSpec(constraints))) {
+            return _buildFirstPagePreview(job, preset);
+          }
           return Center(
             child: CircularProgressIndicator(
               color: preset.paletteOf(context).accentColor,
@@ -275,6 +286,56 @@ extension _ReaderPageContent on _ReaderPageState {
                   ),
                 ..._selectionHandles(scope),
                 ?_selectionBar(preset, windowPadding, constraints.biggest),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // The partial layout has no authoritative page count or restore anchor.
+  // Keep it outside the live pager, selection and progress persistence. A
+  // back gesture still belongs to the route, as with the loading indicator.
+  Widget _buildFirstPagePreview(
+    _PreparedLayoutJob job,
+    ReaderThemePreset preset,
+  ) {
+    final preview = job.preview ??= ValueNotifier<ReaderTextPage?>(
+      job.builder.completedFirstPage,
+    );
+    final accent = preset.paletteOf(context).accentColor;
+    return ValueListenableBuilder<ReaderTextPage?>(
+      valueListenable: preview,
+      builder: (context, page, _) {
+        if (page == null) {
+          return Center(child: CircularProgressIndicator(color: accent));
+        }
+        return IgnorePointer(
+          key: const ValueKey('reader-first-page-preview'),
+          child: ImageFiltered(
+            imageFilter: _readerWhitePointFilter(
+              _preferences.negativeBrightness,
+            ),
+            enabled: _preferences.negativeBrightness > 0,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: _contentBackgroundColor),
+                ReaderPageContent(
+                  page: page,
+                  spec: job.spec,
+                  imageProviderFactory: widget.imageProviderFactory,
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: LinearProgressIndicator(
+                    color: accent,
+                    semanticsLabel: '正在排版本章，当前为首页预览',
+                  ),
+                ),
               ],
             ),
           ),

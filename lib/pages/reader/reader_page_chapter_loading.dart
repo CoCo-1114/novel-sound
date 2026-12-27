@@ -1627,7 +1627,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       job.spec == spec &&
       job.bubblesVisible == bubblesVisible &&
       job.contentText == _content &&
-      job.replacementSignature == _replacementSignature(_replacement) &&
+      // A slice usually retains the original immutable chapter content.
+      // Only a replacement swap needs the full source/display comparison.
+      (identical(job.replacement, _replacement) ||
+          job.replacementSignature == _replacementSignature(_replacement)) &&
       _sameChapterIdeas(job.ideas, ideas) &&
       setEquals(job.underlines, _underlines) &&
       mapEquals(job.paragraphUnderlineColors, _paragraphUnderlineColors);
@@ -1748,6 +1751,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       job.builder.step(maxElements: 6);
     }
     if (!job.builder.isDone) {
+      final preview = job.preview;
+      if (preview != null && preview.value == null) {
+        preview.value = job.builder.completedFirstPage;
+      }
       _scheduleForegroundLayoutPump();
       return;
     }

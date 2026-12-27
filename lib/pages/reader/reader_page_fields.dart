@@ -498,4 +498,8 @@ class _PreparedLayoutJob {
   final Set<int> underlines;
   final Map<int, int> paragraphUnderlineColors;
   final ReaderChapterLayoutBuilder builder;
+
+  // Owned by this job only. A replacement job (including a rotation) starts
+  // with no preview and cannot receive the previous job's page.
+  ValueNotifier<ReaderTextPage?>? preview;
 }

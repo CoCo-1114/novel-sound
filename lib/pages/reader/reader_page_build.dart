@@ -786,6 +786,20 @@ extension _ReaderPageBuild on _ReaderPageState {
         : 0,
   );
 
+  // Menu controls use the live safe area. A temporary navigation bar must
+  // not resize the page behind them (including EPUB and the turning sheet).
+  Widget _pageSafeArea(BuildContext context, {required Widget child}) {
+    final data = MediaQuery.of(context);
+    final immersive =
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !_preferences.showSystemNavigationBar;
+    return MediaQuery(
+      data: immersive ? readerImmersivePageInsets(data) : data,
+      child: SafeArea(minimum: _readerSafeMinimum, child: child),
+    );
+  }
+
   // The live reader filters the paper and text, leaving the header, footer
   // and controls unchanged. Use the same layers for moving sheets.
   Widget _filterPagePaper(Widget child) => ImageFiltered(
@@ -835,8 +849,8 @@ extension _ReaderPageBuild on _ReaderPageState {
     final effectiveFooter = _desktopImmersive
         ? null
         : footer ?? playerPlaceholder;
-    final sheetContent = SafeArea(
-      minimum: _readerSafeMinimum,
+    final sheetContent = _pageSafeArea(
+      context,
       child: Column(
         children: [
           ?header,
@@ -1172,8 +1186,8 @@ extension _ReaderPageBuild on _ReaderPageState {
                   fit: StackFit.expand,
                   children: [
                     Positioned.fill(child: _filteredReadingBackground(context)),
-                    SafeArea(
-                      minimum: _readerSafeMinimum,
+                    _pageSafeArea(
+                      context,
                       child: Column(
                         children: [
                           ?_buildReaderHeader(

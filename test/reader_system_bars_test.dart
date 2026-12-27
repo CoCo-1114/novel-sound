@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
@@ -105,6 +106,62 @@ void main() {
           .map((call) => call.arguments['showNavigationBar']),
       [false, true, false],
     );
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('沉浸模式从菜单进入目录不重复显隐导航栏，返回正文只隐藏一次', (tester) async {
+    await const ReaderPreferences(showSystemNavigationBar: false).save();
+    await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+    await pumpReaderAndSettle(tester);
+    await tester.tapAt(tester.getRect(_surface).center);
+    await pumpReaderAndSettle(tester);
+    expect(
+      calls
+          .lastWhere((call) => call.method == 'setImmersive')
+          .arguments['showNavigationBar'],
+      isTrue,
+    );
+    calls.clear();
+    await tester.tap(find.byKey(const ValueKey('reader-catalogue-entry')));
+    await pumpReaderAndSettle(tester);
+    expect(
+      find.byKey(const ValueKey('reader-directory-scroll')),
+      findsOneWidget,
+    );
+    expect(immersiveRequests(), isEmpty);
+    await tester.binding.handlePopRoute();
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true]);
+    expect(
+      calls
+          .singleWhere((call) => call.method == 'setImmersive')
+          .arguments['showNavigationBar'],
+      isFalse,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('目录加载期间收起菜单，缓存返回后不再弹出目录或唤起导航栏', (tester) async {
+    await const ReaderPreferences(showSystemNavigationBar: false).save();
+    final cache = _DelayedDirectoryCache();
+    await pumpReaderWidget(tester, MaterialApp(home: _reader(cache: cache)));
+    await pumpReaderAndSettle(tester);
+    final center = tester.getRect(_surface).center;
+    await tester.tapAt(center);
+    await pumpReaderAndSettle(tester);
+    calls.clear();
+    await tester.tap(find.byKey(const ValueKey('reader-catalogue-entry')));
+    await tester.pump();
+    expect(cache.requested, isTrue);
+    expect(immersiveRequests(), isEmpty);
+    await tester.tapAt(center);
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true]);
+    calls.clear();
+    cache.result.complete({});
+    await pumpReaderAndSettle(tester);
+    expect(find.byKey(const ValueKey('reader-directory-scroll')), findsNothing);
+    expect(immersiveRequests(), isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -917,6 +974,7 @@ void main() {
     (tester) async {
       await const ReaderPreferences(
         showSystemNavigationBar: false,
+        fontSize: 26,
         showReadingInfo: false,
       ).save();
       await tester.binding.setSurfaceSize(const Size(390, 800));
@@ -924,7 +982,7 @@ void main() {
       final controller = SystemBottomInsetController(connectPlatform: false);
       addTearDown(controller.dispose);
       final navigator = GlobalKey<NavigatorState>();
-      final rawBottom = ValueNotifier<double>(24);
+      final rawBottom = ValueNotifier<double>(48);
       addTearDown(rawBottom.dispose);
 
       await pumpReaderWidget(
@@ -958,7 +1016,7 @@ void main() {
       await tester.pump();
       expect(
         tester.getSize(find.byKey(const ValueKey('detail-bottom-bar'))).height,
-        56 + 24,
+        56 + 48,
       );
 
       // Push reader and simulate Android hiding the navigation bar (raw -> 0).
@@ -971,33 +1029,55 @@ void main() {
 
       // Reader itself opts out via RawSystemInsets and keeps full bottom edge.
       final viewport = tester.getRect(_surface);
-      expect(viewport.bottom, greaterThan(800 - 24));
+      expect(viewport.bottom, greaterThan(800 - 48));
+
+      await tester.tapAt(Offset(viewport.right - 50, viewport.center.dy));
+      await pumpReaderAndSettle(tester);
+      final pager = find.byType(ReaderPagedView);
+      final before = tester.widget<ReaderPagedView>(pager);
+      expect(before.pageIndex, greaterThan(0));
+      void expectStablePage() {
+        final current = tester.widget<ReaderPagedView>(pager);
+        expect(tester.getRect(_surface), viewport);
+        expect(current.pageIndex, before.pageIndex);
+        expect(current.layout.pages.length, before.layout.pages.length);
+        final page = current.layout.pages[current.pageIndex];
+        final original = before.layout.pages[before.pageIndex];
+        expect((page.start, page.end), (original.start, original.end));
+      }
 
       // During the menu transition the raw inset may still be zero.
       await tester.tapAt(viewport.center);
       await pumpReaderAndSettle(tester);
       expect(
         tester.getRect(find.byKey(const ValueKey('reader-settings'))).bottom,
-        lessThanOrEqualTo(800 - 24),
+        lessThanOrEqualTo(800 - 48),
       );
+      expectStablePage();
+      rawBottom.value = 48;
+      await pumpReaderAndSettle(tester);
+      expectStablePage();
       await tester.tapAt(viewport.center);
       await pumpReaderAndSettle(tester);
-      expect(tester.getRect(_surface), viewport);
+      expectStablePage();
+      rawBottom.value = 0;
+      await pumpReaderAndSettle(tester);
+      expectStablePage();
 
       // Pop back while Android has NOT restored the nav bar yet (raw still 0).
       navigator.currentState!.pop();
       await tester.pump(const Duration(milliseconds: 100));
       expect(
         tester.getSize(find.byKey(const ValueKey('detail-bottom-bar'))).height,
-        56 + 24,
+        56 + 48,
       );
       await pumpReaderAndSettle(tester);
-      // Even after Android restores nav bar (raw -> 24), height stays identical!
-      rawBottom.value = 24;
+      // Even after Android restores nav bar (raw -> 48), height stays identical!
+      rawBottom.value = 48;
       await tester.pump();
       expect(
         tester.getSize(find.byKey(const ValueKey('detail-bottom-bar'))).height,
-        56 + 24,
+        56 + 48,
       );
       expect(tester.takeException(), isNull);
     },
@@ -1129,7 +1209,19 @@ ReaderPage _readerWithIdeas() => ReaderPage(
   ),
 );
 
+class _DelayedDirectoryCache extends MemoryChapterCache {
+  final result = Completer<Set<String>>();
+  bool requested = false;
+
+  @override
+  Future<Set<String>> cachedChapterIds(String bookId) {
+    requested = true;
+    return result.future;
+  }
+}
+
 ReaderPage _reader({
+  MemoryChapterCache? cache,
   bool empty = false,
   TextReplacementStore? replacementStore,
 }) => ReaderPage(
@@ -1138,7 +1230,7 @@ ReaderPage _reader({
   chapters: empty ? [] : [Chapter(itemId: 'c1', title: '第一章', volumeName: '')],
   startIndex: 0,
   readerStore: MemoryReaderStore(),
-  chapterCache: MemoryChapterCache(),
+  chapterCache: cache ?? MemoryChapterCache(),
   replacementStore: replacementStore,
   chapterLoader: (_) async =>
       List.generate(45, (index) => '第 $index 段阅读正文。').join('\n\n'),

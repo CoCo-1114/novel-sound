@@ -618,6 +618,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   String? get engine => _engine;
   bool get sleepAtChapterEnd => _sleepChoice.endOfChapter;
   bool get isHttpTts => httpRule != null;
+
+  // Speech Dispatcher maps 50% to its neutral volume. Keep its actual
+  // starting level local to this session until the user changes volume.
+  double _speechVolume = .5;
+  double get initialListeningVolume =>
+      isLinuxDesktop && !isHttpTts ? _speechVolume : 1;
+
   NativePlayer? get httpPlayer => _httpPlayer;
 
   int _volumeRevision = 0;
@@ -656,7 +663,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         if (closed || !_ready) return;
         if (restart && _current(token)) await SystemTts.stop();
         if (!closed && _ready) {
-          await SystemTts.setVolume(DesktopListeningVolume.level.value);
+          await SystemTts.setVolume(
+            DesktopListeningVolume.hasSelection
+                ? DesktopListeningVolume.level.value
+                : initialListeningVolume,
+          );
         }
       });
       if (restart && _current(token)) {
@@ -1449,6 +1460,19 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         _maxLength = (await SystemTts.initialize(prefs)).clamp(2, 300);
         if (!_current(token)) return;
+        if (isLinuxDesktop && !DesktopListeningVolume.hasSavedLevel) {
+          _speechVolume = prefs.volume ?? .5;
+          try {
+            final settings = await SystemTts._call<Map>('getPlaybackSettings');
+            final level = settings?['volume'];
+            if (level is num && level.isFinite && level >= 0 && level <= 1) {
+              _speechVolume = level.toDouble();
+            }
+          } catch (_) {
+            // Older runners may only support setting the volume.
+          }
+          if (!_current(token)) return;
+        }
         _expression = 0;
         if (isAndroidPlatform || isIOSPlatform) {
           try {

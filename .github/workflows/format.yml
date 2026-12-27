@@ -42,12 +42,32 @@ jobs:
       - name: Check release path synchronization
         run: python3 scripts/sync_release_paths.py --check
 
+      - name: Test CI workflows
+        run: python3 -m unittest discover -s .github/tests
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: npm
 
+      # The formatter discovers files again below. Only omit the SDK when
+      # the complete PR diff rules out Dart sources and package inputs.
+      # On Git errors, pushes, or manual runs keep the existing full setup.
+      - name: Check whether the PR needs Dart tooling
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet --no-renames "$BASE"...HEAD -- \
+              '*.dart' 'pubspec.*' '*/pubspec.*' 'analysis_options.yaml' \
+              '*/analysis_options.yaml' 'dart_test.yaml' '*/dart_test.yaml' \
+              'third_party/' 'scripts/format_all.*' '.github/workflows/format.yml'; then
+            echo 'skip_dart=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: steps.scope.outputs.skip_dart != 'true'
         with:
           flutter-version: '3.50.0'
           channel: stable
@@ -55,10 +75,12 @@ jobs:
           cache: false
           pub-cache: true
 
-      - name: Resolve formatter and Dart language settings
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          flutter pub get --enforce-lockfile
+      - name: Install Prettier
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Resolve Dart language settings
+        if: steps.scope.outputs.skip_dart != 'true'
+        run: flutter pub get --enforce-lockfile
 
       # Historical Dart formatting is migrated only when a file is edited.
       # Compare the complete PR/push range, including multi-commit pushes.

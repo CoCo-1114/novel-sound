@@ -47,27 +47,53 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &win_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &win_node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - name: Ensure unzip is available for Flutter SDK setup
-        shell: bash
+      # Pin the official ZIP digest and revision from releases_windows.json.
+      # Use preinstalled 7-Zip and keep only the lockfile-keyed Pub cache.
+      - &install_flutter
+        name: Install and verify the official Flutter SDK
+        id: flutter
+        shell: pwsh
+        env:
+          SDK_VERSION: '3.50.0'
+          SDK_SHA256: '35fb843409c80a1c69b64bbae1756bba437222f909622d83540e266e1759aab8'
+          SDK_REVISION: 'ab2912035e160d9cad6306df307576da6128ebdb'
         run: |
-          if ! command -v unzip >/dev/null 2>&1; then
-            choco install unzip --yes --no-progress
-          fi
-          unzip -v
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+          $zip = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${env:SDK_VERSION}-stable.zip"
+          curl.exe --fail --location --retry 5 --silent --show-error --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter download failed' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $env:SDK_SHA256) {
+            throw 'Flutter SDK archive SHA-256 mismatch'
+          }
+          7z x -y -bsp0 "-o$env:RUNNER_TEMP" $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed' }
+          Remove-Item -LiteralPath $zip
+          $revision = git -C $sdk rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $revision -cne $env:SDK_REVISION) { throw 'Unexpected Flutter SDK revision' }
+          "revision=$revision" >> $env:GITHUB_OUTPUT
+          "version=$env:SDK_VERSION" >> $env:GITHUB_OUTPUT
+          "PUB_CACHE=$env:LOCALAPPDATA\Pub\Cache" >> $env:GITHUB_ENV
+          "FLUTTER_ROOT=$sdk" >> $env:GITHUB_ENV
+          "$sdk\bin" >> $env:GITHUB_PATH
+          "$sdk\bin\cache\dart-sdk\bin" >> $env:GITHUB_PATH
+          "$env:LOCALAPPDATA\Pub\Cache\bin" >> $env:GITHUB_PATH
+      - &pub_dependencies
+        name: Cache Windows Pub dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          flutter-version: '3.50.0'
-          channel: stable
-          # 停用整包 Flutter SDK 缓存（约 1.8 GB），只保留 pub 缓存。
-          cache: false
-          pub-cache: true
-      - name: Resolve dependencies on the official unmodified SDK
+          path: ${{ env.PUB_CACHE }}
+          key: flutter-pub-windows-stable-${{ steps.flutter.outputs.version }}-x64-${{ steps.flutter.outputs.revision }}-${{ hashFiles('**/pubspec.lock') }}
+      - &win_packages
+        name: Resolve dependencies on the official unmodified SDK
         run: flutter pub get --enforce-lockfile
       - name: Analyze application
         run: flutter analyze --no-pub
@@ -125,6 +151,8 @@ jobs:
             'test/windows_portable_search_test.dart',
             'test/startup_prefs_failure_test.dart',
             'test/desktop_detail_layout_test.dart', 'test/desktop_platform_test.dart',
+            'test/desktop_volume_control_test.dart', 'test/desktop_volume_boost_test.dart',
+            'test/player_volume_level_test.dart', 'test/inline_video_playback_test.dart',
             'test/desktop_video_layout_test.dart', 'test/player_page_test.dart',
             'test/drama_download_store_test.dart', 'test/player_connectivity_fallback_test.dart',
             'test/book_open_entry_test.dart',
@@ -152,27 +180,11 @@ jobs:
       FFMPEG_VERSION: '9.1'
       FFMPEG_SHA256: '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-      - name: Ensure unzip is available for Flutter SDK setup
-        shell: bash
-        run: |
-          if ! command -v unzip >/dev/null 2>&1; then
-            choco install unzip --yes --no-progress
-          fi
-          unzip -v
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          flutter-version: '3.50.0'
-          channel: stable
-          cache: false
-          pub-cache: true
-      - name: Resolve dependencies on the official unmodified SDK
-        run: flutter pub get --enforce-lockfile
+      - *win_checkout
+      - *win_node
+      - *install_flutter
+      - *pub_dependencies
+      - *win_packages
       - name: Verify native archive download recovery
         shell: pwsh
         run: |
@@ -259,6 +271,13 @@ jobs:
           $env:FQAPP_TEST_MEDIA = $syntheticClip
           & ./build/verify_windows_playback_aot.exe
           if ($LASTEXITCODE -ne 0) { throw 'Desktop libmpv playback regression failed' }
+      - name: Measure desktop audio output with the packaged Windows libmpv
+        shell: pwsh
+        run: |
+          $releaseDir = (Resolve-Path 'build/windows/x64/runner/Release').Path
+          $env:LIBMPV_LIBRARY_PATH = Join-Path $releaseDir 'libmpv-2.dll'
+          flutter test --no-pub --reporter expanded scripts/verify_windows_volume_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'Windows audio gain regression failed' }
       - name: Diagnose headless libmpv playback and teardown (manual)
         if: github.event_name == 'workflow_dispatch' && inputs.verify_player
         shell: pwsh

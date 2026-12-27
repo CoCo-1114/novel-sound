@@ -14,7 +14,7 @@ import 'app_log.dart';
 import 'bytevc2_transcode.dart';
 import 'drama_download_store.dart';
 import 'drama_mute_preferences.dart';
-import 'desktop_platform.dart' show isWindowsDesktop;
+import 'desktop_platform.dart' show isMediaDesktop, isWindowsDesktop;
 import 'episode_source_cache.dart';
 import 'library_store.dart';
 import 'native_player.dart';
@@ -366,6 +366,8 @@ class InlineVideoPlayback {
     // are dropped here so it stops driving this session's notifiers.
     _detachSubscriptions();
     _player = null;
+    // Detach the desktop speaker from the parked player during a slow switch.
+    if (isMediaDesktop) textureId.value = null;
     if (previous != null && previousId != null && previousId != contentId) {
       _parkWithState(previousId, previous);
     } else if (previous != null && previousId == contentId) {

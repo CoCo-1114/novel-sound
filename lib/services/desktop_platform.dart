@@ -24,6 +24,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../widgets/desktop_login.dart';
 import 'desktop_media.dart';
+import 'desktop_volume_boost.dart';
 import 'desktop_window_geometry.dart';
 import 'app_log.dart';
 import 'platform_channel.dart';
@@ -365,6 +366,9 @@ class DesktopPlatform with WindowListener {
   void diagnoseWindowsAudio(int? id, double slider) {
     _players[id]?.audioDiagnostics?.schedule('manual', slider: slider);
   }
+
+  DesktopVolumeBoost? videoVolumeBoost(int? id) =>
+      isMediaDesktop ? _players[id]?.volumeBoost : null;
 
   Widget videoSurface(int id, {Key? key}) {
     final host = _players[id];
@@ -2284,9 +2288,22 @@ class _DesktopPlayer {
     ),
   );
   late final VideoController video;
+  DesktopVolumeBoost? _volumeBoost;
+  DesktopVolumeBoost get volumeBoost {
+    final native = player.platform as NativePlayer;
+    return _volumeBoost ??= DesktopVolumeBoost(
+      setProperty: native.setProperty,
+      getProperty: native.getProperty,
+      onChanged: () {
+        if (player.state.playing) audioDiagnostics?.schedule('boost');
+      },
+    );
+  }
+
   late final WindowsAudioDiagnostics? audioDiagnostics = Platform.isWindows
       ? WindowsAudioDiagnostics(
           id: id,
+          boostEnabled: () => _volumeBoost?.enabled ?? false,
           readProperty: (key) =>
               (player.platform as NativePlayer).getProperty(key),
           log: (message) => AppLog.i('windows-audio', message),
@@ -2446,6 +2463,7 @@ class _DesktopPlayer {
   Future<void> dispose() async {
     if (disposed) return;
     disposed = true;
+    _volumeBoost?.dispose();
     audioDiagnostics?.cancel();
     if (!ready.isCompleted) ready.complete();
     for (final subscription in subscriptions) {

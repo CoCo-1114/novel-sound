@@ -116,7 +116,7 @@ extension _ReaderPageEpub on _ReaderPageState {
     _epubFeatures = features;
     Object? failure;
     try {
-      final document = await ReaderEpubDocumentStore.instance.prepareBook(
+      final document = await ImportedBookStore.instance.openEpubDocument(
         book,
         chapterId: _chapters.isEmpty ? null : _chapter.itemId,
       );

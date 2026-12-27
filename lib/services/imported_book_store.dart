@@ -1232,6 +1232,14 @@ class ImportedBookStore {
   }) async {
     final record = await book(id);
     if (record == null || record.format != 'epub') return null;
+    return openEpubDocument(record, chapterId: chapterId);
+  }
+
+  /// Keep the derived shelf count current even when opening a selected chapter.
+  Future<ReaderEpubDocument?> openEpubDocument(
+    ImportedBook record, {
+    String? chapterId,
+  }) async {
     final doc = await ReaderEpubDocumentStore.instance.prepareBook(
       record,
       chapterId: chapterId,

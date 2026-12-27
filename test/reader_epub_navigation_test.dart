@@ -350,6 +350,19 @@ void main() {
           final fresh = (await store.book(book.id))!;
           expect(fresh.toMediaItem().ep, '1');
           expect(fresh.title, '新书名');
+          if (pass == 2) {
+            await File(
+              '${dir.path}/count-v${EpubChapterIndex.version}.json',
+            ).delete();
+            final staleBook = (await store.book(book.id))!;
+            expect(staleBook.toMediaItem().ep, '2');
+            final selected = (await store.openEpubDocument(
+              staleBook,
+              chapterId: book.chapters.last.itemId,
+            ))!;
+            expect(selected.placeholders, doc.placeholders);
+            expect((await store.book(book.id))!.toMediaItem().ep, '1');
+          }
         }
       },
     );

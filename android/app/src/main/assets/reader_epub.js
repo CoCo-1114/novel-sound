@@ -511,6 +511,14 @@
         set(el, 'text-align', o.justify ? 'justify' : 'start'); set(el, 'text-indent', `${number(o.indent, 2)}em`);
       }
     }
+    if (o.paged && off('paragraph')) {
+      // A full-width illustration is not a line of prose. Its containing
+      // paragraph may include a link or span around the image.
+      for (const image of body.querySelectorAll('img,svg')) {
+        const block = image.closest('p,div,section,article,li,blockquote');
+        if (block && !block.textContent.trim()) set(block, 'text-indent', 0);
+      }
+    }
     if (off('title')) for (const el of body.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
       set(el, 'font-family', titleFamily); set(el, 'font-size', `${number(o.titleSize, o.fontSize || 20)}px`); set(el, 'font-weight', number(o.titleWeight, 600));
       set(el, 'color', o.titleColor || o.color || '#222'); set(el, 'line-height', number(o.titleLineHeight, o.lineHeight || 1.5)); set(el, 'text-align', o.titleAlign || 'start');
@@ -542,6 +550,23 @@
       set(body, 'height', 'auto'); set(body, 'width', '100%'); set(body, 'column-count', 'auto');
     }
     style.textContent = css;
+  }
+  // A percentage max-width ignores first-line indentation, borders and
+  // publisher offsets. Fit only overflowing images, before indexing pages.
+  function columnImageLimits() {
+    if (!options.paged) return [];
+    const stride = innerWidth / (number(options.columns, 1) === 2 ? 2 : 1);
+    const scroll = pageX(), padding = number(options.paddingRight, 0);
+    const changes = [];
+    for (const image of document.body.querySelectorAll('img,svg')) {
+      if (image.ownerSVGElement) continue;
+      const rect = image.getBoundingClientRect();
+      if (!usable(rect)) continue;
+      const left = rect.left + scroll;
+      const available = (Math.floor((left + .5) / stride) + 1) * stride - padding - left;
+      if (available > 0 && rect.width > available) changes.push([image, available]);
+    }
+    return changes;
   }
   function adaptPublisherViewport() {
     if(!options.embedded)return;
@@ -589,6 +614,12 @@
         image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }); setTimeout(resolve, 1500);
       })));
       await raf(); await raf(); if (mine !== generation) return;
+      // Batch writes to avoid a forced layout per image.
+      for (const [image, available] of columnImageLimits()) {
+        image.style.setProperty('box-sizing', 'border-box', 'important');
+        image.style.setProperty('min-width', '0', 'important');
+        image.style.setProperty('max-width', available + 'px', 'important');
+      }
       go(target); await raf(); await raf(); if (mine !== generation) return;
       busy = false; layoutSignature = signature();
       const ready = report('ready', false, requestId);
@@ -612,7 +643,14 @@
   }
   function scheduleReflow(reason) {
     pageEntries = null;
-    clearTimeout(reflowTimer); reflowTimer = setTimeout(() => { if (signature() !== layoutSignature || reason === 'font'||reason==='stylesheet') settle(savedOffset, reason); }, 70);
+    // An image loaded after the layout timeout can spill into an existing
+    // column without changing scrollWidth.
+    const lateImage = reason === 'image' && !busy && options.paged;
+    clearTimeout(reflowTimer);
+    reflowTimer = setTimeout(() => {
+      if (signature() !== layoutSignature || reason === 'font' || reason === 'stylesheet' ||
+          (lateImage && !busy && columnImageLimits().length)) settle(savedOffset, reason);
+    }, 70);
   }
   function gesture(active) {
     clearTimeout(gestureTimer);

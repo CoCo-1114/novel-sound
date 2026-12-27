@@ -27,6 +27,8 @@ function gh {
             $mock.release | ConvertTo-Json -Depth 6
         }
         'api --method DELETE */releases/assets/3 --silent' {
+            if ($mock.uploads.Count -ne 1 -or $mock.release.id -eq 10) { throw 'Cannot remove approval before publication' }
+            $mock.claimed = $true
             if ($mock.case -eq 'withdraw at deletion') { $global:LASTEXITCODE = 1 }
             $mock.release.assets = @($mock.release.assets | Where-Object name -ne $feedName)
         }
@@ -56,6 +58,8 @@ function gh {
 }
 function Invoke-RestMethod($Uri, $InFile, $Method, $Headers, $MaximumRedirection, $ContentType) {
     $name = Split-Path $InFile -Leaf
+    if ($mock.case -eq 'zip timeout' -and $name -eq $archiveName) { throw 'ZIP upload timeout' }
+    if ($mock.case -eq 'feed timeout' -and $name -eq $feedName) { throw 'Feed upload timeout' }
     if ($Method -cne 'Post' -or $Uri -cne "https://uploads.github.com/repos/ch6vip/novel-sound/releases/20/assets?name=$name") {
         throw 'Unexpected upload'
     }
@@ -126,7 +130,9 @@ function Test-Refresh($Case, $Expected, [switch]$Manual) {
     }
     $wanted = ''
     if ($Expected -eq 'both') { $wanted = "$archiveName,$feedName" }
-    if ($Expected -eq 'manual' -or $Case -in 'release replaced','zip replaced') { $wanted = $archiveName }
+    if ($Expected -eq 'manual' -or $Case -in 'release replaced','zip replaced','withdraw at deletion','feed timeout') { $wanted = $archiveName }
+    if ($Case -eq 'zip timeout' -and $mock.claimed) { throw 'ZIP failure consumed approval' }
+    if ($Case -eq 'feed timeout' -and !$mock.claimed) { throw 'Feed attempted without approval' }
     if (($mock.uploads -join ',') -cne $wanted) { throw "Unexpected assets for $Case" }
     $changed = Test-Path "$dir/new-windows.sha256"
     if ($changed -ne ($Case -in 'wrong normal','new version') -or
@@ -154,6 +160,8 @@ try {
     Test-Refresh 'bad slot' 'Bad slot signature'
     Test-Refresh 'withdraw during check' 'changed during verification'
     Test-Refresh 'withdraw at deletion' 'Approval was withdrawn'
+    Test-Refresh 'zip timeout' 'ZIP upload timeout'
+    Test-Refresh 'feed timeout' 'Feed upload timeout'
     Test-Refresh 'formal' 'Invalid preview target'
     Test-Refresh 'different commit' 'Wrong slot build'
     Test-Refresh 'wrong normal' 'none'

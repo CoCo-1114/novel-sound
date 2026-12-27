@@ -46,6 +46,11 @@ val coexistBuild = providers.environmentVariable("FQAPP_COEXIST")
 
 android {
     namespace = "com.fqapp.fqapp"
+    // Only official signed distribution builds can request installer access.
+    if (hasReleaseSigning && !coexistBuild &&
+        providers.environmentVariable("FQAPP_ANDROID_UPDATES").orNull == "true") {
+        sourceSets.getByName("release").manifest.srcFile("src/updates/AndroidManifest.xml")
+    }
     compileSdk = flutter.compileSdkVersion
     // Compile the in-repository crypto core with the NDK's 16 KiB support.
     ndkVersion = "28.2.13676358"

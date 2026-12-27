@@ -23,6 +23,7 @@ on:
       - 'pubspec.lock'
       - 'analysis_options.yaml'
       - 'test/**'
+      - 'integration_test/**'
       - 'scripts/run_rust_host_tests.sh'
       - 'scripts/run_rust_host_tests.ps1'
       - 'scripts/check_native_alignment.cjs'
@@ -33,6 +34,7 @@ on:
       - 'scripts/generate_app_icons.py'
       - 'scripts/make_test_media.py'
       - 'scripts/verify_android_apk.py'
+      - 'scripts/android_update_metadata.py'
       - 'scripts/verify_audio_cenc.cjs'
       - '.github/workflows/android-apk.yml'
       # Ignore non-bundled docs inside watched source trees (keep assets/**.md
@@ -390,7 +392,8 @@ jobs:
         # device does not download the ARM64 native libraries and vice versa.
         # Keep pub enabled to regenerate the release plugin registrant after tests.
         env:
-          FQAPP_BUILD_CHANNEL: ${{ github.ref_type == 'tag' && 'release' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'preview') || 'ci' }}
+          FQAPP_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'preview') || 'ci' }}
+          FQAPP_ANDROID_UPDATES: ${{ github.repository == 'ch6vip/novel-sound' && steps.signing.outputs.has_release_signing == 'true' && github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/master') }}
           # Keep the key scoped to compilation. For PRs, check both the
           # original actor and the person starting a re-run.
           FQAPP_VPS_HMAC_SECRET: >-
@@ -409,9 +412,13 @@ jobs:
           else
             echo "Building without a default remote route key."
           fi
+          if [[ "$FQAPP_ANDROID_UPDATES" == true ]]; then
+            [[ "$FQAPP_BUILD_CHANNEL" =~ ^(release|preview)$ && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          fi
           flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi \
             --dart-define="FQAPP_BUILD_CHANNEL=$FQAPP_BUILD_CHANNEL" \
             --dart-define="FQAPP_BUILD_SHA=$GITHUB_SHA" \
+            --dart-define="FQAPP_BUILD_REPOSITORY=$GITHUB_REPOSITORY" \
             --dart-define="FQAPP_VPS_HMAC_SECRET=$FQAPP_VPS_HMAC_SECRET"
 
       - name: Test Android runtime boundaries
@@ -462,8 +469,13 @@ jobs:
           # (16 KiB alignment, packaged native libraries) still runs.
           # Each split APK is verified with its own ABI, into its own report
           # directory, so the two reports never overwrite each other.
+          updates=disabled
+          if [[ "$GITHUB_REPOSITORY" == ch6vip/novel-sound && "$HAS_RELEASE_SIGNING" == true &&
+                "$GITHUB_EVENT_NAME" == push && ( "$GITHUB_REF" == refs/heads/master || "$GITHUB_REF_TYPE" == tag ) ]]; then
+            updates=enabled
+          fi
           for abi in arm64-v8a armeabi-v7a; do
-            python3 scripts/verify_android_apk.py \
+            python3 scripts/verify_android_apk.py --updates "$updates" \
               --apk "build/app/outputs/flutter-apk/app-$abi-release.apk" \
               --abi "$abi" \
               --build-tools "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION" \
@@ -652,6 +664,15 @@ jobs:
       - name: Analyze
         if: matrix.shard == 0
         run: flutter analyze --no-pub
+
+      # Compile the device entry point on PRs; installation and permission
+      # hand-off still require a controlled Android device and signed builds.
+      - name: Compile Android update integration test
+        if: matrix.shard == 0
+        run: >-
+          flutter build bundle --debug --no-pub
+          --target=integration_test/android_update_test.dart
+          --asset-dir=build/android-update-test-assets
 
       # Size is review context, not a quality gate. Even a reporting error
       # must not block the build; analysis and functional checks stay enforced.

@@ -9,10 +9,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/android_update_check.dart';
 import '../services/app_build_info.dart';
-import '../services/desktop_platform.dart' show isWindowsDesktop;
+import '../services/desktop_platform.dart'
+    show isAndroidPlatform, isWindowsDesktop;
 import '../services/windows_portable_update.dart';
 import '../services/windows_update_check.dart';
+import '../widgets/android_update_dialog.dart';
 import '../widgets/windows_portable_update_dialog.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
@@ -27,7 +30,13 @@ import '../widgets/wenku/wenku_ui.dart';
 /// intro paragraph, then the version / updates / licences / source / feedback
 /// rows and the support card.
 class AboutPage extends StatelessWidget {
-  const AboutPage({super.key, this.windowsUpdate = const WindowsUpdateCheck()});
+  const AboutPage({
+    super.key,
+    this.windowsUpdate = const WindowsUpdateCheck(),
+    this.androidUpdate,
+  });
+
+  final AndroidUpdateCheck? androidUpdate;
 
   final WindowsUpdateCheck windowsUpdate;
 
@@ -84,7 +93,7 @@ class AboutPage extends StatelessWidget {
           const SettingsSection(title: '应用信息', code: 'FQAPP / ABOUT'),
           const SizedBox(height: 14),
         ],
-        _AboutInfoCard(windowsUpdate),
+        _AboutInfoCard(windowsUpdate, androidUpdate),
         const SizedBox(height: 20),
         const _SupportCard(),
         const SizedBox(height: 24),
@@ -166,7 +175,9 @@ class AboutPage extends StatelessWidget {
 
 /// 信息卡：版本（点按复制）、检查更新、开源许可、源码与反馈。
 class _AboutInfoCard extends StatelessWidget {
-  const _AboutInfoCard(this.windowsUpdate);
+  const _AboutInfoCard(this.windowsUpdate, this.androidUpdate);
+
+  final AndroidUpdateCheck? androidUpdate;
 
   final WindowsUpdateCheck windowsUpdate;
 
@@ -217,6 +228,14 @@ class _AboutInfoCard extends StatelessWidget {
           size: mobile ? 16 : 15,
           color: classic ? palette.muted : scheme.onSurfaceVariant,
         );
+        final android = isAndroidPlatform;
+        var updateLabel = '前往 GitHub 发布页查看新版本';
+        if (isWindowsDesktop && windowsUpdate.supported) {
+          updateLabel =
+              '检查 Windows ${AppBuildInfo.channelLabelFor(windowsUpdate.channel)}更新';
+        } else if (android) {
+          updateLabel = '检查 Android 更新';
+        }
         final rows = <Widget>[
           _InfoRow(
             icon: LucideIcons.badge_check,
@@ -240,15 +259,21 @@ class _AboutInfoCard extends StatelessWidget {
           _InfoRow(
             icon: LucideIcons.square_arrow_out_up_right,
             title: '检查更新',
-            subtitle: isWindowsDesktop && windowsUpdate.supported
-                ? '检查 Windows ${AppBuildInfo.channelLabelFor(windowsUpdate.channel)}更新'
-                : '前往 GitHub 发布页查看新版本',
-            onTap: isWindowsDesktop
-                ? () => _checkWindowsUpdate(context, windowsUpdate)
-                : () => _launchExternalUrl(
-                    context,
-                    'https://github.com/ch6vip/novel-sound/releases',
-                  ),
+            subtitle: updateLabel,
+            onTap: () async {
+              if (isWindowsDesktop) {
+                await _checkWindowsUpdate(context, windowsUpdate);
+                return;
+              }
+              if (android) {
+                await _checkAndroidUpdate(context, androidUpdate);
+                return;
+              }
+              await _launchExternalUrl(
+                context,
+                'https://github.com/ch6vip/novel-sound/releases',
+              );
+            },
           ),
           _InfoRow(
             icon: LucideIcons.scale,
@@ -466,6 +491,19 @@ class _AboutHeading extends StatelessWidget {
   }
 }
 
+Future<void> _checkAndroidUpdate(
+  BuildContext context,
+  AndroidUpdateCheck? update,
+) async {
+  if (ModalRoute.of(context)?.isCurrent == false) return;
+  final url = await showDialog<String>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => AndroidUpdateDialog(check: update),
+  );
+  if (url != null && context.mounted) await _launchExternalUrl(context, url);
+}
+
 Future<void> _checkWindowsUpdate(
   BuildContext context,
   WindowsUpdateCheck update,
@@ -494,9 +532,15 @@ Future<void> _launchExternalUrl(BuildContext context, String url) async {
     // Report launch failures through the same visible fallback.
   }
   if (!launched && context.mounted) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('无法打开链接')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('无法打开链接'),
+        action: SnackBarAction(
+          label: '复制链接',
+          onPressed: () => Clipboard.setData(ClipboardData(text: url)),
+        ),
+      ),
+    );
   }
 }
 

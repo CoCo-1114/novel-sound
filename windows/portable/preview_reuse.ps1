@@ -109,6 +109,7 @@ function Confirm-Pack($Digest) {
 
 function Save-Preview {
     $old = Get-Preview
+    if ($env:PREVIOUS_RELEASE_ID -and $old.id -ne $env:PREVIOUS_RELEASE_ID) { throw 'Preview changed' }
     # A missing optional ZIP (including a withdrawal or failed verification)
     # is never itself a reason to request another signature.
     $prior = @($old.assets | Where-Object { $_.name -cmatch '^fqapp-windows-v[0-9]+\.[0-9]+\.[0-9]+\.zip$' })
@@ -143,13 +144,8 @@ function Save-Preview {
     if ($current.id -ne $old.id -or (Get-Asset $current $zip 512MB).id -ne $asset.id -or
         (Get-Asset $current $normal 512MB).digest -cne "sha256:$normalHash" -or
         (Get-Asset $current $feed 64KB).id -ne $permit.id) { throw 'Preview changed during verification' }
-    if ($permit) {
-        # Immediately before release deletion, remove this exact asset by ID.
-        # A concurrent revocation wins: 404 (or any error) means no transfer.
-        gh api --method DELETE "repos/$repo/releases/assets/$($permit.id)" --silent
-        if ($LASTEXITCODE) { throw 'Approval was withdrawn or could not be transferred' }
-    }
-    @{ old = $old.id; zip = $asset.digest; feed = $permit.digest } |
+    # Saving must be read-only: the old release may be restored on failure.
+    @{ old = $old.id; zip = $asset.digest; feed = $permit.digest; permit = $permit.id } |
         ConvertTo-Json | Set-Content -LiteralPath $plan
 }
 
@@ -157,6 +153,7 @@ function Restore-Preview {
     $saved = Get-Content -LiteralPath $plan -Raw | ConvertFrom-Json
     $id = (Get-Preview).id
     if ($id -eq $saved.old) { throw 'Preview not recreated' }
+    if ($env:REPLACEMENT_ID -and $id -ne $env:REPLACEMENT_ID) { throw 'Unexpected replacement ID' }
     foreach ($name in $zip,$feed) {
         $isZip = $name -ceq $zip
         $digest = if ($isZip) { $saved.zip } else { $saved.feed }
@@ -170,6 +167,13 @@ function Restore-Preview {
             (!$isZip -and ($portable.digest -cne $saved.zip -or $portable.id -ne $uploaded.id)) -or
             (Get-Asset $current $feed 64KB) -or "sha256:$(Get-Digest $path)" -cne $digest) {
             throw 'New preview no longer matches'
+        }
+        if (!$isZip) {
+            # Claim approval only after the new ZIP and target have been verified.
+            # A concurrent withdrawal or ambiguous response must stop reuse.
+            if (!$saved.permit) { throw 'Missing approval ID' }
+            gh api --method DELETE "repos/$repo/releases/assets/$($saved.permit)" --silent
+            if ($LASTEXITCODE) { throw 'Approval was withdrawn or could not be transferred' }
         }
         # Pin the release ID, never overwrite a concurrent pack/approval.
         $uri = "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$name"

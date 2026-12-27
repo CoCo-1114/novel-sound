@@ -1,0 +1,25 @@
+name: Update checks
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - 'scripts/android_update_metadata.py'
+      - 'scripts/publish_release.py'
+      - 'scripts/verify_android_apk.py'
+      - 'test/*_test.py'
+      - '.github/workflows/update-checks.yml'
+      - '.github/workflows/release.yml'
+      - 'windows/portable/preview_reuse*.ps1'
+  pull_request:
+    paths: *paths
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s test -p publish_release_test.py
+      - run: python3 -m unittest discover -s test -p verify_android_apk_test.py

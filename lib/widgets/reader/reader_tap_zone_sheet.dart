@@ -172,6 +172,7 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
                                   for (var column = 0; column < 3; column++)
                                     Expanded(
                                       child: _ZoneCell(
+                                        index: row * 3 + column,
                                         label: _zones[row * 3 + column].label,
                                         preset: preset,
                                         onTap: () =>
@@ -253,11 +254,24 @@ class _PresetButtons extends StatelessWidget {
 
 class _ZoneCell extends StatelessWidget {
   const _ZoneCell({
+    required this.index,
     required this.label,
     required this.onTap,
     required this.preset,
   });
 
+  static const _positions = [
+    '左上',
+    '中上',
+    '右上',
+    '左中',
+    '正中',
+    '右中',
+    '左下',
+    '中下',
+    '右下',
+  ];
+  final int index;
   final String label;
   final VoidCallback onTap;
   final ReaderThemePreset preset;
@@ -279,6 +293,7 @@ class _ZoneCell extends StatelessWidget {
               width: bounds.maxWidth,
               child: Text(
                 label,
+                semanticsLabel: '${_positions[index]}，$label',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: preset.paletteOf(context).textColor,

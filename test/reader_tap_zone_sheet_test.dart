@@ -90,6 +90,9 @@ void main() {
     final pending = await openEditor(tester, defaultReaderTapZones);
     await tester.tap(find.text('单手模式（两侧下一页）'));
     await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('左上，下一页'), findsOneWidget);
+    expect(find.bySemanticsLabel('正中，菜单'), findsOneWidget);
+    expect(find.bySemanticsLabel('右下，下一页'), findsOneWidget);
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
     expect(await pending, oneHandReaderTapZones);

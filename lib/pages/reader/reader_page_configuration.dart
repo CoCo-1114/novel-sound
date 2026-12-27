@@ -680,12 +680,6 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     _syncVolumeKeyEnabled();
     _syncSystemBars();
     _syncOrientation();
-    unawaited(
-      _device.configureReader(
-        bodyToCutout: _menuSettings.flag('readBodyToLh', true),
-        avoidCutout: _menuSettings.flag('paddingDisplayCutouts'),
-      ),
-    );
   }
 
   Future<void> _selectReaderTool(ReaderBottomTool tool) async {
@@ -762,7 +756,14 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     } finally {
       _releaseReaderPanelIfCurrent();
     }
-    if (mounted && next != null) await _selectReaderTool(next!);
+    if (!mounted || next == null) return;
+    // The old sheet can pop before didChangeDependencies reports the reader
+    // current again. Let the next tool claim its own panel before syncing.
+    _readerPanelOpen = false;
+    final action = _selectReaderTool(next!);
+    _syncDesktopShell();
+    _syncSystemBars();
+    await action;
   }
 
   void _commitPanelPreferences(ReaderPreferences value, StateSetter refresh) {

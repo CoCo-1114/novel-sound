@@ -71,6 +71,25 @@ void main() {
     await openQuickSettings(tester);
     expect(immersiveRequests(), [true]);
 
+    expect(
+      calls
+          .singleWhere((call) => call.method == 'setImmersive')
+          .arguments['avoidCutout'],
+      isFalse,
+    );
+    await tester.ensureVisible(find.text('避开刘海与挖孔'));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.text('避开刘海与挖孔'));
+    await pumpReaderAndSettle(tester);
+    expect(
+      calls
+          .lastWhere((call) => call.method == 'setImmersive')
+          .arguments['avoidCutout'],
+      isTrue,
+    );
+    await tester.ensureVisible(find.text('底部工具栏'));
+    await pumpReaderAndSettle(tester);
+
     Future<void> change(String label, bool status, bool navigation) async {
       calls.clear();
       await tester.tap(find.text(label));
@@ -81,6 +100,7 @@ void main() {
       );
       expect(request.arguments['showStatusBar'], status);
       expect(request.arguments['showNavigationBar'], navigation);
+      expect(request.arguments['avoidCutout'], isTrue);
       final saved = await ReaderPreferences.load();
       expect(saved.showSystemStatusBar, status);
       expect(saved.showSystemNavigationBar, navigation);
@@ -109,6 +129,50 @@ void main() {
     final restored = calls.singleWhere((call) => call.method == 'setImmersive');
     expect(restored.arguments['showStatusBar'], isFalse);
     expect(restored.arguments['showNavigationBar'], isFalse);
+    expect(restored.arguments['avoidCutout'], isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('从更多设置转入 AI 快捷方式释放系统栏，返回阅读页重新隐藏', (tester) async {
+    await const ReaderPreferences(showSystemStatusBar: false).save();
+    await openQuickSettings(tester);
+    expect(immersiveRequests(), [true]);
+    final ai = find.descendant(
+      of: find.byKey(const ValueKey('reader-menu-更多设置')),
+      matching: find.text('AI'),
+    );
+    await tester.ensureVisible(ai);
+    await pumpReaderAndSettle(tester);
+    await tester.tap(ai);
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true, false]);
+    await tester.binding.handlePopRoute();
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true, false, true]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('大点击边距不能阻断菜单或左右两侧翻页', (tester) async {
+    await const ReaderMenuSettings().update({'pageTouchClick': 399}).save();
+    await const ReaderPreferences(
+      fontSize: 28,
+      tapZones: oneHandReaderTapZones,
+    ).save();
+    await openQuickSettings(tester);
+    await tester.tap(find.byTooltip('关闭更多设置'));
+    await pumpReaderAndSettle(tester);
+    final rect = tester.getRect(_surface);
+    await tester.tapAt(rect.center);
+    await pumpReaderAndSettle(tester);
+    for (final (x, expected) in [(0.01, 0), (0.2, 1), (0.8, 2)]) {
+      await tester.tapAt(Offset(rect.left + rect.width * x, rect.center.dy));
+      await pumpReaderAndSettle(tester);
+      expect(
+        tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
+        expected,
+      );
+    }
+    expect((await ReaderMenuSettings.load()).integer('pageTouchClick'), 399);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 

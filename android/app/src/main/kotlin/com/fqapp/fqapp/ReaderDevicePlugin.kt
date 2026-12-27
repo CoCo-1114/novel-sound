@@ -141,11 +141,13 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                 )
             }
 
-            override fun hide(showStatusBar: Boolean) {
+            override fun apply(policy: ReaderSystemBarsSession.Policy) {
                 // DEFAULT can letterbox the entire window when the status bar hides.
                 // Extend the reader background; Flutter handles content safe insets.
                 setCutoutMode(
                     when {
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && policy.avoidCutout ->
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
                             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
@@ -156,8 +158,8 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 val visibleTypes =
-                    (if (showStatusBar) WindowInsetsCompat.Type.statusBars() else 0) or
-                        (if (systemBars.showNavigationBar) WindowInsetsCompat.Type.navigationBars() else 0)
+                    (if (policy.showStatusBar) WindowInsetsCompat.Type.statusBars() else 0) or
+                        (if (policy.showNavigationBar) WindowInsetsCompat.Type.navigationBars() else 0)
                 controller.hide(types and visibleTypes.inv())
                 controller.show(visibleTypes)
             }
@@ -212,18 +214,6 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method == "configureReader") {
-            val activity = binding?.activity
-            if (activity == null) { result.error("NO_ACTIVITY", "阅读界面尚未就绪", null); return }
-            if (Build.VERSION.SDK_INT >= 28) {
-                val attributes = activity.window.attributes
-                attributes.layoutInDisplayCutoutMode = if (call.argument<Boolean>("bodyToCutout") == true && call.argument<Boolean>("avoidCutout") != true)
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
-                activity.window.attributes = attributes
-            }
-            result.success(null)
-            return
-        }
         if (call.method == "pickFont") {
             pickFont(result)
             return
@@ -280,6 +270,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                         id,
                         showStatusBar = call.argument<Boolean>("showStatusBar") == true,
                         showNavigationBar = call.argument<Boolean>("showNavigationBar") == true,
+                        avoidCutout = call.argument<Boolean>("avoidCutout") == true,
                     )
                 } else {
                     systemBars.close(id)

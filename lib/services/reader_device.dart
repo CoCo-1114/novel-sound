@@ -183,24 +183,6 @@ class ReaderDevice {
     }
   }
 
-  Future<void> configureReader({
-    required bool bodyToCutout,
-    required bool avoidCutout,
-  }) async {
-    if (_closed) return;
-    try {
-      await _channel.invokeMethod<void>('configureReader', {
-        'bodyToCutout': bodyToCutout,
-        'avoidCutout': avoidCutout,
-        'session': _session,
-      });
-    } on MissingPluginException {
-      /* Desktop uses the existing window geometry. */
-    } on PlatformException {
-      /* Retry when the activity is resumed. */
-    }
-  }
-
   Future<void> suspend() {
     _orientation = null;
     return _finish('suspend');
@@ -212,6 +194,7 @@ class ReaderDevice {
     bool enabled, {
     bool showStatusBar = false,
     bool showNavigationBar = false,
+    bool avoidCutout = false,
   }) async {
     if (_closed) return;
     try {
@@ -220,6 +203,7 @@ class ReaderDevice {
         'enabled': enabled,
         'showStatusBar': showStatusBar,
         'showNavigationBar': showNavigationBar,
+        'avoidCutout': avoidCutout,
       });
     } on MissingPluginException {
       // Other hosts keep the SafeArea fallback.

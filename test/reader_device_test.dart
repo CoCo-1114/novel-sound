@@ -118,7 +118,7 @@ void main() {
         return null;
       });
       final device = ReaderDevice();
-      await device.setImmersive(true, showStatusBar: true);
+      await device.setImmersive(true, showStatusBar: true, avoidCutout: true);
       await device.setImmersive(false);
       await device.setImmersive(true);
       await device.close();
@@ -137,6 +137,11 @@ void main() {
         true,
         false,
         true,
+      ]);
+      expect(calls.take(3).map((call) => call.arguments['avoidCutout']), [
+        true,
+        false,
+        false,
       ]);
       expect(calls.take(3).map((call) => call.arguments['showStatusBar']), [
         true,

@@ -262,7 +262,12 @@ mixin _ReaderPageFields on State<ReaderPage> {
   // Keep its native window session until hidden/paused/detached, not focus loss.
   bool _deviceActive = true;
   bool _routeCurrent = false;
-  ({bool enabled, bool showStatusBar, bool showNavigationBar})?
+  ({
+    bool enabled,
+    bool showStatusBar,
+    bool showNavigationBar,
+    bool avoidCutout,
+  })?
   _lastSystemBarsRequest;
   bool _changingChapter = false;
   Completer<void>? _chapterNavigationCompletion;

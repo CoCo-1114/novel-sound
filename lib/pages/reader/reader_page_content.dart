@@ -153,7 +153,9 @@ extension _ReaderPageContent on _ReaderPageState {
                 return;
               }
               if (_openReaderCharacterAt(details.globalPosition)) return;
-              final edge = _menuSettings.integer('pageTouchClick').toDouble();
+              final edge = _menuSettings.tapEdgeInset(
+                constraints.biggest.shortestSide,
+              );
               if (details.localPosition.dx < edge ||
                   details.localPosition.dy < edge ||
                   details.localPosition.dx > constraints.maxWidth - edge ||

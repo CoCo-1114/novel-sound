@@ -862,7 +862,7 @@ extension _ReaderPageEpub on _ReaderPageState {
           (event['x'] as num?)?.toDouble() ?? 0,
           (event['y'] as num?)?.toDouble() ?? 0,
         );
-        final edge = _menuSettings.integer('pageTouchClick').toDouble();
+        final edge = _menuSettings.tapEdgeInset(_epubViewport.shortestSide);
         if (point.dx < edge ||
             point.dy < edge ||
             point.dx > _epubViewport.width - edge ||

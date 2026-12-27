@@ -89,20 +89,21 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/validation/macos
-          bash scripts/build_macos.sh universal 2>&1 |
+          plugin_dir="$RUNNER_TEMP/ci-plugin-host"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            bash scripts/ci_plugin_host.sh wait
+          else
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+            node scripts/build_plugin_host.cjs --macos --out="$plugin_dir"
+          fi
+          FQAPP_MACOS_PLUGIN_HOST="$plugin_dir/libfq_plugin_host.dylib" \
+            bash scripts/build_macos.sh universal 2>&1 |
             tee build/validation/macos/build.log
           app='dist/fqapp-macos-universal.app'
           echo "Host arch (uname -m): $(uname -m)"
           echo "lipo -archs fqapp: $(lipo -archs "$app/Contents/MacOS/fqapp")"
           echo "lipo -archs libfqapi_core.dylib: $(lipo -archs "$app/Contents/Frameworks/libfqapi_core.dylib")"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            bash scripts/ci_plugin_host.sh wait
-            cp "$RUNNER_TEMP/ci-plugin-host/libfq_plugin_host.dylib" "$app/Contents/Frameworks/"
-          else
-            rustup target add aarch64-apple-darwin x86_64-apple-darwin
-            node scripts/build_plugin_host.cjs --macos --out="$app/Contents/Frameworks"
-          fi
-          echo "lipo -archs libfq_plugin_host.dylib: $(lipo -archs "$app/Contents/Frameworks/libfq_plugin_host.dylib")"
+          lipo "$app/Contents/Frameworks/libfq_plugin_host.dylib" -verify_arch arm64 x86_64
           python3 scripts/smoke_macos_core.py "$app" 2>&1 |
             tee build/validation/macos/smoke.log
       - name: Launch packaged macOS application
@@ -194,6 +195,7 @@ jobs:
           test "$host_arch" = "x86_64"
           test "$translated" = "0"
           test "$py_arch" = "x86_64"
+          lipo "$app/Contents/Frameworks/libfq_plugin_host.dylib" -verify_arch arm64 x86_64
           codesign --verify --deep --strict --verbose=2 "$app"
           python3 scripts/verify_macos_bundle.py "$app" universal
           python3 scripts/smoke_macos_core.py "$app" 2>&1 |

@@ -15,7 +15,8 @@ import 'bytevc2_transcode.dart';
 import 'drama_download_store.dart';
 import 'drama_downloader.dart';
 import 'drama_mute_preferences.dart';
-import 'desktop_platform.dart' show isAndroidPlatform, isMediaDesktop, isWindowsDesktop;
+import 'desktop_platform.dart'
+    show isAndroidPlatform, isMediaDesktop, isWindowsDesktop;
 import 'drama_preloader.dart';
 import 'episode_source_cache.dart';
 import 'library_store.dart';

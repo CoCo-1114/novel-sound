@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:fqapp/services/desktop_listening_volume.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EIconButton, M3EProgressIndicator;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
@@ -12,6 +14,9 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/widgets/audio/audio_sections.dart';
+import 'package:fqapp/widgets/expressive/expressive_wavy_slider.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/native_player.dart';
@@ -91,6 +96,109 @@ void main() {
     expect(cache.reads, 2);
     expect(ListeningSession.instance.subtitles?.cues.single.text, '新章。');
   });
+  testWidgets('wave ticker stops when paused, disabled or motion is reduced', (
+    t,
+  ) async {
+    Future<void> mount({
+      bool playing = true,
+      bool reduce = false,
+      bool enabled = true,
+    }) => t.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduce),
+          child: Scaffold(
+            body: ExpressiveWavySlider(
+              value: 30000,
+              max: 60000,
+              playing: playing,
+              accent: Colors.blue,
+              line: Colors.grey,
+              onChanged: enabled ? (_) {} : null,
+              onChangeEnd: null,
+            ),
+          ),
+        ),
+      ),
+    );
+    await mount();
+    await t.pump(const Duration(seconds: 1));
+    expect(t.binding.transientCallbackCount, greaterThan(0));
+    await mount(reduce: true);
+    await t.pumpAndSettle();
+    expect(t.binding.transientCallbackCount, 0);
+    await mount();
+    await mount(playing: false);
+    await t.pumpAndSettle();
+    expect(t.binding.transientCallbackCount, 0);
+    await mount(enabled: false);
+    await t.pumpAndSettle();
+    expect(
+      t.widget<Slider>(find.byKey(const ValueKey('audio-seek'))).onChanged,
+      isNull,
+    );
+  });
+
+  for (final desktop in [false, true]) {
+    testWidgets(
+      'expressive seek previews while paused and commits on release (desktop=$desktop)',
+      (t) async {
+        final session = _Session();
+        await _mount(
+          t,
+          session,
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.expressive,
+          ),
+          size: desktop ? const Size(1100, 800) : const Size(430, 932),
+        );
+        final player = session.players.single;
+        player.emitPosition(const Duration(seconds: 10));
+        await _flush(t);
+        expect(
+          find.byType(AudioProgressRow),
+          desktop ? findsOneWidget : findsNothing,
+        );
+        final wave = find.byType(ExpressiveWavySlider);
+        expect(t.widget<ExpressiveWavySlider>(wave).playing, isTrue);
+        expect(find.text('本章已播完'), findsNothing);
+        player.emitBuffering(true);
+        await _flush(t);
+        expect(find.byType(M3EProgressIndicator), findsOneWidget);
+        expect(t.widget<ExpressiveWavySlider>(wave).playing, isFalse);
+        player.emitBuffering(false);
+        await _flush(t);
+        expect(t.widget<ExpressiveWavySlider>(wave).playing, isTrue);
+        final play = find.descendant(
+          of: find.byKey(const Key('audio_play')),
+          matching: find.byType(M3EIconButton),
+        );
+        expect(t.widget<M3EIconButton>(play).isSelected, isTrue);
+        await t.tap(find.byTooltip('暂停'));
+        await _flush(t);
+        expect(t.widget<M3EIconButton>(play).isSelected, isFalse);
+        expect(t.widget<ExpressiveWavySlider>(wave).playing, isFalse);
+        final seek = find.byKey(const ValueKey('audio-seek'));
+        final rect = t.getRect(seek);
+        final before = player.position;
+        final drag = await t.startGesture(rect.center);
+        await drag.moveBy(Offset(rect.width * .2, 0));
+        await t.pump();
+        final slider = t.widget<Slider>(seek);
+        expect(slider.value / slider.max, closeTo(.7, .03));
+        expect(player.position, before);
+        expect(find.text(slider.label!), findsWidgets);
+        await drag.up();
+        await _flush(t);
+        expect(player.position.inMilliseconds, slider.value.round());
+        expect(player.isPlaying, isFalse);
+      },
+      variant: TargetPlatformVariant.only(
+        desktop ? TargetPlatform.linux : TargetPlatform.android,
+      ),
+    );
+  }
 
   testWidgets('Linux republishes MPRIS volume on local mute', (tester) async {
     DesktopListeningVolume.resetForTest();

@@ -1,4 +1,5 @@
 import 'dart:io' show Platform, stderr;
+import 'dart:math' as math;
 
 import 'services/tablet_preferences.dart';
 import 'pages/drama_calendar_page.dart';
@@ -6,6 +7,8 @@ import 'widgets/android_update_dialog.dart';
 import 'widgets/android_update_tools.dart';
 import 'services/android_update_platform.dart';
 import 'widgets/tablet_layout.dart';
+import 'widgets/app_motion.dart';
+import 'widgets/folded_page.dart';
 import 'widgets/liquid_theme_reveal.dart';
 import 'widgets/system_insets_scope.dart';
 import 'services/audio_downloader.dart';
@@ -121,6 +124,8 @@ import 'widgets/root_back_coordinator.dart';
 import 'widgets/shell_dock.dart';
 import 'widgets/shell_dock_spacing.dart';
 import 'widgets/unsupported_feature_page.dart';
+import 'package:animations/animations.dart' show FadeThroughTransition;
+import 'widgets/expressive/expressive_motion.dart';
 import 'widgets/home/home_design.dart';
 import 'widgets/home/home_skeleton.dart';
 import 'widgets/home/classic_home_skeleton.dart';
@@ -540,11 +545,18 @@ class _FqAppState extends State<FqApp> {
       : GlobalKey<NavigatorState>();
   final _localDataReady = Completer<void>();
   bool _lastMaterialEink = einkModeNotifier.value;
+  Color? _lastExpressiveSeed;
 
   @override
   void initState() {
     super.initState();
     AiRequestForeground.onOpen = _aiTaskRoutes.open;
+    _appearanceLifecycle = AppLifecycleListener(onResume: _refreshAccent);
+  }
+
+  late final AppLifecycleListener _appearanceLifecycle;
+  void _refreshAccent() {
+    unawaited(AppearancePreferences.instance.refreshSystemAccent());
   }
 
   final _aiTaskRoutes = AiTaskRoutes();
@@ -569,6 +581,7 @@ class _FqAppState extends State<FqApp> {
     }
     if (!_localDataReady.isCompleted) _localDataReady.complete();
     BackendService.instance.cancelStartupTimeout();
+    _appearanceLifecycle.dispose();
     _audioRoutes.dispose();
     _systemInsets.dispose();
     super.dispose();
@@ -600,12 +613,32 @@ class _FqAppState extends State<FqApp> {
                   ]),
                   builder: (context, _) {
                     final lite = useLightEffects;
-                    // E-ink also suppresses the transition when leaving it.
+                    // Brightness changes have their own snapshot reveal. A
+                    // seed change instead interpolates the live Material palette.
+                    final seed =
+                        _styleStore.value == AppThemeStyle.expressive &&
+                            _styleStore.selectedId == null &&
+                            !eink
+                        ? AppTheme.expressiveSeed
+                        : null;
+                    final seedChanged =
+                        seed != null &&
+                        _lastExpressiveSeed != null &&
+                        seed != _lastExpressiveSeed;
+                    _lastExpressiveSeed = seed;
+                    final transitions = themeTransitionEnabledNotifier.value;
+                    final reduceMotion = WidgetsBinding
+                        .instance
+                        .platformDispatcher
+                        .accessibilityFeatures
+                        .disableAnimations;
                     final suppressThemeTween =
                         eink ||
-                        lite ||
                         _lastMaterialEink ||
-                        themeTransitionEnabledNotifier.value;
+                        lite ||
+                        (seedChanged
+                            ? !transitions || reduceMotion
+                            : transitions);
                     _lastMaterialEink = eink;
                     return MaterialApp(
                       navigatorKey: _navigatorKey,
@@ -683,14 +716,18 @@ class _FqAppState extends State<FqApp> {
                             MediaQuery.textScalerOf(context),
                           ),
                           disableAnimations:
-                              lite || MediaQuery.disableAnimationsOf(context),
+                              eink ||
+                              lite ||
+                              MediaQuery.disableAnimationsOf(context),
                           child: PerformanceScope(
                             preferences: appearanceEffects(
                               lite,
                               AppearancePreferences.instance.material,
                             ),
                             explicitReduceMotion:
-                                lite || MediaQuery.disableAnimationsOf(context),
+                                eink ||
+                                lite ||
+                                MediaQuery.disableAnimationsOf(context),
                             child: app,
                           ),
                         );
@@ -718,11 +755,14 @@ class _FqAppState extends State<FqApp> {
                         style: _styleStore.value,
                       ),
                       themeMode: effectiveMode,
-                      // The old-theme snapshot owns the reveal. Never blend the
-                      // live target underneath it; disabled keeps the old path.
                       themeAnimationDuration: suppressThemeTween
                           ? Duration.zero
+                          : seedChanged
+                          ? ExpressiveSpring.duration
                           : kThemeAnimationDuration,
+                      themeAnimationCurve: seedChanged
+                          ? Curves.easeOutCubic
+                          : Curves.linear,
                       locale: AppLocaleService.instance.materialLocale,
                       supportedLocales: AppLocalizations.supportedLocales,
                       localeResolutionCallback: AppLocaleService.resolveLocale,
@@ -1062,23 +1102,58 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   bool _switchingTabs() => _premount != null || _pageMotion.isAnimating;
 
   /// 页面滑动过渡动画：dock 点击 / 拖动松手 / 页面回调统一经 [_selectTab]
-  /// 驱动。页面用 Stack + Transform.translate 按动画值平移（与 PageView
-  /// 的滑动观感一致）。首次访问通常先在静止帧挂载，再启动滑动；
+  /// 驱动。始终让新旧两页沿同一条折线交接。首次访问通常先在静止帧挂载，再启动滑动；
   /// 短剧首帧直接显示，避免在屏外启动视频流。
   late final AnimationController _pageMotion = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 260),
   )..value = 1;
 
-  /// 滑动动画的起点页码（可为小数：打断上一次动画时从当前显示位置继续）。
+  /// 跨多个标签只绘制离开页和目标页，不途经中间的视频流或未挂载的空页。
   List<int> _tabs = ShellLayoutStore.instance.value.visibleIds(
     DramaFeaturePreferences.visible,
   );
-  late double _pageFrom = _tabs.indexOf(_index).toDouble();
+  // 每次选择只记录当前可见的页和新目标的起点，单位为页宽。
+  Map<int, double> _foldOrigins = const {};
+  double _foldDistance = 0;
 
   /// 首次访问延迟挂载的目标页：静止帧里先挂载（不 Offstage 但 Transform
   /// 放在屏外），挂载帧结束后清除并启动滑动。
   int? _premount;
+  int? _previousTab;
+  // A style or system motion change can replace the transition wrapper.
+  // Keep the existing page, including its scroll and playback controllers.
+  final _tabContentKeys = List.generate(4, (_) => GlobalKey());
+
+  Widget _tabTransition({
+    required int tab,
+    required bool fade,
+    required double width,
+    required double position,
+    required Widget child,
+  }) {
+    if (!fade) {
+      return FoldedPage(width: width, position: position, child: child);
+    }
+    final active = tab == _index;
+    // FadeThroughTransition 的前 6/20 只淡出旧页，透明的新页也要禁用点击。
+    const fadeOutEnd = 6 / 20;
+    return IgnorePointer(
+      ignoring: !active || _pageMotion.value <= fadeOutEnd,
+      child: FadeThroughTransition(
+        fillColor: Colors.transparent,
+        animation: active
+            ? _pageMotion
+            : tab == _premount
+            ? kAlwaysDismissedAnimation
+            : kAlwaysCompleteAnimation,
+        secondaryAnimation: !active && tab == _previousTab
+            ? _pageMotion
+            : kAlwaysDismissedAnimation,
+        child: child,
+      ),
+    );
+  }
 
   /// 预挂载世代令牌：每次实际切换自增，使待执行的预挂载 post-frame 回调
   /// 失效——同帧多次选择时只有最新一次生效，过期回调不得覆盖 _index。
@@ -1175,14 +1250,12 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       shellVisibleTab.value = index;
       // 任何实际切换都使待执行的预挂载回调失效，防止过期回调覆盖新选择。
       final generation = ++_premountGeneration;
-      if (firstDrama ||
-          _isTabMounted(index) ||
-          einkModeNotifier.value ||
-          MediaQuery.disableAnimationsOf(context)) {
+      if (firstDrama || _isTabMounted(index) || !AppMotion.enabled(context)) {
         // 首次进入短剧时，让底栏、可见页与播放器在同一帧选中目标。
         // 即使同步期间导航配置刷新，也无需等待预挂载回调提交选择。
-        final from = _currentPage();
+        final from = _index;
         setState(() {
+          _previousTab = _index;
           _index = index;
           _premount = null;
           _visitedTabs.add(index);
@@ -1204,8 +1277,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || generation != _premountGeneration) return;
-        final from = _currentPage();
+        final from = _index;
         setState(() {
+          _previousTab = _index;
           _index = index;
           _premount = null;
         });
@@ -1230,44 +1304,82 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
 
   void _snapToSelectedTab() {
     _recordDesktopSelection();
-    _pageFrom = _tabs.indexOf(_index).toDouble();
+    _foldOrigins = const {};
+    _foldDistance = 0;
     _pageMotion.value = 1;
   }
 
-  /// 启动页面滑动：与 dock 高亮的弹簧滑动同帧开始、同起同终。
-  /// [from] 必须在 setState 改变 [_index] 之前捕获（否则起点=终点，
-  /// 动画无效）。eink / 系统减弱动态效果不做动画，直接落位。
-  void _startPageMotion(double from) {
-    if (einkModeNotifier.value || MediaQuery.disableAnimationsOf(context)) {
+  double get _foldTravel =>
+      _foldDistance * Curves.easeOutCubic.transform(_pageMotion.value);
+
+  void _startPageMotion(int from) {
+    if (!AppMotion.enabled(context)) {
+      _snapToSelectedTab();
+      return;
+    }
+    // 连点时保留折线两侧的位置。原路返回直接用可见页的坐标，
+    // 点第三页则从对应一侧接上，前一页移出屏幕后新页才会进入。
+    final origins = <int, double>{};
+    if (_pageMotion.isAnimating) {
+      final travel = _foldTravel;
+      for (final page in _foldOrigins.entries) {
+        final position = page.value - travel;
+        if (position.abs() < 1) origins[page.key] = position;
+      }
+    }
+    if (origins.isEmpty) origins[from] = 0;
+    origins[_index] ??= _tabs.indexOf(_index) > _tabs.indexOf(from)
+        ? origins.values.reduce(math.max) + 1
+        : origins.values.reduce(math.min) - 1;
+    _foldOrigins = origins;
+    _foldDistance = origins[_index]!;
+    if (_foldDistance == 0) {
       _snapToSelectedTab();
       return;
     }
     _recordDesktopSelection();
-    _pageFrom = from;
     _pageMotion.forward(from: 0);
   }
 
-  /// 当前显示的连续页码（动画中为小数，静止时等于 [_index]）。
-  double _currentPage() =>
-      _pageFrom +
-      (_tabs.indexOf(_index) - _pageFrom) *
-          Curves.easeOutCubic.transform(_pageMotion.value);
-
-  // 保留逻辑页码供中途换向使用。绘制时让当前位置两侧访问过的页面
-  // 紧挨着滑动，跳过未访问的标签，避免闪出预热书架或留下空白。
-  Map<int, double> _pageOffsets(double page) {
-    if (!_pageMotion.isAnimating) return {_index: 0};
-    var left = page.floor();
-    var right = page.ceil();
-    while (left > 0 && !_visitedTabs.contains(_tabs[left])) {
-      left--;
-    }
-    while (right < _tabs.length - 1 && !_visitedTabs.contains(_tabs[right])) {
-      right++;
-    }
-    if (left == right) return {_tabs[left]: 0};
-    final progress = (page - left) / (right - left);
-    return {_tabs[left]: -progress, _tabs[right]: 1 - progress};
+  Widget _foldedTab(
+    int index,
+    double width,
+    double? gap,
+    double? travel,
+    bool fade,
+  ) {
+    final start = travel == null
+        ? (index == _index ? 0.0 : null)
+        : _foldOrigins[index];
+    final position = start == null ? 1.0 : start - (travel ?? 0);
+    // At the hinge the incoming page needs its first layout immediately.
+    // A third tab beyond it stays hidden until it reaches the viewport.
+    final outside = index == _index ? position.abs() > 1 : position.abs() >= 1;
+    return KeyedSubtree(
+      key: ValueKey('root-tab-$index'),
+      child: Offstage(
+        key: ValueKey('root-tab-offstage-$index'),
+        offstage:
+            index != _premount &&
+            (fade
+                ? index != _index && (travel == null || index != _previousTab)
+                : outside),
+        child: _tabTransition(
+          tab: index,
+          fade: fade,
+          width: width,
+          position: position,
+          // 翻页时只变换已缓存的图层，视频和定时器只在选中页运行。
+          child: RepaintBoundary(
+            key: _tabContentKeys[index],
+            child: TickerMode(
+              enabled: index == _index,
+              child: ShellDockSpacing(gap: gap, child: _tabChild(index)),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _browse() {
@@ -1443,6 +1555,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_pageMotion.isAnimating && !AppMotion.enabled(context)) {
+      _snapToSelectedTab();
+    }
     // 子路由（详情页等）pop 回 RootShell 时把 dock 强制露出：离开前 dock
     // 可能已被滚动手势收起，但用户直觉上认为「回到入口页 dock 应该可见」。
     _dockReveal.attach(context);
@@ -1669,6 +1784,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     );
     final palette = HomePalette.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fadeTabs = useExpressiveControls(context, palette);
     final isDramaTab = _index == 1;
     // 短剧的推荐频道压在全屏视频流上，dock 用深色玻璃；看剧/漫剧/最近/收藏
     // 是浅色页，dock 跟主题走，否则浅色外观下页面是奶白、dock 还是黑的。
@@ -1729,52 +1845,20 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final width = constraints.maxWidth;
+                      final motion = AppMotion.enabled(context);
+                      final gap = tablet ? 0.0 : layout.bottomInset;
                       return AnimatedBuilder(
                         animation: _pageMotion,
                         builder: (context, _) {
-                          final page = _currentPage();
-                          final offsets = _pageOffsets(page);
+                          final turning = motion && _pageMotion.isAnimating;
+                          final travel = turning ? _foldTravel : null;
                           return Stack(
                             key: const ValueKey('root-page-stack'),
                             fit: StackFit.expand,
                             children: [
                               for (var i = 0; i < 4; i++)
                                 if (_isTabMounted(i))
-                                  KeyedSubtree(
-                                    key: ValueKey('root-tab-$i'),
-                                    child: Offstage(
-                                      key: ValueKey('root-tab-offstage-$i'),
-                                      // 静止时只显示当前页；预挂载帧额外显示目标页
-                                      // （Transform 放在屏外，完成 layout 但不显示）；
-                                      // 动画中显示视口范围内的页（旧页滑出 + 新页滑入）。
-                                      offstage:
-                                          !(i == _index ||
-                                              i == _premount ||
-                                              offsets.containsKey(i)),
-                                      child: Transform.translate(
-                                        offset: Offset(
-                                          (offsets[i] ??
-                                                  _tabs.indexOf(i) - page) *
-                                              width,
-                                          0,
-                                        ),
-                                        // RepaintBoundary 把页面内容缓存为独立图层：
-                                        // 动画期间 Transform 只移动图层（GPU 合成），
-                                        // 不触发页面内容的逐帧 repaint。
-                                        child: RepaintBoundary(
-                                          child: TickerMode(
-                                            enabled: i == _index,
-                                            child: ShellDockSpacing(
-                                              gap: tablet
-                                                  ? 0
-                                                  : layout.bottomInset,
-                                              child: _tabChild(i),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                                  _foldedTab(i, width, gap, travel, fadeTabs),
                             ],
                           );
                         },

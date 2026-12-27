@@ -39,6 +39,54 @@ void main() {
     expect(loaded.value.visibleIds(true), [3, 1, 2]);
   });
 
+  testWidgets(
+    'expressive indicator follows display order and skips motion when requested',
+    (t) async {
+      final theme = AppTheme.createTheme(
+        Brightness.light,
+        style: AppThemeStyle.expressive,
+      );
+      Future<void> mount(int id, {bool reduce = false, bool drama = true}) =>
+          t.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: MediaQuery(
+                data: MediaQueryData(disableAnimations: reduce),
+                child: Scaffold(
+                  bottomNavigationBar: ShellDock(
+                    layout: reordered,
+                    selectedIndex: id,
+                    onSelected: (_) {},
+                    overVideo: false,
+                    staticMaterial: true,
+                    showDrama: drama,
+                  ),
+                ),
+              ),
+            ),
+          );
+      Rect pill() =>
+          t.getRect(find.byKey(const ValueKey('expressive-nav-indicator')));
+      double center(ShellTab tab) => t.getCenter(find.text(tab.label)).dx;
+      await mount(3);
+      final initial = pill();
+      expect(initial.center.dx, closeTo(center(ShellTab.profile), .1));
+      await mount(2);
+      await t.pump(const Duration(milliseconds: 45));
+      expect(
+        pill().center.dx,
+        inExclusiveRange(initial.center.dx, center(ShellTab.shelf)),
+      );
+      expect(pill().width, greaterThan(initial.width));
+      await t.pumpAndSettle();
+      expect(pill().center.dx, closeTo(center(ShellTab.shelf), .1));
+      await mount(2, drama: false);
+      expect(pill().center.dx, closeTo(center(ShellTab.shelf), .1));
+      await mount(3, reduce: true, drama: false);
+      expect(pill().center.dx, closeTo(center(ShellTab.profile), .1));
+    },
+  );
+
   for (final style in [...AppThemeStyle.values, null]) {
     testWidgets(
       'dock maps reordered labels to stable pages for ${style ?? "package"}',

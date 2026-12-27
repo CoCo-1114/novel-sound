@@ -121,6 +121,7 @@ class _ReaderPageProgressControl extends StatefulWidget {
     required this.preset,
     required this.desktop,
     this.chapterTitle,
+    this.preview,
     required this.scrollController,
     required this.visibility,
     required this.countOf,
@@ -136,6 +137,7 @@ class _ReaderPageProgressControl extends StatefulWidget {
   final ReaderThemePreset preset;
   final bool desktop;
   final String Function(int)? chapterTitle;
+  final Widget Function(int index, int count)? preview;
   final ScrollController scrollController;
   final ValueNotifier<bool> visibility;
   final int Function() countOf;
@@ -161,6 +163,8 @@ class _ReaderPageProgressControlState
   int _generation = 0;
   bool _dragging = false;
   bool _postFrameRefreshScheduled = false;
+  final _previewPortal = OverlayPortalController();
+  final _previewLink = LayerLink();
 
   @override
   void initState() {
@@ -259,7 +263,7 @@ class _ReaderPageProgressControlState
     final labelScaler = MediaQuery.textScalerOf(
       context,
     ).clamp(maxScaleFactor: 1.35);
-    return LayoutBuilder(
+    final row = LayoutBuilder(
       builder: (context, constraints) {
         final showPrefix = constraints.maxWidth >= 190;
         return Row(
@@ -288,6 +292,7 @@ class _ReaderPageProgressControlState
                   onChangeStart: (value) {
                     _dragging = true;
                     widget.onChangeStart(value.round());
+                    if (widget.preview != null) _previewPortal.show();
                   },
                   onChanged: (value) {
                     final page = value.round();
@@ -297,6 +302,7 @@ class _ReaderPageProgressControlState
                     widget.onChanged(page);
                   },
                   onChangeEnd: (value) {
+                    if (_previewPortal.isShowing) _previewPortal.hide();
                     widget.onChangeEnd(value.round());
                     _dragging = false;
                     if (!mounted) return;
@@ -315,6 +321,11 @@ class _ReaderPageProgressControlState
                   onCancel: () {
                     _dragging = false;
                     widget.onCancel();
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && !_dragging && _previewPortal.isShowing) {
+                        _previewPortal.hide();
+                      }
+                    });
                     _schedulePostFrameRefresh();
                   },
                 ),
@@ -330,6 +341,25 @@ class _ReaderPageProgressControlState
           ],
         );
       },
+    );
+    if (widget.preview == null) return row;
+    return OverlayPortal(
+      controller: _previewPortal,
+      overlayChildBuilder: (context) => Positioned(
+        width: math.min(
+          300,
+          math.max(1, MediaQuery.sizeOf(context).width - 64),
+        ),
+        child: CompositedTransformFollower(
+          link: _previewLink,
+          showWhenUnlinked: false,
+          targetAnchor: Alignment.topCenter,
+          followerAnchor: Alignment.bottomCenter,
+          offset: const Offset(0, -12),
+          child: IgnorePointer(child: widget.preview!(current, count)),
+        ),
+      ),
+      child: CompositedTransformTarget(link: _previewLink, child: row),
     );
   }
 }
@@ -504,6 +534,105 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     showProgress: !_controlsVisible,
   );
 
+  bool _showSeekPreview(ReaderThemePreset preset) =>
+      !preset.isEink && expressiveControls(context);
+
+  // Use already laid-out text so replacements, illustration boundaries and
+  // page offsets agree with the visible reader. Never fetch on a drag.
+  Widget _seekPreview(
+    ReaderThemePreset preset,
+    int index,
+    int count, {
+    required bool chapters,
+    bool logical = false,
+  }) {
+    final epub = logical && _currentEpubEntry != null;
+    final chapter = chapters && !epub && index < _chapters.length
+        ? _chapters[index]
+        : null;
+    final title = epub
+        ? _epubOutline!.readable[index].label
+        : chapter?.title ?? _displayChapterTitle;
+    ReaderChapterLayout? layout;
+    if (!_nativeEpub && !epub) {
+      if (!chapters || chapter?.itemId == _chapter.itemId) {
+        layout = _chapterLayout;
+      } else {
+        for (final prepared in _preparedLayouts.values) {
+          if (prepared.chapterId == chapter?.itemId) {
+            layout = prepared.layout;
+            break;
+          }
+        }
+      }
+    }
+    final page = chapters ? 0 : index;
+    final colors = preset.paletteOf(context);
+    String excerpt = '';
+    if (layout != null && page < layout.pages.length) {
+      final text = StringBuffer();
+      for (final fragment in layout.pages[page].fragments) {
+        if (fragment.block.isTitle || !fragment.block.isProse) continue;
+        text.write(fragment.text);
+        if (text.length >= 120) break;
+      }
+      excerpt = text
+          .toString()
+          .replaceAll('\uFFFC', '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+    }
+    return Material(
+      key: const ValueKey('reader-seek-preview'),
+      color: colors.panelColor,
+      elevation: 6,
+      borderRadius: BorderRadius.circular(22),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: colors.textColor,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${index + 1} / $count ${chapters ? '章' : '页'}',
+                  style: TextStyle(fontSize: 12, color: colors.accentColor),
+                ),
+              ],
+            ),
+            if (excerpt.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                excerpt,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.45,
+                  color: colors.mutedTextColor,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _readerPageProgressControl(
     ReaderThemePreset preset, {
     bool desktop = false,
@@ -516,6 +645,10 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     return _ReaderPageProgressControl(
       preset: preset,
       desktop: desktop,
+      preview: _showSeekPreview(preset)
+          ? (index, count) =>
+                _seekPreview(preset, index, count, chapters: chapters)
+          : null,
       chapterTitle: chapters
           ? (index) => _chapters[index.clamp(0, _chapters.length - 1)].title
           : null,

@@ -1,5 +1,12 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3EProgressIndicator,
+        M3EButtonGroup,
+        M3EButtonGroupType,
+        M3EButtonGroupAction;
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
 
 import '../../models/media_item.dart';
 import '../../services/download_manager.dart';
@@ -37,6 +44,8 @@ class DownloadTaskCard extends StatelessWidget {
     final palette = HomePalette.of(context);
     final scheme = Theme.of(context).colorScheme;
     final colors = _statusColors(scheme, palette, task.status);
+    final expressive = useExpressiveControls(context, palette);
+    final running = task.status == DownloadTaskStatus.downloading;
     final metaParts = <String>[
       task.kindLabel,
       if (task.subtitleMeta != null && task.subtitleMeta!.isNotEmpty)
@@ -45,11 +54,24 @@ class DownloadTaskCard extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-      child: DecoratedBox(
+      child: AnimatedContainer(
+        duration: expressive
+            ? const Duration(milliseconds: 250)
+            : Duration.zero,
         key: ValueKey('download-task-${task.id}'),
         decoration: BoxDecoration(
-          color: palette.surface,
-          borderRadius: BorderRadius.circular(16),
+          color: expressive
+              ? running
+                    ? scheme.secondaryContainer
+                    : scheme.surfaceContainerLow
+              : palette.surface,
+          borderRadius: BorderRadius.circular(
+            expressive
+                ? running
+                      ? 30
+                      : 20
+                : 16,
+          ),
           border: Border.all(
             color: task.status == DownloadTaskStatus.failed
                 ? colors.accent.withValues(alpha: palette.eink ? 1 : 0.42)
@@ -110,7 +132,7 @@ class DownloadTaskCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 10),
-                        _buildProgressSection(palette, colors),
+                        _buildProgressSection(palette, colors, expressive),
                       ],
                     ),
                   ),
@@ -145,10 +167,7 @@ class DownloadTaskCard extends StatelessWidget {
               const SizedBox(height: 12),
               Divider(height: 1, color: palette.line),
               const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: _buildActions(palette, colors),
-              ),
+              _actionRow(palette, colors, expressive),
             ],
           ),
         ),
@@ -156,7 +175,11 @@ class DownloadTaskCard extends StatelessWidget {
     );
   }
 
-  Widget _buildProgressSection(HomePalette palette, _TaskStatusColors colors) {
+  Widget _buildProgressSection(
+    HomePalette palette,
+    _TaskStatusColors colors,
+    bool expressive,
+  ) {
     final percent = task.percent;
     final showBar =
         task.status != DownloadTaskStatus.completed && task.totalUnits > 0;
@@ -164,16 +187,29 @@ class DownloadTaskCard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (showBar) ...[
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              key: ValueKey('download-task-progress-${task.id}'),
-              value: task.progress,
-              minHeight: 5,
-              backgroundColor: palette.soft,
-              valueColor: AlwaysStoppedAnimation<Color>(colors.accent),
+          if (expressive && task.progress != null)
+            TweenAnimationBuilder<double>(
+              tween: Tween(end: task.progress),
+              duration: const Duration(milliseconds: 280),
+              builder: (context, value, _) => M3EProgressIndicator.linear(
+                key: ValueKey('download-task-progress-${task.id}'),
+                value: value,
+                strokeWidth: 7,
+                color: colors.accent,
+                trackColor: palette.line,
+              ),
+            )
+          else
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                key: ValueKey('download-task-progress-${task.id}'),
+                value: task.progress,
+                minHeight: 5,
+                backgroundColor: palette.soft,
+                valueColor: AlwaysStoppedAnimation<Color>(colors.accent),
+              ),
             ),
-          ),
           const SizedBox(height: 6),
         ],
         Row(
@@ -215,6 +251,38 @@ class DownloadTaskCard extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _actionRow(
+    HomePalette palette,
+    _TaskStatusColors colors,
+    bool expressive,
+  ) {
+    final children = _buildActions(palette, colors);
+    final buttons = children.whereType<_ActionButton>().toList();
+    if (!expressive || buttons.length < 2) {
+      return Row(mainAxisAlignment: MainAxisAlignment.end, children: children);
+    }
+    return Align(
+      alignment: Alignment.centerRight,
+      child: M3EButtonGroup(
+        type: M3EButtonGroupType.connected,
+        semanticLabel: '下载操作',
+        selectedIndices: const <int>{},
+        multiSelect: true,
+        onSelectedIndicesChanged: (indexes) {
+          if (indexes.isNotEmpty) buttons[indexes.first].onPressed?.call();
+        },
+        actions: [
+          for (final button in buttons)
+            M3EButtonGroupAction(
+              label: Text(button.label, key: button.key),
+              icon: button.icon == null ? null : Icon(button.icon),
+              enabled: button.onPressed != null,
+            ),
+        ],
+      ),
     );
   }
 

@@ -163,6 +163,7 @@ import '../widgets/ai_reading/ai_ui.dart';
 import '../widgets/reader/reader_status_bar.dart';
 import '../widgets/reader/reader_text_selection.dart';
 import '../widgets/reader/reader_theme.dart';
+import '../widgets/expressive/expressive_motion.dart';
 import '../widgets/reader/reader_custom_background.dart';
 import '../widgets/reader/settings/reader_settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';

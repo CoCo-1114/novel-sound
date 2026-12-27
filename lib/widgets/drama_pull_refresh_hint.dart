@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_motion.dart';
 import 'app_refresh_indicator.dart';
 import 'home/home_design.dart';
 
@@ -32,10 +33,8 @@ class DramaPullRefreshHint extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final reduceMotion =
-        palette.eink || MediaQuery.disableAnimationsOf(context);
     if (refreshing) {
-      return reduceMotion
+      return !AppMotion.enabled(context)
           ? const StaticRefreshHint()
           : Center(
               child: RefreshProgressIndicator(

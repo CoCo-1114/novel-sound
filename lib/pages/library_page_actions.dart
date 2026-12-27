@@ -1329,7 +1329,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(
+        content: ShelfRemovalNotice(
           '已移出 ${selected.length} ${fromCollection ? '部' : '本'}，阅读记录会保留',
         ),
         // 带操作的提示默认常驻（#211）。读屏时延长撤销时间，到时仍自动收起。
@@ -1369,11 +1369,12 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   ///
   /// 决策：不可逆操作必拦——历史删除没有撤销窗口，保留确认（上游果冻
   /// 确认，只有显式确认才返回 true）。
-  Future<void> _deleteHistory() async {
-    final selected = [
-      for (final entry in _browseHistory)
-        if (_selected.contains(entry.selectionKey)) entry,
-    ];
+  Future<void> _deleteHistory() => _deleteHistoryEntries([
+    for (final entry in _browseHistory)
+      if (_selected.contains(entry.selectionKey)) entry,
+  ]);
+
+  Future<void> _deleteHistoryEntries(List<_ShelfEntry> selected) async {
     if (selected.isEmpty) return;
     final confirmed = await confirmArchiveAction(
       context,

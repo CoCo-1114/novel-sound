@@ -6,6 +6,10 @@ import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import '../widgets/expressive/expressive_feedback.dart';
+import '../widgets/expressive/expressive_motion.dart';
+import '../widgets/detail/expressive_detail_theme.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -124,6 +128,7 @@ Future<_Captured<T>> _capture<T>(Future<T> future) async {
 }
 
 class DetailPage extends StatefulWidget {
+  final Object? coverTag;
   final MediaItem item;
   final Future<Map<String, dynamic>> Function(String bookId, {String tab})?
   detailLoader;
@@ -149,6 +154,7 @@ class DetailPage extends StatefulWidget {
 
   const DetailPage({
     super.key,
+    this.coverTag,
     required this.item,
     this.detailLoader,
     this.directoryLoader,
@@ -370,11 +376,10 @@ class _DetailPageState extends State<DetailPage> {
       added = await ShelfStore.instance.toggle(item);
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(added ? '已加入书架' : '已移出书架'),
-        duration: const Duration(seconds: 2),
-      ),
+    showAppNotice(
+      context,
+      added ? '已加入书架' : '已移出书架',
+      duration: const Duration(seconds: 2),
     );
   }
 
@@ -857,7 +862,15 @@ class _DetailPageState extends State<DetailPage> {
     if (classic) {
       return AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlay,
-        child: _buildClassicPage(context, palette),
+        child: useExpressiveControls(context, palette)
+            ? ExpressiveDetailTheme(
+                cover: widget.item.cover,
+                child: Builder(
+                  builder: (context) =>
+                      _buildClassicPage(context, HomePalette.of(context)),
+                ),
+              )
+            : _buildClassicPage(context, palette),
       );
     }
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -3264,6 +3277,7 @@ Future<void> openBookDetail(
   BuildContext context,
   MediaItem item, {
   BookOpenEntry entry = BookOpenEntry.discover,
+  Object? coverTag,
   bool resume = false,
 }) async {
   if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
@@ -3408,6 +3422,7 @@ Future<void> openBookDetail(
     MaterialPageRoute<void>(
       builder: (_) => DetailPage(
         item: item,
+        coverTag: coverTag,
         autoOpenReader: resume || preferences.directReaderFor(entry),
         resumePlayback: resume,
       ),

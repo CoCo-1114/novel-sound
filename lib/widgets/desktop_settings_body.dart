@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../pages/settings_category_page.dart';
 import 'home/home_design.dart';
 import 'settings/settings_home_list.dart';
+import 'settings/settings_widgets.dart';
+import 'tablet_layout.dart';
 
 class DesktopSettingsBody extends StatefulWidget {
   const DesktopSettingsBody({
@@ -54,6 +56,41 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
     widget.onSearchChanged?.call(value);
   }
 
+  Widget _categoryView(BuildContext context, SettingsCategory category) {
+    final page =
+        category.pageBuilder?.call(context) ??
+        SettingsCategoryPage(
+          title: category.title,
+          code: settingsCategoryCode(category.stableId),
+          items: category.items,
+          sections: category.sections,
+          itemsBuilder: category.itemsBuilder,
+          sectionsBuilder: category.sectionsBuilder,
+          bannerBuilder: category.bannerBuilder,
+          highlightedTitle: _highlightedTitle,
+        );
+    final palette = HomePalette.of(context);
+    final material = isMaterialSettings(palette);
+    // Constrain the heading and the list together, leaving subsequent routes
+    // and their overlays free to use the full pane.
+    return ColoredBox(
+      color: palette.canvas,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: !material
+                ? double.infinity
+                : TabletLayout.activeOf(context)
+                ? 780
+                : 840,
+          ),
+          child: page,
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _localSearch.dispose();
@@ -67,7 +104,11 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
     final searching = _search.text.isNotEmpty;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final railWidth = constraints.maxWidth >= 960 ? 264.0 : 232.0;
+        final railWidth = isMaterialSettings(palette)
+            ? (constraints.maxWidth * .24).clamp(260.0, 288.0)
+            : constraints.maxWidth >= 960
+            ? 264.0
+            : 232.0;
         return Row(
           children: [
             SizedBox(
@@ -115,18 +156,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
                   child: Navigator(
                     key: _navigator,
                     onGenerateRoute: (_) => MaterialPageRoute<void>(
-                      builder:
-                          category.pageBuilder ??
-                          (_) => SettingsCategoryPage(
-                            title: category.title,
-                            code: settingsCategoryCode(category.stableId),
-                            items: category.items,
-                            sections: category.sections,
-                            itemsBuilder: category.itemsBuilder,
-                            sectionsBuilder: category.sectionsBuilder,
-                            bannerBuilder: category.bannerBuilder,
-                            highlightedTitle: _highlightedTitle,
-                          ),
+                      builder: (context) => _categoryView(context, category),
                     ),
                   ),
                 ),

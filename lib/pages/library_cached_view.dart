@@ -16,6 +16,8 @@ import '../services/library_store.dart';
 import '../services/reader_chapter_order.dart';
 import '../widgets/book_export_dialog.dart';
 import '../widgets/cache/download_task_card.dart';
+import '../widgets/expressive/expressive_motion.dart';
+import '../widgets/expressive/expressive_status.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/root_back_coordinator.dart';
 import '../widgets/settings/settings_widgets.dart';
@@ -568,6 +570,9 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     final palette = HomePalette.of(context);
     final snapshot = _snapshot;
     final tasks = _downloads.tasks;
+    final activeCount = useExpressiveControls(context, palette)
+        ? tasks.where((task) => task.isActive).length
+        : 0;
     final hasFinishedTasks = tasks.any((task) => task.isTerminal);
     final entries =
         snapshot?.entries
@@ -623,6 +628,13 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                         color: palette.ink,
                       ),
                     ),
+                    if (activeCount > 0) ...[
+                      const SizedBox(width: 4),
+                      ExpressiveStatus(
+                        count: activeCount,
+                        description: '$activeCount 个进行中的任务',
+                      ),
+                    ],
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(

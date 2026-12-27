@@ -59,12 +59,15 @@ void main() {
     await tester.scrollUntilVisible(
       entry,
       240,
-      scrollable: find.descendant(
-        of: find.byKey(const ValueKey('categories')),
-        matching: find.byType(Scrollable),
+      // The collapsing layout places the categories sliver inside the
+      // viewport. The search field owns a separate horizontal scrollable.
+      scrollable: find.byWidgetPredicate(
+        (widget) =>
+            widget is Scrollable && widget.axisDirection == AxisDirection.down,
       ),
     );
-    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.tapAt(tester.getCenter(entry));
     await tester.pumpAndSettle();
   }
 

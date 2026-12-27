@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
     private var previousPageKeys = emptySet<Int>()
     private var nextPageKeys = emptySet<Int>()
     private var volumeChannel: MethodChannel? = null
+    private var appearanceChannel: MethodChannel? = null
     private var hapticsChannel: MethodChannel? = null
     private var screenCaptureProtectionChannel: MethodChannel? = null
     private var coreRestartChannel: MethodChannel? = null
@@ -213,6 +214,17 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(Bytevc2TranscodePlugin())
         flutterEngine.plugins.add(LauncherIconPlugin())
 
+        appearanceChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "fqapp/appearance").also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    when {
+                        call.method != "systemAccent" -> result.notImplemented()
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> result.success(null)
+                        else -> result.success(getColor(android.R.color.system_accent1_500))
+                    }
+                }
+            }
+
         hapticsChannel =
             MethodChannel(
                 flutterEngine.dartExecutor.binaryMessenger,
@@ -351,6 +363,8 @@ class MainActivity : FlutterActivity() {
         updateProgress = null
         updates?.close()
         updates = null
+        appearanceChannel?.setMethodCallHandler(null)
+        appearanceChannel = null
         hapticsChannel?.setMethodCallHandler(null)
         hapticsChannel = null
         screenCaptureProtectionChannel?.setMethodCallHandler(null)

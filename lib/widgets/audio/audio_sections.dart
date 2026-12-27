@@ -8,6 +8,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/audio_extra.dart';
 import '../../services/audio_page_theme.dart';
 import '../../services/playback_format.dart';
+import '../expressive/expressive_wavy_slider.dart';
 import '../home/home_design.dart';
 import 'audio_cover_card.dart';
 import 'audio_tone_chip.dart';
@@ -892,6 +893,7 @@ class AudioProgressRow extends StatelessWidget {
   final Duration duration;
   final double? preview;
   final bool enabled;
+  final bool playing;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
   final VoidCallback? onBack15;
@@ -903,6 +905,7 @@ class AudioProgressRow extends StatelessWidget {
     required this.duration,
     this.preview,
     this.enabled = true,
+    this.playing = false,
     this.onChanged,
     this.onChangeEnd,
     this.onBack15,
@@ -928,24 +931,41 @@ class AudioProgressRow extends StatelessWidget {
           onTap: onBack15,
         ),
         Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 2,
-              activeTrackColor: palette.accentText,
-              inactiveTrackColor: palette.line,
-              thumbColor: palette.accentText,
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4.5),
-            ),
-            child: Slider(
-              key: const ValueKey('audio-seek'),
-              value: value,
-              max: maximum > 0 ? maximum : 1,
-              label: time(Duration(milliseconds: value.round())),
-              onChanged: active ? onChanged : null,
-              onChangeEnd: active ? onChangeEnd : null,
-            ),
-          ),
+          child:
+              palette.isExpressive &&
+                  !palette.eink &&
+                  !AudioPageThemeScope.einkOf(context)
+              ? ExpressiveWavySlider(
+                  value: value,
+                  max: maximum > 0 ? maximum : 1,
+                  playing: playing && preview == null,
+                  accent: palette.accentText,
+                  line: palette.line,
+                  onChanged: active ? onChanged : null,
+                  onChangeEnd: active ? onChangeEnd : null,
+                )
+              : SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 2,
+                    activeTrackColor: palette.accentText,
+                    inactiveTrackColor: palette.line,
+                    thumbColor: palette.accentText,
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 12,
+                    ),
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 4.5,
+                    ),
+                  ),
+                  child: Slider(
+                    key: const ValueKey('audio-seek'),
+                    value: value,
+                    max: maximum > 0 ? maximum : 1,
+                    label: time(Duration(milliseconds: value.round())),
+                    onChanged: active ? onChanged : null,
+                    onChangeEnd: active ? onChangeEnd : null,
+                  ),
+                ),
         ),
         _SkipIcon(
           icon: LucideIcons.rotate_cw,

@@ -229,13 +229,16 @@ class _ShellLayoutPageState extends State<ShellLayoutPage> {
     final preview = ids.contains(_preview) ? _preview : ShellTab.shelf.id;
     final rail = isWindowsDesktop || TabletLayout.activeOf(context);
     final package = Theme.of(context).extension<ThemePresentation>()?.dock;
-    final floating = _draft.floating ?? package?.floating ?? !palette.isMinimal;
+    final floating =
+        _draft.floating ??
+        package?.floating ??
+        !(palette.isMinimal || palette.isExpressive);
     final opacity =
         _draft.opacity ??
         package?.opacity ??
         (palette.isArchive && floating
             ? GlassAppearance.of(context).opacity
-            : palette.isMinimal
+            : palette.isMinimal || palette.isExpressive
             ? 1.0
             : palette.dark
             ? .72

@@ -1,9 +1,12 @@
 import '../widgets/app_popup_menu.dart';
+import '../widgets/expressive/expressive_button_group.dart';
+import '../widgets/expressive/expressive_motion.dart';
 import '../services/drama_feature_preferences.dart';
 import '../widgets/tablet_layout.dart';
 import '../widgets/theme_backdrop.dart';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 
@@ -12,7 +15,21 @@ import '../services/sync/multi_device_sync_service.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3EFabMenu,
+        M3EFabMenuItem,
+        M3EFabSize,
+        M3EToolbar,
+        M3EToolbarWidget,
+        M3EButton,
+        M3EButtonSize,
+        M3EButtonStyle,
+        M3EChip,
+        M3EChipType;
 import 'package:material_ui/material_ui.dart';
+import '../widgets/expressive/expressive_slide.dart';
+import '../widgets/expressive/expressive_status.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -57,6 +74,7 @@ import '../services/shelf_store.dart';
 import '../services/shelf_view_store.dart';
 import '../services/txt_text_pipeline.dart';
 import '../services/update_check_gate.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/book_export_dialog.dart';
 import '../widgets/bookshelf_card.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -73,6 +91,7 @@ import '../widgets/shelf/shelf_group_strip.dart';
 import '../widgets/shelf/shelf_groups_sheet.dart';
 import '../widgets/shelf/shelf_kind_filter.dart';
 import '../widgets/shelf/shelf_performance_scope.dart';
+import '../widgets/shelf/shelf_removal_notice.dart';
 import '../widgets/wenku/src/performance_preferences.dart';
 import '../widgets/shelf/shelf_search_bar.dart';
 import '../widgets/tab_swipe_area.dart';

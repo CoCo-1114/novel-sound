@@ -1388,6 +1388,9 @@ class _PlayerPageState extends State<_PlayerSession>
                   (_player?.completed != true ||
                       _index + 1 < _page.eps.length))),
       shortSeries: _page.shortSeries,
+      landscapeEpisodePaging:
+          _page.shortSeries ||
+          (_page.pluginMedia != null && isVideoKind(_page.kind)),
       currentEpisodeVertical: _page.eps.isEmpty
           ? null
           : _page.eps[_index].vertical ??

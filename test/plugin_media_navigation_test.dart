@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,6 +23,7 @@ import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/plugin_media.dart';
 import 'package:fqapp/services/plugin_media_router.dart';
 import 'package:fqapp/services/reader_history.dart';
+import 'package:fqapp/widgets/video_player_chrome.dart';
 import 'support/controlled_player.dart';
 
 class _Routes extends NavigatorObserver {
@@ -253,6 +255,77 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+  for (final channel in ['drama', 'short_drama', 'motion_comic']) {
+    testWidgets('Android 插件 $channel 横屏滑动切集，保留通用播放器', (tester) async {
+      const native = MethodChannel('fqapp/native_player');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(native, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+      await tester.binding.setSurfaceSize(const Size(800, 400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final routes = _Routes();
+      await tester.pumpWidget(
+        MaterialApp(navigatorObservers: [routes], home: const Scaffold()),
+      );
+      final context = tester.element(find.byType(Scaffold));
+      unawaited(
+        openPluginMediaCard(
+          context,
+          plugin: plugin,
+          item: _item,
+          channelId: channel,
+          directory: _chapters,
+          selectedChapterId: 'first',
+        ),
+      );
+      await tester.idle();
+      final page = routes.take(context) as PlayerPage;
+      expect(page.shortSeries, isFalse);
+      final requests = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(
+            bookId: page.bookId,
+            kind: page.kind,
+            title: page.title,
+            eps: page.eps,
+            shortSeries: page.shortSeries,
+            pluginMedia: page.pluginMedia,
+            startIndex: page.startIndex,
+            historyStore: ControlledReaderStore(),
+            playerFactory: ControlledNativePlayer.new,
+            contentLoader: (chapter) async {
+              requests.add(chapter.itemId);
+              return {'video_url': 'https://example.invalid/episode.mp4'};
+            },
+          ),
+        ),
+      );
+      VideoPlayerChrome chrome() =>
+          tester.widget<VideoPlayerChrome>(find.byType(VideoPlayerChrome));
+      Future<void> expectPlaying(int index) async {
+        // 旧播放器释放时会等待真实事件循环中的订阅取消。
+        for (var frame = 0; frame < 30; frame++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          if (chrome().playingIndex == index && chrome().playing) break;
+        }
+        expect(chrome().currentIndex, index);
+        expect(chrome().playingIndex, index);
+        expect(chrome().playing, isTrue);
+      }
+
+      await expectPlaying(0);
+      expect(chrome().shortSeries, isFalse);
+      await tester.dragFrom(const Offset(260, 240), const Offset(0, -290));
+      await expectPlaying(1);
+      expect(requests, page.eps.map((episode) => episode.itemId));
+      await tester.dragFrom(const Offset(540, 120), const Offset(0, 290));
+      await expectPlaying(0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets(
     'legacy media cards still open details but never enter an unsupported player',
     (tester) async {

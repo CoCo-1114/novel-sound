@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/player_page.dart';
+import 'package:fqapp/services/player_layout_preferences.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/controlled_player.dart';
@@ -26,6 +27,64 @@ void main() {
           null,
         );
   });
+
+  for (final back in [true, false]) {
+    testWidgets('横屏翻页未停稳时${back ? '返回' : '旋转进入'}分屏仍播放目标集', (tester) async {
+      PlayerLayoutPreferences.load(back ? 'split' : 'auto');
+      addTearDown(() => PlayerLayoutPreferences.load(null));
+      final session = _Session();
+      const window = Size(800, 390);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = window;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      await _mount(
+        tester,
+        session,
+        window: window,
+        shortSeries: true,
+        openFullScreen: back,
+      );
+      await _flush(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      final split = find.byKey(const ValueKey('player-split-stage'));
+      expect(split, findsNothing);
+      final drag = await tester.startGesture(const Offset(264, 225));
+      for (var i = 0; i < 5; i++) {
+        await drag.moveBy(const Offset(0, -55));
+        await tester.pump(const Duration(milliseconds: 15));
+      }
+      await drag.up();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(_chrome(tester).currentIndex, 1);
+      expect(session.players, hasLength(1));
+      if (back) {
+        await tester.binding.handlePopRoute();
+      } else {
+        tester.view.physicalSize = const Size(390, 800);
+        await tester.binding.setSurfaceSize(const Size(390, 800));
+      }
+      // 分屏播放时持续绘制，等待切集和异步释放完成即可。
+      for (var frame = 0; frame < 40; frame++) {
+        await _flush(tester);
+        if (_chrome(tester).playingIndex == 1 &&
+            session.players.last.isPlaying) {
+          break;
+        }
+      }
+      await _flush(tester);
+      expect(split, findsOneWidget);
+      final pager = tester.widget<PageView>(
+        find.byKey(const ValueKey('episode-pager')),
+      );
+      expect(pager.controller!.page, 1);
+      expect(session.players, hasLength(2));
+      expect(session.players.last.isPlaying, isTrue);
+      expect(session.store.entry?['episodeId'], '2');
+    });
+  }
 
   testWidgets(
     'paging waits for the finger to settle before creating a player',
@@ -515,8 +574,14 @@ Future<void> _flush(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 16));
 }
 
-Future<void> _mount(WidgetTester tester, _Session session) async {
-  await tester.binding.setSurfaceSize(const Size(400, 800));
+Future<void> _mount(
+  WidgetTester tester,
+  _Session session, {
+  Size window = const Size(400, 800),
+  bool shortSeries = false,
+  bool openFullScreen = false,
+}) async {
+  await tester.binding.setSurfaceSize(window);
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox.shrink());
@@ -524,7 +589,9 @@ Future<void> _mount(WidgetTester tester, _Session session) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.binding.setSurfaceSize(null);
   });
-  await tester.pumpWidget(session.app());
+  await tester.pumpWidget(
+    session.app(shortSeries: shortSeries, openFullScreen: openFullScreen),
+  );
   await _flush(tester);
 }
 
@@ -538,9 +605,15 @@ class _Session {
   _Session({ControlledReaderStore? store, this.loader, this.factory})
     : store = store ?? ControlledReaderStore();
 
-  Widget app({int startIndex = 0}) => MaterialApp(
+  Widget app({
+    int startIndex = 0,
+    bool shortSeries = false,
+    bool openFullScreen = false,
+  }) => MaterialApp(
     home: PlayerPage(
       bookId: 'stability-book',
+      shortSeries: shortSeries,
+      openFullScreen: openFullScreen,
       title: '连续播放测试',
       eps: [
         for (var index = 1; index <= 5; index++)

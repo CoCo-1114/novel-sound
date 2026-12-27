@@ -256,6 +256,25 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
   @override
   final ValueNotifier<int> changes = ValueNotifier(0);
 
+  // Hive writes are serialized. Expose only the committed deletions while
+  // notifying listeners, without retaining a deleted book's whole catalogue.
+  Iterable<({String itemId, String toneId})>? _removedChapters;
+
+  /// Empty for a save, null outside a known [changes] notification.
+  Iterable<({String itemId, String toneId})>? get removedChapters =>
+      _removedChapters;
+
+  void _notifyChanges([
+    Iterable<({String itemId, String toneId})> removed = const [],
+  ]) {
+    _removedChapters = removed;
+    try {
+      changes.value++;
+    } finally {
+      _removedChapters = null;
+    }
+  }
+
   Future<Box<dynamic>>? _opening;
   Future<void> _writes = Future<void>.value();
 
@@ -325,7 +344,7 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
     final record = book.toMap()
       ..['cachedAt'] = DateTime.now().millisecondsSinceEpoch;
     await box.put(_bookKey(book.bookId, book.toneId), record);
-    changes.value++;
+    _notifyChanges();
   });
 
   @override
@@ -343,7 +362,7 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
     await box.put(_keyKey(chapter.itemId, chapter.toneId), chapter.keyHex);
     await box.put(_chapterKey(chapter.itemId, chapter.toneId), chapter.toMap());
     await box.flush();
-    changes.value++;
+    _notifyChanges();
   });
 
   @override
@@ -404,7 +423,7 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
           _keyKey(itemId, toneId),
         ]);
         await box.flush();
-        changes.value++;
+        _notifyChanges([(itemId: itemId, toneId: toneId)]);
       });
 
   @override
@@ -412,19 +431,22 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
       _serialize((box) async {
         if (bookId.isEmpty || toneId.isEmpty) return;
         final doomed = <String>[_bookKey(bookId, toneId)];
+        final removed = <({String itemId, String toneId})>[];
         for (final value in box.values) {
           if (!_isChapter(value) ||
               value['bookId'] != bookId ||
               value['toneId'] != toneId) {
             continue;
           }
+          final itemId = value['itemId'] as String;
+          removed.add((itemId: itemId, toneId: toneId));
           doomed
-            ..add(_chapterKey(value['itemId'] as String, toneId))
-            ..add(_keyKey(value['itemId'] as String, toneId));
+            ..add(_chapterKey(itemId, toneId))
+            ..add(_keyKey(itemId, toneId));
           await _deleteOwnedFile(value['filePath'] as String);
         }
         await box.deleteAll(doomed);
-        changes.value++;
+        _notifyChanges(removed);
       });
 
   @override

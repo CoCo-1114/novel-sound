@@ -177,6 +177,62 @@ void main() {
     );
   });
 
+  test('听书只核对刚完成的章节，整本删除只通知一次并保留其他音色', () async {
+    var reads = 0;
+    audio.beforeRead = () async {
+      reads++;
+    };
+    final other = CachedAudioBook(
+      bookId: book.bookId,
+      title: book.title,
+      cover: '',
+      toneId: 'other',
+      chapters: book.chapters,
+    );
+    await books.enqueue(book: book, chapters: book.chapters);
+    await books.enqueue(book: other, chapters: [other.chapters.first]);
+    await waitUntil(
+      () => books.value.every((t) => t.status == AudioDownloadStatus.completed),
+    );
+    expect(books.value, hasLength(3));
+    expect(requests, 3);
+    final chapter = await audio.chapter('one', toneId: 'voice');
+    await audio.ensureBook(other);
+    await audio.saveChapter(chapter!);
+    await Future<void>.delayed(Duration.zero);
+    expect(reads, 3);
+
+    var notifications = 0;
+    books.addListener(() => notifications++);
+    await audio.removeBook(book.bookId, toneId: 'voice');
+    await waitUntil(() => books.value.length == 1);
+    expect(books.value.single.toneId, 'other');
+    expect(notifications, 1);
+    expect(await audio.downloadedIds(book.bookId, toneId: 'voice'), isEmpty);
+    expect(await audio.downloadedIds(book.bookId, toneId: 'other'), {'one'});
+
+    await audio.removeChapter('one', toneId: 'other');
+    await waitUntil(() => books.value.isEmpty);
+    expect(notifications, 2);
+    expect(reads, 3);
+  });
+
+  test('听书登记时发生的删除在任务释放后仍会被发现', () async {
+    Future<void>? removal;
+    audio.changes.addListener(() {
+      // The catalogue is written first, then the chapter, before _finish.
+      if (audio.changes.value == 2) {
+        removal = audio.removeChapter('one', toneId: 'voice');
+      }
+    });
+    await books.enqueue(book: book, chapters: [book.chapters.first]);
+    await waitUntil(() => removal != null);
+    await removal;
+    await waitUntil(() => books.value.isEmpty);
+    expect(await audio.downloadedIds(book.bookId, toneId: 'voice'), isEmpty);
+    expect(requests, 1);
+  });
+
   test('取消听书后整本删除，提交中的第二章不得重新出现', () async {
     final other = CachedAudioBook(
       bookId: book.bookId,

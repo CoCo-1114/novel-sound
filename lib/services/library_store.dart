@@ -741,6 +741,20 @@ class LibraryStore implements ReaderStore {
     return _serialize(() => _addHistoryInWrite(entry));
   }
 
+  /// A source refresh only relocates an existing position. If the reader saved
+  /// a newer one or the user cleared history, let the refresh roll back.
+  Future<void> migrateBookHistory(
+    String id,
+    Map<String, dynamic> expected,
+    Map<String, dynamic> next,
+  ) => _serialize(() async {
+    final existing = _historyRecord(_histBox.get(id), id: id);
+    if (existing == null || !mapEquals(existing, expected)) {
+      throw StateError('阅读进度已变更，请重试');
+    }
+    await _histBox.put(id, _historyRecord(next, id: id));
+  });
+
   /// Bound for imported history. Imported records are kept until the user
   /// deletes them, but without a cap a 10k-record import would leave the
   /// history box unbounded. The import service already refuses more than

@@ -435,7 +435,10 @@ class DocumentPickerActivity : Activity() {
                 if (uri.scheme != "content" || modeFlags == 0) continue
                 if (request.persistable) {
                     val took = runCatching {
-                        contentResolver.takePersistableUriPermission(uri, modeFlags)
+                        // A book may concurrently be relinquishing READ on this tree.
+                        synchronized(DocumentPickerBridge) {
+                            contentResolver.takePersistableUriPermission(uri, modeFlags)
+                        }
                         true
                     }.getOrDefault(false)
                     if (took && uri !in alreadyPersisted) {

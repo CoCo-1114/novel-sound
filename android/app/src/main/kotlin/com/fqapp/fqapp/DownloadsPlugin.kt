@@ -109,14 +109,16 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
             "pickExportDirectory" -> pickExportDirectory(ctx, result)
             "releaseExportDirectory" -> {
                 val rawUri = call.argument<String>("uri")?.trim().orEmpty()
-                if (rawUri.isNotEmpty()) {
-                    runCatching {
-                        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        ctx.contentResolver.releasePersistableUriPermission(Uri.parse(rawUri), flags)
-                    }
+                if (rawUri.isEmpty()) {
+                    result.success(null)
+                    return
                 }
-                result.success(null)
+                io.execute {
+                    runCatching {
+                        LocalBookGrants.get(ctx).releaseExport(Uri.parse(rawUri))
+                    }.onFailure { Log.w("DownloadsPlugin", "Could not release export directory", it) }
+                    main.post { result.success(null) }
+                }
             }
             "openFile" -> openFile(ctx, call, result)
             "saveMediaFile" -> {

@@ -651,6 +651,21 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       final loaded = await _chapterText(chapter);
       await _preferencesFuture;
       if (!mounted || generation != _loadGeneration) return;
+      final document = _epubDocument;
+      if (document != null) {
+        try {
+          await document.verifyChapter(chapter.itemId);
+        } on Exception catch (error) {
+          if (!mounted || generation != _loadGeneration) return;
+          if (identical(document, _epubDocument)) {
+            // The new chapter has no layout yet. Keep its restored position
+            // instead of translating offsets from the previous chapter.
+            _releaseEpubDocument();
+            _showEpubFallback(error);
+          }
+        }
+        if (!mounted || generation != _loadGeneration) return;
+      }
       Map<String, dynamic>? saved;
       try {
         saved =

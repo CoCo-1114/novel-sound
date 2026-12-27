@@ -13,6 +13,7 @@
   const paintImages = new Map();
   const publisherViewportStyles = new Map(), publisherViewportMedia = new Map();
   let pointerDown = false, downX = 0, downY = 0, downAt = 0, moved = false, suppressClick = false;
+  let downWindowScroll = null;
   let lastTapAt = 0, lastTapX = 0, lastTapY = 0, applyTimer;
   const byText = new Map();
   const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
@@ -473,6 +474,8 @@
         for (const key of ['float','font-size','font-family','font-weight','line-height','color','margin','padding']) set(el, key, key === 'float' ? 'none' : key === 'margin' || key === 'padding' ? '0' : 'inherit');
       }
     }
+    // A full-width figure must not inherit the app's first-line indent from its section.
+    if (off('paragraph')) css += 'body figure{text-indent:0!important}';
     css += `body img,body svg{max-width:100%!important;max-height:${Math.max(1, viewportHeight()-number(o.paddingTop,0)-number(o.paddingBottom,0))}px!important;object-fit:contain}`;
     if(off('color'))css+=`a{color:${o.accentColor||'#5577bb'}!important}`;
     if (o.paged) {
@@ -684,7 +687,11 @@
       document.addEventListener('error',event=>{if(event.target instanceof HTMLImageElement)scheduleReflow('image-error');},true);
       if(document.fonts&&document.fonts.addEventListener)document.fonts.addEventListener('loadingdone',()=>scheduleReflow('font'));
       if(window.ResizeObserver)new ResizeObserver(()=>{if(!busy&&signature()!==layoutSignature)scheduleReflow('resize-observer');}).observe(document.body);
-      document.addEventListener('touchstart',event=>{if(!event.touches.length)return;pointerDown=true;moved=false;suppressClick=false;downX=event.touches[0].clientX;downY=event.touches[0].clientY;downAt=Date.now();},{passive:true});
+      document.addEventListener('touchstart',event=>{
+        if(!event.touches.length)return;
+        downWindowScroll=options.embedded&&event.touches.length===1?parent.scrollY:null;
+        pointerDown=true;moved=false;suppressClick=false;downX=event.touches[0].clientX;downY=event.touches[0].clientY;downAt=Date.now();
+      },{passive:true});
       document.addEventListener('touchmove',event=>{if(!event.touches.length)return;if(Math.hypot(event.touches[0].clientX-downX,event.touches[0].clientY-downY)>number(options.pageTouchSlop,8)){moved=true;gesture(true);}},{passive:true});
       document.addEventListener('touchend',event=>{
         pointerDown=false;if(userGesture)gestureTimer=setTimeout(()=>gesture(false),140);
@@ -697,8 +704,14 @@
           }
           lastTapAt=now;lastTapX=touch.clientX;lastTapY=touch.clientY;
         }
-        const selected=getSelection();if(!options.paged||!event.changedTouches.length||selected&&!selected.isCollapsed||Date.now()-downAt>800)return;
+        const selected=getSelection();if(!event.changedTouches.length||selected&&!selected.isCollapsed||Date.now()-downAt>800)return;
         const dx=event.changedTouches[0].clientX-downX,dy=event.changedTouches[0].clientY-downY;
+        if(!options.paged){
+          if(downWindowScroll!==null&&moved&&!event.touches.length&&Math.abs(dy)>Math.max(24,number(options.pageTouchSlop,8)*3,Math.abs(dx)*1.5)){
+            send({type:'edgeSwipe',direction:dy<0?1:-1,startScroll:downWindowScroll});
+          }
+          return;
+        }
         if(moved&&Math.abs(dx)>Math.max(24,number(options.pageTouchSlop,8)*3)&&Math.abs(dx)>Math.abs(dy)*1.5){suppressClick=true;send({type:'turnRequest',direction:dx<0?1:-1});setTimeout(()=>{suppressClick=false;},350);}
       },{passive:true});
       document.addEventListener('touchcancel',()=>{pointerDown=false;gesture(false);},{passive:true});
@@ -814,6 +827,14 @@
       }
       if(event.type==='error'){emit(Object.assign({},event,{layoutRevision:state.revision}),item);return;}
       if(state.busy)return;
+      if(event.type==='edgeSwipe'){
+        // A failed preload leaves no scrollable content beyond this edge.
+        // Only a new swipe starting there may advance to the saved chapter.
+        const direction=event.direction,edge=direction<0?0:maxScroll();
+        if((direction<0?state.hasPrevious:state.hasNext)||Math.abs(event.startScroll-edge)>1||Math.abs(scrollY-edge)>1)return;
+        emit({type:'boundary',direction,swipe:true},direction<0?state.documents[0]:state.documents[state.documents.length-1]);
+        return;
+      }
       const interaction=['tap','doubleTap','link','image','paragraphComment'].includes(event.type)||event.type==='selection'&&!event.collapsed;
       if(event.type==='selection'){
         if(event.collapsed){if(state.lockedKey===item.docKey)state.lockedKey=null;}

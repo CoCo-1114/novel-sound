@@ -220,6 +220,7 @@ extension _ReaderPageProgress on _ReaderPageState {
         }
       }
       _setState(() => _progressReady = true);
+      _startEpubVerification();
       if (_appActive && !_sessionActive) {
         _sessionActive = true;
         _readStart = DateTime.now();

@@ -241,6 +241,9 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
     final optionsKey = jsonEncode(options);
     final joined = widget.windowDocuments.isNotEmpty;
     final preparationKey = jsonEncode([
+      // A failed preload can change only the boundary behavior, while the
+      // currently visible documents and their revisions stay the same.
+      if (joined) [widget.hasPrevious, widget.hasNext],
       if (joined)
         for (final item in widget.windowDocuments)
           [item['docKey'], item['contentRevision']]

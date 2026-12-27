@@ -24,6 +24,8 @@ import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/widgets/reader/reader_player_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fakes.dart' show MemoryReaderStore;
+
 const _methods = MethodChannel('fqapp/system_tts');
 const _eventMethods = MethodChannel('fqapp/system_tts_events');
 const _playerMethods = MethodChannel('fqapp/native_player');
@@ -142,6 +144,8 @@ void main() {
     String text = '正文。',
     String chapterTitle = '第一章',
     EpubChapterIndex? outline,
+    Future<void> Function(String chapterId)? verifyEpubChapter,
+    MemoryReaderStore? history,
     ChapterContent? content,
     Future<String> Function(Chapter)? loader,
     TextReplacementStore? replacements,
@@ -157,6 +161,8 @@ void main() {
       localOnly: true,
       initialContent: content ?? ChapterContent.fromPlainText(text),
       outline: outline,
+      verifyEpubChapter: verifyEpubChapter,
+      historyStore: history,
       textLoader: loader,
       replacementStore: replacements,
     ),
@@ -1312,6 +1318,57 @@ void main() {
       }
     },
   );
+
+  testWidgets('EPUB speech drops stale ranges and keeps the saved text', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final verified = <String>[];
+    final history = MemoryReaderStore(
+      entry: {
+        'kind': 'book',
+        'chapterId': 'c1',
+        'epubEpisode': 0,
+        'epubChapterCount': 2,
+      },
+    );
+    final playback = session(
+      history: history,
+      text: '甲。\n乙。',
+      chapterTitle: '上编',
+      loader: (_) async => '正文已变化。',
+      verifyEpubChapter: (id) async {
+        verified.add(id);
+        if (id == 'c2') throw const FormatException('旧位置失效');
+      },
+      outline: EpubChapterIndex.decode([
+        for (final (id, i) in [('c1', 0), ('c2', 1)])
+          {
+            'label': '目录$id',
+            'chapterId': id,
+            'sectionIndex': i,
+            'start': 0,
+            'end': 6,
+          },
+      ]),
+    );
+    try {
+      playback.start();
+      await tester.pump();
+      expect(playback.speechId, 'c1@0');
+      await playback.openDirectoryEntry(1);
+      await tester.pump();
+      expect(verified, ['c1', 'c2']);
+      expect(playback.speechId, 'c2');
+      expect(playback.chapterTitle, '第二章');
+      expect(playback.error, isNull);
+    } finally {
+      await playback.close();
+    }
+    expect(history.entry?['chapterId'], 'c2');
+    expect(history.entry, isNot(contains('epubEpisode')));
+    expect(history.entry, isNot(contains('epubChapterCount')));
+  });
 
   test('EPUB inherits matching original dialogue assignments once', () async {
     const whole = '“甲”\n“乙”';

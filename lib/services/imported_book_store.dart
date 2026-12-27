@@ -102,6 +102,45 @@ class ImportedBook {
 
   List<String> get chapterFiles => _chapterFiles;
 
+  // Keep the first match, as indexWhere did. This index lives only as long as
+  // the immutable manifest, including when it is evicted or replaced.
+  late final Map<String, int> _chapterIndices = {
+    for (var i = chapters.length - 1; i >= 0; i--) chapters[i].itemId: i,
+  };
+
+  int chapterIndex(String chapterId) => _chapterIndices[chapterId] ?? -1;
+
+  /// Open the retained source once per export. The compressed data stays in
+  /// memory, but only entries requested by the selected text are inflated.
+  Future<Archive> openEpubArchive() {
+    final path = '$directory${Platform.pathSeparator}source.epub';
+    final length = sourceByteLength;
+    final hash = sourceSha256;
+    return Isolate.run(() async {
+      final source = File(path);
+      final size = await source.length();
+      if (size > _maxBookFileBytes || length != null && length != size) {
+        throw const FormatException('保留的 EPUB 原书长度不匹配');
+      }
+      final bytes = await source.readAsBytes();
+      if (bytes.length != size ||
+          hash != null && sha256.convert(bytes).toString() != hash) {
+        throw const FormatException('保留的 EPUB 原书文档与导入记录不匹配');
+      }
+      if (hash == null || length == null) {
+        // Old imports lack a stable fingerprint. Require the same complete
+        // publication validation as before, without re-reading chapter files.
+        final resources = _parseEpub('source', bytes).epub!.resources;
+        final archive = Archive();
+        for (final entry in resources.entries) {
+          archive.add(ArchiveFile.bytes(entry.key, entry.value));
+        }
+        return archive;
+      }
+      return _decodeEpubArchive(bytes);
+    });
+  }
+
   /// Absolute path of the stored cover, or null when the book has none.
   ///
   /// The shelf renders it as a local file; a path that no longer resolves (data
@@ -1046,27 +1085,15 @@ class ImportedBookStore {
 
   /// The original EPUB is retained by current imports. Historical books that
   /// predate source retention remain readable through the text engine.
-  Future<ReaderEpubDocument?> epubDocument(String id) async {
+  Future<ReaderEpubDocument?> epubDocument(
+    String id, {
+    String? chapterId,
+  }) async {
     final record = await book(id);
     if (record == null || record.format != 'epub') return null;
-    final source = File(
-      '${record.directory}${Platform.pathSeparator}source.epub',
-    );
-    if (!await source.exists()) return null;
-    return ReaderEpubDocumentStore.instance.prepareSource(
-      bookId: id,
-      source: source,
-      title: record.title,
-      chapters: [
-        for (var i = 0; i < record.chapters.length; i++)
-          (
-            chapterId: record.chapters[i].itemId,
-            title: record.chapters[i].title,
-            text: await File(
-              '${record.directory}${Platform.pathSeparator}${record._chapterFiles[i]}',
-            ).readAsString(encoding: utf8),
-          ),
-      ],
+    return ReaderEpubDocumentStore.instance.prepareBook(
+      record,
+      chapterId: chapterId,
     );
   }
 
@@ -1220,9 +1247,7 @@ class ImportedBookStore {
 
   Future<String> chapterText(String bookId, String chapterId) async {
     final record = await _chapterManifests.resolve(bookId, () => book(bookId));
-    final index = record.chapters.indexWhere(
-      (chapter) => chapter.itemId == chapterId,
-    );
+    final index = record.chapterIndex(chapterId);
     if (index < 0) throw const FileSystemException('找不到本地章节');
     final root = await _root();
     final file = File(
@@ -1417,19 +1442,30 @@ ParsedImportedBook _parseTxt(
   return (title, author);
 }
 
-ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
+Archive _decodeEpubArchive(Uint8List bytes) {
   _checkEpubZipLimits(bytes);
-  final archive = ZipDecoder().decodeBytes(bytes, verify: true);
+  final seen = <String>{};
+  return ZipDecoder().decodeBytes(
+    bytes,
+    verify: true,
+    // The decoder otherwise replaces duplicate names in the returned archive.
+    callback: (entry) {
+      if (!entry.isFile) return;
+      if (!isReaderEpubResourcePath(entry.name) || !seen.add(entry.name)) {
+        throw const FormatException('EPUB资源路径无效或重复');
+      }
+      if (entry.size > _maxBookFileBytes) {
+        throw const FormatException('EPUB单个资源超过32MB');
+      }
+    },
+  );
+}
+
+ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
+  final archive = _decodeEpubArchive(bytes);
   final resources = <String, Uint8List>{};
   for (final entry in archive) {
     if (!entry.isFile) continue;
-    if (!isReaderEpubResourcePath(entry.name) ||
-        resources.containsKey(entry.name)) {
-      throw const FormatException('EPUB资源路径无效或重复');
-    }
-    if (entry.size > _maxBookFileBytes) {
-      throw const FormatException('EPUB单个资源超过32MB');
-    }
     resources[entry.name] = entry.content;
   }
   final containerBytes = resources['META-INF/container.xml'];

@@ -98,24 +98,77 @@ extension _ReaderPageEpub on _ReaderPageState {
     await _openEpubNavigation(entries[target]);
   }
 
-  Future<void> _loadEpubConfiguration() async {
-    if (!_isEpub || kIsWeb) {
-      return;
-    }
-    _epubFeatures = await ReaderEpubLayoutPreferences.load(widget.bookId);
+  Future<void> _loadEpubConfiguration(ImportedBook book) async {
+    final generation = _epubWindowGeneration;
+    bool current() =>
+        mounted &&
+        widget.bookId == book.id &&
+        generation == _epubWindowGeneration;
+    final features = await ReaderEpubLayoutPreferences.load(book.id);
+    if (!current()) return;
+    _epubFeatures = features;
+    Object? failure;
     try {
-      _epubDocument = await ReaderEpubDocumentStore.instance.prepare(
-        widget.bookId,
+      final document = await ReaderEpubDocumentStore.instance.prepareBook(
+        book,
+        chapterId: _chapters.isEmpty ? null : _chapter.itemId,
       );
-      if (_epubDocument == null) {
-        throw const FormatException('本书原始 EPUB 已缺失，请重新导入原书');
-      }
+      if (!current()) return;
+      _epubDocument = document;
+      if (document != null) return;
     } on Exception catch (error) {
+      if (!current()) return;
       _epubDocument = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _showMessage('原书排版暂不可用，继续使用已保存正文：$error');
-      });
+      failure = error;
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!current()) return;
+      if (failure == null) {
+        _showMessage('找不到原书，已显示本地正文。重新导入可恢复原书排版。');
+      } else {
+        _showEpubFallback(failure);
+      }
+    });
+  }
+
+  void _showEpubFallback([Object? error]) {
+    if (error != null) debugPrint('EPUB 原书排版不可用：$error');
+    _showMessage('原书排版暂不可用，已显示本地正文');
+  }
+
+  // Start only once the first page is actually usable. A later error must
+  // not reflow the visible chapter, move history or replace the current book.
+  void _startEpubVerification() {
+    final document = _epubDocument;
+    if (document == null || _epubVerificationStarted) return;
+    _epubVerificationStarted = true;
+    document.pauseVerification(!_appActive || !_routeCurrent);
+    unawaited(
+      document.verifyRemaining().catchError((Object error) {
+        if (mounted && identical(document, _epubDocument)) {
+          debugPrint('EPUB 后续校验失败：$error');
+          _showMessage('部分章节校验失败，翻到时会自动重试');
+        }
+      }),
+    );
+  }
+
+  void _releaseEpubDocument() {
+    _epubDocument?.stopVerification();
+    _epubDocument = null;
+    _epubVerificationStarted = false;
+    _epubPosition = null;
+    _epubPositionChapterId = null;
+    _epubScrubEntry = null;
+    _epubTarget = null;
+    ++_epubSeekRevision;
+    _epubRenderError = null;
+    _epubPreparedWindow = null;
+    _epubProjectionLayout = null;
+    _epubWindowFuture = null;
+    _epubWindowShape = '';
+    _epubPreparedChapters.clear();
+    ++_epubWindowGeneration;
   }
 
   void _fallbackEpub() {
@@ -128,13 +181,7 @@ extension _ReaderPageEpub on _ReaderPageState {
       };
       _needsRestore = true;
       _requestedStartAtEnd = _keepChapterEndAnchor;
-      _epubDocument = null;
-      _epubRenderError = null;
-      _epubPreparedWindow = null;
-      _epubProjectionLayout = null;
-      _epubWindowShape = '';
-      _epubPreparedChapters.clear();
-      ++_epubWindowGeneration;
+      _releaseEpubDocument();
       _chapterLayout = null;
       _progressReady = false;
     });
@@ -203,40 +250,59 @@ extension _ReaderPageEpub on _ReaderPageState {
     final last = _joined
         ? math.min(_chapters.length - 1, activeIndex + 1)
         : activeIndex;
-    final prepared = await Future.wait([
-      for (var index = first; index <= last; index++)
-        () async {
-          final cached = _epubPreparedChapters[index];
-          final current = index == activeIndex;
-          if (cached != null &&
-              cached.chapter.layout.spec == layout.spec &&
-              cached.chapter.sceneRevision == _readerSceneRevision &&
-              (!current || identical(cached.chapter.layout, layout))) {
-            return cached;
-          }
-          final chapter = current
-              ? active
-              : await _loadJoinedChapter(index, layout.spec);
-          final id = _chapters[index].itemId;
-          final section = document.sections.indexWhere(
-            (item) => item.chapterId == id,
-          );
-          if (section < 0) throw const FormatException('原书章节与已保存目录不匹配');
-          final projection = await _projectEpub(chapter.layout, id);
-          final result = _ReaderEpubPreparedChapter(
-            index: index,
-            chapter: chapter,
-            projection: projection,
-            section: section,
-            docKey: '${widget.bookId}:$id',
-            revision: ++_epubContentRevision,
-          );
-          if (generation == _epubWindowGeneration) {
-            _epubPreparedChapters[index] = result;
-          }
-          return result;
-        }(),
+    Future<_ReaderEpubPreparedChapter?> prepareChapter(int index) async {
+      final current = index == activeIndex;
+      final id = _chapters[index].itemId;
+      final key = '${widget.bookId}:$id';
+      final cached = _epubPreparedChapters[index];
+      if (cached != null &&
+          cached.docKey == key &&
+          cached.chapter.layout.spec == layout.spec &&
+          cached.chapter.sceneRevision == _readerSceneRevision &&
+          (!current || identical(cached.chapter.layout, layout))) {
+        return cached;
+      }
+      bool expired() =>
+          generation != _epubWindowGeneration ||
+          !identical(document, _epubDocument) ||
+          index >= _chapters.length ||
+          _chapters[index].itemId != id;
+      try {
+        final chapter = current
+            ? active
+            : await _loadJoinedChapter(
+                index,
+                layout.spec,
+                isCancelled: expired,
+              );
+        if (expired()) throw const _JoinedLoadCancelled();
+        final section = document.sections.indexWhere(
+          (item) => item.chapterId == id,
+        );
+        if (section < 0) throw const FormatException('原书章节与已保存目录不匹配');
+        final projection = await _projectEpub(chapter.layout, id);
+        if (expired()) throw const _JoinedLoadCancelled();
+        return _epubPreparedChapters[index] = _ReaderEpubPreparedChapter(
+          index: index,
+          chapter: chapter,
+          projection: projection,
+          section: section,
+          docKey: key,
+          revision: ++_epubContentRevision,
+        );
+      } on Exception catch (error) {
+        if (current || error is _JoinedLoadCancelled || expired()) rethrow;
+        // A failed neighbor must not replace the readable page. Retry at
+        // the real boundary, where _load can fall back to the saved text.
+        debugPrint('EPUB 相邻章节预加载失败：$error');
+        return null;
+      }
+    }
+
+    final results = await Future.wait([
+      for (var index = first; index <= last; index++) prepareChapter(index),
     ]);
+    final prepared = results.nonNulls.toList(growable: false);
     if (generation == _epubWindowGeneration) {
       _epubPreparedChapters.removeWhere(
         (index, _) => index < first || index > last,
@@ -603,9 +669,16 @@ extension _ReaderPageEpub on _ReaderPageState {
                                 },
                             ]
                           : const [],
-                      hasPrevious: window.chapters.first.index > 0,
+                      // The native window requests more neighbors while these
+                      // flags are true. A missing neighbor needs a real turn.
+                      hasPrevious:
+                          window.chapters.first.index > 0 &&
+                          (!_joined ||
+                              window.chapters.first.index < prepared.index),
                       hasNext:
-                          window.chapters.last.index < _chapters.length - 1,
+                          window.chapters.last.index < _chapters.length - 1 &&
+                          (!_joined ||
+                              window.chapters.last.index > prepared.index),
                       sectionIndex: prepared.section,
                       initialTextOffset: _keepChapterEndAnchor
                           ? -1
@@ -734,7 +807,10 @@ extension _ReaderPageEpub on _ReaderPageState {
         _readStart = DateTime.now();
       }
     });
-    if (first) unawaited(_persistProgress(createHistory: true));
+    if (first) {
+      _startEpubVerification();
+      unawaited(_persistProgress(createHistory: true));
+    }
     if (_einkEpdActive && !first && previous != null) {
       if (!_paged && _effectiveEinkRefreshMode != EinkRefreshMode.system) {
         if (previous.scroll != position.scroll) {
@@ -806,7 +882,20 @@ extension _ReaderPageEpub on _ReaderPageState {
           _setState(() => _epubProjectionLayout = null);
         }
       case 'boundary':
-        unawaited(_pageBoundary(number('direction')));
+        final direction = number('direction');
+        if (event['swipe'] == true) {
+          // A joined WebView also reaches a hard edge at the ends of the
+          // book. Keep native overscroll there and retry only missing pages.
+          final target = _index + direction;
+          if (!_joined ||
+              direction.abs() != 1 ||
+              target < 0 ||
+              target >= _chapters.length ||
+              _epubPreparedWindow!.chapters.any((c) => c.index == target)) {
+            return;
+          }
+        }
+        unawaited(_pageBoundary(direction));
       case 'link':
         unawaited(_openEpubLink(event['url']?.toString() ?? ''));
       case 'image':
@@ -966,7 +1055,10 @@ extension _ReaderPageEpub on _ReaderPageState {
       if (index < 0 || entry.start == null) return;
       final origin = _desktopAnchor();
       final generation = ++_readerNavigationGeneration;
-      bool current() => mounted && _readerNavigationGeneration == generation;
+      bool current() =>
+          mounted &&
+          identical(_epubDocument, document) &&
+          _readerNavigationGeneration == generation;
       if (index != _index) {
         await _jumpToChapter(index, navigationGeneration: generation);
         if (!current()) return;
@@ -994,12 +1086,21 @@ extension _ReaderPageEpub on _ReaderPageState {
     int? targetOffset,
   }) async {
     final index = _chapters.indexWhere((item) => item.itemId == chapterId);
-    if (index < 0 || section < 0 || section >= _epubDocument!.sections.length) {
+    final document = _epubDocument;
+    if (document == null ||
+        index < 0 ||
+        section < 0 ||
+        section >= document.sections.length) {
       return;
     }
     final origin = _desktopAnchor();
     if (index != _index) await _jumpToChapter(index);
     await WidgetsBinding.instance.endOfFrame;
+    if (!mounted ||
+        !identical(_epubDocument, document) ||
+        _chapter.itemId != chapterId) {
+      return;
+    }
     if (!await _awaitEpubReady(chapterId)) return;
     try {
       final revision = ++_epubSeekRevision;

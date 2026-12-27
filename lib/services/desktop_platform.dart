@@ -131,6 +131,168 @@ class DesktopSystemSession extends ChangeNotifier {
       : WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
 }
 
+/// A validated export owned by the EPUB writer. Keep the same input handle
+/// across dialogs so that a changed pathname cannot redirect the copy.
+class _StagedEpub {
+  _StagedEpub(this.input, this.size);
+
+  final RandomAccessFile input;
+  final int size;
+
+  static Future<_StagedEpub> open(Object? path, Object? size) async {
+    final invalid = PlatformException(
+      code: 'invalid_argument',
+      message: 'EPUB 临时文件无效',
+    );
+    if (path is! String ||
+        !p.isAbsolute(path) ||
+        path.contains('\u0000') ||
+        p.split(path).any((part) => part == '..' || part == '.') ||
+        p.basename(path) != 'book.epub' ||
+        size is! int ||
+        size <= 0 ||
+        size > 128 * 1024 * 1024) {
+      throw invalid;
+    }
+    final file = File(path);
+    final parent = file.parent;
+    final folder = p.basename(parent.path);
+    try {
+      final root = await Directory.systemTemp.resolveSymbolicLinks();
+      if (!RegExp(r'^epub-export-[\w-]+$').hasMatch(folder) ||
+          !p.equals(parent.parent.path, Directory.systemTemp.path) ||
+          await FileSystemEntity.type(parent.path, followLinks: false) !=
+              FileSystemEntityType.directory ||
+          await FileSystemEntity.type(path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          !p.equals(
+            await file.resolveSymbolicLinks(),
+            p.join(root, folder, 'book.epub'),
+          )) {
+        throw invalid;
+      }
+      final input = await file.open();
+      try {
+        if (await input.length() != size) throw invalid;
+        return _StagedEpub(input, size);
+      } catch (_) {
+        await input.close();
+        rethrow;
+      }
+    } on FileSystemException {
+      throw invalid;
+    }
+  }
+
+  Future<void> copyTo(File destination) async {
+    final changed = PlatformException(
+      code: 'file_changed',
+      message: 'EPUB 临时文件已变化，请重新导出',
+    );
+    if (await input.length() != size) throw changed;
+    await input.setPosition(0);
+    final out = await destination.open(mode: FileMode.write);
+    try {
+      final buffer = Uint8List(min(size, 128 * 1024));
+      var remaining = size;
+      while (remaining > 0) {
+        final count = await input.readInto(
+          buffer,
+          0,
+          min(remaining, buffer.length),
+        );
+        if (count == 0) throw changed;
+        await out.writeFrom(buffer, 0, count);
+        remaining -= count;
+      }
+      if (await input.length() != size) throw changed;
+      await out.flush();
+    } finally {
+      await out.close();
+    }
+  }
+
+  /// Write beside the destination first. Only an approved Save As selection
+  /// may replace an existing file. Direct exports claim a free name at commit.
+  Future<String> publish(
+    Directory directory,
+    File Function() destination, {
+    required bool overwrite,
+  }) async {
+    final Directory stage;
+    try {
+      stage = await directory.createTemp('.epub-save-');
+    } on PathAccessException {
+      // A sandboxed macOS Save As grant may apply to the selected file
+      // alone, without permission to create siblings.
+      if (!isMacOSDesktop || !overwrite) rethrow;
+      final target = destination();
+      final existed = await target.exists();
+      if (!existed) await target.create(exclusive: true);
+      try {
+        await copyTo(target);
+      } catch (_) {
+        if (!existed && await target.exists()) await target.delete();
+        rethrow;
+      }
+      return target.path;
+    }
+    try {
+      final copy = File(p.join(stage.path, 'book.epub'));
+      await copyTo(copy);
+      if (overwrite) return (await copy.rename(destination().path)).path;
+      while (true) {
+        final target = destination();
+        try {
+          await target.create(exclusive: true);
+        } on PathExistsException {
+          // Another export claimed this filename during selection.
+          continue;
+        }
+        try {
+          return (await copy.rename(target.path)).path;
+        } catch (_) {
+          if (await FileSystemEntity.type(target.path, followLinks: false) ==
+                  FileSystemEntityType.file &&
+              await target.length() == 0) {
+            await target.delete();
+          }
+          rethrow;
+        }
+      }
+    } finally {
+      await _removeStage(stage);
+    }
+  }
+
+  Future<String?> share(String name) async {
+    final stage = await Directory.systemTemp.createTemp('media-export-');
+    var shared = false;
+    try {
+      final file = File(p.join(stage.path, name));
+      await copyTo(file);
+      final path = await const MethodChannel(
+        'fqapp/ios_files',
+      ).invokeMethod<String>('shareMediaFiles', [file.path]);
+      shared = path != null && path.isNotEmpty;
+      return shared ? path : null;
+    } finally {
+      // The result opens from the share directory after the writer removes
+      // its own temporary file. Keep only completed shares.
+      if (!shared) await _removeStage(stage);
+    }
+  }
+
+  static Future<void> _removeStage(Directory stage) async {
+    try {
+      await stage.delete(recursive: true);
+    } on FileSystemException catch (error) {
+      // Preserve the result of a completed rename or a cancelled share.
+      debugPrint('EPUB 临时副本清理失败：$error');
+    }
+  }
+}
+
 class DesktopPlatform with WindowListener {
   DesktopPlatform._();
   static final instance = DesktopPlatform._();
@@ -1032,17 +1194,19 @@ class DesktopPlatform with WindowListener {
         if (method == 'saveBytes') {
           final fileName = args['fileName'];
           final rawBytes = args['bytes'];
+          final fromFile =
+              args.containsKey('sourcePath') || args.containsKey('size');
           if (fileName is! String ||
               fileName.trim().isEmpty ||
-              rawBytes is! Uint8List ||
-              rawBytes.isEmpty) {
+              (fromFile
+                  ? args.containsKey('bytes')
+                  : rawBytes is! Uint8List || rawBytes.isEmpty)) {
             throw PlatformException(
               code: 'invalid_argument',
               message: '导出文件名或内容无效',
             );
           }
-          final extension = fileName.split('.').last.toLowerCase();
-          if (extension != 'epub') {
+          if (!fileName.toLowerCase().endsWith('.epub')) {
             throw PlatformException(
               code: 'invalid_argument',
               message: '仅允许保存 EPUB 文件',
@@ -1055,15 +1219,25 @@ class DesktopPlatform with WindowListener {
               ((directoryUri != null && directoryUri.isNotEmpty) ||
                   saveToDirectory);
           final String? path;
-          if (useDirectDir) {
-            path = await _saveToDirectory(
-              fileName,
-              rawBytes,
-              directoryPath: directoryUri,
-              fallbackExtensions: const ['epub'],
-            );
-          } else {
-            path = await _save(fileName, rawBytes, const ['epub']);
+          final source = fromFile
+              ? await _StagedEpub.open(args['sourcePath'], args['size'])
+              : null;
+          try {
+            final bytes = rawBytes as Uint8List?;
+            const extensions = ['epub'];
+            if (useDirectDir) {
+              path = await _saveToDirectory(
+                fileName,
+                bytes,
+                directoryPath: directoryUri,
+                fallbackExtensions: extensions,
+                source: source,
+              );
+            } else {
+              path = await _save(fileName, bytes, extensions, source: source);
+            }
+          } finally {
+            await source?.input.close();
           }
           if (path == null) {
             throw PlatformException(code: 'cancelled', message: '已取消保存');
@@ -1459,21 +1633,24 @@ class DesktopPlatform with WindowListener {
 
   Future<String?> _saveToDirectory(
     String name,
-    Uint8List bytes, {
+    Uint8List? bytes, {
     String? directoryPath,
     required List<String> fallbackExtensions,
+    _StagedEpub? source,
   }) async {
+    Future<String?> saveAs() =>
+        _save(name, bytes, fallbackExtensions, source: source);
     final trimmedDir = directoryPath?.trim();
     // On sandboxed macOS, getDownloadsDirectory() resolves inside the app's
     // private container rather than ~/Downloads; use native Save As instead.
     if (isMacOSDesktop && (trimmedDir == null || trimmedDir.isEmpty)) {
-      return _save(name, bytes, fallbackExtensions);
+      return saveAs();
     }
     String? resolvedDir = (trimmedDir != null && trimmedDir.isNotEmpty)
         ? trimmedDir
         : (await getDownloadsDirectory())?.path;
     if (resolvedDir == null || resolvedDir.isEmpty) {
-      return _save(name, bytes, fallbackExtensions);
+      return saveAs();
     }
     try {
       final dir = Directory(resolvedDir);
@@ -1481,15 +1658,22 @@ class DesktopPlatform with WindowListener {
         await dir.create(recursive: true);
       }
       final safeName = _safeName(name);
+      if (source != null) {
+        return await source.publish(
+          dir,
+          () => _uniqueFileInDirectory(dir, safeName),
+          overwrite: false,
+        );
+      }
       final target = _uniqueFileInDirectory(
         dir,
         safeName.isEmpty ? 'book.txt' : safeName,
       );
-      await target.writeAsBytes(bytes, flush: true);
+      await target.writeAsBytes(bytes!, flush: true);
       return target.path;
     } on FileSystemException catch (error) {
       if (isMacOSDesktop) {
-        return _save(name, bytes, fallbackExtensions);
+        return saveAs();
       }
       throw PlatformException(
         code: 'directory_unavailable',
@@ -1599,17 +1783,19 @@ class DesktopPlatform with WindowListener {
 
   Future<String?> _save(
     String name,
-    Uint8List bytes,
-    List<String> extensions,
-  ) async {
+    Uint8List? bytes,
+    List<String> extensions, {
+    _StagedEpub? source,
+  }) async {
     // iOS 没有「另存为」面板(file_selector_ios 没实现 getSaveLocation),
     // 改成写临时文件再弹系统分享面板,由用户决定存到「文件」、发出去还是
     // 取消。返回的是分享文件在**应用私有临时目录**里的路径,调用方不能把
     // 它当成「下载目录」。
     if (isIOSPlatform) {
+      if (source != null) return source.share(_safeName(name));
       return const MethodChannel('fqapp/ios_files').invokeMethod<String>(
         'saveFile',
-        {'name': _safeName(name), 'bytes': bytes},
+        {'name': _safeName(name), 'bytes': bytes!},
       );
     }
     final location = await getSaveLocation(
@@ -1618,14 +1804,21 @@ class DesktopPlatform with WindowListener {
     );
     if (location == null) return null;
     if (isLinuxDesktop) {
-      if (!await _saveLinux(location.path, bytes)) return null;
+      if (!await _saveLinux(location.path, bytes, source: source)) return null;
+    } else if (source != null) {
+      final target = File(location.path);
+      return source.publish(target.parent, () => target, overwrite: true);
     } else {
-      await XFile.fromData(bytes, name: name).saveTo(location.path);
+      await XFile.fromData(bytes!, name: name).saveTo(location.path);
     }
     return location.path;
   }
 
-  Future<bool> _saveLinux(String path, Uint8List bytes) async {
+  Future<bool> _saveLinux(
+    String path,
+    Uint8List? bytes, {
+    _StagedEpub? source,
+  }) async {
     final libc = DynamicLibrary.process();
     final open = libc
         .lookupFunction<
@@ -1706,7 +1899,22 @@ class DesktopPlatform with WindowListener {
           message: '目标文件已变化，请重新选择保存位置',
         );
       }
-      await file.writeAsBytes(bytes, flush: true);
+      if (source != null) {
+        try {
+          await source.copyTo(file);
+        } catch (_) {
+          if (!existing &&
+              await FileSystemEntity.type(path, followLinks: false) ==
+                  FileSystemEntityType.file &&
+              await Link(file.path).target() ==
+                  await File(path).resolveSymbolicLinks()) {
+            await File(path).delete();
+          }
+          rethrow;
+        }
+      } else {
+        await file.writeAsBytes(bytes!, flush: true);
+      }
       if (await Link(file.path).target() !=
           await File(path).resolveSymbolicLinks()) {
         throw PlatformException(code: 'file_changed', message: '保存期间目标文件已被替换');

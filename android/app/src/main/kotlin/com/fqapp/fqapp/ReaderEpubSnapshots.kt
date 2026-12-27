@@ -49,12 +49,25 @@ internal fun readerEpubHasInk(pixels: IntArray, stride: Int): Boolean {
     return false
 }
 
+// A stale first draw can contain perfectly valid text from the departing
+// page. Wait for one more draw, but allow genuinely identical pages.
+internal class ReaderEpubSamples(private val stride: Int) {
+    val pixels = IntArray(stride * stride)
+    private val outgoing = IntArray(pixels.size)
+
+    fun accept(target: Boolean, retryIdentical: Boolean): Boolean {
+        if (!readerEpubHasInk(pixels, stride)) return false
+        if (!target) pixels.copyInto(outgoing)
+        return !target || !retryIdentical || !pixels.contentEquals(outgoing)
+    }
+}
+
 /** Only one turn can be active. The two slots must stay distinct until its overlay is detached. */
 internal class ReaderEpubSnapshots {
     private var before: Bitmap? = null
     private var after: Bitmap? = null
     private val sampleBounds = Rect(0, 0, 96, 96)
-    private val pixels = IntArray(sampleBounds.width() * sampleBounds.height())
+    private val samples = ReaderEpubSamples(sampleBounds.width())
     private val filter = Paint(Paint.FILTER_BITMAP_FLAG)
     private var sample: Bitmap? = null
 
@@ -66,7 +79,7 @@ internal class ReaderEpubSnapshots {
         sample = null
     }
 
-    fun capture(view: View, target: Boolean): Bitmap? {
+    fun capture(view: View, target: Boolean, retryIdentical: Boolean = false): Bitmap? {
         val width = view.width
         val height = view.height
         if (width <= 0 || height <= 0 || !view.isAttachedToWindow) return null
@@ -85,7 +98,9 @@ internal class ReaderEpubSnapshots {
             bitmap.eraseColor(Color.TRANSPARENT)
             val canvas = Canvas(bitmap)
             canvas.scale(w.toFloat() / width, h.toFloat() / height)
-            if (drawReaderEpubViewport(view, canvas) && hasContent(bitmap)) bitmap else null
+            if (!drawReaderEpubViewport(view, canvas)) return null
+            sampleContent(bitmap)
+            if (samples.accept(target, retryIdentical)) bitmap else null
         } catch (_: OutOfMemoryError) {
             clear()
             null
@@ -94,13 +109,12 @@ internal class ReaderEpubSnapshots {
         }
     }
 
-    private fun hasContent(bitmap: Bitmap): Boolean {
+    private fun sampleContent(bitmap: Bitmap) {
         val preview = sample ?: Bitmap.createBitmap(
             sampleBounds.width(), sampleBounds.height(), Bitmap.Config.ARGB_8888,
         ).also { sample = it }
         preview.eraseColor(Color.TRANSPARENT)
         Canvas(preview).drawBitmap(bitmap, null, sampleBounds, filter)
-        preview.getPixels(pixels, 0, preview.width, 0, 0, preview.width, preview.height)
-        return readerEpubHasInk(pixels, preview.width)
+        preview.getPixels(samples.pixels, 0, preview.width, 0, 0, preview.width, preview.height)
     }
 }

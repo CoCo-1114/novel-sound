@@ -10,6 +10,18 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 
 class ReaderEpubSnapshotsTest {
+    @Test fun retriesAStaleFirstDrawAndOnlyAcceptsValidSecondDraws() {
+        val samples = ReaderEpubSamples(96)
+        for (i in 16..34) samples.pixels[i] = -1
+        assertTrue(samples.accept(target = false, retryIdentical = false))
+        assertFalse(samples.accept(target = true, retryIdentical = true))
+        assertTrue(samples.accept(target = true, retryIdentical = false))
+        samples.pixels[32] = 0
+        assertTrue(samples.accept(target = true, retryIdentical = true))
+        samples.pixels.fill(0)
+        assertFalse(samples.accept(target = true, retryIdentical = false))
+    }
+
     @Test fun drawnFramesAdvanceWithoutSkippingOrReversingUnderLoad() {
         for (queued in listOf(false, true)) {
             val clock = ReaderEpubTurnClock()

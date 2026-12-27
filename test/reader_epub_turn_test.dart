@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/widgets/reader/reader_epub_surface.dart';
 
@@ -13,7 +14,36 @@ class _Controller extends ReaderEpubController {
   Future<void> previousPage() async => calls.add('previous');
 }
 
+class _InterruptedTurn extends ReaderEpubController {
+  _InterruptedTurn(this.code);
+  final String code;
+
+  @override
+  Future<void> nextPage() async => throw PlatformException(code: code);
+}
+
 void main() {
+  test(
+    'changing or closing a document cancels only its obsolete turn',
+    () async {
+      Future<void> turn(String code) => _InterruptedTurn(code).turnPage(
+        1,
+        position: null,
+        paged: true,
+        automatic: false,
+        onBoundary: () async =>
+            fail('Cancelled turn retried at the chapter edge'),
+      );
+      for (final code in ['SUPERSEDED', 'STALE_DOCUMENT', 'CLOSED']) {
+        await expectLater(turn(code), completes);
+      }
+      await expectLater(
+        turn('NAVIGATION_TIMEOUT'),
+        throwsA(isA<PlatformException>()),
+      );
+    },
+  );
+
   for (final direction in [-1, 1]) {
     final edge = ReaderEpubPosition.fromJson({
       'pageIndex': direction < 0 ? 0 : 4,

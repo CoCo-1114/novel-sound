@@ -107,6 +107,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   ReaderMenuSettings _menuSettings = const ReaderMenuSettings();
   bool _narrationParagraphJumping = false;
   bool _isEpub = false;
+  bool _useSavedEpubText = false;
   ReaderEpubDocument? _epubDocument;
   ReaderConfigValues _epubFeatures = const ReaderConfigValues();
   final _epubController = ReaderEpubController();

@@ -59,6 +59,36 @@ class ReaderEpubTurnViewTest {
         }
     }
 
+    @Test fun switchingDocumentsWhileTheLastFrameIsPendingDetachesTheOldSnapshots() = onMain { context ->
+        val frame = ReaderEpubFrame(context)
+        frame.addView(View(context).apply { setBackgroundColor(Color.BLUE) })
+        val old = ReaderEpubTurnView(context, page(Color.RED), 1, "slide", Color.TRANSPARENT)
+        frame.turn = old
+        layout(frame)
+        var completions = 0
+        old.showTarget(page(Color.GREEN), 0) {
+            completions++
+            frame.turn = null
+        }
+        val image = page(Color.BLACK)
+        frame.draw(Canvas(image))
+        check(image.getPixel(100, 100) == Color.GREEN)
+        check(completions == 0 && frame.turn === old)
+
+        // Supersede the completed draw before the posted removal runs.
+        val next = ReaderEpubTurnView(context, page(Color.YELLOW), -1, "slide", Color.TRANSPARENT)
+        frame.turn = next
+        layout(frame)
+        frame.draw(Canvas(image))
+        check(image.getPixel(100, 100) == Color.YELLOW)
+        old.draw(Canvas(image))
+        check(image.getPixel(100, 100) == Color.YELLOW)
+        check(completions == 0 && frame.turn === next)
+        frame.turn = null
+        frame.draw(Canvas(image))
+        check(image.getPixel(100, 100) == Color.BLUE)
+    }
+
     @Test fun transparentSnapshotHidesLiveTextUntilRemoval() = onMain { context ->
         val frame = ReaderEpubFrame(context)
         frame.addView(View(context).apply { setBackgroundColor(Color.RED) })

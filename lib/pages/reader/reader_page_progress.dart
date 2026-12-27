@@ -739,11 +739,11 @@ extension _ReaderPageProgress on _ReaderPageState {
     final source = item?.source ?? (shuqiId != null ? shuqiSourceId : 'fanqie');
     final contentId = shuqiId ?? item?.id ?? widget.bookId;
     final isLastChapter = _chapters.isNotEmpty && index >= _chapters.length - 1;
+    // Native EPUB pagination includes publisher CSS and media, so its page
+    // index is meaningful only against the same WebView's page count.
+    final pageCount = _readerPageCount ?? 0;
     final onPagedLastPage =
-        (_paged || _nativeEpub) &&
-        _chapterLayout != null &&
-        _chapterLayout!.pages.isNotEmpty &&
-        _pageIndex >= _chapterLayout!.pages.length - 1;
+        (_paged || _nativeEpub) && pageCount > 0 && _pageIndex >= pageCount - 1;
     final completed = isLastChapter && (onPagedLastPage || progress >= 1.0);
     final layout = joined?.chapter.layout ?? _chapterLayout;
     final offset = joined != null

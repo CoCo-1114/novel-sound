@@ -107,7 +107,7 @@ class ReaderEpubController {
     required bool paged,
     required bool automatic,
     required Future<void> Function() onBoundary,
-  }) {
+  }) async {
     if (position != null && (!paged || automatic)) {
       final atStart = paged ? position.pageIndex == 0 : position.scroll <= 2;
       final atEnd = paged
@@ -117,7 +117,17 @@ class ReaderEpubController {
         return onBoundary();
       }
     }
-    return direction < 0 ? previousPage() : nextPage();
+    try {
+      await (direction < 0 ? previousPage() : nextPage());
+    } on PlatformException catch (error) {
+      // A queued tap belongs to its original document. A jump or disposal
+      // cancels it, and replaying it could move the newly opened chapter.
+      if (error.code != 'SUPERSEDED' &&
+          error.code != 'STALE_DOCUMENT' &&
+          error.code != 'CLOSED') {
+        rethrow;
+      }
+    }
   }
 
   Future<void> nextPage() => _command('next');
@@ -147,6 +157,8 @@ class ReaderEpubSurface extends StatefulWidget {
     this.windowDocuments = const [],
     this.hasPrevious = false,
     this.hasNext = false,
+    this.previousDocKey,
+    this.nextDocKey,
     this.controller,
     this.sectionIndex = 0,
     this.initialTextOffset = 0,
@@ -178,6 +190,7 @@ class ReaderEpubSurface extends StatefulWidget {
   final Map<String, dynamic> layoutOptions;
   final List<Map<String, dynamic>> windowDocuments;
   final bool hasPrevious, hasNext;
+  final String? previousDocKey, nextDocKey;
   @override
   State<ReaderEpubSurface> createState() => _ReaderEpubSurfaceState();
 }
@@ -267,7 +280,12 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
         for (final item in widget.windowDocuments)
           [item['docKey'], item['contentRevision']]
       else
-        [widget.docKey, widget.contentRevision],
+        [
+          widget.docKey,
+          widget.contentRevision,
+          widget.previousDocKey,
+          widget.nextDocKey,
+        ],
       widget.privateAssets,
       widget.hasPrevious,
       widget.hasNext,
@@ -313,6 +331,9 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
           'viewportY': widget.initialViewportY,
         },
         'documents': widget.windowDocuments,
+      } else ...{
+        'previousDocKey': ?widget.previousDocKey,
+        'nextDocKey': ?widget.nextDocKey,
       },
       'hasPrevious': widget.hasPrevious,
       'hasNext': widget.hasNext,

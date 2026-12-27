@@ -96,6 +96,13 @@ extension _ReaderToc on _ReaderPageState {
         if (matched < 0) _desktopComments = null;
         _chapters = chapters;
         _index = next;
+        // A reversal can leave the middle chapter at its old index while
+        // swapping both neighbours. Invalidate pending projections as well.
+        if (_nativeEpub) {
+          ++_epubWindowGeneration;
+          _epubPreparedChapters.clear();
+          _epubProjectionLayout = null;
+        }
         // Joined scroll caches use numeric indices; recreate them after remapping.
         _joinedKey = GlobalKey<ReaderJoinedScrollState>();
       });

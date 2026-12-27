@@ -53,6 +53,7 @@ import 'core_library_page.dart';
 import 'legado_source_manager_page.dart';
 import 'plugin_manager_page.dart';
 import 'api_service_page.dart';
+import 'log_viewer_page.dart';
 import 'lan_web_transfer_page.dart';
 import 'proxy_settings_page.dart';
 import 'boss_key_settings_page.dart';
@@ -693,7 +694,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ? '线路与接口、代理设置、局域网传书'
             : '线路与接口、局域网传书',
         group: SettingsCategoryGroup.dataAndExtensions,
-        keywords: const [
+        keywords: [
           '网络设置',
           '代理',
           'VPS',
@@ -705,7 +706,7 @@ class _SettingsPageState extends State<SettingsPage> {
           '局域网传书',
           'Wi-Fi',
           '接口服务',
-          '日志',
+          if (!isWindowsDesktop) '日志',
         ],
         sections: [
           SettingsCategorySection(
@@ -714,7 +715,9 @@ class _SettingsPageState extends State<SettingsPage> {
               SettingsItem(
                 icon: CupertinoIcons.arrow_branch,
                 title: '线路与接口',
-                subtitle: '本地核心、远程线路、接口共享与运行日志',
+                subtitle: isWindowsDesktop
+                    ? '本地核心、远程线路与接口共享'
+                    : '本地核心、远程线路、接口共享与运行日志',
                 keywords: const [
                   '后端线路',
                   'VPS',
@@ -760,6 +763,16 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ],
       ),
+      if (isWindowsDesktop)
+        SettingsCategory(
+          id: 'logs',
+          icon: CupertinoIcons.doc_text,
+          title: '运行日志',
+          subtitle: '播放诊断、查看与导出日志',
+          group: SettingsCategoryGroup.system,
+          keywords: const ['崩溃', '闪退', '短剧', '漫剧', '反馈', 'log', 'mpv'],
+          pageBuilder: (_) => const LogViewerPage(),
+        ),
       SettingsCategory(
         id: 'about',
         icon: SettingsCategoryIcons.about,

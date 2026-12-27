@@ -56,6 +56,7 @@ import 'services/api_client.dart';
 import 'services/ai_reading/ai_controller.dart';
 import 'services/ai_reading/ai_request_foreground.dart';
 import 'pages/ai_reading/settings/ai_task_routes.dart';
+import 'pages/log_viewer_page.dart';
 import 'services/sync/multi_device_sync_service.dart';
 import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
@@ -183,7 +184,9 @@ Future<void> _prepareRuntime() async {
   // 应用内日志：接管 debugPrint 与 FlutterError.onError，未处理异步异常由
   // [main] 的 runZonedGuarded 捕获；文件持久化异步开启，失败只退回内存模式。
   AppLog.instance.install();
-  unawaited(AppLog.instance.startPersistence());
+  unawaited(
+    AppLog.instance.startPersistence(trackWindowsSession: isWindowsDesktop),
+  );
   unawaited(
     ApplicationExitDiagnostics().collect().then(
       AppLog.instance.restoreExitHistory,
@@ -823,6 +826,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
       if (mounted) {
         RootBackCoordinator.maybeOf(context)?.resetExit();
         setState(() => _ready = true);
+        if (isWindowsDesktop) unawaited(_offerWindowsDiagnostics());
         final warning = WindowsHiveDataMigration.takePendingUserWarning();
         if (warning != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -868,6 +872,29 @@ class _AppBootstrapState extends State<AppBootstrap> {
     if (_initializing || _ready) return;
     SecureKeyProvider.instance.retryFailedLoads();
     _initialize();
+  }
+
+  Future<void> _offerWindowsDiagnostics() async {
+    if (!await AppLog.instance.takeWindowsExitNotice()) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: const Text('上次未正常退出。可导出日志与设备环境到本机，分享前请检查内容。'),
+        duration: const Duration(seconds: 12),
+        showCloseIcon: true,
+        persist: false,
+        action: SnackBarAction(
+          label: '查看日志',
+          onPressed: () {
+            if (!mounted) return;
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const LogViewerPage()),
+            );
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _copyDiagnostics() async {

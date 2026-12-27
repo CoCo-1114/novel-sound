@@ -1374,6 +1374,12 @@ class _PlayerPageState extends State<_PlayerSession>
         (expectedGeneration != null && !_current(expectedGeneration))) {
       return Future<void>.value();
     }
+    logWindowsEpisodeSwitch(
+      fromIndex: _index,
+      toIndex: index,
+      automatic: expectedGeneration != null,
+      inline: false,
+    );
     setState(() {
       _index = index;
       // 切集：官方清时间线整池重灌（container/l.java:1496-1528）。

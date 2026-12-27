@@ -22,6 +22,7 @@ import 'library_store.dart';
 import 'native_player.dart';
 import 'playback_issue.dart';
 import 'player_history.dart';
+import 'player_load_diagnostics.dart' show logWindowsEpisodeSwitch;
 import 'player_panel_preferences.dart';
 import 'player_preferences.dart';
 import 'player_pool.dart';
@@ -376,6 +377,20 @@ class InlineVideoPlayback {
     // other per store, so the next read still sees this entry.
     final previous = _player;
     final previousId = _active == null ? null : _poolKey(_active!);
+    final previousIndex = _activeIndex;
+    if (previousId == contentId &&
+        previousIndex != null &&
+        startEpisodeIndex != null &&
+        startEpisodeIndex >= 0 &&
+        startEpisodeIndex < _episodes.length &&
+        startEpisodeIndex != previousIndex) {
+      logWindowsEpisodeSwitch(
+        fromIndex: previousIndex,
+        toIndex: startEpisodeIndex,
+        automatic: _automaticEpisode,
+        inline: true,
+      );
+    }
     if (previous != null) unawaited(_persistProgress());
     _tab = tab;
     _active = series;

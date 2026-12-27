@@ -12,7 +12,57 @@ import '../../services/reader_content_config.dart';
 import '../../services/reader_ai_features.dart';
 import '../../services/reader_epub_document.dart';
 import '../../services/reader_preferences.dart';
+import '../../services/text_replacement_engine.dart';
+import 'reader_chapter_layout.dart';
+import 'reader_rule_rendering.dart';
 import 'reader_theme.dart';
+
+/// Map the static EPUB decorations back to the chapter's source coordinates.
+/// One resolver shares cross-paragraph matches for this pass only.
+List<Map<String, dynamic>> resolveReaderEpubRuleRanges(
+  ReaderChapterLayout layout,
+  ReaderLayoutSpec spec, {
+  required ReaderRuleResolver resolver,
+  String Function(String localPath)? assetUrlResolver,
+}) {
+  final ranges = <Map<String, dynamic>>[];
+  final scale = spec.textScaler.scale(1);
+  for (final block in layout.blocks.where((item) => !item.isImage)) {
+    void resolve(String text, int offset, int sourceStart) {
+      for (final decoration in resolveReaderRuleDecorations(
+        text,
+        spec.preferences,
+        resolver: resolver,
+        title: block.isTitle,
+        sourceStart: sourceStart,
+        documentText: block.documentText,
+        assetUrlResolver: assetUrlResolver,
+        scale: scale,
+      )) {
+        ranges.add({
+          ...decoration,
+          'start': layout.sourceOffsetForDisplay(
+            offset + (decoration['start'] as int),
+          ),
+          'end': layout.sourceOffsetForDisplay(
+            offset + (decoration['end'] as int),
+            bias: TextBoundaryBias.end,
+          ),
+        });
+      }
+    }
+
+    if (block.isTitle) {
+      for (final piece in block.titlePieces) {
+        final start = block.start + piece.sourceStart;
+        resolve(piece.text, start, start);
+      }
+    } else {
+      resolve(block.text, block.start, block.start - block.ruleContextStart);
+    }
+  }
+  return ranges;
+}
 
 @immutable
 class ReaderEpubPosition {

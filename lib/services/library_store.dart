@@ -319,18 +319,38 @@ class LibraryStore implements ReaderStore {
       SharedPreferences.getInstance,
     );
 
+    Future<void> writeBatch(Box<dynamic> box, Map<String, dynamic> rows) async {
+      if (rows.isEmpty) return;
+      // Hive stores the UTF-8 key length in one byte. Preserve the valid
+      // prefix on a bad key, just as the old one-at-a-time migration did.
+      for (final key in rows.keys) {
+        if (utf8.encode(key).length <= 255) continue;
+        final prefix = rows.entries.takeWhile((entry) => entry.key != key);
+        if (prefix.isNotEmpty) await box.putAll(Map.fromEntries(prefix));
+        throw const FormatException('Legacy key exceeds the Hive key limit');
+      }
+      await box.putAll(rows);
+      rows.clear();
+    }
+
     // Retry incomplete migrations without overwriting newer Hive records.
     final history = sp.get('hist');
     if (history is String) {
       try {
         final decoded = jsonDecode(history);
         if (decoded is List) {
+          final writes = <String, dynamic>{};
           for (final item in decoded.reversed) {
             final map = _historyRecord(item);
             if (map == null) continue;
             final id = map['id'] as String;
-            if (!_histBox.containsKey(id)) await _histBox.put(id, map);
+            if (writes.containsKey(id) || _histBox.containsKey(id)) continue;
+            writes[id] = map;
+            if (writes.length >= _restoreBatchSize) {
+              await writeBatch(_histBox, writes);
+            }
           }
+          await writeBatch(_histBox, writes);
           await sp.remove('hist');
         }
       } catch (_) {
@@ -343,6 +363,7 @@ class LibraryStore implements ReaderStore {
       try {
         final decoded = jsonDecode(readTime);
         if (decoded is Map) {
+          final writes = <String, dynamic>{};
           for (final entry in decoded.entries) {
             final id = entry.key.toString();
             if (id.isEmpty) continue;
@@ -362,8 +383,12 @@ class LibraryStore implements ReaderStore {
             }
             current[_touchedKey] = DateTime.now().millisecondsSinceEpoch;
             _pruneRecordDays(current);
-            await _readTimeBox.put(id, current);
+            writes[id] = current;
+            if (writes.length >= _restoreBatchSize) {
+              await writeBatch(_readTimeBox, writes);
+            }
           }
+          await writeBatch(_readTimeBox, writes);
           await _trimReadTimeIdentities();
           await sp.remove('read_time_map');
         }

@@ -94,6 +94,16 @@ class ParsedReaderEpubSection {
       );
 }
 
+int? _directoryCount(
+  EpubChapterIndex? outline,
+  int sections,
+  int placeholders,
+) =>
+    outline?.count ??
+    (placeholders > 0 && placeholders < sections
+        ? sections - placeholders
+        : null);
+
 class ParsedReaderEpubPublication {
   ParsedReaderEpubPublication({
     required this.sourceHash,
@@ -112,10 +122,7 @@ class ParsedReaderEpubPublication {
   final EpubChapterIndex? outline;
   final List<int> placeholders;
   int? get directoryCount =>
-      outline?.count ??
-      (placeholders.isNotEmpty && placeholders.length < sections.length
-          ? sections.length - placeholders.length
-          : null);
+      _directoryCount(outline, sections.length, placeholders.length);
 
   Map<String, Object?> toTransfer() => {
     'outline': outline?.toJson(),
@@ -214,6 +221,9 @@ class ReaderEpubDocument {
   });
   final EpubChapterIndex? outline;
   final Set<String> placeholders;
+  int get directoryCount =>
+      _directoryCount(outline, sections.length, placeholders.length) ??
+      sections.length;
 
   /// Keep file IDs and source offsets intact for bookmarks and old history.
   /// A saved separator resumes at the next readable file in reading order.
@@ -268,6 +278,21 @@ class ReaderEpubDocument {
     'sections': sections.map((section) => section.toJson()).toList(),
     'navigation': navigation.map((entry) => entry.toJson()).toList(),
   };
+}
+
+// A malformed derived index must never silently hide a readable section.
+List<int> _readPlaceholders(Map data, int count, EpubChapterIndex? outline) {
+  final indices = (data['placeholders'] as List).cast<int>();
+  var previous = -1;
+  for (final i in indices) {
+    if (i <= previous ||
+        i >= count ||
+        (outline?.section(i).isNotEmpty ?? false)) {
+      throw const FormatException('EPUB 占位章节索引与原书目录不一致');
+    }
+    previous = i;
+  }
+  return indices;
 }
 
 Set<String> _placeholderIds(
@@ -328,13 +353,14 @@ class ReaderEpubDocumentStore {
         final data = jsonDecode(await cache.readAsString()) as Map;
         if (data['sourceHash'] == hash &&
             listEquals((data['hashes'] as List).cast<String>(), hashes)) {
+          final outline = EpubChapterIndex.decode(data['outline']);
           return (
             navigation: [
               for (final node in data['navigation'] as List)
                 ReaderEpubNavigationNode.fromJson(node as Map),
             ],
-            outline: EpubChapterIndex.decode(data['outline']),
-            placeholders: (data['placeholders'] as List).cast<int>(),
+            outline: outline,
+            placeholders: _readPlaceholders(data, hashes.length, outline),
           );
         }
       }
@@ -359,7 +385,6 @@ class ReaderEpubDocumentStore {
           'navigation': parsed.navigation.map((e) => e.toJson()).toList(),
           'outline': outline?.toJson(),
           'placeholders': placeholders,
-          'directoryCount': same ? parsed.directoryCount : null,
         }),
         flush: true,
       );
@@ -448,8 +473,7 @@ class ReaderEpubDocumentStore {
                 : upgraded.outline;
             final placeholders =
                 upgraded?.placeholders ??
-                (data['placeholders'] as List?)?.cast<int>() ??
-                const <int>[];
+                _readPlaceholders(data, sections.length, outline);
             return ReaderEpubDocument(
               placeholders: _placeholderIds(sections, placeholders),
               bookId: bookId,

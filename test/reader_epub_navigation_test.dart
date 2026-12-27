@@ -14,56 +14,61 @@ import 'support/fakes.dart';
 
 void main() {
   tearDownAll(disposeReaderPortTestConfiguration);
-  testWidgets('opening a saved empty separator shows the following title page', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({
-      'reader_scroll_chapter_mode': 'replace',
-    });
-    await prepareReaderPortTestConfiguration(tester);
-    final store = ImportedBookStore.instance;
-    final book = (await tester.runAsync(
-      () => store.importBytes(
-        fileName: 'title.epub',
-        bytes: _epub(
-          opf: _opf(
-            '<item id="name" href="name.xhtml" media-type="application/xhtml+xml"/>'
-                '<item id="title" href="titlepage.xhtml" media-type="application/xhtml+xml"/>'
-                '<item id="one" href="Text/one.xhtml" media-type="application/xhtml+xml"/>',
-            '<spine><itemref idref="name"/><itemref idref="title"/><itemref idref="one"/></spine>',
+  for (final path in ['titlepage.xhtml', 'story.xhtml']) {
+    testWidgets(
+      'opening a saved empty separator shows the following heading in $path',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'reader_scroll_chapter_mode': 'replace',
+        });
+        await prepareReaderPortTestConfiguration(tester);
+        final store = ImportedBookStore.instance;
+        final heading = path == 'titlepage.xhtml' ? '保留的扉页' : '一行就是全部正文';
+        final book = (await tester.runAsync(
+          () => store.importBytes(
+            fileName: 'title.epub',
+            bytes: _epub(
+              opf: _opf(
+                '<item id="name" href="name.xhtml" media-type="application/xhtml+xml"/>'
+                    '<item id="title" href="$path" media-type="application/xhtml+xml"/>'
+                    '<item id="one" href="Text/one.xhtml" media-type="application/xhtml+xml"/>',
+                '<spine><itemref idref="name"/><itemref idref="title"/><itemref idref="one"/></spine>',
+                title: '书名占位',
+              ),
+              extra: {
+                'OEBPS/name.xhtml': '<html><body><h1>书名占位</h1></body></html>',
+                'OEBPS/$path': '<html><body><h1>$heading</h1></body></html>',
+              },
+            ),
           ),
-          extra: {
-            'OEBPS/name.xhtml': '<html><body><h1>书名占位</h1></body></html>',
-            'OEBPS/titlepage.xhtml': '<html><body><h1>保留的扉页</h1></body></html>',
-          },
-        ),
-      ),
-    ))!;
-    final calls = <String>[];
-    await pumpReaderWidget(
-      tester,
-      MaterialApp(
-        home: ReaderPage(
-          bookId: book.id,
-          title: book.title,
-          chapters: book.chapters,
-          startIndex: 0,
-          localOnly: true,
-          chapterLoader: (chapter) async {
-            calls.add(chapter.itemId);
-            return store.chapterText(book.id, chapter.itemId);
-          },
-          readerStore: MemoryReaderStore(),
-        ),
-      ),
+        ))!;
+        final calls = <String>[];
+        await pumpReaderWidget(
+          tester,
+          MaterialApp(
+            home: ReaderPage(
+              bookId: book.id,
+              title: book.title,
+              chapters: book.chapters,
+              startIndex: 0,
+              localOnly: true,
+              chapterLoader: (chapter) async {
+                calls.add(chapter.itemId);
+                return store.chapterText(book.id, chapter.itemId);
+              },
+              readerStore: MemoryReaderStore(),
+            ),
+          ),
+        );
+        await pumpReaderAndSettle(tester);
+        expect(calls.first, book.chapters[1].itemId);
+        expect(calls, isNot(contains(book.chapters.first.itemId)));
+        expect(find.textContaining('暂无可显示正文'), findsNothing);
+        expect(find.textContaining(heading, findRichText: true), findsWidgets);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
     );
-    await pumpReaderAndSettle(tester);
-    expect(calls.first, book.chapters[1].itemId);
-    expect(calls, isNot(contains(book.chapters.first.itemId)));
-    expect(find.textContaining('暂无可显示正文'), findsNothing);
-    expect(find.textContaining('保留的扉页', findRichText: true), findsWidgets);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
-
+  }
   group('EPUB navigation', () {
     test(
       'EPUB drops empty physical sections from reading order without renumbering files',
@@ -89,6 +94,7 @@ void main() {
             '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
                 '${pages.keys.map((id) => '<item id="$id" href="$id.xhtml" media-type="application/xhtml+xml"/>').join()}',
             '<spine>${pages.keys.map((id) => '<itemref idref="$id"/>').join()}</spine>',
+            title: '东西文化及其哲学 (世纪文库)',
           ),
           extra: {
             for (final e in pages.entries)
@@ -193,6 +199,7 @@ void main() {
                   )
                   .join(),
               '<spine>${pages.keys.map((id) => '<itemref idref="$id"/>').join()}</spine>',
+              title: '书名',
             ),
             extra: {
               for (final e in pages.entries)
@@ -206,6 +213,144 @@ void main() {
         expect(pub.outline, isNull);
         expect(pub.placeholders, [7, 8]);
         expect(pub.directoryCount, 7);
+      },
+    );
+
+    test('only standalone book labels and confirmed groups are omitted', () {
+      final pages = {
+        'title': '<p>东西文化及其哲学</p>',
+        'story': '<h1>整个故事都写在这里</h1>',
+        'one': '<h1>一</h1>',
+        'two': '<p>乙</p>',
+        'volume': '<h1>上卷</h1>',
+        'titlepage': '<p>东西文化及其哲学</p>',
+        'text': '<h1>东西文化及其哲学</h1><p>正文</p>',
+      };
+      final parsed = parseImportedBookBytes(
+        fileName: 'heading.epub',
+        bytes: _epub(
+          opf: _opf(
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+                '${pages.keys.map((id) => '<item id="$id" href="$id.xhtml" media-type="application/xhtml+xml"/>').join()}',
+            '<spine>${pages.keys.map((id) => '<itemref idref="$id"/>').join()}</spine>',
+            title: '东西文化及其哲学（世纪文库）',
+          ),
+          extra: {
+            for (final e in pages.entries)
+              'OEBPS/${e.key}.xhtml': '<html><body>${e.value}</body></html>',
+            'OEBPS/nav.xhtml':
+                '<html><body><nav epub:type="toc"><ol>'
+                '<li><a href="title.xhtml">书名</a></li>'
+                '<li><a href="story.xhtml">第一篇</a></li>'
+                '<li><a href="volume.xhtml">上卷</a><ol>'
+                '<li><a href="missing.xhtml">不存在</a></li></ol></li>'
+                '</ol></nav></body></html>',
+          },
+        ),
+      );
+      final doc = parsed.epub!;
+      expect(doc.placeholders, [0]);
+      expect(doc.outline!.at(1, 0)!.label, '第一篇');
+      expect(doc.outline!.at(2, 0)!.label, '一');
+      expect(doc.outline!.at(4, 0)!.label, '上卷');
+    });
+
+    test('empty formatting is skipped and publisher CSS plates remain readable', () {
+      final pages = {
+        'art': '<div class="art"></div>',
+        'plate': '<section class="plate"></section>',
+        'blank': '<pre>  </pre><table><tr><td>&nbsp;</td></tr></table>',
+        'image': '<img src=" "/>',
+        'hidden':
+            '<h1>书名</h1><p hidden="">隐藏</p><p style="display: none">隐藏</p>',
+        'body': '<h1>第一章</h1><p>乙</p>',
+      };
+      final parsed = parseImportedBookBytes(
+        fileName: 'css.epub',
+        bytes: _epub(
+          opf: _opf(
+            '<item id="styles" href="art.css" media-type="text/css"/>'
+                '<item id="img" href="art.svg" media-type="image/svg+xml"/>'
+                '${pages.keys.map((id) => '<item id="$id" href="Text/$id.xhtml" media-type="application/xhtml+xml"/>').join()}',
+            '<spine>${pages.keys.map((id) => '<itemref idref="$id"/>').join()}</spine>',
+            title: '书名',
+          ),
+          extra: {
+            'OEBPS/art.svg':
+                '<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20"/></svg>',
+            'OEBPS/art.css':
+                '.plate {width:20px;height:20px;background:url(art.svg)}',
+            for (final e in pages.entries)
+              'OEBPS/Text/${e.key}.xhtml':
+                  '<html><head>'
+                  '<link rel="stylesheet" href="../art.css"/>'
+                  '<style>.art {width:20px;height:20px;background-image:url(../art.svg)}</style>'
+                  '</head><body>${e.value}</body></html>',
+          },
+        ),
+      );
+      expect(parsed.epub!.placeholders, [2, 3, 4]);
+      expect(parsed.epub!.directoryCount, 3);
+    });
+
+    test(
+      'old shelf counts recover after metadata edits, stale index and missing marker',
+      () async {
+        final root = await Directory.systemTemp.createTemp('epub-upgrade-');
+        addTearDown(() => root.delete(recursive: true));
+        final store = ImportedBookStore(
+          rootDirectoryProvider: () async => root,
+        );
+        final book = await store.importBytes(
+          fileName: 'old.epub',
+          bytes: _epub(
+            opf: _opf(
+              '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+                  '<item id="separator" href="separator.xhtml" media-type="application/xhtml+xml"/>'
+                  '<item id="story" href="Text/one.xhtml" media-type="application/xhtml+xml"/>',
+              '<spine><itemref idref="separator"/><itemref idref="story"/></spine>',
+              title: '书名',
+            ),
+            extra: {
+              'OEBPS/separator.xhtml': '<html><body><h1>书名</h1></body></html>',
+              'OEBPS/nav.xhtml':
+                  '<html><body><nav epub:type="toc"><ol><li><a href="Text/one.xhtml">第一章</a></li></ol></nav></body></html>',
+            },
+          ),
+        );
+        final manifest = File('${book.directory}/book.json');
+        final dir = Directory('${book.directory}/epub-document-v2');
+        final marker = File('${dir.path}/publication.json');
+        final data = jsonDecode(await manifest.readAsString()) as Map
+          ..['epubOutlineVersion'] = 3
+          ..['epubChapterCount'] = 2;
+        await manifest.writeAsString(jsonEncode(data));
+        final old = jsonDecode(await marker.readAsString()) as Map
+          ..['outlineVersion'] = 3;
+        await marker.writeAsString(jsonEncode(old));
+        await store.updateMetadata(book.id, title: '新书名');
+        for (var pass = 0; pass < 3; pass++) {
+          if (pass == 1) {
+            final cache = File(
+              '${dir.path}/outline-v${EpubChapterIndex.version}.json',
+            );
+            final stale = jsonDecode(await cache.readAsString()) as Map
+              ..['placeholders'] = [1];
+            await cache.writeAsString(jsonEncode(stale));
+          } else if (pass == 2) {
+            await dir.delete(recursive: true);
+            expect((await store.book(book.id))!.toMediaItem().ep, '2');
+          }
+          final doc = (await store.epubDocument(book.id))!;
+          expect(doc.placeholders, {book.chapters.first.itemId});
+          expect(
+            doc.outline!.readable.single.chapterId,
+            book.chapters.last.itemId,
+          );
+          final fresh = (await store.book(book.id))!;
+          expect(fresh.toMediaItem().ep, '1');
+          expect(fresh.title, '新书名');
+        }
       },
     );
 
@@ -634,9 +779,13 @@ Uint8List _epub({required String opf, Map<String, String> extra = const {}}) {
   return Uint8List.fromList(ZipEncoder().encode(archive));
 }
 
-String _opf(String manifest, String spine) =>
+String _opf(
+  String manifest,
+  String spine, {
+  String title = 'Navigation Test',
+}) =>
     '''<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
-      <metadata><dc:title>Navigation Test</dc:title></metadata>
+      <metadata><dc:title>$title</dc:title></metadata>
       <manifest>$manifest</manifest>
       $spine
     </package>''';

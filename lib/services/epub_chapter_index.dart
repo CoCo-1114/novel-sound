@@ -7,8 +7,10 @@ class EpubSectionText {
     ChapterContent content,
     String title,
     Map<String, (int, int)> anchors, {
-    required this.exclude,
+    required this._exclude,
     required this.cover,
+    this.placeholder = false,
+    this.onlyHeading = false,
   }) {
     final body = content.withoutLeadingTitle(title).blocks;
     final starts = <int>[];
@@ -33,7 +35,9 @@ class EpubSectionText {
     }
   }
 
-  final bool exclude, cover;
+  final bool _exclude, cover, onlyHeading;
+  bool placeholder;
+  bool get exclude => _exclude || placeholder;
   late final String text;
   final offsets = <String, int>{};
   static final _ignored = RegExp(r'[\s\uFFFC]');
@@ -64,7 +68,7 @@ class _OutlineEntry {
 /// Publisher chapters overlay the immutable spine. One section can own many
 /// ranges and a range may continue through additional unlisted resources.
 class EpubChapterIndex {
-  static const version = 3;
+  static const version = 4;
   final EpubChapterIndex? _original;
   EpubChapterIndex._(this.roots, [this._original]) {
     void add(ReaderEpubNavigationNode n) {
@@ -257,6 +261,7 @@ class EpubChapterIndex {
   ) {
     if (navigation.isEmpty) return null;
     final used = <(int, int)>{};
+    final mapped = <int, List<_OutlineEntry>>{};
     int compare(_OutlineEntry a, _OutlineEntry b) {
       final order = a.section!.compareTo(b.section!);
       return order != 0 ? order : a.firstOffset.compareTo(b.firstOffset);
@@ -271,6 +276,17 @@ class EpubChapterIndex {
       }
       entry.children.sort(compare);
       final first = entry.children.firstOrNull;
+      // A standalone heading is structural only if a matching publisher
+      // group has an actual child in another file. Keep independent leaves.
+      if (i != null &&
+          first != null &&
+          first.section != i &&
+          sections[i].onlyHeading &&
+          !mapped.containsKey(i) &&
+          node.label.replaceAll(EpubSectionText._ignored, '') ==
+              files[i].title.replaceAll(EpubSectionText._ignored, '')) {
+        sections[i].placeholder = true;
+      }
       if (i != null && !sections[i].exclude) {
         final offset = node.fragment == null
             ? 0
@@ -293,6 +309,7 @@ class EpubChapterIndex {
         if (offset != null && hasBody(offset) && used.add((i, offset))) {
           entry.section = i;
           entry.start = offset;
+          mapped.putIfAbsent(i, () => []).add(entry);
         }
       }
       entry.section ??= first?.section;
@@ -301,13 +318,6 @@ class EpubChapterIndex {
 
     final roots = navigation.map(visit).whereType<_OutlineEntry>().toList();
     if (roots.isEmpty) return null;
-    final mapped = <int, List<_OutlineEntry>>{};
-    void collect(_OutlineEntry e) {
-      if (e.start != null) mapped.putIfAbsent(e.section!, () => []).add(e);
-      e.children.forEach(collect);
-    }
-
-    roots.forEach(collect);
     _OutlineEntry? owner;
     for (var i = 0; i < sections.length; i++) {
       final source = sections[i];

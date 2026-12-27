@@ -159,88 +159,70 @@ class AudioTimeSeekRow extends StatelessWidget {
     double maximum,
     bool active,
   ) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final max = maximum > 0 ? maximum : 1.0;
-        final ratio = (value / max).clamp(0.0, 1.0);
-        return Stack(
-          alignment: Alignment.center,
-          children: [
-            SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 2,
-                activeTrackColor: theme.accent,
-                inactiveTrackColor: theme.line,
-                thumbColor: theme.accent,
-                // 官方把播放头画成药丸，滑块本身不可见。
-                thumbShape: const RoundSliderThumbShape(
-                  enabledThumbRadius: 0,
-                  disabledThumbRadius: 0,
-                ),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-              ),
-              child: Slider(
-                key: const ValueKey('audio-seek'),
-                value: value,
-                max: maximum > 0 ? maximum : 1,
-                label: formatAudioProgress(
-                  Duration(milliseconds: value.round()),
-                  duration,
-                ),
-                onChanged: active ? onChanged : null,
-                onChangeEnd: active ? onChangeEnd : null,
-              ),
-            ),
-            // 药丸压在滑轨上、跟着进度走。IgnorePointer 保证拖拽仍然落在 Slider。
-            _realPill(context, theme, ratio, width, value),
-          ],
-        );
-      },
-    );
-  }
-
-  /// 样稿：药丸中心对准播放头，左右两侧再夹回轨道内。
-  Widget _realPill(
-    BuildContext context,
-    AudioPageTheme theme,
-    double ratio,
-    double width,
-    double value,
-  ) {
+    final max = maximum > 0 ? maximum : 1.0;
     final text = formatAudioProgress(
       Duration(milliseconds: value.round()),
       duration,
     );
-    final pillWidth = _measurePillWidth(context, text);
-    final left = (ratio * width - pillWidth / 2)
-        .clamp(0.0, math.max(0.0, width - pillWidth))
-        .toDouble();
-    return Positioned(
-      left: left,
-      top: (realHeight - realPillHeight) / 2,
-      child: IgnorePointer(
-        child: _TimePill(text: text, theme: theme),
-      ),
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 2,
+            activeTrackColor: theme.accent,
+            inactiveTrackColor: theme.line,
+            thumbColor: theme.accent,
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 0,
+              disabledThumbRadius: 0,
+            ),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+          ),
+          child: Slider(
+            key: const ValueKey('audio-seek'),
+            value: value,
+            max: max,
+            label: text,
+            onChanged: active ? onChanged : null,
+            onChangeEnd: active ? onChangeEnd : null,
+          ),
+        ),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomSingleChildLayout(
+              delegate: _TimePillLayout(value / max),
+              child: _TimePill(text: text, theme: theme),
+            ),
+          ),
+        ),
+      ],
     );
   }
+}
 
-  static double _measurePillWidth(BuildContext context, String text) {
-    // Text 会把显式样式合到 DefaultTextStyle 上（Material 3 的默认字体会带
-    // letterSpacing），这里用同一份合并结果量宽，否则药丸会偏离播放头。
-    final style = DefaultTextStyle.of(
-      context,
-    ).style.merge(_TimePill.realTextStyle);
-    final painter = TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: Directionality.of(context),
-      textScaler: MediaQuery.textScalerOf(context),
-      maxLines: 1,
-    )..layout();
-    final width = painter.width + realPillPadding * 2;
-    painter.dispose();
-    return width;
+/// Use the width of the actual text after layout, including font scaling and
+/// letter spacing. No second paragraph layout on every playback tick.
+class _TimePillLayout extends SingleChildLayoutDelegate {
+  const _TimePillLayout(this.ratio);
+
+  final double ratio;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      const BoxConstraints();
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final left = (ratio * size.width - childSize.width / 2)
+        .clamp(0.0, math.max(0.0, size.width - childSize.width))
+        .toDouble();
+    return Offset(left, (size.height - childSize.height) / 2);
   }
+
+  @override
+  bool shouldRelayout(_TimePillLayout oldDelegate) =>
+      oldDelegate.ratio != ratio;
 }
 
 class _SkipLabel extends StatelessWidget {

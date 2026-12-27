@@ -66,6 +66,25 @@ void main() {
     expect(layout(source).cues.map((cue) => cue.startMs), [1000, 4000]);
   });
 
+  test('a partial layout keeps the original end time across the cut', () {
+    final source = SubtitleTrack([
+      for (var i = 0; i < 40; i++)
+        SubtitleCue(startMs: 1000 * i, text: '字' * 20),
+    ]);
+    final part = layoutInlineSubtitleLines(
+      track: source,
+      width: 100,
+      duration: const Duration(seconds: 40),
+      style: const TextStyle(fontSize: 10, fontFamily: 'Ahem'),
+      textScaler: TextScaler.noScaling,
+      textDirection: TextDirection.ltr,
+      startCue: 14,
+      endCue: 16,
+    );
+    expect(part.cues.map((c) => c.startMs), [14000, 14500, 15000, 15500]);
+    expect(source.cues, hasLength(40));
+  });
+
   test('keeps Latin words intact and preserves all text', () {
     const text = 'one two three four';
     final lines = layout(

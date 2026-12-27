@@ -17,8 +17,12 @@ SubtitleTrack layoutInlineSubtitleLines({
   required TextDirection textDirection,
   Duration duration = Duration.zero,
   Locale? locale,
+  int startCue = 0,
+  int? endCue,
 }) {
-  if (track.isEmpty || !width.isFinite || width <= 0) {
+  final limitCue = endCue ?? track.cues.length;
+  assert(startCue >= 0 && limitCue <= track.cues.length);
+  if (startCue >= limitCue || !width.isFinite || width <= 0) {
     return SubtitleTrack.empty;
   }
   final painter = TextPainter(
@@ -51,7 +55,9 @@ SubtitleTrack layoutInlineSubtitleLines({
       r'^[\uFF0C\u3002\u201C\u201D\uFF1A,:".]+|[\uFF0C\u3002\u201C\u201D\uFF1A,:".]+$',
     );
     final result = <SubtitleCue>[];
-    for (var cueIndex = 0; cueIndex < track.cues.length; cueIndex++) {
+    // Keep the full source for timing. In particular, the last cue in a
+    // window ends at the next source cue, not at the end of the chapter.
+    for (var cueIndex = startCue; cueIndex < limitCue; cueIndex++) {
       final cue = track.cues[cueIndex];
       final chinese = containsChinese.hasMatch(cue.text);
       final capacity = chinese ? chineseCapacity : latinCapacity;

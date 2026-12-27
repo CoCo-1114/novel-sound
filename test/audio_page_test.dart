@@ -236,6 +236,31 @@ void main() {
     });
   }
 
+  for (final savedVoice in ['local', 'other']) {
+    testWidgets('cache-only playback rechecks saved voice $savedVoice', (
+      tester,
+    ) async {
+      final session = _Session(
+        fixedTone: 'local',
+        store: ControlledReaderStore(
+          entry: {
+            'id': 'book',
+            'kind': 'audio',
+            'chapterId': '1',
+            'toneId': savedVoice,
+            'position': 37.5,
+          },
+        ),
+      );
+      await _mount(tester, session);
+      expect(session.requests.first, '1:local');
+      expect(
+        session.players.single.position.inMilliseconds,
+        savedVoice == 'local' ? 37500 : 0,
+      );
+    });
+  }
+
   testWidgets(
     'unknown duration does not erase the remembered listening position',
     (tester) async {
@@ -983,6 +1008,114 @@ void main() {
     },
   );
 
+  for (final event in ['pause', 'background', 'close']) {
+    testWidgets(
+      'transient zero during $event preserves the last chapter offset',
+      (tester) async {
+        final session = _Session();
+        await _mount(tester, session);
+        final player = session.players.single;
+        player.emitPosition(const Duration(milliseconds: 37500));
+        await _flush(tester);
+        player.emitBuffering(true);
+        player.emitPosition(Duration.zero);
+        await _flush(tester);
+        switch (event) {
+          case 'pause':
+            await tester.tap(find.byTooltip('暂停'));
+          case 'background':
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.paused,
+            );
+          case 'close':
+            await _unmount(tester);
+        }
+        await _flush(tester);
+        expect(session.store.entry?['position'], 37.5);
+      },
+    );
+  }
+
+  testWidgets('a buffering reset recovers without a manual play or seek', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    final player = session.players.single;
+    player.emitPosition(const Duration(milliseconds: 37500));
+    await _flush(tester);
+    player.emitBuffering(true);
+    player.emitPosition(Duration.zero);
+    await _flush(tester);
+    player.emitBuffering(false);
+    await _flush(tester);
+    expect(player.position, const Duration(milliseconds: 37500));
+    expect(player.calls.where((call) => call.startsWith('seek:')), [
+      'seek:37500ms',
+    ]);
+    expect(
+      session.store.writes.where((entry) => entry['seekFrom'] != null),
+      isEmpty,
+    );
+  });
+
+  for (final rewind in [false, true]) {
+    testWidgets(
+      'play after a transient zero restores the decoder position (back 15s: $rewind)',
+      (tester) async {
+        final session = _Session();
+        await _mount(tester, session);
+        final player = session.players.single;
+        player.emitPosition(const Duration(milliseconds: 37500));
+        await _flush(tester);
+        player.emitBuffering(true);
+        player.emitPosition(Duration.zero);
+        await _flush(tester);
+        await tester.tap(find.byTooltip('暂停'));
+        player.emitBuffering(false);
+        await _flush(tester);
+        if (rewind) {
+          await tester.tap(find.text('-15 s'));
+          await _flush(tester);
+        }
+        await tester.tap(find.byTooltip('播放'));
+        await _flush(tester);
+        final expected = Duration(milliseconds: rewind ? 22500 : 37500);
+        expect(player.position, expected);
+        expect(player.isPlaying, isTrue);
+        expect(
+          session.store.entry?['position'],
+          expected.inMilliseconds / 1000,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'intentional seek to zero and a fresh chapter can start at zero',
+    (tester) async {
+      final session = _Session();
+      await _mount(tester, session);
+      final player = session.players.single;
+      player.emitPosition(const Duration(seconds: 12));
+      await _flush(tester);
+      await tester.tap(find.text('-15 s'));
+      await _flush(tester);
+      expect(session.store.entry?['position'], 0);
+      await tester.tap(find.byTooltip('暂停'));
+      await _flush(tester);
+      await tester.tap(find.byTooltip('播放'));
+      await _flush(tester);
+      expect(player.position, Duration.zero);
+      player.emitPosition(const Duration(seconds: 42));
+      await _flush(tester);
+      await tester.tap(find.byTooltip('下一章'));
+      await _flush(tester);
+      expect(session.store.entry?['chapterId'], '2');
+      expect(session.store.entry?['position'], 0);
+    },
+  );
+
   for (final lifecycle in [
     AppLifecycleState.inactive,
     AppLifecycleState.hidden,
@@ -1481,6 +1614,7 @@ class _Session {
   final Future<AudioSource> Function(String, {String? toneId})? loader;
   final Future<List<AudioVoice>> Function()? voices;
   final AudioExtrasLoader? extras;
+  final String? fixedTone;
   final _AudioPlayer Function()? factory;
   final List<Chapter> chapters;
   final Duration? startPosition;
@@ -1495,6 +1629,7 @@ class _Session {
     this.voices,
     this.extras,
     this.factory,
+    this.fixedTone,
     this.startPosition,
     this.startParagraph,
     this.startFraction,
@@ -1518,6 +1653,8 @@ class _Session {
       startParagraph: startParagraph,
       startFraction: startFraction,
       historyStore: store,
+      initialToneId: fixedTone,
+      sourceLoaderToneId: fixedTone,
       timePointLoader: timePoints == null
           ? null
           : (id, toneId) async => timePoints!,

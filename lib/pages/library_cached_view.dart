@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../widgets/app_refresh_indicator.dart';
 import '../models/media_item.dart';
+import '../services/audio_history.dart';
 import '../services/book_export_service.dart';
 import '../services/cached_library.dart';
 import '../services/chapter_cache_store.dart';
@@ -413,15 +414,33 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
         if (!opened) _message('缓存章节无法打开，请从目录选择已缓存章节');
       } else {
         var audioStartIndex = entry.firstCachedIndex;
+        var resumeAudio = false;
         if (item.kind == 'audio') {
           await ReaderChapterOrder.instance.load();
           if (!mounted) return;
-          final orderedIndex = ReaderChapterOrder.instance
-              .firstMatchingSourceIndex(
-                item.id,
-                entry.chapters,
-                (chapter) => entry.cachedIds.contains(chapter.itemId),
-              );
+          final saved = await AudioHistory(
+            widget.readerStore ?? LibraryStore.instance,
+          ).load(item.id).catchError((Object _) => null);
+          if (!mounted) return;
+          // An offline directory can be partial. Never infer a missing
+          // chapter from an index or reuse seconds from another narrator.
+          final chapterId = saved?['chapterId'] ?? saved?['episodeId'];
+          final available =
+              chapterId is String &&
+              chapterId.isNotEmpty &&
+              entry.cachedIds.contains(chapterId) &&
+              saved?['toneId'] == entry.toneId;
+          final previous = available
+              ? entry.chapters.indexWhere((c) => c.itemId == chapterId)
+              : -1;
+          resumeAudio = previous >= 0;
+          final orderedIndex = resumeAudio
+              ? previous
+              : ReaderChapterOrder.instance.firstMatchingSourceIndex(
+                  item.id,
+                  entry.chapters,
+                  (chapter) => entry.cachedIds.contains(chapter.itemId),
+                );
           if (orderedIndex >= 0) audioStartIndex = orderedIndex;
         }
         await Navigator.push<void>(
@@ -435,7 +454,8 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                     chapters: entry.chapters,
                     startIndex: audioStartIndex,
                     initialToneId: entry.toneId,
-                    resumeSession: false,
+                    resumeSession: resumeAudio,
+                    resumePausedSession: resumeAudio,
                     historyStore: widget.readerStore,
                     downloadStore: widget.library.audio,
                     voicesLoader: () async => const [],
@@ -445,7 +465,9 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                         id,
                         toneId: entry.toneId!,
                       );
-                      if (chapter == null) throw StateError('该章节未缓存');
+                      if (chapter == null || chapter.bookId != item.id) {
+                        throw StateError('该章节未缓存');
+                      }
                       final stat = await File(chapter.filePath).stat();
                       if (stat.type != FileSystemEntityType.file ||
                           stat.size != chapter.bytes) {

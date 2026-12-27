@@ -2495,6 +2495,7 @@ class _DetailPageState extends State<DetailPage> {
           startIndex: index,
           startFraction: resume.startFraction,
           startPosition: resume.startPosition,
+          resumePausedSession: true,
         ),
       );
     } finally {
@@ -3086,7 +3087,7 @@ class _DetailPageState extends State<DetailPage> {
                   _allChapters,
                 )
               : 0);
-      _openChapter(_allChapters[index], replace: replace);
+      _openChapter(_allChapters[index], replace: replace, resumeAudio: true);
     } finally {
       if (mounted && generation == _openGeneration) {
         setState(() => _opening = false);
@@ -3094,7 +3095,11 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _openChapter(Chapter chapter, {bool replace = false}) async {
+  Future<void> _openChapter(
+    Chapter chapter, {
+    bool replace = false,
+    bool resumeAudio = false,
+  }) async {
     if (!DramaFeaturePreferences.allowsKind(widget.item.kind)) return;
     // An explicit chapter selection supersedes any pending resume lookup.
     ++_openGeneration;
@@ -3136,9 +3141,10 @@ class _DetailPageState extends State<DetailPage> {
         historyStore: widget.readerStore,
         chapters: _allChapters,
         startIndex: startIndex,
-        // Only the explicit history shortcut should reuse an active session
-        // or restore seconds. Manual chapter picks still start at the beginning.
-        resumeSession: replace && widget.resumePlayback,
+        // Route replacement is independent of playback intent. Both the
+        // detail CTA and recent history resume, explicit chapter taps restart.
+        resumeSession: resumeAudio,
+        resumePausedSession: resumeAudio,
       ),
       'manga' => ComicReaderPage(
         bookId: _contentId,

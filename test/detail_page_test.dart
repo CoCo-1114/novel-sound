@@ -76,69 +76,79 @@ void main() {
     );
   });
 
-  testWidgets('recent audio restores both the chapter ID and position', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({});
-    final observer = _RouteObserver();
-    final store = ControlledReaderStore(
-      entry: {
-        'id': 'audio:book',
-        'kind': 'audio',
-        'chapterId': 'second',
-        'episode': 0,
-        'position': 37.5,
-        'duration': 120.0,
+  for (final recent in [true, false]) {
+    testWidgets(
+      '${recent ? "recent audio" : "detail continue"} restores both the chapter ID and position',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final observer = _RouteObserver();
+        final store = ControlledReaderStore(
+          entry: {
+            'id': 'audio:book',
+            'kind': 'audio',
+            'chapterId': 'second',
+            'episode': 0,
+            'position': 37.5,
+            'duration': 120.0,
+          },
+        );
+        await pumpReaderWidget(
+          tester,
+          MaterialApp(
+            navigatorObservers: [observer],
+            home: DetailPage(
+              item: _item('audio'),
+              readerStore: store,
+              resumePlayback: recent,
+              detailLoader: (id, {String tab = '小说'}) async => {},
+              directoryLoader: (id, {String tab = '小说'}) async => [_chapters],
+              extrasLoader: (_) async => const DetailExtras(),
+            ),
+          ),
+        );
+        if (!recent) {
+          await pumpReaderAndSettle(tester);
+          expect(find.textContaining('继续收听'), findsOneWidget);
+          await tester.tap(find.byKey(const Key('detail_read_button')));
+        }
+        await tester.idle();
+        final route = observer.lastRoute! as MaterialPageRoute;
+        final page =
+            route.builder(tester.element(find.byType(MaterialApp)))
+                as AudioPage;
+        expect(page.startIndex, 1);
+        expect(page.resumeSession, isTrue);
+        expect(page.resumePausedSession, isTrue);
+        final player = ControlledNativePlayer();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpWidget(
+          MaterialApp(
+            home: AudioPage(
+              bookId: page.bookId,
+              title: page.title,
+              chapters: page.chapters,
+              historyStore: page.historyStore,
+              startIndex: page.startIndex,
+              startPosition: page.startPosition,
+              resumeSession: page.resumeSession,
+              sourceLoader: (id, {toneId}) async => AudioSource(
+                itemId: id,
+                url: 'https://example.invalid/$id.mp3',
+                toneId: toneId ?? '0',
+              ),
+              voicesLoader: () async => const [],
+              playerFactory: () => player,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(player.position, const Duration(milliseconds: 37500));
       },
     );
-    await pumpReaderWidget(
-      tester,
-      MaterialApp(
-        navigatorObservers: [observer],
-        home: DetailPage(
-          item: _item('audio'),
-          readerStore: store,
-          resumePlayback: true,
-          detailLoader: (id, {String tab = '小说'}) async => {},
-          directoryLoader: (id, {String tab = '小说'}) async => [_chapters],
-          extrasLoader: (_) async => const DetailExtras(),
-        ),
-      ),
-    );
-    await tester.idle();
-    final route = observer.lastRoute! as MaterialPageRoute;
-    final page =
-        route.builder(tester.element(find.byType(MaterialApp))) as AudioPage;
-    expect(page.startIndex, 1);
-    expect(page.resumeSession, isTrue);
-    final player = ControlledNativePlayer();
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(
-      MaterialApp(
-        home: AudioPage(
-          bookId: page.bookId,
-          title: page.title,
-          chapters: page.chapters,
-          historyStore: page.historyStore,
-          startIndex: page.startIndex,
-          startPosition: page.startPosition,
-          resumeSession: page.resumeSession,
-          sourceLoader: (id, {toneId}) async => AudioSource(
-            itemId: id,
-            url: 'https://example.invalid/$id.mp3',
-            toneId: toneId ?? '0',
-          ),
-          voicesLoader: () async => const [],
-          playerFactory: () => player,
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 16));
-    expect(player.position, const Duration(milliseconds: 37500));
-  });
+  }
 
   testWidgets('recent video cannot replace home during the back animation', (
     tester,
@@ -932,6 +942,8 @@ void main() {
         if (media.kind == 'audio') {
           expect(page, isA<AudioPage>());
           expect((page as AudioPage).startIndex, 1);
+          expect(page.resumeSession, isFalse);
+          expect(page.resumePausedSession, isFalse);
           expect(page.bookId, 'book');
         } else {
           expect(page, isA<ComicReaderPage>());

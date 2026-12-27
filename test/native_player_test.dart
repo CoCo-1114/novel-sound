@@ -9,6 +9,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/services/book_cover_preferences.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -51,6 +52,42 @@ void main() {
       return null;
     });
   });
+
+  test(
+    'Android respects Wi-Fi-only book covers without blocking video art',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final owner = NativePlayer.allocateRemoteOwner();
+      NativePlayer.setRemoteCommandHandler(owner: owner);
+      addTearDown(() => NativePlayer.clearRemoteCommandHandler(owner: owner));
+      final prefs = BookCoverPreferences.instance;
+      addTearDown(() => prefs.save(const BookCoverOptions()));
+      const url = 'https://example.invalid/book.png';
+      Future<Map> publish({bool book = true}) async {
+        await NativePlayer.startListenForeground(
+          owner: owner,
+          title: 'test',
+          episode: 'one',
+          chapterId: '1',
+          coverUrl: url,
+          isBookCover: book,
+        );
+        return calls.last.arguments as Map;
+      }
+
+      expect(await publish(), containsPair('coverUrl', url));
+      await prefs.save(const BookCoverOptions(wifiOnly: true));
+      final restricted = await publish();
+      expect(restricted, containsPair('coverUrl', url));
+      expect(restricted, containsPair('coverOfflineOnly', true));
+      expect(restricted, containsPair('coverWifiOnly', true));
+      final video = await publish(book: false);
+      expect(video, containsPair('coverUrl', url));
+      expect(video, isNot(contains('coverWifiOnly')));
+      expect(video, isNot(contains('coverOfflineOnly')));
+    },
+  );
 
   test(
     'Linux transport retains seek payload and rejects stale owners',

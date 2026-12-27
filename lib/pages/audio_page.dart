@@ -30,6 +30,7 @@ import '../services/audio_download_store.dart';
 import '../services/audio_history.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/audio_page_theme.dart';
+import '../services/book_cover_preferences.dart';
 import '../services/ios_audio_session.dart';
 import '../services/audio_play_error.dart';
 import '../services/audio_playback_choice.dart';
@@ -200,6 +201,10 @@ class AudioPage extends StatefulWidget {
   /// Reopening the current work keeps its live session. A chapter/paragraph
   /// request can opt out to seek deliberately instead.
   final bool resumeSession;
+
+  /// A tap on a listening shortcut can resume a paused player. Merely opening
+  /// its view (e.g. from the floating cover) must preserve the pause.
+  final bool resumePausedSession;
   final ReaderStore? historyStore;
   final AudioSourcePreferences? sourcePreferences;
 
@@ -252,6 +257,7 @@ class AudioPage extends StatefulWidget {
     this.initialRate,
     this.autoplay = true,
     this.resumeSession = true,
+    this.resumePausedSession = false,
     this.cover = '',
     this.historyStore,
     this.sourcePreferences,
@@ -385,7 +391,11 @@ class _AudioPageState extends State<AudioPage> {
 
   void _syncCoverTheme() {
     final session = _session;
-    if (session == null || _themeSource.isNotEmpty) return;
+    if (session == null ||
+        _themeSource.isNotEmpty ||
+        BookCoverScope.of(context).offlineOnly) {
+      return;
+    }
     // 墨水屏固定纯黑白，封面取色没有意义，也省掉一次解码。
     if (einkModeNotifier.value) return;
     final cover = session.request.cover.isNotEmpty

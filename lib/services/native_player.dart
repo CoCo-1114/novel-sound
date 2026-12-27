@@ -12,6 +12,7 @@ import 'desktop_platform.dart'
     show isAndroidPlatform, isIOSPlatform, isMediaDesktop, isWindowsDesktop;
 import 'ios_audio_session.dart';
 import 'audio_preferences.dart';
+import 'book_cover_preferences.dart';
 import 'linux_platform.dart' show isLinuxDesktop;
 import 'player_preferences.dart';
 
@@ -885,6 +886,7 @@ class NativePlayer {
     required String episode,
     required String chapterId,
     String coverUrl = '',
+    bool isBookCover = false,
     bool playing = true,
     bool? playWhenReady,
     bool hasPrev = true,
@@ -926,6 +928,11 @@ class NativePlayer {
       // plugin replies synchronously, while Future.timeout() leaves a
       // pending 10s timer that breaks widget tests under FakeAsync when
       // the fire-and-forget call is still in flight at test end.
+      // Android fetches notification artwork outside PosterCache.
+      final wifiOnly =
+          isAndroidPlatform &&
+          isBookCover &&
+          BookCoverPreferences.instance.value.wifiOnly;
       await _channel.invokeMethod<void>('startListenForeground', {
         if (isIOSPlatform || isLinuxDesktop || isAndroidPlatform)
           'owner': owner,
@@ -946,7 +953,13 @@ class NativePlayer {
         },
         'title': title,
         'episode': episode,
+        // Keep the URL as identity for an already loaded cover. A missing
+        // URL clears artwork, going offline only prevents new downloads.
         'coverUrl': coverUrl,
+        if (wifiOnly) ...{
+          'coverWifiOnly': true,
+          'coverOfflineOnly': BookCoverPreferences.instance.offlineOnly,
+        },
         'playing': playing,
         'hasPrev': hasPrev,
         'hasNext': hasNext,

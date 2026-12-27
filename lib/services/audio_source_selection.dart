@@ -184,6 +184,34 @@ class _AudioSelectionTransaction {
 }
 
 extension _AudioSourceSelection on _AudioPlaybackController {
+  // Reuse only an unambiguous, live source. A pending version switch, an
+  // unknown chapter or an unavailable anchor needs the full open path.
+  Duration? _liveTarget(
+    int index,
+    String chapterId, {
+    Duration? position,
+    ({int? paraIndex, int ordinal})? paragraph,
+  }) {
+    if (!_ready ||
+        index != _activeIndex ||
+        index != _index ||
+        _stagedSelection != null ||
+        _switchingVersion ||
+        _completed ||
+        _player!.lastError != null) {
+      return null;
+    }
+    if (paragraph == null) return position;
+    if (!_timeTrackReady || paragraph.ordinal < 0) return null;
+    final ms = startMsForParagraph(
+      _timeTrack,
+      paraIndex: paragraph.paraIndex,
+      ordinal: paragraph.ordinal,
+      novelChapterId: chapterId,
+    );
+    return ms == null ? null : Duration(milliseconds: ms);
+  }
+
   AudioSourcePreferences get _sourcePreferences =>
       request.sourcePreferences ?? AudioSourcePreferences.instance;
 
@@ -268,6 +296,20 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         if (mapped == null) return false;
         position = Duration(milliseconds: mapped);
       }
+      final target = _liveTarget(
+        index,
+        original.itemId,
+        paragraph: incoming.startParagraph,
+        position: position,
+      );
+      if (target != null &&
+          target > Duration.zero &&
+          incoming.startFraction == null &&
+          _wantPlay == incoming.autoplay &&
+          incoming.sourceLoaderToneId == request.sourceLoaderToneId) {
+        await _seekTo(target);
+        return true;
+      }
       await _openChapter(
         index,
         position: position,
@@ -350,9 +392,10 @@ extension _AudioSourceSelection on _AudioPlaybackController {
           ? await _sourcePreferences.load(request.bookId)
           : null;
       if (_closed) return;
+      Future<Map<String, dynamic>?>? history;
       if (choice != null) {
         try {
-          await _resolveInitialSource(choice);
+          history = Future.value(await _resolveInitialSource(choice));
         } catch (error) {
           AppLog.w(
             'audio',
@@ -362,18 +405,15 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         }
       }
       if (_closed) return;
-      _settingsReady = _prepareSettings(forceToneId: _resolvedInitialTone);
-      if (_chapters.isEmpty) {
-        _update(() => _loading = false);
-        return;
-      }
-      await _startOrdered();
+      await _startOrdered(history);
     } catch (error) {
       if (!_closed) _fail(error, _generation);
     }
   }
 
-  Future<void> _resolveInitialSource(AudioSourceChoice choice) async {
+  Future<Map<String, dynamic>?> _resolveInitialSource(
+    AudioSourceChoice choice,
+  ) async {
     final directory = await _selectionDirectory(choice.bookId);
     if (_closed || directory.isEmpty) throw StateError('声音目录不可用');
     final changed =
@@ -504,7 +544,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
       source,
       directory[index].itemId,
     );
-    if (_closed) return;
+    if (_closed) return null;
     Duration? position;
     if (explicit && changed && !keepFraction) {
       final track = await _selectionTrack(
@@ -577,6 +617,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
       _resolvedStartParagraph = null;
       _resolvedStartFraction = null;
     }
+    return saved;
   }
 
   Future<void> _restoreOriginalStartup() async {
@@ -606,8 +647,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     _extras = const AudioExtras();
     _voices = defaultAudioVoices;
     _restoredLocalVoice = null;
-    _settingsReady = _prepareSettings(forceToneId: _resolvedInitialTone);
-    if (!_closed && _chapters.isNotEmpty) await _startOrdered();
+    await _startOrdered();
   }
 
   Future<List<Chapter>> _selectionDirectory(String bookId) async {

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
+import 'package:fqapp/models/audio_time_track.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
@@ -296,6 +297,59 @@ void main() {
     },
   );
 
+  testWidgets('same chapter anchor and burst seeks reuse the active player', (
+    tester,
+  ) async {
+    final app = await _mount(tester);
+    app.open(
+      startPosition: const Duration(seconds: 5),
+      track: const AudioTimeTrack([
+        AudioSyncPoint(
+          startTime: 12000,
+          startPara: 7,
+          startParaOff: 0,
+          endPara: 7,
+          endParaOff: 4,
+          endTime: 14000,
+        ),
+      ], textItemId: 'book-1'),
+    );
+    await _flush(tester);
+    final player = app.players.single;
+    expect(player.createdStartMs, [5000]);
+    expect(player.calls, isNot(contains('seek:5000ms')));
+    final context = tester.element(find.byType(AudioPage));
+    expect(
+      AudioPlaybackScope.jumpToParagraph(
+        context,
+        'book-1',
+        paraIndex: 7,
+        ordinal: 0,
+      ),
+      isTrue,
+    );
+    await _flush(tester);
+    expect(app.players.single, same(player));
+    expect(player.position.inMilliseconds, 12000);
+    final pending = player.seekGate = Completer<void>();
+    for (final second in [16, 18, 20]) {
+      expect(
+        AudioPlaybackScope.seekActive(context, Duration(seconds: second)),
+        isTrue,
+      );
+    }
+    player.seekGate = null;
+    pending.completeError(StateError('stale seek'));
+    await _flush(tester);
+    expect(player.calls.where((call) => call.startsWith('seek:')), [
+      'seek:12000ms',
+      'seek:16000ms',
+      'seek:20000ms',
+    ]);
+    expect(player.position.inMilliseconds, 20000);
+    expect(player.isPlaying, isTrue);
+  });
+
   testWidgets(
     'another media request cancels narration still waiting for its source',
     (tester) async {
@@ -501,6 +555,7 @@ class _Harness {
     Duration? startPosition,
     bool cacheOnly = false,
     bool resumePausedSession = false,
+    AudioTimeTrack? track,
   }) {
     unawaited(
       navigator.currentState!.push<void>(
@@ -521,6 +576,7 @@ class _Harness {
                 ? 'voice-a'
                 : null,
             sourceLoaderToneId: cacheOnly ? '0' : null,
+            timePointLoader: track == null ? null : (_, _) async => track,
             historyStore: store,
             sourceLoader: (id, {toneId}) async {
               if (cacheOnly && id == 'book-2') throw StateError('该章节未缓存');

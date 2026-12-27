@@ -13,8 +13,10 @@ import 'package:fqapp/widgets/wenku/wenku_segments.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/reader_config_values.dart';
 import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_tap_zones.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
@@ -47,6 +49,141 @@ void main() {
       .where((call) => call.method == 'setImmersive')
       .map((call) => call.arguments['enabled'] as bool)
       .toList();
+
+  Future<void> openQuickSettings(WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+    await pumpReaderAndSettle(tester);
+    await tester.tapAt(tester.getRect(_surface).center);
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-more-settings-entry')));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('翻页与点击区域').hitTestable(), findsOneWidget);
+  }
+
+  testWidgets('沉浸阅读同步隐藏两栏，单独恢复时保留点击区域与其他偏好', (tester) async {
+    await const ReaderPreferences(
+      showSystemNavigationBar: true,
+      tapZones: fullscreenReaderTapZones,
+      fontSize: 22,
+    ).save();
+    await openQuickSettings(tester);
+    expect(immersiveRequests(), [true]);
+
+    Future<void> change(String label, bool status, bool navigation) async {
+      calls.clear();
+      await tester.tap(find.text(label));
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), [true]);
+      final request = calls.singleWhere(
+        (call) => call.method == 'setImmersive',
+      );
+      expect(request.arguments['showStatusBar'], status);
+      expect(request.arguments['showNavigationBar'], navigation);
+      final saved = await ReaderPreferences.load();
+      expect(saved.showSystemStatusBar, status);
+      expect(saved.showSystemNavigationBar, navigation);
+      expect(saved.tapZones, fullscreenReaderTapZones);
+      expect(saved.fontSize, 22);
+    }
+
+    await change('沉浸阅读', false, false);
+    expect(
+      tester.widget<ListTile>(find.widgetWithText(ListTile, '沉浸阅读')).enabled,
+      isFalse,
+    );
+    await change('系统状态栏', true, false);
+    await change('底部导航栏', true, true);
+    await change('系统状态栏', false, true);
+    await change('底部导航栏', false, false);
+    calls.clear();
+    await tester.tap(find.byTooltip('关闭更多设置'));
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderAndSettle(tester);
+    calls.clear();
+    await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+    await pumpReaderAndSettle(tester);
+    final restored = calls.singleWhere((call) => call.method == 'setImmersive');
+    expect(restored.arguments['showStatusBar'], isFalse);
+    expect(restored.arguments['showNavigationBar'], isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('非 Android 保留点击区域入口，隐藏无原生支持的系统栏快捷设置', (tester) async {
+    await openQuickSettings(tester);
+    expect(find.text('沉浸阅读'), findsNothing);
+    expect(find.text('系统状态栏'), findsNothing);
+    expect(find.text('底部导航栏'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('自定义页眉占用状态栏时说明原因并保留配置', (tester) async {
+    await const ReaderPreferences(
+      style: ReaderConfigValues({'tipsConfigured': true, 'headerMode': 1}),
+    ).save();
+    await openQuickSettings(tester);
+    final toggle = tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, '系统状态栏'),
+    );
+    expect(toggle.value, isFalse);
+    expect(toggle.onChanged, isNull);
+    expect(find.text('关闭自定义页眉信息后可显示状态栏'), findsOneWidget);
+    expect((await ReaderPreferences.load()).showSystemStatusBar, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('翻页面板可取消或保存九宫格，两侧点击实际前进且不释放系统栏', (tester) async {
+    final custom = [...defaultReaderTapZones]
+      ..first = ReaderTapZoneAction.bookmark;
+    await ReaderPreferences(
+      showSystemStatusBar: false,
+      fontSize: 28,
+      tapZones: custom,
+    ).save();
+    await openQuickSettings(tester);
+    await tester.tap(find.text('翻页与点击区域'));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('自定义'), findsWidgets);
+    Future<void> edit() async {
+      await tester.tap(find.text('点击区域'));
+      await pumpReaderAndSettle(tester);
+      expect(find.text('添加书签'), findsOneWidget);
+      await tester.tap(find.text('单手模式（两侧下一页）'));
+      await pumpReaderAndSettle(tester);
+    }
+
+    await edit();
+    await tester.tap(find.byTooltip('关闭'));
+    await pumpReaderAndSettle(tester);
+    expect((await ReaderPreferences.load()).tapZones, custom);
+    await edit();
+    await tester.tap(find.text('完成'));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('单手模式（两侧下一页）'), findsOneWidget);
+    final saved = await ReaderPreferences.load();
+    expect(saved.tapZones, oneHandReaderTapZones);
+    expect(saved.showSystemStatusBar, isFalse);
+    await tester.tap(find.byTooltip('关闭翻页设置'));
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true]);
+    final rect = tester.getRect(_surface);
+    await tester.tapAt(rect.center);
+    await pumpReaderAndSettle(tester);
+    ReaderPagedView pager() =>
+        tester.widget<ReaderPagedView>(find.byType(ReaderPagedView));
+    expect(pager().layout.pages.length, greaterThanOrEqualTo(3));
+    expect(pager().pageIndex, 0);
+    for (final x in [0.15, 0.85]) {
+      final before = pager().pageIndex;
+      await tester.tapAt(Offset(rect.left + x * rect.width, rect.center.dy));
+      await pumpReaderAndSettle(tester);
+      expect(pager().pageIndex, before + 1);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('自动旋转与屏幕方向共用设置，重进阅读页恢复竖屏', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 800));

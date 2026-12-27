@@ -6,6 +6,7 @@
 // action uses the same glass button.
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -14,6 +15,15 @@ import '../../services/reader_tap_zones.dart';
 import '../system_insets_scope.dart';
 import '../wenku/wenku_ui.dart';
 import 'reader_theme.dart';
+
+const _oneHandLabel = '单手模式（两侧下一页）';
+
+String readerTapZoneLayoutLabel(List<ReaderTapZoneAction> zones) {
+  if (listEquals(zones, defaultReaderTapZones)) return '默认';
+  if (listEquals(zones, oneHandReaderTapZones)) return _oneHandLabel;
+  if (listEquals(zones, fullscreenReaderTapZones)) return '全屏翻页';
+  return '自定义';
+}
 
 /// 点击区域设置编辑器：全屏半透明弹窗里的 3x3 九宫格，布局参考 Legado 的
 /// “点击区域设置”（每格显示当前动作，点格换动作），实现为 fqapp 自己的代码。
@@ -73,22 +83,24 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
         child: Theme(
           data: preset.theme(Theme.of(context)),
           child: SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const ListTile(title: Text('选择动作'), enabled: false),
-                for (final action in ReaderTapZoneAction.values)
-                  ListTile(
-                    title: Text(action.label),
-                    trailing: action == _zones[index]
-                        ? Icon(
-                            LucideIcons.check,
-                            color: preset.paletteOf(context).accentColor,
-                          )
-                        : null,
-                    onTap: () => Navigator.pop(context, action),
-                  ),
-              ],
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const ListTile(title: Text('选择动作'), enabled: false),
+                  for (final action in ReaderTapZoneAction.values)
+                    ListTile(
+                      title: Text(action.label),
+                      trailing: action == _zones[index]
+                          ? Icon(
+                              LucideIcons.check,
+                              color: preset.paletteOf(context).accentColor,
+                            )
+                          : null,
+                      onTap: () => Navigator.pop(context, action),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -109,78 +121,94 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
     final hasMenu = _zones.contains(ReaderTapZoneAction.menu);
     return Dialog(
       backgroundColor: preset.paletteOf(context).sheetColor,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 48),
+      insetPadding: const EdgeInsets.all(16),
+      constraints: const BoxConstraints(maxWidth: 560),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: Theme(
         data: preset.theme(Theme.of(context)),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      '点击区域设置',
-                      style: TextStyle(
-                        color: preset.paletteOf(context).textColor,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // Reserve space for the heading, presets and confirmation on a
+              // phone. Scroll the entire editor when height or text size requires it.
+              final gridHeight = (constraints.maxHeight - 304).clamp(
+                216.0,
+                520.0,
+              );
+              return SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            '点击区域设置',
+                            style: TextStyle(
+                              color: preset.paletteOf(context).textColor,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        GlassIconButton(
+                          icon: CupertinoIcons.xmark,
+                          label: '关闭',
+                          onPressed: () => Navigator.pop(context),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: gridHeight,
+                      child: Column(
+                        children: [
+                          for (var row = 0; row < 3; row++)
+                            Expanded(
+                              child: Row(
+                                children: [
+                                  for (var column = 0; column < 3; column++)
+                                    Expanded(
+                                      child: _ZoneCell(
+                                        label: _zones[row * 3 + column].label,
+                                        preset: preset,
+                                        onTap: () =>
+                                            _pickAction(row * 3 + column),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                  ),
-                  GlassIconButton(
-                    icon: CupertinoIcons.xmark,
-                    label: '关闭',
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: Column(
-                  children: [
-                    for (var row = 0; row < 3; row++)
-                      Expanded(
-                        child: Row(
-                          children: [
-                            for (var column = 0; column < 3; column++)
-                              Expanded(
-                                child: _ZoneCell(
-                                  label: _zones[row * 3 + column].label,
-                                  preset: preset,
-                                  onTap: () => _pickAction(row * 3 + column),
-                                ),
-                              ),
-                          ],
-                        ),
+                    const SizedBox(height: 12),
+                    _PresetButtons(zones: _zones, onApplyPreset: _applyPreset),
+                    const SizedBox(height: 8),
+                    Text(
+                      hasMenu ? '点九宫格换动作；至少保留一个菜单区域' : '没有菜单区域，完成时中间自动恢复为菜单',
+                      style: TextStyle(
+                        color: preset.paletteOf(context).mutedTextColor,
+                        fontSize: 13,
                       ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: GlassTextButton(
+                        onPressed: () => Navigator.pop(
+                          context,
+                          ensureReaderTapZonesHaveMenu(_zones),
+                        ),
+                        child: const Text('完成'),
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 12),
-              _PresetButtons(onApplyPreset: _applyPreset),
-              const SizedBox(height: 8),
-              Text(
-                hasMenu ? '点九宫格换动作；至少保留一个菜单区域' : '没有菜单区域，完成时中间自动恢复为菜单',
-                style: TextStyle(
-                  color: preset.paletteOf(context).mutedTextColor,
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: GlassTextButton(
-                  onPressed: () => Navigator.pop(
-                    context,
-                    ensureReaderTapZonesHaveMenu(_zones),
-                  ),
-                  child: const Text('完成'),
-                ),
-              ),
-            ],
+              );
+            },
           ),
         ),
       ),
@@ -190,29 +218,34 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
 
 /// 预设按钮行：默认 / 单手模式 / 全屏翻页，一键套用整套九宫格。
 class _PresetButtons extends StatelessWidget {
-  const _PresetButtons({required this.onApplyPreset});
+  const _PresetButtons({required this.zones, required this.onApplyPreset});
+
+  final List<ReaderTapZoneAction> zones;
 
   final ValueChanged<List<ReaderTapZoneAction>> onApplyPreset;
 
   Widget _button(String label, List<ReaderTapZoneAction> zones) {
-    return Expanded(
-      child: GlassTextButton(
-        compact: true,
-        onPressed: () => onApplyPreset(zones),
-        child: Text(label, style: const TextStyle(fontSize: 12)),
-      ),
+    return GlassTextButton(
+      compact: true,
+      selected: listEquals(this.zones, zones),
+      onPressed: () => onApplyPreset(zones),
+      child: Text(label, textAlign: TextAlign.center),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _button('默认', defaultReaderTapZones),
-        const SizedBox(width: 12),
-        _button('单手模式', oneHandReaderTapZones),
-        const SizedBox(width: 12),
-        _button('全屏翻页', fullscreenReaderTapZones),
+        Row(
+          children: [
+            Expanded(child: _button('默认', defaultReaderTapZones)),
+            const SizedBox(width: 12),
+            Expanded(child: _button('全屏翻页', fullscreenReaderTapZones)),
+          ],
+        ),
+        _button(_oneHandLabel, oneHandReaderTapZones),
       ],
     );
   }
@@ -239,11 +272,20 @@ class _ZoneCell extends StatelessWidget {
           color: preset.paletteOf(context).fieldColor,
           border: Border.all(color: preset.paletteOf(context).borderColor),
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: preset.paletteOf(context).textColor,
-            fontSize: 18,
+        child: LayoutBuilder(
+          builder: (context, bounds) => FittedBox(
+            fit: BoxFit.scaleDown,
+            child: SizedBox(
+              width: bounds.maxWidth,
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: preset.paletteOf(context).textColor,
+                  fontSize: 18,
+                ),
+              ),
+            ),
           ),
         ),
       ),

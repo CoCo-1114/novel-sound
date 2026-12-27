@@ -697,16 +697,8 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       case ReaderBottomTool.interfaceSettings:
         await _showAppearanceSettings();
       case ReaderBottomTool.more:
-        await showReaderMoreConfigSheet(
-          context: context,
-          preset: _effectivePreset,
-          settings: _menuSettings,
-          onChanged: _changeMenuSettings,
-          onToolSelected: (tool) => unawaited(_selectReaderTool(tool)),
-          onPageTurning: () => unawaited(_showReaderPageTurning()),
-        );
       case ReaderBottomTool.pageTurning:
-        await _showReaderPageTurning();
+        await _showReaderConfigPanel(tool);
       case ReaderBottomTool.content:
         await showReaderContentSettingsSheet(
           context: context,
@@ -740,20 +732,86 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     }
   }
 
-  Future<void> _showReaderPageTurning() => showReaderPageTurningSettingsSheet(
-    context: context,
-    preset: _effectivePreset,
-    settings: _menuSettings,
-    onChanged: _changeMenuSettings,
-    pageSettings: StatefulBuilder(
-      builder: (context, setLocal) => ReaderTurnSettings(
-        value: _preferences,
-        onChanged: (value) {
-          _previewPreferences(value);
-          setLocal(() {});
-          unawaited(_savePreferences());
-        },
+  Future<void> _showReaderConfigPanel(ReaderBottomTool tool) async {
+    // Keep the reader's system bars while its own sheets and dialogs are open.
+    _readerPanelOpen = true;
+    ReaderBottomTool? next;
+    try {
+      if (tool == ReaderBottomTool.pageTurning) {
+        await showReaderPageTurningSettingsSheet(
+          context: context,
+          preset: _effectivePreset,
+          settings: _menuSettings,
+          onChanged: _changeMenuSettings,
+          pageSettings: _pageTurningSettings(),
+        );
+      } else {
+        await showReaderMoreConfigSheet(
+          context: context,
+          preset: _effectivePreset,
+          settings: _menuSettings,
+          onChanged: _changeMenuSettings,
+          onToolSelected: (tool) => next = tool,
+          onPageTurning: () => next = ReaderBottomTool.pageTurning,
+          systemBarSettings:
+              !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+              ? _systemBarSettings()
+              : null,
+        );
+      }
+    } finally {
+      _releaseReaderPanelIfCurrent();
+    }
+    if (mounted && next != null) await _selectReaderTool(next!);
+  }
+
+  void _commitPanelPreferences(ReaderPreferences value, StateSetter refresh) {
+    _previewPreferences(value);
+    refresh(() {});
+    unawaited(_savePreferences());
+  }
+
+  Widget _systemBarSettings() => StatefulBuilder(
+    builder: (context, refresh) => ReaderSystemBarSettings(
+      showStatus: _preferences.showSystemStatusBar,
+      showNavigation: _preferences.showSystemNavigationBar,
+      headerReplacesStatus: _headerReplacesStatusBar,
+      onChanged: ({status, navigation}) => _commitPanelPreferences(
+        _preferences.copyWith(
+          showSystemStatusBar: status,
+          showSystemNavigationBar: navigation,
+        ),
+        refresh,
       ),
+    ),
+  );
+
+  Widget _pageTurningSettings() => StatefulBuilder(
+    builder: (context, refresh) => Column(
+      children: [
+        ListTile(
+          contentPadding: ReaderPanelStyle.rowPadding,
+          title: const Text('点击区域'),
+          subtitle: Text(readerTapZoneLayoutLabel(_preferences.tapZones)),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () async {
+            final zones = await showReaderTapZoneEditor(
+              context: context,
+              initialZones: _preferences.tapZones,
+              preset: _effectivePreset,
+            );
+            if (zones == null || !mounted || !context.mounted) return;
+            _commitPanelPreferences(
+              _preferences.copyWith(tapZones: zones),
+              refresh,
+            );
+          },
+        ),
+        ReaderTurnSettings(
+          value: _preferences,
+          onChanged: (value) => _commitPanelPreferences(value, refresh),
+        ),
+      ],
     ),
   );
 

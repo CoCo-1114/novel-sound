@@ -9,11 +9,10 @@ void main() {
 
   Future<Future<List<ReaderTapZoneAction>?>> openEditor(
     WidgetTester tester,
-    List<ReaderTapZoneAction> initial,
-  ) async {
-    // The editor dialog plus the action picker bottom sheet are taller than
-    // the default 800x600 test surface; give the test a phone-sized viewport.
-    tester.view.physicalSize = const Size(1080, 2400);
+    List<ReaderTapZoneAction> initial, {
+    Size size = const Size(390, 800),
+  }) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -45,6 +44,7 @@ void main() {
     // Top-left cell shows 上一页; change it to 下一章.
     await tester.tap(find.text('上一页').first);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('下一章'));
     await tester.tap(find.text('下一章'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('完成'));
@@ -55,11 +55,40 @@ void main() {
     expect(zones.sublist(1), defaultReaderTapZones.sublist(1));
   });
 
+  for (final size in [const Size(320, 560), const Size(568, 320)]) {
+    testWidgets('small editor can select the last action and save at $size', (
+      tester,
+    ) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final pending = await openEditor(
+        tester,
+        defaultReaderTapZones,
+        size: size,
+      );
+      Future<void> choose(Finder target) async {
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await choose(find.text('单手模式（两侧下一页）'));
+      await choose(find.text('下一页').first);
+      await choose(find.text(ReaderTapZoneAction.toggleNarration.label));
+      await choose(find.text('完成'));
+      expect(await pending, [
+        ReaderTapZoneAction.toggleNarration,
+        ...oneHandReaderTapZones.skip(1),
+      ]);
+    });
+  }
+
   testWidgets('one-hand preset turns both side columns into next page', (
     tester,
   ) async {
     final pending = await openEditor(tester, defaultReaderTapZones);
-    await tester.tap(find.text('单手模式'));
+    await tester.tap(find.text('单手模式（两侧下一页）'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
@@ -78,7 +107,7 @@ void main() {
 
   testWidgets('closing without 完成 discards the edits', (tester) async {
     final pending = await openEditor(tester, defaultReaderTapZones);
-    await tester.tap(find.text('单手模式'));
+    await tester.tap(find.text('单手模式（两侧下一页）'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();

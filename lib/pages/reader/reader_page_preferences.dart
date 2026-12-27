@@ -222,6 +222,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
   }
 
+  bool get _headerReplacesStatusBar =>
+      readerHasConfiguredTips(_preferences.style) &&
+      _preferences.style.integer('headerMode', 2) == 1;
+
   void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
     final request = (
@@ -232,9 +236,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
           (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
           _chapters.isNotEmpty,
       showStatusBar:
-          _preferences.showSystemStatusBar &&
-          !(readerHasConfiguredTips(_preferences.style) &&
-              _preferences.style.integer('headerMode', 2) == 1),
+          _preferences.showSystemStatusBar && !_headerReplacesStatusBar,
       showNavigationBar: _preferences.showSystemNavigationBar,
     );
     if (!force && request == _lastSystemBarsRequest) return;

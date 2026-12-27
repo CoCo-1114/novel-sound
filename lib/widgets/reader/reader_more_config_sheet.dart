@@ -12,6 +12,7 @@ Future<void> showReaderMoreConfigSheet({
   required ValueChanged<ReaderMenuSettings> onChanged,
   required ValueChanged<ReaderBottomTool> onToolSelected,
   required VoidCallback onPageTurning,
+  Widget? systemBarSettings,
 }) => showReaderMenuSheet(
   context: context,
   preset: preset,
@@ -22,6 +23,7 @@ Future<void> showReaderMoreConfigSheet({
     onChanged: onChanged,
     onToolSelected: onToolSelected,
     onPageTurning: onPageTurning,
+    systemBarSettings: systemBarSettings,
   ),
 );
 
@@ -55,6 +57,7 @@ class _ReaderMoreConfigEditor extends StatefulWidget {
     required this.onPageTurning,
     this.pageTurningOnly = false,
     this.pageSettings,
+    this.systemBarSettings,
   });
   final ReaderThemePreset preset;
   final ReaderMenuSettings settings;
@@ -63,6 +66,7 @@ class _ReaderMoreConfigEditor extends StatefulWidget {
   final VoidCallback onPageTurning;
   final bool pageTurningOnly;
   final Widget? pageSettings;
+  final Widget? systemBarSettings;
 
   @override
   State<_ReaderMoreConfigEditor> createState() =>
@@ -180,6 +184,11 @@ class _ReaderMoreConfigEditorState extends State<_ReaderMoreConfigEditor> {
     _number('点击触发距离', 'pageTouchClick', 399),
   ];
 
+  // The dedicated row above the shortcuts already opens this tool.
+  List<ReaderBottomTool> get _shortcuts => _settings.hiddenShortcuts
+      .where((tool) => tool != ReaderBottomTool.pageTurning)
+      .toList();
+
   @override
   Widget build(BuildContext context) => ReaderPanelSections(
     children: widget.pageTurningOnly
@@ -199,9 +208,22 @@ class _ReaderMoreConfigEditorState extends State<_ReaderMoreConfigEditor> {
                 );
               },
             ),
-            if (_settings.hiddenShortcuts.isNotEmpty) ...[
+            ListTile(
+              contentPadding: ReaderPanelStyle.rowPadding,
+              title: const Text('翻页与点击区域'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.pop(context);
+                widget.onPageTurning();
+              },
+            ),
+            if (widget.systemBarSettings != null) ...[
+              const ReaderSettingsDivider(),
+              widget.systemBarSettings!,
+            ],
+            if (_shortcuts.isNotEmpty) ...[
               const ReaderSettingsSectionHeader(title: '工具快捷方式'),
-              for (final tool in _settings.hiddenShortcuts)
+              for (final tool in _shortcuts)
                 ListTile(
                   contentPadding: ReaderPanelStyle.rowPadding,
                   title: Text(tool.label),
@@ -233,15 +255,6 @@ class _ReaderMoreConfigEditorState extends State<_ReaderMoreConfigEditor> {
             }),
             _flag('正文延伸到状态栏', 'readBodyToLh'),
             _flag('避开刘海与挖孔', 'paddingDisplayCutouts'),
-            ListTile(
-              contentPadding: ReaderPanelStyle.rowPadding,
-              title: const Text('翻页与点击区域'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                Navigator.pop(context);
-                widget.onPageTurning();
-              },
-            ),
             ..._pageSettings(),
             const ReaderSettingsDivider(),
             const ReaderSettingsSectionHeader(title: '所有书籍'),
@@ -254,4 +267,56 @@ class _ReaderMoreConfigEditorState extends State<_ReaderMoreConfigEditor> {
             }),
           ],
   );
+}
+
+class ReaderSystemBarSettings extends StatelessWidget {
+  const ReaderSystemBarSettings({
+    super.key,
+    required this.showStatus,
+    required this.showNavigation,
+    required this.headerReplacesStatus,
+    required this.onChanged,
+  });
+
+  final bool showStatus;
+  final bool showNavigation;
+  final bool headerReplacesStatus;
+  final void Function({bool? status, bool? navigation}) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final statusVisible = showStatus && !headerReplacesStatus;
+    final immersive = !statusVisible && !showNavigation;
+    return Column(
+      children: [
+        ListTile(
+          contentPadding: ReaderPanelStyle.rowPadding,
+          title: const Text('沉浸阅读'),
+          subtitle: const Text('隐藏系统状态栏和底部导航栏，保留阅读信息'),
+          trailing: Icon(immersive ? Icons.check : Icons.fullscreen),
+          enabled: !immersive,
+          onTap: immersive
+              ? null
+              : () => onChanged(status: false, navigation: false),
+        ),
+        SwitchListTile(
+          contentPadding: ReaderPanelStyle.rowPadding,
+          title: const Text('系统状态栏'),
+          subtitle: headerReplacesStatus
+              ? const Text('关闭自定义页眉信息后可显示状态栏')
+              : null,
+          value: statusVisible,
+          onChanged: headerReplacesStatus
+              ? null
+              : (on) => onChanged(status: on),
+        ),
+        SwitchListTile(
+          contentPadding: ReaderPanelStyle.rowPadding,
+          title: const Text('底部导航栏'),
+          value: showNavigation,
+          onChanged: (on) => onChanged(navigation: on),
+        ),
+      ],
+    );
+  }
 }

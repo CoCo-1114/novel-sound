@@ -36,6 +36,7 @@ runs:
         test "$(git -C flutter rev-parse HEAD)" = "$REVISION"
         echo "FLUTTER_ROOT=$RUNNER_TEMP/flutter" >> "$GITHUB_ENV"
         echo "PUB_CACHE=$HOME/.pub-cache" >> "$GITHUB_ENV"
+        echo "pub_cache=$HOME/.pub-cache" >> "$GITHUB_OUTPUT"
         echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
         echo "$RUNNER_TEMP/flutter/bin/cache/dart-sdk/bin" >> "$GITHUB_PATH"
         echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
@@ -43,7 +44,9 @@ runs:
     - name: Cache Pub dependencies
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/.pub-cache
+        # Match the absolute path used by flutter-action on master. Cache
+        # versions include the literal path even when ~ resolves identically.
+        path: ${{ steps.sdk.outputs.pub_cache }}
         key: ${{ steps.sdk.outputs.key }}-${{ hashFiles('**/pubspec.lock') }}
     # iOS links the archive during the app build. The macOS workflow can
     # wait until just before it stages the standalone plugin for smoke tests.

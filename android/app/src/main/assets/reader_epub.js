@@ -257,7 +257,7 @@
   // neighbours (fractional scroll, two columns, last page clamped to maxScroll).
   // Long runs stay in a shared list so memory is bounded by the node count.
   // Publisher positioning and continuous scrolling still use live geometry.
-  let pageEntries = null, movingPage = false;
+  let pageEntries = null, movingPage = false, deferredMove = null;
   function indexEntry(index, entry, boxes) {
     let left = Infinity, right = -Infinity;
     for (const box of boxes) if (usable(box)) {
@@ -275,6 +275,12 @@
   }
   function visibleBounds() {
     let first = null, last = null;
+    // With an odd column count the last spread is clamped to maxScroll.
+    // Its left column belongs to the preceding spread. A resume anchor
+    // taken there would turn a style change or a reopen into a reverse turn.
+    const overlap = options.paged && number(options.columns, 1) === 2 && page === pages - 1
+      ? Math.max(0, page * width - pageX()) : 0;
+    const onPage = overlap ? rect => visible(rect) && rect.right > overlap : visible;
     const canIndex = options.paged && !options.embedded && entries.length >= 64 &&
       !(options.features && options.features.publisher) && !busy;
     const key = canIndex ? signature() : null;
@@ -284,14 +290,14 @@
     for (const entry of candidates) {
       const boxes = entry.node.length ? Array.from(nodeRange(entry.node, 0, entry.node.length).getClientRects()) : pointRects(entry.node,0);
       if (building) indexEntry(building, entry, boxes);
-      if (!boxes.some(visible)) continue;
+      if (!boxes.some(onPage)) continue;
       for (const run of entry.runs) {
-        if (run.a === run.b) { if(pointRects(entry.node,run.a).some(visible)){first=first===null?run.from:Math.min(first,run.from);last=last===null?run.to:Math.max(last,run.to);}continue; }
-        if (!Array.from(nodeRange(entry.node, run.a, run.b).getClientRects()).some(visible)) continue;
+        if (run.a === run.b) { if(pointRects(entry.node,run.a).some(onPage)){first=first===null?run.from:Math.min(first,run.from);last=last===null?run.to:Math.max(last,run.to);}continue; }
+        if (!Array.from(nodeRange(entry.node, run.a, run.b).getClientRects()).some(onPage)) continue;
         let low = run.a, high = run.b;
         while (low < high) {
           const mid = Math.floor((low + high) / 2), rect = nodeRange(entry.node, mid, Math.min(entry.node.length, mid + 1)).getBoundingClientRect();
-          if (options.paged ? rect.right <= 0 : rect.bottom <= (options.embedded ? clipTop : 0)) low = mid + 1; else high = mid;
+          if (options.paged ? rect.right <= overlap : rect.bottom <= (options.embedded ? clipTop : 0)) low = mid + 1; else high = mid;
         }
         const from = toSource(entry, low, 'start');
         low = run.a; high = run.b;
@@ -305,7 +311,7 @@
       }
     }
     if (building) pageEntries = building;
-    for (const item of media) if (visible(item.el.getBoundingClientRect())) {
+    for (const item of media) if (onPage(item.el.getBoundingClientRect())) {
       first = first === null ? item.from : Math.min(first, item.from); last = last === null ? item.to : Math.max(last, item.to);
     }
     return [first === null ? savedOffset : first, last === null ? savedOffset : last];
@@ -586,9 +592,23 @@
       go(target); await raf(); await raf(); if (mine !== generation) return;
       busy = false; layoutSignature = signature();
       const ready = report('ready', false, requestId);
-      send(Object.assign({}, ready, {type:'position'})); requestId = null;
-      selectionChanged();
-    } catch (error) { if (mine === generation) { busy = false; fail('LAYOUT_FAILED', error.message); requestId = null; } }
+      const pending = deferredMove;
+      deferredMove = null;
+      requestId = null;
+      if (pending) {
+        move(pending);
+      } else {
+        send(Object.assign({}, ready, {type:'position'}));
+        selectionChanged();
+      }
+    } catch (error) {
+      if (mine === generation) {
+        busy = false;
+        fail('LAYOUT_FAILED', error.message, deferredMove && deferredMove.requestId);
+        deferredMove = null;
+        requestId = null;
+      }
+    }
   }
   function scheduleReflow(reason) {
     pageEntries = null;
@@ -683,6 +703,9 @@
     else send(payload);
   }
   async function move(command) {
+    // Android serializes navigation. One command can be in transit when
+    // layout starts; run it after go(target) restores the reflow anchor.
+    if (busy) { deferredMove = command; return; }
     if (options.paged) clearTimeout(scrollTimer);
     requestId = command.requestId || null;
     const id = requestId, max = dimensions();

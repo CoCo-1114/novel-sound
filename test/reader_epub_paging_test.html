@@ -134,6 +134,57 @@ async function turnDuringStyleChange(options) {
   check(positions[0].offset === anchor && first <= anchor && anchor < end &&
     positions[0].endOffset === end, 'Reflow lost the destination anchor');
 }
+async function turnAfterLayoutStarts(options) {
+  // JS has begun reflow. A command can already be on its way across the
+  // Android bridge before native code receives the layout notification.
+  for (const [name, expected] of [['next',1],['previous',0]]) {
+    events.length = 0;
+    const listener = window.FqReader.event;
+    window.FqReader.event = raw => {
+      listener(raw);
+      if (JSON.parse(raw).type === 'layout') {
+        window.FqReader.event = listener;
+        Promise.resolve().then(() => window.__fqEpub.command({name, requestId:'inflight'}));
+      }
+    };
+    window.__fqEpub.apply({...options, color: name === 'next' ? '#dddddd' : '#eeeeee'});
+    const position = await waitFor('position');
+    await sleep(80);
+    check(position.requestId === 'inflight' && position.pageIndex === expected,
+      'Layout acknowledged the turn without moving: ' + name);
+    check(events.filter(e => e.type === 'position').length === 1, 'Reflow reported the old page');
+    verifyPosition(position);
+  }
+}
+async function oddFinalColumn(options) {
+  // Five columns fill two spreads and leave a single column on the last page.
+  const css = document.createElement('style');
+  css.textContent = 'body>p:nth-of-type(n+6){display:none} body>p+p{break-before:column}';
+  document.head.append(css);
+  const two = {...options, columns:2};
+  events.length = 0;
+  window.__fqEpub.apply(two);
+  await waitFor('ready');
+  events.length = 0;
+  window.__fqEpub.command({name:'page',index:2,requestId:'last'});
+  const last = await waitFor('position');
+  check(last.pageCount === 3 && last.pageIndex === 2, 'Expected three spreads');
+  check(last.offset === 12 && last.endOffset === 14, 'Saved the previous spread on the last page');
+  events.length = 0;
+  window.__fqEpub.apply({...two, color:'#cccccc'});
+  const refreshed = await waitFor('ready');
+  check(refreshed.pageIndex === 2 && refreshed.scroll === last.scroll, 'Reflow rolled back the last page');
+  const prior = await move('previous');
+  check(prior.pageIndex === 1 && prior.offset === 6, 'Reverse turn skipped a spread');
+  events.length = 0;
+  window.__fqEpub.command({name:'goTo',offset:last.offset,requestId:'restore'});
+  check((await waitFor('position')).pageIndex === 2, 'Last column did not restore');
+  await move('page',0);
+  css.remove();
+  events.length = 0;
+  window.__fqEpub.apply(options);
+  await waitFor('ready');
+}
 async function expandOnSecondPage(options) {
   // Reserve space so opening the details changes the visible runs but not the
   // total column count. Reapplying the style builds the closed-page index.
@@ -183,6 +234,8 @@ async function run() {
   events.length = 0;
   await turnDuringStyleChange(options);
   await move('previous');
+  await turnAfterLayoutStarts(options);
+  await oddFinalColumn(options);
   await expandOnSecondPage(options);
   events.length = 0;
   window.__fqEpub.apply({...options, columns:2, fontSize:22, doubleTap:true});

@@ -23,6 +23,8 @@ on:
       - 'pubspec.*'
       - 'scripts/*ios*'
       - 'scripts/prepare_core.cjs'
+      - 'scripts/ci_plugin_host.sh'
+      - '.github/actions/apple-pr/**'
       - '.github/workflows/ios.yml'
       - '!lib/**/*.md'
       - '!ios/**/*.md'
@@ -53,7 +55,12 @@ jobs:
           test -d "$DEVELOPER_DIR"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+      - uses: ./.github/actions/apple-pr
+        if: github.event_name == 'pull_request'
+        with:
+          plugin: ios-device
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: github.event_name != 'pull_request'
         with:
           flutter-version: '3.50.0'
           channel: stable
@@ -77,6 +84,7 @@ jobs:
         id: ipa
         with:
           name: novel-sound-ios-unsigned
+          compression-level: 0
           retention-days: 14
           path: |
             dist/*.ipa
@@ -105,7 +113,12 @@ jobs:
           test -d "$DEVELOPER_DIR"
           xcodebuild -version
           xcrun --sdk iphonesimulator --show-sdk-version
+      - uses: ./.github/actions/apple-pr
+        if: github.event_name == 'pull_request'
+        with:
+          plugin: ios-simulator
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        if: github.event_name != 'pull_request'
         with:
           flutter-version: '3.50.0'
           channel: stable

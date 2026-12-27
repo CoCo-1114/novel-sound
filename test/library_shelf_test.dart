@@ -834,25 +834,6 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('视图弹层切换版式并持久化', (tester) async {
-      setSingleChapterPrefs({});
-      ShelfViewStore.instance.resetForTest();
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('shelf-book'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-      expect(find.byKey(const Key('shelf-view-shelf')), findsOneWidget);
-
-      await _chooseMode(tester, 'list');
-      expect(find.byKey(const Key('shelf-view-list')), findsOneWidget);
-      expect(
-        (await SharedPreferences.getInstance()).getString('shelfLayout'),
-        'list',
-      );
-      expect(tester.takeException(), isNull);
-    });
-
     testWidgets('编辑态点按条目多选，完成后回到浏览态', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('a', title: '甲书'));

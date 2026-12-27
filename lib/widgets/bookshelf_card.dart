@@ -627,43 +627,55 @@ class BookshelfGridCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(ShelfTokens.radiusCover),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final width = constraints.maxWidth.isFinite
+              final cellWidth = constraints.maxWidth.isFinite
                   ? constraints.maxWidth
                   : shelfGridCellWidth(360);
+              final width = math.min(
+                cellWidth,
+                math.max(
+                  1.0,
+                  (constraints.maxHeight -
+                          shelfGridTextHeight(context, infoText != null)) /
+                      ShelfTokens.gridCoverRatio,
+                ),
+              );
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Stack(
-                    children: [
-                      _ShelfCover(
-                        item: item,
-                        width: width,
-                        height: width * ShelfTokens.gridCoverRatio,
-                        radius: ShelfTokens.radiusCover,
-                        badge: editing
-                            ? null
-                            : coverBadge ??
-                                  (badgeText == null
-                                      ? null
-                                      : _ProgressBadge(text: badgeText!)),
-                        selected: selected,
-                        pinned: !editing && pinned,
-                      ),
-                      if (editing)
-                        Positioned(
-                          top: 5,
-                          left: 5,
-                          child: _SelectionBox(
-                            selected: selected,
-                            border: Colors.white,
-                          ),
+                  Center(
+                    child: Stack(
+                      children: [
+                        _ShelfCover(
+                          item: item,
+                          width: width,
+                          height: width * ShelfTokens.gridCoverRatio,
+                          radius: ShelfTokens.radiusCover,
+                          badge: editing
+                              ? null
+                              : coverBadge ??
+                                    (badgeText == null
+                                        ? null
+                                        : _ProgressBadge(text: badgeText!)),
+                          selected: selected,
+                          pinned: !editing && pinned,
                         ),
-                    ],
+                        if (editing)
+                          Positioned(
+                            top: 5,
+                            left: 5,
+                            child: _SelectionBox(
+                              selected: selected,
+                              border: Colors.white,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 2),
+                  SizedBox(height: shelfGridTitleGap(context)),
                   SizedBox(
-                    height: titleHeight,
+                    // 宽屏短书名让进度紧跟标题，长书名仍可占满预留的两行。
+                    height: shelfWideLayout(context) ? null : titleHeight,
                     width: double.infinity,
                     child: Text(
                       item.title,
@@ -710,6 +722,7 @@ class BookshelfGridCard extends StatelessWidget {
 /// 对齐两套高度，且信息卡盖住封面下沿的「悬浮」观感在扁平分层语言里收益
 /// 不成正比；改成顺排 Column 后几何全部由 token 推导，不会重叠。
 class BookshelfDoubleCard extends StatelessWidget {
+  final bool horizontal;
   final MediaItem item;
   final String? badgeText;
   final Widget? coverBadge;
@@ -722,6 +735,7 @@ class BookshelfDoubleCard extends StatelessWidget {
 
   const BookshelfDoubleCard({
     super.key,
+    this.horizontal = false,
     required this.item,
     required this.onTap,
     this.badgeText,
@@ -761,12 +775,113 @@ class BookshelfDoubleCard extends StatelessWidget {
               final cellWidth = constraints.maxWidth.isFinite
                   ? constraints.maxWidth
                   : 160.0;
-              final coverWidth = math.max(
-                1.0,
-                cellWidth - ShelfTokens.doubleCardPadding * 2,
-              );
+              final coverWidth = horizontal
+                  ? shelfHorizontalCoverWidth(constraints.maxHeight)
+                  : math.max(
+                      1.0,
+                      math.min(
+                        cellWidth - ShelfTokens.doubleCardPadding * 2,
+                        (constraints.maxHeight -
+                                shelfDoubleTextHeight(context)) /
+                            ShelfTokens.doubleCoverRatio,
+                      ),
+                    );
               final coverHeight = coverWidth * ShelfTokens.doubleCoverRatio;
               final tagHeight = shelfKindTagHeight(context);
+              final cover = Stack(
+                children: [
+                  _ShelfCover(
+                    item: item,
+                    width: coverWidth,
+                    height: coverHeight,
+                    radius: ShelfTokens.radiusCover,
+                    badge: editing
+                        ? null
+                        : coverBadge ??
+                              (badgeText == null
+                                  ? null
+                                  : _ProgressBadge(text: badgeText!)),
+                    selected: selected,
+                    pinned: !editing && pinned,
+                  ),
+                  if (editing)
+                    Positioned(
+                      top: 5,
+                      left: 5,
+                      child: _SelectionBox(
+                        selected: selected,
+                        border: Colors.white,
+                      ),
+                    ),
+                ],
+              );
+              final details = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    height: horizontal ? null : titleHeight,
+                    width: double.infinity,
+                    child: Text(
+                      item.title,
+                      maxLines: horizontal ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: ShelfTokens.titleDouble,
+                        fontWeight: FontWeight.w600,
+                        height: ShelfTokens.titleLineHeight,
+                        color: palette.ink,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: ShelfTokens.spaceXS),
+                  if (subtitleText != null)
+                    SizedBox(
+                      height: subtitleHeight,
+                      width: double.infinity,
+                      child: Text(
+                        subtitleText!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: ShelfTokens.subtitle,
+                          height: ShelfTokens.subtitleLineHeight,
+                          color: palette.muted,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 6),
+                  // 类型小标签：kind 色 12% 底（数据真实存在，非装饰）。
+                  SizedBox(
+                    height: tagHeight,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: (kindColor ?? palette.muted).withValues(
+                          alpha: 0.12,
+                        ),
+                        borderRadius: BorderRadius.circular(
+                          ShelfTokens.kindTagSize,
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: ShelfTokens.spaceS,
+                        ),
+                        child: Text(
+                          bookshelfKindLabel(item.kind),
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: ShelfTokens.kindTagSize,
+                            height: 1.2,
+                            fontWeight: FontWeight.w500,
+                            color: kindColor ?? palette.muted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
               return DecoratedBox(
                 key: const Key('shelf-double-card'),
                 decoration: BoxDecoration(
@@ -780,101 +895,21 @@ class BookshelfDoubleCard extends StatelessWidget {
                 ),
                 child: Padding(
                   padding: const EdgeInsets.all(ShelfTokens.doubleCardPadding),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Stack(
-                        children: [
-                          _ShelfCover(
-                            item: item,
-                            width: coverWidth,
-                            height: coverHeight,
-                            radius: ShelfTokens.radiusCover,
-                            badge: editing
-                                ? null
-                                : coverBadge ??
-                                      (badgeText == null
-                                          ? null
-                                          : _ProgressBadge(text: badgeText!)),
-                            selected: selected,
-                            pinned: !editing && pinned,
-                          ),
-                          if (editing)
-                            Positioned(
-                              top: 5,
-                              left: 5,
-                              child: _SelectionBox(
-                                selected: selected,
-                                border: Colors.white,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: ShelfTokens.spaceS),
-                      SizedBox(
-                        height: titleHeight,
-                        width: double.infinity,
-                        child: Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: ShelfTokens.titleDouble,
-                            fontWeight: FontWeight.w600,
-                            height: ShelfTokens.titleLineHeight,
-                            color: palette.ink,
-                          ),
+                  child: horizontal
+                      ? Row(
+                          children: [
+                            cover,
+                            const SizedBox(width: ShelfTokens.spaceM),
+                            Expanded(child: details),
+                          ],
+                        )
+                      : Column(
+                          children: [
+                            cover,
+                            const SizedBox(height: ShelfTokens.spaceS),
+                            SizedBox(width: double.infinity, child: details),
+                          ],
                         ),
-                      ),
-                      const SizedBox(height: ShelfTokens.spaceXS),
-                      if (subtitleText != null)
-                        SizedBox(
-                          height: subtitleHeight,
-                          width: double.infinity,
-                          child: Text(
-                            subtitleText!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: ShelfTokens.subtitle,
-                              height: ShelfTokens.subtitleLineHeight,
-                              color: palette.muted,
-                            ),
-                          ),
-                        ),
-                      const SizedBox(height: 6),
-                      // 类型小标签：kind 色 12% 底（数据真实存在，非装饰）。
-                      SizedBox(
-                        height: tagHeight,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: (kindColor ?? palette.muted).withValues(
-                              alpha: 0.12,
-                            ),
-                            borderRadius: BorderRadius.circular(
-                              ShelfTokens.kindTagSize,
-                            ),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: ShelfTokens.spaceS,
-                            ),
-                            child: Text(
-                              bookshelfKindLabel(item.kind),
-                              maxLines: 1,
-                              style: TextStyle(
-                                fontSize: ShelfTokens.kindTagSize,
-                                height: 1.2,
-                                fontWeight: FontWeight.w500,
-                                color: kindColor ?? palette.muted,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
               );
             },

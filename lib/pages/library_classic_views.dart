@@ -58,6 +58,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
 
   @override
   void dispose() {
+    for (final controller in _gridControllers.values) {
+      controller.dispose();
+    }
     _tabRowCollapsed.dispose();
     super.dispose();
   }
@@ -282,6 +285,81 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     );
   }
 
+  /// extendBody 把底栏实际高度写入 padding，并扣掉 viewPadding 的安全区。
+  /// 独立页面则从系统安全区和自定义底栏间距计算，取较大值避免重复留白。
+  double _classicDockExtraInset(BuildContext context) {
+    final measured =
+        MediaQuery.paddingOf(context).bottom -
+        _classicRootDockHeight -
+        _classicRootDockBottomGap;
+    // The root body has the actual height even for a non-floating theme.
+    if (context.dependOnInheritedWidgetOfExactType<ShellDockSpacing>() !=
+        null) {
+      return measured;
+    }
+    final fallback =
+        MediaQuery.viewPaddingOf(context).bottom + ShellDockSpacing.of(context);
+    return measured > fallback ? measured : fallback;
+  }
+
+  final _gridControllers = <(int, BookshelfLayout), ShelfGridController>{};
+  final _expandedHeights = <int, (Record, double)>{};
+
+  // Keep the smallest (header expanded) viewport across the header animation.
+  // A resize, font change or toolbar change starts a new measurement.
+  double _cardHeightBudget(
+    BuildContext context,
+    BoxConstraints bounds,
+    int tab,
+    double bottom,
+  ) {
+    final key = (
+      MediaQuery.sizeOf(context),
+      bounds.maxWidth,
+      MediaQuery.textScalerOf(context),
+      _classicHeaderStyle,
+      _classicDynamicHeaderHeight(tab),
+      _editing,
+      bottom,
+    );
+    final available = bounds.maxHeight - bottom - ShelfTokens.spaceXS;
+    final old = _expandedHeights[tab];
+    if (old != null && old.$1 == key && old.$2 <= available) return old.$2;
+    _expandedHeights[tab] = (key, available);
+    return available;
+  }
+
+  ShelfGridController _gridController(
+    int tab,
+    BookshelfLayout layout,
+    List<Object> entries,
+    int columns,
+    double stride,
+  ) {
+    final controller = _gridControllers.putIfAbsent((
+      tab,
+      layout,
+    ), ShelfGridController.new);
+    return controller.configure(
+      columns: columns,
+      stride: stride,
+      count: entries.length,
+      keyAt: (index) {
+        final entry = entries[index];
+        return entry is _ShelfEntry ? entry.selectionKey : entry;
+      },
+    );
+  }
+
+  double _classicContentBottomInset(BuildContext context) {
+    // The non-extended inner Scaffold already excludes the editing toolbar.
+    if (_editing) return 16;
+    if (isWindowsDesktop || TabletLayout.activeOf(context)) {
+      return MediaQuery.paddingOf(context).bottom + 24;
+    }
+    return ShelfTokens.contentBottomInset + _classicDockExtraInset(context);
+  }
+
   /// The classic root shell has a 56dp dock plus an 8dp gap and safe-area inset.
   /// Only Windows uses the standalone desktop tabs without [ShellDock]; other
   /// platforms retain the root dock. Edit mode also has its own bottom bar.
@@ -292,9 +370,8 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     if (!hasRootDock) return 0;
     return _classicRootDockHeight +
         _classicRootDockBottomGap +
-        MediaQuery.viewPaddingOf(context).bottom +
         _classicRootDockBreathingRoom +
-        ShellDockSpacing.of(context);
+        _classicDockExtraInset(context);
   }
 
   Widget _classicGrid(List<_ShelfEntry> entries, int tab) {
@@ -305,24 +382,31 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     Widget? grid;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final columns = isWindowsDesktop || TabletLayout.activeOf(context)
-            ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
-                  .floor()
-                  .clamp(ShelfTokens.gridColumns, 8)
-            : ShelfTokens.gridColumns;
-        final bottom = isWindowsDesktop || TabletLayout.activeOf(context)
-            ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context);
-        final aspect = shelfGridChildAspectRatio(
-          context,
-          availableWidth: constraints.maxWidth,
+        final columns = shelfGridColumnCount(context, constraints.maxWidth);
+        final bottom = _classicContentBottomInset(context);
+        final width = shelfGridCellWidth(
+          constraints.maxWidth,
           columns: columns,
-          showInfo: !unread,
         );
-        final key = (constraints.maxWidth, columns, bottom, aspect);
+        final textHeight = shelfGridTextHeight(context, !unread);
+        final budget = _cardHeightBudget(context, constraints, tab, bottom);
+        final coverWidth = ((budget - textHeight) / ShelfTokens.gridCoverRatio)
+            .clamp(width.clamp(0.0, 64.0), width);
+        final height = coverWidth * ShelfTokens.gridCoverRatio + textHeight;
+        final gap = shelfWideLayout(context)
+            ? ShelfTokens.gridSpacing
+            : ShelfTokens.gridRunSpacing;
+        final key = (constraints.maxWidth, columns, bottom, height, gap);
         if (previous == key) return grid!;
         previous = key;
         return grid = GridView.builder(
+          controller: _gridController(
+            tab,
+            BookshelfLayout.grid,
+            entries,
+            columns,
+            height + gap,
+          ),
           physics: const AlwaysScrollableScrollPhysics(),
           key: PageStorageKey('classic-shelf-grid-$tab'),
           padding: EdgeInsets.fromLTRB(
@@ -334,8 +418,8 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             crossAxisSpacing: ShelfTokens.gridSpacing,
-            mainAxisSpacing: ShelfTokens.gridRunSpacing,
-            childAspectRatio: aspect,
+            mainAxisSpacing: gap,
+            mainAxisExtent: height,
           ),
           itemCount: entries.length,
           itemBuilder: (context, index) {
@@ -364,36 +448,40 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
   ) => LayoutBuilder(
     builder: (context, constraints) {
       final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
-      final columns = isWindowsDesktop || TabletLayout.activeOf(context)
-          ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 340)
-                .floor()
-                .clamp(2, 4)
-          : 2;
+      final bottom = _classicContentBottomInset(context);
+      final available = _cardHeightBudget(context, constraints, tab, bottom);
+      final layout = shelfDoubleLayout(
+        context,
+        constraints.maxWidth,
+        available,
+      );
       return GridView.builder(
+        controller: _gridController(
+          tab,
+          BookshelfLayout.doubleColumn,
+          entries,
+          layout.columns,
+          layout.height + ShelfTokens.gridSpacing,
+        ),
         physics: const AlwaysScrollableScrollPhysics(),
         key: PageStorageKey('classic-shelf-double-$tab'),
         padding: EdgeInsets.fromLTRB(
           ShelfTokens.screenPadding,
           ShelfTokens.spaceXS,
           ShelfTokens.screenPadding,
-          isWindowsDesktop || TabletLayout.activeOf(context)
-              ? MediaQuery.paddingOf(context).bottom + 24
-              : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context),
+          bottom,
         ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
+          crossAxisCount: layout.columns,
           crossAxisSpacing: ShelfTokens.gridSpacing,
           mainAxisSpacing: ShelfTokens.gridSpacing,
-          childAspectRatio: shelfDoubleChildAspectRatio(
-            context,
-            availableWidth: constraints.maxWidth,
-            columns: columns,
-          ),
+          mainAxisExtent: layout.height,
         ),
         itemCount: entries.length,
         itemBuilder: (context, index) {
           final entry = entries[index];
           return BookshelfDoubleCard(
+            horizontal: layout.horizontal,
             key: ValueKey('shelf-double-${entry.selectionKey}'),
             item: entry.item,
             badgeText: unread ? null : entry.badgeText,
@@ -420,9 +508,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         left: minimal || isWindowsDesktop ? 16 : 0,
         right: minimal || isWindowsDesktop ? 16 : 0,
         top: minimal ? 8 : ShelfTokens.spaceXS,
-        bottom: isWindowsDesktop || TabletLayout.activeOf(context)
-            ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context),
+        bottom: _classicContentBottomInset(context),
       ),
       itemCount: entries.length,
       separatorBuilder: (context, index) => minimal

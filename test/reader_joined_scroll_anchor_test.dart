@@ -208,11 +208,87 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
   });
+
+  testWidgets('a short target stays at the top while the next chapter loads', (
+    tester,
+  ) async {
+    final following = Completer<JoinedReaderChapter>();
+    final controller = ScrollController();
+    final key = GlobalKey<ReaderJoinedScrollState>();
+    final reported = <int>[];
+    final previous = _chapter(0);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReaderJoinedScroll(
+          key: key,
+          controller: controller,
+          index: 1,
+          chapter: _chapter(1, paragraphs: 1),
+          chapterCount: 3,
+          loader: (index, _) =>
+              index == 0 ? Future.value(previous) : following.future,
+          onPosition: (position) => reported.add(position.index),
+          onDragStart: () {},
+          blockBuilder: (index, layout, block) => ReaderBlockText(
+            key: ValueKey('chapter-$index-block-${block.index}'),
+            block: block,
+            spec: layout.spec,
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+    }
+    following.complete(_chapter(2));
+    await tester.pumpAndSettle();
+    final state = key.currentState!;
+    expect(state.chapterAt(0), isNotNull);
+    expect(state.chapterAt(2), isNotNull);
+    expect(reported, isNotEmpty);
+    expect(reported, everyElement(1));
+    expect(controller.offset, closeTo(state.chapterStart(1), .01));
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('a failed forward load releases the deferred previous chapter', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    final key = GlobalKey<ReaderJoinedScrollState>();
+    final loads = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReaderJoinedScroll(
+          key: key,
+          controller: controller,
+          index: 1,
+          chapter: _chapter(1, paragraphs: 1),
+          chapterCount: 3,
+          loader: (index, _) async {
+            loads.add(index);
+            if (index == 2) throw const FormatException('missing chapter');
+            return _chapter(index);
+          },
+          onPosition: (_) {},
+          onDragStart: () {},
+          blockBuilder: (index, layout, block) => const SizedBox.shrink(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(loads, [2, 0]);
+    expect(key.currentState!.chapterAt(0), isNotNull);
+    expect(key.currentState!.nextChapterLoadFailed, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
 }
 
-JoinedReaderChapter _chapter(int index) {
+JoinedReaderChapter _chapter(int index, {int paragraphs = 35}) {
   final text = List.generate(
-    35,
+    paragraphs,
     (i) => '章节 $index 段落 $i：保持文字的位置。',
   ).join('\n\n');
   final content = ChapterContent.fromCacheText(text);

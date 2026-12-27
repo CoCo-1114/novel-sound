@@ -437,18 +437,6 @@ extension _ReaderPageBuild on _ReaderPageState {
                           fit: StackFit.expand,
                           children: [
                             Listener(
-                              onPointerDown: (event) {
-                                if (event.kind != PointerDeviceKind.mouse) {
-                                  return;
-                                }
-                                if (event.buttons == kBackMouseButton ||
-                                    event.buttons == kForwardMouseButton) {
-                                  _travelDesktopHistory(
-                                    forward:
-                                        event.buttons == kForwardMouseButton,
-                                  );
-                                }
-                              },
                               onPointerSignal: _desktopScroll,
                               child: _buildReaderSurface(context),
                             ),
@@ -588,7 +576,18 @@ extension _ReaderPageBuild on _ReaderPageState {
       onExit: (_) => _desktopPointer = null,
       // A pressed mouse sends move/up events instead of hover events.
       child: Listener(
-        onPointerDown: trackPointer,
+        onPointerDown: (event) {
+          trackPointer(event);
+          if (event.kind != PointerDeviceKind.mouse) return;
+          final forward = event.buttons == kForwardMouseButton;
+          if (!forward && event.buttons != kBackMouseButton) return;
+          // 目录、评论与正文共享阅读位置历史。切章或恢复位置未完成时，
+          // 本次后退也由阅读器接住，防止外层误关整页。
+          final handled = _travelDesktopHistory(forward: forward);
+          if (!forward && (handled || _desktopNavigationBusy)) {
+            DesktopShellScope.markMouseBackHandled(context, event.pointer);
+          }
+        },
         onPointerMove: trackPointer,
         onPointerUp: trackPointer,
         child: desktop,

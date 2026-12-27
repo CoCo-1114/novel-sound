@@ -3272,7 +3272,9 @@ Future<void> openBookDetail(
   // 这些入口不会变成点不进去的死记录（issue #778）。
   if (ImportedBookStore.isLocalBookId(item.id)) {
     final opened = await openLocalBook(context, item);
-    if (!opened && context.mounted) {
+    if (!opened &&
+        context.mounted &&
+        ModalRoute.of(context)?.isCurrent != false) {
       ScaffoldMessenger.maybeOf(
         context,
       )?.showSnackBar(const SnackBar(content: Text('本地书籍文件不可用')));

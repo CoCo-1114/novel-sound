@@ -174,6 +174,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         ),
         initialContent: content,
         outline: _epubOutline,
+        verifyEpubChapter: _epubDocument?.verifyChapter,
         initialSourceOffset: textId == null ? _currentEpubEntry?.start : null,
         replacementSnapshot: effectiveSnapshot,
         replacementStore: _replacementStore,

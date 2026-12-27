@@ -353,6 +353,7 @@ class SystemTtsBook {
     required this.startIndex,
     required this.initialContent,
     this.outline,
+    this.verifyEpubChapter,
     this.initialSourceOffset,
     this.startOffset = 0,
     this.localOnly = false,
@@ -381,6 +382,7 @@ class SystemTtsBook {
   final int startIndex;
   final ChapterContent initialContent;
   final EpubChapterIndex? outline;
+  final Future<void> Function(String chapterId)? verifyEpubChapter;
   final int? initialSourceOffset;
   final int startOffset;
   final bool localOnly;
@@ -1021,6 +1023,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   late EpubChapterIndex? _outline = book.outline;
   List<Chapter>? _directoryCache;
   void _syncOutlineOrder() {
+    if (_outline == null) return;
     final next = book.outline?.ordered(
       ReaderChapterOrder.instance.isReversed(book.bookId),
     );
@@ -1361,6 +1364,19 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         (c) => c.itemId == target.itemId,
       );
       if (sourceIndex < 0) throw StateError('章节已不在目录中');
+      final verify = book.verifyEpubChapter;
+      if (_outline != null && verify != null) {
+        try {
+          await verify(target.itemId);
+        } on Exception {
+          if (closed || token != _generation) return;
+          // Narration can outlive the reader. Preserve the saved text, but
+          // never use a stale EPUB range to slice it or write progress.
+          _outline = null;
+          _directoryCache = null;
+        }
+        if (closed || token != _generation) return;
+      }
       final content = await book
           .loadDisplay(
             sourceIndex,
@@ -2243,6 +2259,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       // anchor, not necessarily to the sentence currently being spoken.
       final entry = {if (previous?['kind'] == 'book') ...previous!, ...snapshot}
         ..remove('readingStartMs');
+      if (!snapshot.containsKey('epubEpisode')) {
+        entry
+          ..remove('epubEpisode')
+          ..remove('epubChapterCount');
+      }
       await _history.save(entry, createHistory: true);
     });
     _historyWrites = operation.catchError((Object _) {});

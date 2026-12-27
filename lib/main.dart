@@ -460,6 +460,7 @@ Future<void> _loadLocalData() async {
     // 播放页布局（短剧上下分屏/左右分栏）同样是可选偏好：读不到退化为
     // 沉浸式，不阻塞启动。
     PlayerLayoutPreferences.load(sp.getString(PlayerLayoutPreferences.key));
+    PlayerPanelPreferences.loadVideoFit(sp);
     // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
     // 页面在 initState 同步取用，首帧不会先闪「推荐」。
     DramaChannelPreferences.load(sp);
@@ -658,8 +659,11 @@ class _FqAppState extends State<FqApp> {
                                         ),
                                 child: AudioFloatingRouteScope(
                                   routes: _audioRoutes,
-                                  child: isWindowsDesktop
-                                      ? DesktopAppFrame(child: playback)
+                                  child: isMediaDesktop
+                                      ? DesktopAppFrame(
+                                          windowsChrome: isWindowsDesktop,
+                                          child: playback,
+                                        )
                                       : playback,
                                 ),
                               ),
@@ -1041,9 +1045,14 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   /// 失效——同帧多次选择时只有最新一次生效，过期回调不得覆盖 _index。
   int _premountGeneration = 0;
 
-  /// 已挂载过的 tab。未访问的页不进 Stack，避免跨多页切换把沿途页面
-  /// （短剧视频流等）全部提前挂载。
+  /// 预热只负责挂载。用户真正访问后，书架才可以出现在跨页动画中。
   late final Set<int> _visitedTabs = {_index};
+  bool _shelfPrewarmed = false;
+  Timer? _shelfWarmup;
+
+  bool _isTabMounted(int index) =>
+      _visitedTabs.contains(index) ||
+      (_shelfPrewarmed && index == ShellTab.shelf.id);
 
   /// 页面 widget 缓存：避免 AnimatedBuilder 每帧重建 widget 对象。
   /// State 由框架保活，缓存的 widget 只是配置描述，不影响主题等
@@ -1128,7 +1137,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       // 任何实际切换都使待执行的预挂载回调失效，防止过期回调覆盖新选择。
       final generation = ++_premountGeneration;
       if (firstDrama ||
-          _visitedTabs.contains(index) ||
+          _isTabMounted(index) ||
           einkModeNotifier.value ||
           MediaQuery.disableAnimationsOf(context)) {
         // 首次进入短剧时，让底栏、可见页与播放器在同一帧选中目标。
@@ -1175,7 +1184,13 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     _homeScroll.jumpTo(_homeScroll.position.minScrollExtent);
   }
 
+  // Linux/macOS 使用底栏。只记录已提交的选择，包括首次进入短剧时的直接切换。
+  void _recordDesktopSelection() {
+    if (isMediaDesktop && !isWindowsDesktop) desktopTab.value = _index;
+  }
+
   void _snapToSelectedTab() {
+    _recordDesktopSelection();
     _pageFrom = _tabs.indexOf(_index).toDouble();
     _pageMotion.value = 1;
   }
@@ -1188,6 +1203,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       _snapToSelectedTab();
       return;
     }
+    _recordDesktopSelection();
     _pageFrom = from;
     _pageMotion.forward(from: 0);
   }
@@ -1197,6 +1213,23 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       _pageFrom +
       (_tabs.indexOf(_index) - _pageFrom) *
           Curves.easeOutCubic.transform(_pageMotion.value);
+
+  // 保留逻辑页码供中途换向使用。绘制时让当前位置两侧访问过的页面
+  // 紧挨着滑动，跳过未访问的标签，避免闪出预热书架或留下空白。
+  Map<int, double> _pageOffsets(double page) {
+    if (!_pageMotion.isAnimating) return {_index: 0};
+    var left = page.floor();
+    var right = page.ceil();
+    while (left > 0 && !_visitedTabs.contains(_tabs[left])) {
+      left--;
+    }
+    while (right < _tabs.length - 1 && !_visitedTabs.contains(_tabs[right])) {
+      right++;
+    }
+    if (left == right) return {_tabs[left]: 0};
+    final progress = (page - left) / (right - left);
+    return {_tabs[left]: -progress, _tabs[right]: 1 - progress};
+  }
 
   void _browse() {
     if (!_tabs.contains(ShellTab.home.id)) {
@@ -1232,6 +1265,8 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
         // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
         // 切到短剧 tab。
         return LibraryPage(
+          shellTransition: isAndroidPlatform ? _pageMotion.view : null,
+          prepareLocalRecords: shellVisibleTab.value != ShellTab.shelf.id,
           onEditingChanged: _onLibraryEditingChanged,
           onBrowse: _browse,
           onFindDrama: _tabs.contains(ShellTab.drama.id)
@@ -1258,15 +1293,47 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     // 墨水屏切换后重建壳层:部分子组件据此降级动效。
     einkModeNotifier.addListener(_onEinkModeChanged);
     // 初始可见页：页面据此决定是否暂停播放器/定时器。
-    if (isWindowsDesktop) {
-      desktopTab.value = _index;
+    if (isMediaDesktop) {
+      desktopTab.reset(_index);
     }
     shellVisibleTab.value = _index;
     DramaFeaturePreferences.visibility.addListener(_onNavigationChanged);
     ShellLayoutStore.instance.addListener(_onNavigationChanged);
-    if (isWindowsDesktop) desktopTab.addListener(_desktopSelectionChanged);
+    if (isMediaDesktop) desktopTab.addListener(_desktopSelectionChanged);
     _scheduleAutoOpenLastRead();
     _startBackend();
+    _scheduleShelfWarmup();
+  }
+
+  // 首次点击书架才挂载，会把初始化和本地记录排序都挤到动画开始前。
+  // 首页首帧后只准备一次，已经开始导航或正在滚动时沿用原来的按需挂载。
+  void _scheduleShelfWarmup() {
+    if (!isAndroidPlatform ||
+        _index != ShellTab.home.id ||
+        _autoOpenLastReadScheduled) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _premountGeneration != 0) return;
+      _shelfWarmup = Timer(const Duration(milliseconds: 650), () {
+        if (!mounted ||
+            _backendError != null ||
+            _premountGeneration != 0 ||
+            _index != ShellTab.home.id ||
+            !_tabs.contains(ShellTab.shelf.id) ||
+            einkModeNotifier.value ||
+            MediaQuery.disableAnimationsOf(context) ||
+            WidgetsBinding.instance.lifecycleState !=
+                AppLifecycleState.resumed ||
+            ModalRoute.isCurrentOf(context) != true ||
+            _homeScroll.positions.any((p) => p.isScrollingNotifier.value) ||
+            !LibraryStore.instance.isInitialized ||
+            !ShelfStore.instance.isReady) {
+          return;
+        }
+        setState(() => _shelfPrewarmed = true);
+      });
+    });
   }
 
   void _scheduleAutoOpenLastRead() {
@@ -1317,7 +1384,11 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   }
 
   void _desktopSelectionChanged() {
-    shellVisibleTab.value = desktopTab.value;
+    if (isWindowsDesktop) {
+      shellVisibleTab.value = desktopTab.value;
+    } else if (_index != desktopTab.value) {
+      _selectTab(desktopTab.value);
+    }
   }
 
   void _onNavigationChanged() {
@@ -1449,6 +1520,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _shelfWarmup?.cancel();
     _dramaReminder.dispose();
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
     PluginManager.instance.removeListener(_onDramaChromeChanged);
@@ -1576,12 +1648,13 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                         animation: _pageMotion,
                         builder: (context, _) {
                           final page = _currentPage();
+                          final offsets = _pageOffsets(page);
                           return Stack(
                             key: const ValueKey('root-page-stack'),
                             fit: StackFit.expand,
                             children: [
                               for (var i = 0; i < 4; i++)
-                                if (_visitedTabs.contains(i))
+                                if (_isTabMounted(i))
                                   KeyedSubtree(
                                     key: ValueKey('root-tab-$i'),
                                     child: Offstage(
@@ -1592,14 +1665,12 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                                       offstage:
                                           !(i == _index ||
                                               i == _premount ||
-                                              (_pageMotion.isAnimating &&
-                                                  _tabs.contains(i) &&
-                                                  (_tabs.indexOf(i) - page)
-                                                          .abs() <
-                                                      1)),
+                                              offsets.containsKey(i)),
                                       child: Transform.translate(
                                         offset: Offset(
-                                          (_tabs.indexOf(i) - page) * width,
+                                          (offsets[i] ??
+                                                  _tabs.indexOf(i) - page) *
+                                              width,
                                           0,
                                         ),
                                         // RepaintBoundary 把页面内容缓存为独立图层：

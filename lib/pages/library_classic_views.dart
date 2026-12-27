@@ -106,10 +106,59 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     },
   );
 
+  bool _showShelfMenu(int tab) =>
+      tab == 0 &&
+      !_editing &&
+      !_shelfSearchOpen &&
+      !_importingBook &&
+      expressiveControls(context) &&
+      MediaQuery.viewInsetsOf(context).bottom == 0;
+
+  double _listClearance(int tab) {
+    final base = _classicContentBottomInset(context);
+    return base + (_showShelfMenu(tab) ? 72 : 0);
+  }
+
   Widget _classicPage(BuildContext context) {
     final palette = HomePalette.of(context);
     return Scaffold(
       backgroundColor: palette.canvas,
+      floatingActionButton: _showShelfMenu(_tab)
+          ? Padding(
+              padding: EdgeInsets.only(
+                bottom: isWindowsDesktop || TabletLayout.activeOf(context)
+                    ? 0
+                    : _classicRootDockHeight +
+                          _classicRootDockBottomGap +
+                          ShellDockSpacing.of(context),
+              ),
+              child: Tooltip(
+                message: '书架快捷操作',
+                child: M3EFabMenu(
+                  key: const Key('shelf-quick-menu'),
+                  size: M3EFabSize.regular,
+                  icon: const Icon(LucideIcons.plus),
+                  items: [
+                    M3EFabMenuItem(
+                      icon: const Icon(LucideIcons.download),
+                      label: '离线缓存',
+                      onPressed: _openCachedBooks,
+                    ),
+                    M3EFabMenuItem(
+                      icon: const Icon(LucideIcons.search),
+                      label: '书城搜索',
+                      onPressed: _openSearch,
+                    ),
+                    M3EFabMenuItem(
+                      icon: const Icon(LucideIcons.book_plus),
+                      label: '导入图书',
+                      onPressed: _importLocalBook,
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
       body: ThemeBackdrop(
         child: SafeArea(
           bottom: false,
@@ -390,7 +439,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = shelfGridColumnCount(context, constraints.maxWidth);
-        final bottom = _classicContentBottomInset(context);
+        final bottom = _listClearance(tab);
         final width = shelfGridCellWidth(
           constraints.maxWidth,
           columns: columns,
@@ -454,7 +503,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
   Widget _classicDoubleGrid(List<_ShelfCell> entries, int tab) => LayoutBuilder(
     builder: (context, constraints) {
       final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
-      final bottom = _classicContentBottomInset(context);
+      final bottom = _listClearance(tab);
       final available = _cardHeightBudget(context, constraints, tab, bottom);
       final layout = shelfDoubleLayout(
         context,
@@ -508,18 +557,18 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
 
   Widget _classicList(List<_ShelfCell> entries, int tab) {
     final palette = HomePalette.of(context);
-    final minimal = palette.isMinimal;
+    final separatedCards = palette.isMinimal || palette.isExpressive;
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
       key: PageStorageKey(_folderScrollKey('classic-shelf-list-$tab', tab)),
       padding: EdgeInsets.only(
-        left: minimal || isWindowsDesktop ? 16 : 0,
-        right: minimal || isWindowsDesktop ? 16 : 0,
-        top: minimal ? 8 : ShelfTokens.spaceXS,
-        bottom: _classicContentBottomInset(context),
+        left: separatedCards || isWindowsDesktop ? 16 : 0,
+        right: separatedCards || isWindowsDesktop ? 16 : 0,
+        top: separatedCards ? 8 : ShelfTokens.spaceXS,
+        bottom: _listClearance(tab),
       ),
       itemCount: entries.length,
-      separatorBuilder: (context, index) => minimal
+      separatorBuilder: (context, index) => separatedCards
           ? const SizedBox(height: 8)
           : Divider(height: .5, thickness: .5, color: palette.line),
       itemBuilder: (context, index) {
@@ -539,20 +588,55 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           onTap: () => _tap(entry),
           onLongPress: () => _longPress(entry),
         );
-        if (!minimal) return card;
-        return Material(
-          color: palette.surface,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(
-              palette.custom != null ? HomePalette.panelRadiusOf(context) : 16,
+        if (!separatedCards) return card;
+        return ExpressiveSlide(
+          key: ValueKey('slide-$tab-${entry.selectionKey}'),
+          inPager: true,
+          enabled: !_editing && _tab == tab,
+          destructiveLast: true,
+          commands: tab == 1
+              ? [
+                  (
+                    label: '删除',
+                    icon: LucideIcons.trash,
+                    run: () => _deleteHistoryEntries([entry]),
+                  ),
+                ]
+              : [
+                  (
+                    label: entry.pinned ? '取消置顶' : '置顶',
+                    icon: entry.pinned ? LucideIcons.pin_off : LucideIcons.pin,
+                    run: () => _togglePinSingle(entry),
+                  ),
+                  (
+                    label: '分类',
+                    icon: LucideIcons.folder,
+                    run: () => _moveSingleToCategory(entry),
+                  ),
+                  (
+                    label: '移出',
+                    icon: LucideIcons.trash,
+                    run: () => _removeSingleFromShelf(entry),
+                  ),
+                ],
+          child: Material(
+            color: palette.surface,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(
+                palette.custom != null || palette.isExpressive
+                    ? HomePalette.panelRadiusOf(context)
+                    : 16,
+              ),
+              side: palette.isExpressive && !palette.eink
+                  ? BorderSide.none
+                  : BorderSide(
+                      color: palette.line,
+                      width: palette.eink ? 1 : 0.6,
+                    ),
             ),
-            side: BorderSide(
-              color: palette.line,
-              width: palette.eink ? 1 : 0.6,
-            ),
+            child: card,
           ),
-          child: card,
         );
       },
     );

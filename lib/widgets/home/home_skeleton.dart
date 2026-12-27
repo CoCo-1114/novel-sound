@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'home_archive.dart';
 import 'home_design.dart';
+import 'home_loading_indicator.dart';
 import 'home_shelf.dart';
 
 /// Shared pulsing skeleton shell reused by both archive and classic home views.
@@ -38,10 +39,25 @@ class _HomeSkeletonFrameState extends State<HomeSkeletonFrame>
     );
   }
 
+  // Keep the skeleton still while the expressive indicator morphs.
+  bool _disablePulse(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context) ||
+      (widget.showLoadingStatus && HomePalette.of(context).isExpressive);
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    _syncPulse();
+  }
+
+  @override
+  void didUpdateWidget(HomeSkeletonFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.showLoadingStatus != oldWidget.showLoadingStatus) _syncPulse();
+  }
+
+  void _syncPulse() {
+    final disableAnimations = _disablePulse(context);
     if (disableAnimations) {
       if (_pulse.isAnimating) _pulse.stop();
     } else if (!_pulse.isAnimating) {
@@ -58,7 +74,7 @@ class _HomeSkeletonFrameState extends State<HomeSkeletonFrame>
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final animate = !MediaQuery.disableAnimationsOf(context);
+    final animate = !_disablePulse(context);
     final body = Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Column(
@@ -73,13 +89,10 @@ class _HomeSkeletonFrameState extends State<HomeSkeletonFrame>
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: palette.accentText,
-                      ),
+                    HomeLoadingIndicator(
+                      diameter: 16,
+                      color: palette.accentText,
+                      expressiveSize: 32,
                     ),
                     const SizedBox(width: 10),
                     Text(

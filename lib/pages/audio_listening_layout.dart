@@ -255,26 +255,23 @@ extension _AudioListeningLayout on _AudioPageState {
 
   Widget _listeningSeekRow() => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 20),
-    child: ValueListenableBuilder<Duration>(
-      valueListenable: c._position,
-      builder: (context, position, _) => ValueListenableBuilder<double?>(
-        valueListenable: c._seekPreview,
-        builder: (context, seekPreview, _) => AudioTimeSeekRow(
-          position: position,
-          duration: c._duration,
-          preview: seekPreview,
-          enabled: c._ready,
-          onChanged: c._previewSeek,
-          onChangeEnd: (value) =>
-              c._seekTo(Duration(milliseconds: value.round())),
-          onBack15: c._ready
-              ? () => c._seekTo(c._position.value - const Duration(seconds: 15))
-              : null,
-          onForward15: c._ready
-              ? () => c._seekTo(c._position.value + const Duration(seconds: 15))
-              : null,
-          real: true,
-        ),
+    child: _seekProgress(
+      (position, seekPreview) => AudioTimeSeekRow(
+        position: position,
+        duration: c._duration,
+        preview: seekPreview,
+        playing: _wavePlaying,
+        enabled: c._ready,
+        onChanged: c._previewSeek,
+        onChangeEnd: (value) =>
+            c._seekTo(Duration(milliseconds: value.round())),
+        onBack15: c._ready
+            ? () => c._seekTo(c._position.value - const Duration(seconds: 15))
+            : null,
+        onForward15: c._ready
+            ? () => c._seekTo(c._position.value + const Duration(seconds: 15))
+            : null,
+        real: true,
       ),
     ),
   );

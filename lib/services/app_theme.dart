@@ -1,9 +1,12 @@
 import 'dart:ui' show PlatformDispatcher;
 
+import 'package:animations/animations.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_style_tokens.dart';
+import 'appearance_preferences.dart';
 import 'app_theme_style.dart';
 import 'theme_package.dart';
 
@@ -104,6 +107,31 @@ class _NoPageTransitionBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) => child;
+}
+
+class _DesktopAxisBuilder extends PageTransitionsBuilder {
+  const _DesktopAxisBuilder();
+  static const _axis = SharedAxisPageTransitionsBuilder(
+    transitionType: SharedAxisTransitionType.horizontal,
+  );
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    return _axis.buildTransitions(
+      route,
+      context,
+      animation,
+      secondaryAnimation,
+      child,
+    );
+  }
 }
 
 ThemeMode themeModeFromName(String? name) {
@@ -278,7 +306,20 @@ class AppTheme {
       oledMode: oledMode,
       style: package?.baseStyle ?? style,
     );
-    if (einkMode || package == null) return base;
+    if (einkMode) return base;
+    if (package == null) {
+      if (style != AppThemeStyle.expressive) return base;
+      // Preserve predictive back and Cupertino's edge gesture.
+      return base.copyWith(
+        pageTransitionsTheme: PageTransitionsTheme(
+          builders: {
+            ...base.pageTransitionsTheme.builders,
+            TargetPlatform.windows: const _DesktopAxisBuilder(),
+            TargetPlatform.linux: const _DesktopAxisBuilder(),
+          },
+        ),
+      );
+    }
     final themed = package
         .colors(brightness)
         .apply(base, radius: package.radius);
@@ -289,6 +330,118 @@ class AppTheme {
         ...typography.extensions.values.where((e) => e is! ThemePresentation),
         presentation,
       ],
+    );
+  }
+
+  // Keep only the two palettes for the current wallpaper. Many secondary
+  // routes construct a fresh theme, and seed generation is relatively costly.
+  static final _schemes = <Brightness, ColorScheme>{};
+  static Color? _lastSeed;
+  static Color get expressiveSeed {
+    final prefs = AppearancePreferences.instance;
+    return prefs.hasSystemColor
+        ? prefs.systemAccent!
+        : prefs.expressiveSeed ?? appSeedColor;
+  }
+
+  static ColorScheme expressiveScheme(Brightness brightness) {
+    final seed = expressiveSeed;
+    if (_lastSeed != seed) {
+      _schemes.clear();
+      _lastSeed = seed;
+    }
+    return _schemes.putIfAbsent(
+      brightness,
+      () => ColorScheme.fromSeed(
+        brightness: brightness,
+        seedColor: seed,
+        // Keep the seed hue recognizable for wallpaper and brand colors.
+        dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
+      ),
+    );
+  }
+
+  static ThemeData _expressiveTheme(Brightness brightness, bool oled) {
+    const variant = StyleVariant.material3Expressive;
+    const tokens = AppStyleTokens.expressive();
+    final palette = expressiveScheme(brightness);
+    final scheme = oled
+        ? palette.copyWith(
+            surface: const Color(0xFF0C0C0E),
+            surfaceContainerLowest: Colors.black,
+            surfaceContainerLow: const Color(0xFF121215),
+            surfaceContainer: const Color(0xFF17171A),
+            surfaceContainerHigh: const Color(0xFF1F1F23),
+            surfaceContainerHighest: const Color(0xFF27272C),
+          )
+        : palette;
+    final canvas = oled ? Colors.black : scheme.surfaceContainer;
+    return ThemeData(
+      extensions: const [tokens],
+      useMaterial3: true,
+      colorScheme: scheme,
+      typography: Typography.material2025(
+        platform: defaultTargetPlatform,
+        colorScheme: scheme,
+      ),
+      scaffoldBackgroundColor: canvas,
+      canvasColor: canvas,
+      appBarTheme: AppBarTheme(
+        backgroundColor: canvas,
+        foregroundColor: scheme.onSurface,
+        centerTitle: false,
+        scrolledUnderElevation: 0,
+      ),
+      cardTheme: CardThemeData(
+        elevation: 0,
+        color: scheme.surface,
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.panelRadius),
+        ),
+      ),
+      // ListTile 自带文字动画，切换主题时两端的 inherit 必须保持一致。
+      listTileTheme: ListTileThemeData(
+        titleTextStyle: Typography.englishLike2025.bodyLarge!.copyWith(
+          inherit: true,
+          color: scheme.onSurface,
+        ),
+        subtitleTextStyle: Typography.englishLike2025.bodyMedium!.copyWith(
+          inherit: true,
+          color: scheme.onSurfaceVariant,
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: scheme.inverseSurface,
+        contentTextStyle: TextStyle(color: scheme.onInverseSurface),
+        actionTextColor: scheme.inversePrimary,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: scheme.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(32)),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: scheme.surfaceContainerLow,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+      ),
+      filledButtonTheme: const FilledButtonThemeData(variant: variant),
+      outlinedButtonTheme: const OutlinedButtonThemeData(variant: variant),
+      textButtonTheme: const TextButtonThemeData(variant: variant),
+      elevatedButtonTheme: const ElevatedButtonThemeData(variant: variant),
+      iconButtonTheme: const IconButtonThemeData(variant: variant),
+      floatingActionButtonTheme: const FloatingActionButtonThemeData(
+        variant: variant,
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: scheme.surfaceContainer,
+        indicatorColor: scheme.secondaryContainer,
+        indicatorShape: const StadiumBorder(),
+      ),
     );
   }
 
@@ -305,6 +458,7 @@ class AppTheme {
     final isDark = brightness == Brightness.dark;
     // OLED 纯黑只在深色下成立；浅色模式忽略该开关。
     final oled = oledMode && isDark;
+    if (tokens.isExpressive) return _expressiveTheme(brightness, oled);
     final study = style == AppThemeStyle.study;
     // 书斋主色黛青；其余主题保持品牌橙。
     final primary = study

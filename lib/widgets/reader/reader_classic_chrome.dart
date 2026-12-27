@@ -157,6 +157,7 @@ class ReaderClassicControls extends StatefulWidget {
     required this.chapterIndex,
     required this.chapterCount,
     required this.chapterTitleAt,
+    this.chapterPreview,
     required this.onPrevious,
     required this.onNext,
     required this.onSeekEnd,
@@ -180,6 +181,7 @@ class ReaderClassicControls extends StatefulWidget {
   final int chapterIndex;
   final int chapterCount;
   final String Function(int index) chapterTitleAt;
+  final Widget Function(int index)? chapterPreview;
   final VoidCallback? onPrevious;
   final VoidCallback? onNext;
   final ValueChanged<int> onSeekEnd;
@@ -254,31 +256,33 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
             followerAnchor: Alignment.bottomCenter,
             offset: const Offset(0, -12),
             child: IgnorePointer(
-              child: Material(
-                key: const ValueKey('reader-classic-seek-preview'),
-                color: preset
-                    .paletteOf(context)
-                    .textColor
-                    .withValues(alpha: .86),
-                borderRadius: BorderRadius.circular(40),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 12,
-                  ),
-                  child: Text(
-                    '${widget.chapterCount <= 1 ? 0 : (_seekValue / _seekMax * 100).round()}%\n${widget.chapterCount == 0 ? '' : widget.chapterTitleAt(_seekIndex)}',
-                    textAlign: TextAlign.center,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: preset.paletteOf(context).backgroundColor,
-                      fontSize: 14,
-                      height: 1.5,
+              child:
+                  widget.chapterPreview?.call(_seekIndex) ??
+                  Material(
+                    key: const ValueKey('reader-classic-seek-preview'),
+                    color: preset
+                        .paletteOf(context)
+                        .textColor
+                        .withValues(alpha: .86),
+                    borderRadius: BorderRadius.circular(40),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 12,
+                      ),
+                      child: Text(
+                        '${widget.chapterCount <= 1 ? 0 : (_seekValue / _seekMax * 100).round()}%\n${widget.chapterCount == 0 ? '' : widget.chapterTitleAt(_seekIndex)}',
+                        textAlign: TextAlign.center,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: preset.paletteOf(context).backgroundColor,
+                          fontSize: 14,
+                          height: 1.5,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
             ),
           ),
         ),

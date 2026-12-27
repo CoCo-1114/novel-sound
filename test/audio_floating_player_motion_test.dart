@@ -7,7 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/services/book_cover_preferences.dart';
 import 'package:fqapp/services/poster_cache.dart';
 import 'package:fqapp/widgets/audio/audio_cover_card.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/widgets/audio/audio_floating_player.dart';
+
+import 'support/app_ui_host.dart';
 
 const _width = 162.0;
 const _height = 50.0;
@@ -59,6 +62,40 @@ Future<void> _pump(
               ),
             ),
           ),
+        ),
+      ),
+    ),
+  );
+}
+
+Future<void> _pumpExpressive(
+  WidgetTester tester, {
+  required bool playing,
+}) async {
+  final store = AppThemeStyleStore()..value = AppThemeStyle.expressive;
+  final progress = ValueNotifier<double>(.4);
+  addTearDown(store.dispose);
+  addTearDown(progress.dispose);
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = _surface;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    AppUiHost(
+      store: store,
+      home: Material(
+        child: AudioFloatingPlayer(
+          title: '听书标题和播放进度',
+          cover: '',
+          progress: progress,
+          readProgress: () => progress.value,
+          playing: playing,
+          loading: false,
+          canToggle: true,
+          visible: true,
+          bottomInset: 0,
+          onOpen: () {},
+          onToggle: () {},
+          onClose: () {},
         ),
       ),
     ),
@@ -123,6 +160,55 @@ void main() {
       expect(online.imageUrl, url);
       expect(online.fit, BoxFit.contain);
       expect(online.cacheKey, isNull);
+    },
+  );
+  testWidgets(
+    'large text keeps the expressive title and progress inside the bar',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2.4;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _pumpExpressive(tester, playing: false);
+      await tester.pumpAndSettle();
+      final bar = tester.getRect(find.byKey(const Key('audio-floating-open')));
+      final text = tester.getRect(find.text('听书标题和播放进度'));
+      final track = tester.getRect(find.byType(LinearProgressIndicator));
+      expect(text.top, greaterThanOrEqualTo(bar.top));
+      expect(track.top, greaterThan(text.bottom));
+      expect(track.bottom, lessThanOrEqualTo(bar.bottom));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'expressive playback ticks only while its rotating cover is shown',
+    (tester) async {
+      await _pumpExpressive(tester, playing: true);
+      Future<void> expectStaticCover([double width = 316]) async {
+        await tester.pumpAndSettle(
+          const Duration(milliseconds: 100),
+          EnginePhase.sendSemanticsUpdate,
+          const Duration(seconds: 2),
+        );
+        expect(_positioned(tester).width, width);
+        expect(tester.binding.hasScheduledFrame, isFalse);
+      }
+
+      await expectStaticCover();
+      tester.view.physicalSize = const Size(320, 800);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(_positioned(tester).width, _width);
+      expect(tester.binding.hasScheduledFrame, isTrue);
+      final dispatcher = tester.platformDispatcher;
+      addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+      dispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      await expectStaticCover(_width);
+      dispatcher.clearAccessibilityFeaturesTestValue();
+      await tester.pump();
+      expect(tester.binding.hasScheduledFrame, isTrue);
+      tester.view.physicalSize = _surface;
+      await expectStaticCover();
     },
   );
 

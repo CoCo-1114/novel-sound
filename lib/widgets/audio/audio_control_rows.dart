@@ -1,10 +1,18 @@
 import 'dart:math' as math;
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3EIconButton,
+        M3EIconButtonSize,
+        M3EIconButtonDecoration,
+        M3EProgressIndicator;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/audio_page_theme.dart';
 import '../../services/audio_time_format.dart';
+import '../expressive/expressive_motion.dart';
+import '../expressive/expressive_wavy_slider.dart';
 import '../home/home_design.dart';
 
 class AudioIconRow extends StatelessWidget {
@@ -111,6 +119,7 @@ class AudioTimeSeekRow extends StatelessWidget {
   final Duration duration;
   final double? preview;
   final bool enabled;
+  final bool playing;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
   final VoidCallback? onBack15;
@@ -126,6 +135,7 @@ class AudioTimeSeekRow extends StatelessWidget {
     required this.duration,
     this.preview,
     this.enabled = true,
+    this.playing = false,
     this.onChanged,
     this.onChangeEnd,
     this.onBack15,
@@ -159,6 +169,21 @@ class AudioTimeSeekRow extends StatelessWidget {
     double maximum,
     bool active,
   ) {
+    final palette = HomePalette.of(context);
+    if (palette.isExpressive &&
+        !palette.eink &&
+        !AudioPageThemeScope.einkOf(context)) {
+      return ExpressiveWavySlider(
+        value: value,
+        max: maximum > 0 ? maximum : 1,
+        playing: playing && preview == null,
+        accent: theme.accent,
+        line: theme.line,
+        timeColor: theme.ink,
+        onChanged: active ? onChanged : null,
+        onChangeEnd: active ? onChangeEnd : null,
+      );
+    }
     final max = maximum > 0 ? maximum : 1.0;
     final text = formatAudioProgress(
       Duration(milliseconds: value.round()),
@@ -365,7 +390,17 @@ class AudioTransportRow extends StatelessWidget {
               tight: real,
             ),
             SizedBox(width: gap),
-            _playButton(theme),
+            if (useExpressiveControls(context, HomePalette.of(context)) &&
+                !AudioPageThemeScope.einkOf(context))
+              ExpressivePlayButton(
+                playing: playing,
+                loading: loading,
+                onPressed: ready ? onPlayPause : null,
+                background: theme.accent,
+                foreground: theme.canvas,
+              )
+            else
+              _playButton(theme),
             SizedBox(width: gap),
             _BareIcon(
               icon: LucideIcons.skip_forward,
@@ -433,6 +468,65 @@ class AudioTransportRow extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// The selected shape follows the shared playback state on both layouts.
+class ExpressivePlayButton extends StatelessWidget {
+  const ExpressivePlayButton({
+    super.key,
+    required this.playing,
+    required this.loading,
+    required this.onPressed,
+    required this.background,
+    required this.foreground,
+  });
+
+  final bool playing;
+  final bool loading;
+  final VoidCallback? onPressed;
+  final Color background;
+  final Color foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    final waiting = loading
+        ? M3EProgressIndicator.circularWavy(
+            size: 36,
+            color: foreground,
+            trackColor: foreground.withValues(alpha: .22),
+          )
+        : null;
+    final label = playing ? '暂停' : '播放';
+    return SizedBox.square(
+      key: const Key('audio_play'),
+      dimension: 60,
+      child: Tooltip(
+        message: label,
+        child: M3EIconButton(
+          size: M3EIconButtonSize.md,
+          visualSize: const Size.square(60),
+          isSelected: playing,
+          onPressed: onPressed,
+          decoration: onPressed == null && !loading
+              ? null
+              : M3EIconButtonDecoration(
+                  backgroundColor: WidgetStatePropertyAll(background),
+                  foregroundColor: WidgetStatePropertyAll(foreground),
+                ),
+          icon: waiting ?? const Icon(Icons.play_arrow_rounded, size: 36),
+          selectedIcon: waiting == null
+              ? const Icon(Icons.pause_rounded, size: 36)
+              : Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    waiting,
+                    const Icon(Icons.pause_rounded, size: 18),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
 }
 
 class _BareIcon extends StatelessWidget {

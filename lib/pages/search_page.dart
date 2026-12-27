@@ -3,7 +3,12 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ESearchBar;
 import 'package:material_ui/material_ui.dart';
+import '../widgets/expressive/expressive_feedback.dart';
+import '../widgets/expressive/expressive_motion.dart';
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -411,9 +416,7 @@ class _SearchPageState extends State<SearchPage> {
         }
       } catch (_) {
         if (!mounted) return;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('评分筛选未保存，本次选择仍有效')));
+        showAppNotice(context, '评分筛选未保存，本次选择仍有效');
       }
     });
   }
@@ -440,9 +443,7 @@ class _SearchPageState extends State<SearchPage> {
         }
       } catch (_) {
         if (!mounted) return;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('视图设置未保存，本次选择仍有效')));
+        showAppNotice(context, '视图设置未保存，本次选择仍有效');
       }
     });
   }
@@ -973,8 +974,8 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> _confirmClearHistory() async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('清空搜索历史'),
+      builder: (context) => AppConfirmDialog(
+        title: '清空搜索历史',
         content: const Text('确定清空全部搜索记录吗？'),
         actions: [
           TextButton(
@@ -1890,7 +1891,9 @@ class _SearchPageState extends State<SearchPage> {
       appBar: AppBar(
         titleSpacing: 0,
         toolbarHeight:
-            HomeHero.searchBarHeight +
+            (useExpressiveControls(context, palette)
+                ? 56.0
+                : HomeHero.searchBarHeight) +
             HomeHero.searchBarVerticalInsets.vertical,
         backgroundColor: palette.canvas,
         elevation: 0,
@@ -1944,6 +1947,59 @@ class _SearchPageState extends State<SearchPage> {
   /// 清空回发现区都与档案主题一致。
   Widget _classicSearchField(HomePalette palette) {
     final minimal = palette.isMinimal;
+    List<Widget> actions(TextEditingValue value) => [
+      if (value.text.isNotEmpty)
+        IconButton(
+          tooltip: '清空',
+          icon: Icon(LucideIcons.x, size: 16, color: palette.muted),
+          onPressed: _clearSearchInput,
+        ),
+      IconButton(
+        tooltip: '搜索',
+        icon: Icon(
+          LucideIcons.search,
+          size: 17,
+          color: minimal ? palette.muted : HomePalette.accentOf(context),
+        ),
+        onPressed: () => _search(_ctrl.text),
+      ),
+    ];
+    if (useExpressiveControls(context, palette)) {
+      return Padding(
+        key: const ValueKey('expanded-search-bar'),
+        padding: const EdgeInsetsDirectional.only(end: homeGutter),
+        child: Row(
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 100),
+              child: BookSourceSwitcherChip(
+                embedded: true,
+                onChanged: _handleBookSourceChanged,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _ctrl,
+                builder: (context, value, _) => M3ESearchBar(
+                  key: const Key('search-input'),
+                  constraints: const BoxConstraints.tightFor(height: 56),
+                  controller: _ctrl,
+                  focusNode: _searchFocus,
+                  textInputAction: TextInputAction.search,
+                  hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
+                  trailing: actions(value),
+                  margin: 4,
+                  focusedMargin: 0,
+                  onChanged: _onQueryChanged,
+                  onSubmitted: _search,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final height = minimal ? 44.0 : HomeHero.searchBarHeight;
     final radius = minimal ? 16.0 : HomeHero.searchBarRadius;
     return Container(
@@ -1999,29 +2055,7 @@ class _SearchPageState extends State<SearchPage> {
                       valueListenable: _ctrl,
                       builder: (context, value, _) => Row(
                         mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (value.text.isNotEmpty)
-                            IconButton(
-                              tooltip: '清空',
-                              icon: Icon(
-                                LucideIcons.x,
-                                size: 16,
-                                color: palette.muted,
-                              ),
-                              onPressed: _clearSearchInput,
-                            ),
-                          IconButton(
-                            tooltip: '搜索',
-                            icon: Icon(
-                              LucideIcons.search,
-                              size: 17,
-                              color: minimal
-                                  ? palette.muted
-                                  : HomePalette.accentOf(context),
-                            ),
-                            onPressed: () => _search(_ctrl.text),
-                          ),
-                        ],
+                        children: actions(value),
                       ),
                     ),
                   ),
@@ -2247,6 +2281,12 @@ class _SearchPageState extends State<SearchPage> {
                         gridDelegate: homeShelfDelegate(context, width),
                         delegate: SliverChildBuilderDelegate((context, index) {
                           final item = items[index];
+                          final coverTag = (
+                            identityHashCode(context),
+                            item.kind,
+                            item.id,
+                            index,
+                          );
                           return KeyedSubtree(
                             key: _resultKey(item),
                             child: HomeMediaCard(
@@ -2256,10 +2296,11 @@ class _SearchPageState extends State<SearchPage> {
                                 item.id,
                               )),
                               item: item,
+                              coverTag: coverTag,
                               coverWidth: homeShelfCardWidth(context, width),
                               showLength: true,
                               titleSize: 15,
-                              onTap: () => _openItem(item),
+                              onTap: () => _openItem(item, coverTag: coverTag),
                             ),
                           );
                         }, childCount: items.length),
@@ -2365,8 +2406,8 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  void _openItem(MediaItem item) {
-    openBookDetail(context, item);
+  void _openItem(MediaItem item, {Object? coverTag}) {
+    openBookDetail(context, item, coverTag: coverTag);
   }
 
   void _openAuthor(SearchAuthor author) {

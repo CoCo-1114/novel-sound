@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EFab, M3EFabColor, M3EFabSize;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/search_discovery.dart';
+import '../expressive/expressive_motion.dart';
 import 'home_design.dart';
 
 /// 官方书城顶栏（`res/layout/alx.xml` 的 `fua` 搜索行）。
@@ -110,9 +113,12 @@ class _HomeHeroState extends State<HomeHero> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    const barHeight = HomeHero.searchBarHeight;
-    const barRadius = HomeHero.searchBarRadius;
-    final barBorder = Border.all(color: palette.line, width: 0.8);
+    final expressive = palette.isExpressive && !palette.eink;
+    final barHeight = expressive ? 56.0 : HomeHero.searchBarHeight;
+    final barRadius = expressive ? 28.0 : HomeHero.searchBarRadius;
+    final barBorder = expressive
+        ? null
+        : Border.all(color: palette.line, width: 0.8);
     final animate = !MediaQuery.disableAnimationsOf(context);
     return Padding(
       padding: HomeHero.searchBarVerticalInsets.copyWith(left: 16, right: 16),
@@ -171,30 +177,47 @@ class _HomeHeroState extends State<HomeHero> {
                   ),
                   if (widget.onCategory != null) ...[
                     const SizedBox(width: 8),
-                    Tooltip(
-                      message: HomeHero.categoryLabel,
-                      excludeFromSemantics: true,
-                      child: HomePressable(
-                        key: const Key('home_category_button'),
-                        onTap: widget.onCategory!,
-                        borderRadius: BorderRadius.circular(barRadius),
-                        semanticLabel: HomeHero.categoryLabel,
-                        child: Container(
-                          width: barHeight,
-                          height: barHeight,
-                          decoration: BoxDecoration(
-                            color: palette.searchBar,
-                            borderRadius: BorderRadius.circular(barRadius),
-                            border: barBorder,
-                          ),
-                          child: Icon(
-                            LucideIcons.layout_grid,
-                            size: 18,
-                            color: palette.ink,
+                    if (useExpressiveControls(context, palette))
+                      Tooltip(
+                        message: HomeHero.categoryLabel,
+                        child: M3EFab(
+                          key: const Key('home_category_button'),
+                          size: M3EFabSize.regular,
+                          color: M3EFabColor.primaryFilled,
+                          elevation: 0,
+                          icon: const Icon(Icons.grid_view_rounded),
+                          onPressed: widget.onCategory,
+                        ),
+                      )
+                    else
+                      Tooltip(
+                        message: HomeHero.categoryLabel,
+                        excludeFromSemantics: true,
+                        child: HomePressable(
+                          key: const Key('home_category_button'),
+                          onTap: widget.onCategory!,
+                          borderRadius: BorderRadius.circular(barRadius),
+                          semanticLabel: HomeHero.categoryLabel,
+                          child: Container(
+                            width: barHeight,
+                            height: barHeight,
+                            decoration: BoxDecoration(
+                              color: expressive
+                                  ? palette.accentFill
+                                  : palette.searchBar,
+                              borderRadius: BorderRadius.circular(barRadius),
+                              border: barBorder,
+                            ),
+                            child: Icon(
+                              LucideIcons.layout_grid,
+                              size: 18,
+                              color: expressive
+                                  ? palette.onAccent
+                                  : palette.ink,
+                            ),
                           ),
                         ),
                       ),
-                    ),
                   ],
                 ],
               );

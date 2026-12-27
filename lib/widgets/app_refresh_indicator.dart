@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'home/home_design.dart';
+import 'expressive/expressive_refresh.dart';
+import 'expressive/expressive_motion.dart';
 
 /// 所有列表共用的下拉刷新。首屏、分页和按钮重试仍由页面负责。
 class AppRefreshIndicator extends StatefulWidget {
@@ -24,6 +26,7 @@ class AppRefreshIndicator extends StatefulWidget {
 
 class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   Widget? _previous;
+  final _content = GlobalKey();
 
   Future<void> _refresh() async {
     if (widget.loading || _previous != null) return;
@@ -43,7 +46,10 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final child = widget.loading ? _previous ?? widget.child : widget.child;
+    final child = KeyedSubtree(
+      key: _content,
+      child: widget.loading ? _previous ?? widget.child : widget.child,
+    );
     final reduced = palette.eink || MediaQuery.disableAnimationsOf(context);
     // 系统动画偏好改变时保持滚动视图的父节点不变，避免丢失滚动位置。
     return Stack(
@@ -52,6 +58,13 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
           RefreshIndicator.noSpinner(
             notificationPredicate: _accept,
             onRefresh: _refresh,
+            child: child,
+          )
+        else if (expressiveControls(context) && widget.edgeOffset == 0)
+          ExpressiveRefreshIndicator(
+            onRefresh: _refresh,
+            color: palette.accentFill,
+            backgroundColor: palette.surface,
             child: child,
           )
         else

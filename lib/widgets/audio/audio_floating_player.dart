@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
 
 import '../../services/app_theme.dart';
 import '../../services/audio_page_theme.dart';
@@ -71,16 +72,11 @@ class AudioFloatingPlayer extends StatefulWidget {
   State<AudioFloatingPlayer> createState() => _AudioFloatingPlayerState();
 }
 
-class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
   static const _width = 162.0;
   double get _capsuleWidth =>
       widget.inReaderMenu && widget.onMore != null ? 182.0 : _width;
   static const _height = 50.0;
-  late final _rotation = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 10),
-  );
   Color _background = const Color(0xFC666666);
   bool _right = false;
   double _vertical = 1;
@@ -90,14 +86,9 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
   bool _systemReducedMotion = false;
   bool get _eink => widget.monochrome || einkModeNotifier.value;
   bool get _reducedMotion => _systemReducedMotion || _eink;
-  bool _active =
-      WidgetsBinding.instance.lifecycleState == null ||
-      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
-
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     einkModeNotifier.addListener(_motionChanged);
   }
 
@@ -105,7 +96,6 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
 
   void _motionChanged() {
     setState(() {});
-    _syncRotation();
   }
 
   Future<void> _loadColor() async {
@@ -129,7 +119,6 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     final media = MediaQuery.of(context);
     _systemReducedMotion =
         media.disableAnimations || media.accessibleNavigation;
-    _syncRotation();
   }
 
   @override
@@ -138,26 +127,6 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     if (oldWidget.cover != widget.cover) {
       _background = const Color(0xFC666666);
       if (!_offlineOnly) unawaited(_loadColor());
-    }
-    _syncRotation();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _active = state == AppLifecycleState.resumed;
-    _syncRotation();
-  }
-
-  void _syncRotation() {
-    if (_active &&
-        widget.visible &&
-        widget.playing &&
-        !widget.loading &&
-        !_reducedMotion &&
-        !_closing) {
-      if (!_rotation.isAnimating) _rotation.repeat();
-    } else {
-      _rotation.stop();
     }
   }
 
@@ -168,7 +137,6 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
       return;
     }
     setState(() => _closing = true);
-    _syncRotation();
     // A route may hide/mute the widget during the dismissal animation.
     _closeTimer = Timer(const Duration(milliseconds: 300), () {
       _closeTimer = null;
@@ -178,14 +146,12 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     einkModeNotifier.removeListener(_motionChanged);
     if (_closeTimer != null) {
       _closeTimer!.cancel();
       // Returning the menu's borrowed view must not cancel a requested stop.
       widget.onClose();
     }
-    _rotation.dispose();
     super.dispose();
   }
 
@@ -266,8 +232,13 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     final cover = ClipOval(
       child: SizedBox.square(
         dimension: 42,
-        child: RotationTransition(
-          turns: _rotation,
+        child: _RotatingCover(
+          animate:
+              widget.visible &&
+              widget.playing &&
+              !widget.loading &&
+              !_reducedMotion &&
+              !_closing,
           child: widget.cover.isEmpty
               ? placeholder
               : ColoredBox(
@@ -426,14 +397,17 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
   Widget build(BuildContext context) {
     if (widget.inReaderMenu) return _readerMenuPlayer();
     final media = MediaQuery.of(context);
+    final expressive = expressiveControls(context) && !_reducedMotion;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final height = constraints.maxHeight;
+        final wide = expressive && width - media.viewPadding.horizontal >= 332;
+        final barWidth = wide ? 316.0 : _width;
         // Rest rect: 1dp inset on each side (still respecting safe areas),
         // 142dp from the top, bottom margin = 18 + bottom safe area / IME.
         final left = math.max(1.0, media.viewPadding.left);
-        final right = width - math.max(1.0, media.viewPadding.right) - _width;
+        final right = width - math.max(1.0, media.viewPadding.right) - barWidth;
         final top = 142.0;
         final bottom =
             height -
@@ -451,7 +425,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
         // While dragging the capsule may leave the rest rect: horizontally
         // -12dp..width+12dp (folding is off) and vertically the whole container.
         final dragLeft = -12.0;
-        final dragRight = math.max(dragLeft, width + 12 - _width);
+        final dragRight = math.max(dragLeft, width + 12 - barWidth);
         final dragBottom = math.max(0.0, height - _height);
         Offset dragBounded(Offset value) => Offset(
           value.dx.clamp(dragLeft, dragRight),
@@ -461,7 +435,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
         void snap() {
           final released = _drag ?? position;
           setState(() {
-            _right = released.dx + _width / 2 >= width / 2;
+            _right = released.dx + barWidth / 2 >= width / 2;
             _vertical = bottom == top
                 ? 1
                 : ((released.dy - top) / (bottom - top)).clamp(0.0, 1.0);
@@ -481,7 +455,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
                 curve: const Cubic(0.445, 0.05, 0.55, 0.95),
                 left: position.dx,
                 top: position.dy,
-                width: _width,
+                width: barWidth,
                 height: _height,
                 child: IgnorePointer(
                   ignoring: _closing,
@@ -492,7 +466,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
                     }),
                     onPanEnd: (_) => snap(),
                     onPanCancel: snap,
-                    child: _dismissal(),
+                    child: wide ? _nowPlaying(context) : _dismissal(),
                   ),
                 ),
               ),
@@ -500,6 +474,120 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
           ),
         );
       },
+    );
+  }
+
+  Widget _nowPlaying(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final expand = widget.onExpand;
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 200),
+      opacity: _closing ? 0 : 1,
+      child: Material(
+        elevation: 4,
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(widget.playing ? 18 : 25),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                key: ValueKey('${widget.keyPrefix}-open'),
+                onTap: expand ?? widget.onOpen,
+                onLongPress: expand == null ? null : widget.onOpen,
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 6, right: 10),
+                  child: Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: SizedBox.square(
+                          dimension: 38,
+                          child: widget.cover.isEmpty
+                              ? const Icon(Icons.graphic_eq)
+                              : CachedNetworkImage(
+                                  imageUrl: widget.cover,
+                                  cacheManager: PosterCache.instance,
+                                  fit: BoxFit.cover,
+                                  memCacheWidth: 112,
+                                  errorWidget: (_, _, _) =>
+                                      const Icon(Icons.graphic_eq),
+                                ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              // Leave room for the gap and progress track in the 50dp bar.
+                              textScaler: MediaQuery.textScalerOf(
+                                context,
+                              ).clamp(maxScaleFactor: 2),
+                              style: Theme.of(context).textTheme.labelLarge,
+                            ),
+                            const SizedBox(height: 5),
+                            ListenableBuilder(
+                              listenable: widget.progress,
+                              builder: (context, _) => LinearProgressIndicator(
+                                value: widget.readProgress().clamp(0.0, 1.0),
+                                minHeight: 3,
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            IconButton.filled(
+              key: ValueKey('${widget.keyPrefix}-toggle'),
+              tooltip: widget.loading
+                  ? '正在加载'
+                  : widget.playing
+                  ? '暂停播放'
+                  : '继续播放',
+              onPressed: widget.canToggle ? widget.onToggle : null,
+              style: IconButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(widget.playing ? 12 : 24),
+                ),
+              ),
+              icon: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                child: widget.loading
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Icon(
+                        widget.playing
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        key: ValueKey(widget.playing),
+                      ),
+              ),
+            ),
+            IconButton(
+              key: ValueKey('${widget.keyPrefix}-close'),
+              tooltip: '关闭播放',
+              onPressed: _close,
+              icon: const Icon(Icons.close_rounded, size: 19),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -542,4 +630,61 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
       );
     },
   );
+}
+
+/// The wide now-playing bar has a static cover and must not schedule frames.
+class _RotatingCover extends StatefulWidget {
+  const _RotatingCover({required this.animate, required this.child});
+  final bool animate;
+  final Widget child;
+
+  @override
+  State<_RotatingCover> createState() => _RotatingCoverState();
+}
+
+class _RotatingCoverState extends State<_RotatingCover>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late final _rotation = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 10),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _syncRotation(WidgetsBinding.instance.lifecycleState);
+  }
+
+  @override
+  void didUpdateWidget(_RotatingCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncRotation(WidgetsBinding.instance.lifecycleState);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      _syncRotation(state);
+
+  void _syncRotation(AppLifecycleState? state) {
+    final run =
+        widget.animate && (state == null || state == AppLifecycleState.resumed);
+    if (_rotation.isAnimating == run) return;
+    if (run) {
+      _rotation.repeat();
+    } else {
+      _rotation.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _rotation.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      RotationTransition(turns: _rotation, child: widget.child);
 }

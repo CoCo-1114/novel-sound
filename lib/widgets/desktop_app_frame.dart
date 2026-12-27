@@ -1,6 +1,13 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3ENavigationRail,
+        M3ENavigationRailType,
+        M3ENavigationRailSection,
+        M3ENavigationRailDestination;
 import 'package:material_ui/material_ui.dart';
+import 'expressive/expressive_motion.dart';
 
 import '../services/shell_layout.dart';
 import '../pages/settings_page.dart';
@@ -8,6 +15,7 @@ import '../services/desktop_platform.dart';
 import '../services/drama_feature_preferences.dart';
 import 'desktop_shell_scope.dart';
 import 'desktop_window_bar.dart';
+import 'expressive/expressive_navigation.dart';
 import 'home/home_design.dart';
 
 final desktopTab = DesktopTabs();
@@ -280,6 +288,52 @@ class _DesktopNavPane extends StatelessWidget {
                 !DesktopShellState.onSearchPage.value &&
                 !DesktopShellState.onSettingsPage.value &&
                 !DesktopShellState.windowsAuxiliaryRoute.value;
+            if (!floating && useExpressiveControls(context, palette)) {
+              return ValueListenableBuilder<bool>(
+                valueListenable: DramaFeaturePreferences.visibility,
+                builder: (context, showDrama, _) {
+                  final ids = ShellLayoutStore.instance.value.visibleIds(
+                    showDrama,
+                  );
+                  final settings = DesktopShellState.onSettingsPage.value;
+                  return M3ENavigationRail(
+                    type: expanded
+                        ? M3ENavigationRailType.alwaysExpand
+                        : M3ENavigationRailType.alwaysCollapse,
+                    expandedWidth: 220,
+                    background: palette.canvas,
+                    selectedIndex: settings
+                        ? ids.length
+                        : ids.indexOf(selected).clamp(0, ids.length - 1),
+                    onDestinationSelected: (i) => i == ids.length
+                        ? onOpenSettings()
+                        : onSelectTab(ids[i]),
+                    sections: [
+                      M3ENavigationRailSection(
+                        destinations: [
+                          for (final i in ids)
+                            M3ENavigationRailDestination(
+                              icon: Icon(DesktopAppFrame._destinations[i].icon),
+                              label: DesktopAppFrame._destinations[i].label,
+                            ),
+                        ],
+                      ),
+                      const M3ENavigationRailSection(
+                        destinations: [
+                          M3ENavigationRailDestination(
+                            icon: Icon(
+                              LucideIcons.settings,
+                              key: Key('desktop-settings'),
+                            ),
+                            label: '设置',
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              );
+            }
             return LayoutBuilder(
               builder: (context, paneConstraints) => AnimatedContainer(
                 duration: palette.eink
@@ -420,10 +474,24 @@ class _FluentNavItemState extends State<_FluentNavItem> {
   Widget build(BuildContext context) {
     final palette = widget.palette;
     final accent = palette.eink ? palette.ink : HomePalette.accentOf(context);
+    final expressive = palette.isExpressive && !palette.eink;
+    final scheme = Theme.of(context).colorScheme;
     final bg = widget.selected
-        ? palette.surface
+        ? expressive
+              ? scheme.secondaryContainer
+              : palette.surface
         : (_hovered ? palette.soft : Colors.transparent);
-    final fg = widget.selected ? palette.ink : palette.muted;
+    final fg = widget.selected
+        ? (expressive ? scheme.onSecondaryContainer : palette.ink)
+        : palette.muted;
+    final icon = Icon(
+      widget.icon,
+      size: 18,
+      color: widget.selected && !expressive ? accent : fg,
+    );
+    final navIcon = expressive
+        ? ExpressiveNavIcon(selected: widget.selected, icon: icon)
+        : icon;
     final content = MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.25,
       child: Padding(
@@ -440,21 +508,22 @@ class _FluentNavItemState extends State<_FluentNavItem> {
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTap,
               child: AnimatedContainer(
-                duration: palette.eink
+                duration:
+                    palette.eink || MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 110),
                 height: widget.expanded ? 40 : 48,
                 decoration: BoxDecoration(
                   color: bg,
-                  borderRadius: BorderRadius.circular(8),
-                  border: widget.selected
+                  borderRadius: BorderRadius.circular(expressive ? 24 : 8),
+                  border: widget.selected && !expressive
                       ? Border.all(color: palette.line)
                       : null,
                 ),
                 child: Stack(
                   alignment: Alignment.centerLeft,
                   children: [
-                    if (widget.selected)
+                    if (widget.selected && !expressive)
                       Positioned(
                         left: 0,
                         child: Container(
@@ -471,11 +540,7 @@ class _FluentNavItemState extends State<_FluentNavItem> {
                         padding: const EdgeInsets.symmetric(horizontal: 14),
                         child: Row(
                           children: [
-                            Icon(
-                              widget.icon,
-                              size: 18,
-                              color: widget.selected ? accent : fg,
-                            ),
+                            navIcon,
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
@@ -487,7 +552,7 @@ class _FluentNavItemState extends State<_FluentNavItem> {
                                   fontWeight: widget.selected
                                       ? FontWeight.w600
                                       : FontWeight.w500,
-                                  color: palette.ink,
+                                  color: expressive ? fg : palette.ink,
                                 ),
                               ),
                             ),
@@ -499,11 +564,7 @@ class _FluentNavItemState extends State<_FluentNavItem> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
-                              widget.icon,
-                              size: 18,
-                              color: widget.selected ? accent : fg,
-                            ),
+                            navIcon,
                             const SizedBox(height: 2),
                             Text(
                               widget.label,

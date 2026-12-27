@@ -1,9 +1,12 @@
 import '../widgets/app_popup_menu.dart';
+import '../widgets/expressive/expressive_button_group.dart';
+import '../widgets/expressive/expressive_motion.dart';
 import '../services/drama_feature_preferences.dart';
 import '../widgets/tablet_layout.dart';
 import '../widgets/theme_backdrop.dart';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 
@@ -12,7 +15,21 @@ import '../services/sync/multi_device_sync_service.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3EFabMenu,
+        M3EFabMenuItem,
+        M3EFabSize,
+        M3EToolbar,
+        M3EToolbarWidget,
+        M3EButton,
+        M3EButtonSize,
+        M3EButtonStyle,
+        M3EChip,
+        M3EChipType;
 import 'package:material_ui/material_ui.dart';
+import '../widgets/expressive/expressive_slide.dart';
+import '../widgets/expressive/expressive_status.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 

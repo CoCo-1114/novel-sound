@@ -1,6 +1,10 @@
 import 'dart:math' as math;
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ECheckbox;
 import 'package:material_ui/material_ui.dart';
+import 'expressive/expressive_motion.dart';
+import 'expressive/expressive_status.dart';
 
 import '../models/media_item.dart';
 import '../services/app_locale_service.dart';
@@ -140,6 +144,9 @@ class _ProgressBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (text == '更新' && expressiveControls(context)) {
+      return const ExpressiveStatus(label: '更新', description: '有新章节');
+    }
     return ConstrainedBox(
       constraints: const BoxConstraints(minWidth: 26),
       child: DecoratedBox(
@@ -178,6 +185,21 @@ class _SelectionBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (expressiveControls(context)) {
+      // The full card handles activation and announces selection.
+      return ExcludeSemantics(
+        child: IgnorePointer(
+          child: M3ECheckbox(
+            value: selected,
+            focusable: false,
+            onChanged: (_) {},
+            boxSize: 22,
+            hitSize: 22,
+            targetSize: 22,
+          ),
+        ),
+      );
+    }
     return SizedBox.square(
       dimension: 22,
       child: DecoratedBox(
@@ -222,6 +244,9 @@ class _DefaultCover extends StatelessWidget {
           accentColor: accent,
           titleColor: palette.ink,
           authorColor: palette.muted,
+          fontFamily: palette.isExpressive
+              ? Theme.of(context).textTheme.bodyMedium?.fontFamily
+              : null,
           title: cleaned.title,
           author: cleaned.author,
         ),
@@ -289,7 +314,9 @@ class _DefaultCoverPainter extends CustomPainter {
   final String title;
   final String author;
 
+  final String? fontFamily;
   const _DefaultCoverPainter({
+    required this.fontFamily,
     required this.background,
     required this.accentColor,
     required this.titleColor,
@@ -399,6 +426,7 @@ class _DefaultCoverPainter extends CustomPainter {
         text: displayTitle,
         style: TextStyle(
           color: titleColor,
+          fontFamily: fontFamily,
           fontSize: titleFontSize,
           fontWeight: FontWeight.w700,
           height: 1.25,
@@ -421,6 +449,7 @@ class _DefaultCoverPainter extends CustomPainter {
           text: displayAuthor,
           style: TextStyle(
             color: authorColor.withValues(alpha: 0.85),
+            fontFamily: fontFamily,
             fontSize: authorFontSize,
             fontWeight: FontWeight.w500,
             letterSpacing: 0.2,
@@ -528,6 +557,7 @@ class _DefaultCoverPainter extends CustomPainter {
         text: '精品',
         style: TextStyle(
           color: accentColor.withValues(alpha: 0.65),
+          fontFamily: fontFamily,
           fontSize: 6.5,
           fontWeight: FontWeight.w600,
           letterSpacing: 1.0,
@@ -549,6 +579,7 @@ class _DefaultCoverPainter extends CustomPainter {
         text: displayTitle,
         style: TextStyle(
           color: titleColor,
+          fontFamily: fontFamily,
           fontSize: 8.5,
           fontWeight: FontWeight.w700,
           height: 1.2,
@@ -569,6 +600,7 @@ class _DefaultCoverPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DefaultCoverPainter oldDelegate) =>
+      oldDelegate.fontFamily != fontFamily ||
       oldDelegate.background != background ||
       oldDelegate.accentColor != accentColor ||
       oldDelegate.titleColor != titleColor ||
@@ -624,7 +656,11 @@ class BookshelfGridCard extends StatelessWidget {
         child: HomePressable(
           onTap: onTap,
           semanticLabel: item.title,
-          borderRadius: BorderRadius.circular(ShelfTokens.radiusCover),
+          borderRadius: BorderRadius.circular(
+            palette.isExpressive
+                ? AppStyleTokens.of(context).coverRadius
+                : ShelfTokens.radiusCover,
+          ),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final cellWidth = constraints.maxWidth.isFinite
@@ -650,7 +686,9 @@ class BookshelfGridCard extends StatelessWidget {
                           item: item,
                           width: width,
                           height: width * ShelfTokens.gridCoverRatio,
-                          radius: ShelfTokens.radiusCover,
+                          radius: palette.isExpressive
+                              ? AppStyleTokens.of(context).coverRadius
+                              : ShelfTokens.radiusCover,
                           badge: editing
                               ? null
                               : coverBadge ??
@@ -766,7 +804,7 @@ class BookshelfDoubleCard extends StatelessWidget {
           onTap: onTap,
           semanticLabel: item.title,
           borderRadius: BorderRadius.circular(
-            palette.custom == null
+            palette.custom == null && !palette.isExpressive
                 ? ShelfTokens.radiusCard
                 : AppStyleTokens.of(context).panelRadius,
           ),
@@ -794,7 +832,9 @@ class BookshelfDoubleCard extends StatelessWidget {
                     item: item,
                     width: coverWidth,
                     height: coverHeight,
-                    radius: ShelfTokens.radiusCover,
+                    radius: palette.isExpressive
+                        ? AppStyleTokens.of(context).coverRadius
+                        : ShelfTokens.radiusCover,
                     badge: editing
                         ? null
                         : coverBadge ??
@@ -887,11 +927,13 @@ class BookshelfDoubleCard extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: palette.surface,
                   borderRadius: BorderRadius.circular(
-                    palette.custom == null
+                    palette.custom == null && !palette.isExpressive
                         ? ShelfTokens.radiusCard
                         : AppStyleTokens.of(context).panelRadius,
                   ),
-                  border: Border.all(color: palette.line, width: 0.5),
+                  border: palette.isExpressive && !palette.eink
+                      ? null
+                      : Border.all(color: palette.line, width: 0.5),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.all(ShelfTokens.doubleCardPadding),
@@ -987,7 +1029,9 @@ class BookshelfListCard extends StatelessWidget {
                     item: item,
                     width: ShelfTokens.listCoverWidth,
                     height: ShelfTokens.listCoverHeight,
-                    radius: ShelfTokens.radiusListCover,
+                    radius: palette.isExpressive
+                        ? AppStyleTokens.of(context).coverRadius
+                        : ShelfTokens.radiusListCover,
                     selected: selected,
                     pinned: !editing && pinned,
                   ),

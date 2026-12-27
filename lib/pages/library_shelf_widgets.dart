@@ -10,30 +10,36 @@ Widget? _unreadBadge(_ShelfEntry entry) {
     _ => '未读',
   };
   return Builder(
-    builder: (context) => Container(
-      constraints: const BoxConstraints(minWidth: 22),
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-      decoration: BoxDecoration(
-        color: HomePalette.of(context).eink
-            ? Colors.black
-            : entry.item.creationStatus == 0
-            ? const Color(0xFF62656B)
-            : const Color(0xFFD93232),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        '$count',
-        semanticsLabel: '$count${entry._unit}$action',
-        textAlign: TextAlign.center,
-        maxLines: 1,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 12,
-          height: 1.15,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    ),
+    builder: (context) => expressiveControls(context)
+        ? ExpressiveStatus(
+            count: count,
+            description: '$count${entry._unit}$action',
+            muted: entry.item.creationStatus == 0,
+          )
+        : Container(
+            constraints: const BoxConstraints(minWidth: 22),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+            decoration: BoxDecoration(
+              color: HomePalette.of(context).eink
+                  ? Colors.black
+                  : entry.item.creationStatus == 0
+                  ? const Color(0xFF62656B)
+                  : const Color(0xFFD93232),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              '$count',
+              semanticsLabel: '$count${entry._unit}$action',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                height: 1.15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
   );
 }
 

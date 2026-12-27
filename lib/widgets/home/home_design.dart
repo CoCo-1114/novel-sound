@@ -16,7 +16,9 @@ class HomePalette {
       AppStyleTokens.of(context).panelRadius;
   static Color accentStrongOf(BuildContext context) => einkModeNotifier.value
       ? Colors.black
-      : ThemeColors.of(context)?.accent ?? accentStrong;
+      : HomePalette.of(context).accentTextForStrong;
+  Color get accentTextForStrong =>
+      custom?.accent ?? _expressive?.primary ?? accentStrong;
   final bool dark;
   final ThemeColors? custom;
 
@@ -27,10 +29,16 @@ class HomePalette {
   /// 只在深色外观下生效（见 [oledActive]），这里的 `&& dark` 是二重保险。
   final bool oled;
 
-  /// Direct callers retain the archive palette unless they opt into classic or minimal.
+  /// Standalone palettes default to the archive style.
   final AppThemeStyle style;
   bool get isClassic => style != AppThemeStyle.archive;
   bool get isMinimal => style == AppThemeStyle.minimal;
+  bool get isExpressive => style == AppThemeStyle.expressive;
+  final ColorScheme? _scheme;
+  ColorScheme? get _expressive => isExpressive && custom == null
+      ? _scheme ??
+            AppTheme.expressiveScheme(dark ? Brightness.dark : Brightness.light)
+      : null;
   bool get isStudy => style == AppThemeStyle.study;
   bool get isArchive => style == AppThemeStyle.archive;
 
@@ -40,6 +48,7 @@ class HomePalette {
     this.oled = false,
     this.style = AppThemeStyle.archive,
     this.custom,
+    this._scheme,
   });
 
   factory HomePalette.of(BuildContext context) => HomePalette(
@@ -48,6 +57,7 @@ class HomePalette {
     oled: oledActive(),
     style: AppStyleTokens.of(context).style,
     custom: ThemeColors.of(context),
+    scheme: Theme.of(context).colorScheme,
   );
 
   /// 档案纸：2026-11 首页重构后画布取奶白 #F4F3EF，卡面 #FDFCFA。
@@ -59,6 +69,7 @@ class HomePalette {
     if (eink) return Colors.white;
     if (custom != null) return custom!.background;
     if (oled && dark) return Colors.black;
+    if (isExpressive) return _expressive!.surfaceContainer;
     if (isMinimal) {
       return dark ? const Color(0xFF111113) : const Color(0xFFF2F3F5);
     }
@@ -75,6 +86,7 @@ class HomePalette {
     if (eink) return Colors.white;
     if (custom != null) return custom!.card;
     if (oled && dark) return const Color(0xFF0C0C0E);
+    if (isExpressive) return _expressive!.surface;
     if (isMinimal) return dark ? const Color(0xFF1B1B1E) : Colors.white;
     if (isStudy) {
       return dark ? const Color(0xFF222527) : const Color(0xFFFBF8F2);
@@ -89,6 +101,8 @@ class HomePalette {
       ? Colors.black
       : custom != null
       ? custom!.text
+      : isExpressive
+      ? _expressive!.onSurface
       : isMinimal
       ? (dark ? const Color(0xFFF4F4F5) : const Color(0xFF111827))
       : isStudy
@@ -100,6 +114,8 @@ class HomePalette {
       ? Colors.black
       : custom != null
       ? custom!.muted
+      : isExpressive
+      ? _expressive!.onSurfaceVariant
       : isMinimal
       ? (dark ? const Color(0xFF9A9AA2) : const Color(0xFF6B7280))
       : isStudy
@@ -107,10 +123,16 @@ class HomePalette {
       : style == AppThemeStyle.classic
       ? (dark ? const Color(0xFFA7A39E) : const Color(0xFF706C66))
       : (dark ? const Color(0xFFB7B7B7) : const Color(0xFF6E6D68));
-  Color get accentText =>
-      eink ? Colors.black : custom?.accent ?? (dark ? accent : accentStrong);
-  Color get accentFill => eink ? Colors.black : custom?.accent ?? accent;
-  Color get onAccent => eink ? Colors.white : custom?.onAccent ?? Colors.white;
+  Color get accentText => eink
+      ? Colors.black
+      : custom?.accent ??
+            _expressive?.primary ??
+            (dark ? accent : accentStrong);
+  Color get accentFill =>
+      eink ? Colors.black : custom?.accent ?? _expressive?.primary ?? accent;
+  Color get onAccent => eink
+      ? Colors.white
+      : custom?.onAccent ?? _expressive?.onPrimary ?? Colors.white;
 
   Color get soft {
     if (eink) return Colors.white;
@@ -123,6 +145,7 @@ class HomePalette {
     if (oled && dark) {
       return isMinimal ? const Color(0xFF17171B) : const Color(0xFF141417);
     }
+    if (isExpressive) return _expressive!.surfaceContainerHigh;
     if (isMinimal) {
       return dark ? const Color(0xFF252529) : const Color(0xFFEAECEF);
     }
@@ -141,6 +164,7 @@ class HomePalette {
     if (oled && dark) {
       return isMinimal ? const Color(0xFF27272C) : const Color(0xFF2E2E34);
     }
+    if (isExpressive) return _expressive!.outlineVariant;
     if (isMinimal) {
       return dark ? const Color(0xFF2C2C31) : const Color(0xFFE5E7EB);
     }
@@ -167,6 +191,8 @@ class HomePalette {
       ? Colors.white
       : custom != null
       ? custom!.card
+      : isExpressive
+      ? _expressive!.surfaceContainerHighest
       : isMinimal
       ? surface
       : (dark ? const Color(0xFF2A2A2E) : const Color(0xFFFFFFFF));
@@ -176,7 +202,7 @@ class HomePalette {
       ? Colors.black
       : custom != null
       ? custom!.muted
-      : isMinimal
+      : isMinimal || isExpressive
       ? muted
       : (dark ? const Color(0xFF8E8A85) : const Color(0x66000000));
 
@@ -189,6 +215,8 @@ class HomePalette {
       ? Colors.black
       : custom != null
       ? custom!.muted
+      : isExpressive
+      ? muted
       : (dark ? const Color(0x99FFFFFF) : const Color(0x66000000));
 }
 
@@ -251,12 +279,16 @@ class _HomePressableState extends State<HomePressable>
       _scale.value = 1;
       return;
     }
+    final palette = HomePalette.of(context);
+    final expressive = palette.isExpressive && palette.custom == null;
     _scale.animateWith(
       SpringSimulation(
-        const SpringDescription(mass: 1, stiffness: 420, damping: 30),
+        expressive
+            ? Springs.expressiveFastSpatial
+            : const SpringDescription(mass: 1, stiffness: 420, damping: 30),
         _scale.value,
-        pressed ? 0.972 : 1,
-        0,
+        pressed ? (expressive ? .952 : .972) : 1,
+        expressive ? _scale.velocity : 0,
       ),
     );
   }

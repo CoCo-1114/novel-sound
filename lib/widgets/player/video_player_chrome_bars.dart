@@ -805,6 +805,26 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
     ),
   );
 
+  Widget _playbackIcon(IconData icon, {double? size, List<Shadow>? shadows}) {
+    final child = Icon(icon, size: size, shadows: shadows, key: ValueKey(icon));
+    if ((icon != Icons.pause_rounded && icon != Icons.play_arrow_rounded) ||
+        !expressiveControls(context)) {
+      return child;
+    }
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOutCubic,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(
+          scale: Tween(begin: .68, end: 1.0).animate(animation),
+          child: child,
+        ),
+      ),
+      child: child,
+    );
+  }
+
   Widget _transportButton(
     String tooltip,
     IconData icon,
@@ -818,7 +838,7 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
       padding: EdgeInsets.zero,
       color: Colors.white,
       disabledColor: Colors.white24,
-      icon: Icon(icon, size: 25),
+      icon: _playbackIcon(icon, size: 25),
     ),
   );
 
@@ -1219,7 +1239,7 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
     constraints: BoxConstraints(minWidth: minSize, minHeight: minSize),
     color: Colors.white,
     iconSize: 32,
-    icon: Icon(icon, shadows: const [_landShadow]),
+    icon: _playbackIcon(icon, shadows: const [_landShadow]),
   );
 
   /// 横屏横排里的文字按钮。[minSize] 是命中区下限：横屏底条给 40，

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:animations/animations.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -213,6 +214,89 @@ void main() {
     expect(identical(tester.state(find.byType(RootShell)), shell), isTrue);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Expressive desktop pushes use a shared axis and respect reduced motion',
+    (t) async {
+      final theme = AppTheme.createTheme(
+        Brightness.light,
+        style: AppThemeStyle.expressive,
+      ).copyWith(platform: TargetPlatform.windows);
+      for (final reduce in [false, true]) {
+        final key = GlobalKey<NavigatorState>();
+        await t.pumpWidget(
+          MaterialApp(
+            navigatorKey: key,
+            theme: theme,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: reduce),
+              child: child!,
+            ),
+            home: const Scaffold(),
+          ),
+        );
+        unawaited(
+          key.currentState!.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('详情页')),
+            ),
+          ),
+        );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 100));
+        expect(
+          find.byType(SharedAxisTransition),
+          reduce ? findsNothing : findsWidgets,
+        );
+        await t.pumpAndSettle();
+        expect(find.text('详情页'), findsOneWidget);
+        key.currentState!.pop();
+        await t.pumpAndSettle();
+      }
+    },
+  );
+
+  testWidgets(
+    'Expressive shell fades between tabs without replacing the page',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final store = AppThemeStyleStore();
+      addTearDown(store.dispose);
+      addTearDown(() => t.pumpWidget(const SizedBox.shrink()));
+      await pumpReaderWidget(
+        t,
+        _withFakeHome(
+          FqApp(
+            initializer: _isolatedStartup,
+            backendStarter: () async {},
+            styleStore: store,
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(t);
+      final home = t.state(find.byType(HomePage));
+      await _switchStyle(t, store, AppThemeStyle.expressive);
+      expect(t.state(find.byType(HomePage)), same(home));
+      await t.tap(find.text('书架').hitTestable().last);
+      await t.pump();
+      await t.pump(); // 预挂载完成，启动切页动画。
+      await t.pump(const Duration(milliseconds: 30));
+      expect(find.byType(FadeThroughTransition), findsWidgets);
+      final incoming = find.byKey(const ValueKey('root-tab-2'));
+      expect(incoming, findsOneWidget);
+      expect(incoming.hitTestable(), findsNothing);
+      await t.pump(const Duration(milliseconds: 90));
+      expect(incoming.hitTestable(), findsOneWidget);
+      await pumpReaderAndSettle(t);
+      expect(rootTab(t), 2);
+      await t.tap(find.text('首页').hitTestable().last);
+      await pumpReaderAndSettle(t);
+      expect(t.state(find.byType(HomePage)), same(home));
+      await _switchStyle(t, store, AppThemeStyle.archive);
+      expect(t.state(find.byType(HomePage)), same(home));
+    },
+  );
 
   testWidgets('real shell, tabs and reader keep state across style switches', (
     tester,

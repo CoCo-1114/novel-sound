@@ -550,6 +550,7 @@ extension _ReaderPageSelection on _ReaderPageState {
         showIdeas: showIdeas,
         menuSettings: _menuSettings,
         availableActions: availableActions,
+        eink: preset.isEink,
         floatingBackground: floatingColors.background,
         floatingForeground: floatingColors.foreground,
         isDark: preset.isDark,

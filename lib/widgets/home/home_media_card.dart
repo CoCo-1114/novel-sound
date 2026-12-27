@@ -1,5 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
@@ -229,6 +231,7 @@ class _CoverArtwork extends CustomPainter {
 ///
 /// 简介不进网格：网格负责扫，主视觉负责读。
 class HomeMediaCard extends StatelessWidget {
+  final Object? coverTag;
   final MediaItem item;
   final VoidCallback onTap;
 
@@ -255,6 +258,7 @@ class HomeMediaCard extends StatelessWidget {
     required this.onTap,
     this.coverWidth,
     this.showLength = false,
+    this.coverTag,
     this.radius = 12,
     this.titleSize = 15,
     this.archiveCode,
@@ -269,6 +273,16 @@ class HomeMediaCard extends StatelessWidget {
     final posterWidth = horizontal
         ? PosterGrid.coverWidth(context)
         : coverWidth;
+    Widget cover(double width) {
+      final image = StoryCover(
+        item: item,
+        cacheWidth: (width * pixelRatio).ceil(),
+      );
+      return coverTag != null && useExpressiveControls(context, palette)
+          ? Hero(tag: coverTag!, child: image)
+          : image;
+    }
+
     final meta = _metaText(item, showLength: showLength);
     final archiveCode =
         AppStyleTokens.of(context).showDecorativeCodes &&
@@ -292,10 +306,7 @@ class HomeMediaCard extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    StoryCover(
-                      item: item,
-                      cacheWidth: (width * pixelRatio).ceil(),
-                    ),
+                    cover(width),
                     // 只有带配色的角标才是促销标签；没有颜色的 tag 是
                     // 搜索结果里的分类文字，不在封面上重复。
                     if (item.tag case final MediaTag tag when tag.hasColors)

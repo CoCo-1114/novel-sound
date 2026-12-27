@@ -312,6 +312,7 @@ void main() {
       for (final config in [
         (style: AppThemeStyle.archive, oled: false, eink: false),
         (style: AppThemeStyle.classic, oled: false, eink: false),
+        (style: AppThemeStyle.expressive, oled: false, eink: false),
         (style: AppThemeStyle.archive, oled: true, eink: false),
         (style: AppThemeStyle.archive, oled: false, eink: true),
       ]) {

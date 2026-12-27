@@ -1,8 +1,42 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EShapeContainer, M3EShapeKind;
+import '../expressive/expressive_motion.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
+import 'home_loading_indicator.dart';
+
+class _StatusIcon extends StatelessWidget {
+  const _StatusIcon(this.icon);
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final error = icon == LucideIcons.cloud_off;
+    final c = Theme.of(context).colorScheme;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: .76, end: 1),
+      duration: ExpressiveSpring.duration,
+      curve: const ExpressiveSpring(),
+      builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
+      child: M3EShapeContainer(
+        kind: error ? M3EShapeKind.gem : M3EShapeKind.cookie9Sided,
+        color: error ? c.tertiaryContainer : c.secondaryContainer,
+        width: 72,
+        height: 72,
+        child: Center(
+          child: Icon(
+            icon,
+            size: 30,
+            color: error ? c.onTertiaryContainer : c.onSecondaryContainer,
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// 紧凑版空 / 错态：图标砖 + 标题 + 说明 + 可选动作。
 ///
@@ -49,16 +83,19 @@ class HomeStateView extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: palette.soft,
-              borderRadius: BorderRadius.circular(homePanelRadius),
-              border: Border.all(color: palette.line),
+          if (useExpressiveControls(context, palette))
+            _StatusIcon(icon)
+          else
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: palette.soft,
+                borderRadius: BorderRadius.circular(homePanelRadius),
+                border: Border.all(color: palette.line),
+              ),
+              child: Icon(icon, size: 22, color: palette.accentText),
             ),
-            child: Icon(icon, size: 22, color: palette.accentText),
-          ),
           const SizedBox(height: 14),
           Text(
             title,
@@ -80,7 +117,14 @@ class HomeStateView extends StatelessWidget {
           ],
           if (actionLabel != null) ...[
             const SizedBox(height: 14),
-            _action(palette, actionLabel, actionIcon),
+            if (useExpressiveControls(context, palette))
+              FilledButton.tonalIcon(
+                onPressed: onAction,
+                icon: actionIcon == null ? null : Icon(actionIcon, size: 18),
+                label: Text(actionLabel),
+              )
+            else
+              _action(palette, actionLabel, actionIcon),
           ],
         ],
       ),
@@ -135,6 +179,18 @@ class HomeFeedEmpty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (useExpressiveControls(context, palette)) {
+      return Center(
+        child: HomeStateView(
+          icon: icon,
+          title: title,
+          message: message,
+          actionLabel: actionLabel,
+          actionIcon: LucideIcons.rotate_ccw,
+          onAction: onRefresh,
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
       child: Column(
@@ -197,19 +253,22 @@ class HomeFeedError extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: palette.soft,
-              borderRadius: BorderRadius.circular(homePanelRadius),
-              border: Border.all(color: palette.line),
+          if (useExpressiveControls(context, palette))
+            const _StatusIcon(LucideIcons.cloud_off)
+          else
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: palette.soft,
+                borderRadius: BorderRadius.circular(homePanelRadius),
+                border: Border.all(color: palette.line),
+              ),
+              child: Icon(
+                LucideIcons.cloud_off,
+                size: 30,
+                color: HomePalette.accentOf(context),
+              ),
             ),
-            child: Icon(
-              LucideIcons.cloud_off,
-              size: 30,
-              color: HomePalette.accentOf(context),
-            ),
-          ),
           const SizedBox(height: 24),
           HomeCode('ERR / FEED', size: 9, color: palette.muted),
           const SizedBox(height: 10),
@@ -246,19 +305,29 @@ class HomeFeedError extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 24),
-          FilledButton.icon(
-            onPressed: onRetry,
-            icon: const Icon(LucideIcons.rotate_ccw, size: 16),
-            label: const Text('重试'),
-            style: FilledButton.styleFrom(
-              foregroundColor: Colors.white,
-              backgroundColor: HomePalette.accentStrongOf(context),
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 15),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(homePanelRadius),
+          if (useExpressiveControls(context, palette))
+            FilledButton.tonalIcon(
+              onPressed: onRetry,
+              icon: const Icon(LucideIcons.rotate_ccw, size: 18),
+              label: const Text('重试'),
+            )
+          else
+            FilledButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(LucideIcons.rotate_ccw, size: 16),
+              label: const Text('重试'),
+              style: FilledButton.styleFrom(
+                foregroundColor: Colors.white,
+                backgroundColor: HomePalette.accentStrongOf(context),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 15,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(homePanelRadius),
+                ),
               ),
             ),
-          ),
         ],
       ),
     );
@@ -284,13 +353,10 @@ class HomeFeedLoading extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: palette.muted,
-            ),
+          HomeLoadingIndicator(
+            diameter: 14,
+            color: palette.muted,
+            expressiveSize: 36,
           ),
           const SizedBox(width: 10),
           Text(message, style: TextStyle(fontSize: 13, color: palette.muted)),

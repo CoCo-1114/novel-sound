@@ -373,6 +373,13 @@ class LibraryStore implements ReaderStore {
     }
   }
 
+  /// A single readable record survives [historySnapshot]'s deduplication.
+  bool get hasHistory =>
+      isInitialized &&
+      _histBox.keys.any(
+        (key) => _historyRecord(_histBox.get(key), id: key.toString()) != null,
+      );
+
   List<Map<String, dynamic>> historySnapshot() {
     if (!isInitialized) return const [];
     historySnapshotBuilds++;

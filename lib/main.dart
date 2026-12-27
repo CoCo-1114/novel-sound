@@ -1352,6 +1352,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
         ? (index == _index ? 0.0 : null)
         : _foldOrigins[index];
     final position = start == null ? 1.0 : start - (travel ?? 0);
+    // At the hinge the incoming page needs its first layout immediately.
+    // A third tab beyond it stays hidden until it reaches the viewport.
+    final outside = index == _index ? position.abs() > 1 : position.abs() >= 1;
     return KeyedSubtree(
       key: ValueKey('root-tab-$index'),
       child: Offstage(
@@ -1360,7 +1363,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
             index != _premount &&
             (fade
                 ? index != _index && (travel == null || index != _previousTab)
-                : position.abs() >= 1),
+                : outside),
         child: _tabTransition(
           tab: index,
           fade: fade,

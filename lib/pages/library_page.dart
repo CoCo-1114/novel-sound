@@ -37,6 +37,8 @@ import '../services/classic_shelf_layout.dart';
 import '../services/classic_shelf_header_preferences.dart';
 import '../services/connectivity_status.dart';
 import '../services/desktop_platform.dart';
+import '../services/linux_platform.dart';
+import 'fanqie_shelf_update_page.dart';
 import '../services/imported_book_store.dart';
 import '../services/last_read_launcher.dart';
 import '../services/legado_reader_bridge.dart';
@@ -119,6 +121,7 @@ bool _isVideoKind(String kind) => kind == 'video' || kind == 'manju';
 /// （design §1.3 #10），菜单不再承载 switchGrid/switchDouble/switchList。
 enum _MenuAction {
   importBook('导入图书', CupertinoIcons.arrow_down_doc),
+  updateFanqie('更新番茄书架', CupertinoIcons.arrow_clockwise),
   cachedBooks('离线缓存', CupertinoIcons.tray_arrow_down),
   clearHistory('清空历史', CupertinoIcons.trash);
 

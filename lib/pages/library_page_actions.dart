@@ -485,16 +485,17 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         mainAxisSize: MainAxisSize.min,
         children: [
           for (final value in _MenuAction.values)
-            GlassMenuItem(
-              key: Key('library-menu-${value.name}'),
-              label: value.label,
-              icon: value.icon,
-              order: value.index,
-              enabled:
-                  value != _MenuAction.clearHistory ||
-                  _browseHistory.isNotEmpty,
-              onPressed: () => Navigator.pop(menu, value),
-            ),
+            if (value != _MenuAction.updateFanqie || !isLinuxDesktop)
+              GlassMenuItem(
+                key: Key('library-menu-${value.name}'),
+                label: value.label,
+                icon: value.icon,
+                order: value.index,
+                enabled:
+                    value != _MenuAction.clearHistory ||
+                    _browseHistory.isNotEmpty,
+                onPressed: () => Navigator.pop(menu, value),
+              ),
         ],
       ),
     );
@@ -502,10 +503,21 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     switch (action) {
       case _MenuAction.importBook:
         await _importLocalBook();
+      case _MenuAction.updateFanqie:
+        await _updateFanqieShelf();
       case _MenuAction.cachedBooks:
         _openCachedBooks();
       case _MenuAction.clearHistory:
         await _confirmClear();
+    }
+  }
+
+  Future<void> _updateFanqieShelf() async {
+    final count = await Navigator.of(context).push<int>(
+      MaterialPageRoute(builder: (_) => const FanqieShelfUpdatePage()),
+    );
+    if (mounted && count != null) {
+      _showSnack(count == 0 ? '所选小说已在书架中' : '已添加 $count 本小说到书架');
     }
   }
 

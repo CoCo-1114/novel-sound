@@ -90,7 +90,8 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         onSelected: _handleClassicMenu,
         itemBuilder: (context) => [
           for (final action in _ClassicMenuAction.values)
-            if (action != _ClassicMenuAction.filter || _tab != 1)
+            if ((action != _ClassicMenuAction.filter || _tab != 1) &&
+                (action != _ClassicMenuAction.updateFanqie || !isLinuxDesktop))
               PopupMenuItem(
                 key: Key('library-menu-${action.name}'),
                 value: action,
@@ -664,6 +665,8 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     switch (action) {
       case _ClassicMenuAction.importBook:
         unawaited(_importLocalBook());
+      case _ClassicMenuAction.updateFanqie:
+        unawaited(_updateFanqieShelf());
       case _ClassicMenuAction.cachedBooks:
         _openCachedBooks();
       case _ClassicMenuAction.filter:

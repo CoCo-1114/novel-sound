@@ -788,6 +788,10 @@ void main() {
       await pumpReaderAndSettle(tester);
       expect(find.byKey(const Key('library-menu-switchList')), findsNothing);
       expect(find.byKey(const Key('library-menu-importBook')), findsOneWidget);
+      expect(
+        find.byKey(const Key('library-menu-updateFanqie')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('library-menu-cachedBooks')), findsOneWidget);
       await tester.tapAt(const Offset(10, 10));
       await pumpReaderAndSettle(tester);

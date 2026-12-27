@@ -914,6 +914,7 @@ void main() {
       await pumpReaderAndSettle(tester);
       for (final name in [
         'importBook',
+        'updateFanqie',
         'cachedBooks',
         'filter',
         'categories',

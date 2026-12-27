@@ -499,6 +499,24 @@ class ShelfStore {
     return missing.length;
   }
 
+  /// Recheck inside the synchronous batch builder: a book added while the
+  /// preview was open must never be rewritten, even to fill a missing field.
+  Future<int> addMissingFanqie(Iterable<MediaItem> selected) async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    final writes = <String, dynamic>{};
+    final now = DateTime.now();
+    for (final item in selected) {
+      if (item.source != ShelfIdentity.fanqie || item.kind != 'book') continue;
+      final key = keyOf(item);
+      if (box.get(key) == null) writes[key] = _recordOf(item, now);
+    }
+    if (writes.isEmpty) return 0;
+    await box.putAll(writes);
+    _revision.value++;
+    return writes.length;
+  }
+
   /// Reuses the same shelf keys and card model. Enrich existing cards while
   /// preserving the user's local shelf ordering and collection membership.
   Future<int> mergeFanqie(Iterable<ShelfRecord> records) async {

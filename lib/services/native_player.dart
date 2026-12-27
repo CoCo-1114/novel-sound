@@ -176,6 +176,7 @@ class NativePlayer {
   /// A one-player override. Unlike the saved preference this forbids hardware
   /// fallback when a runtime recovery requires a software decoder.
   String? decoderOverride;
+  int? preloadOwner;
 
   static const _channel = AppMethodChannel('fqapp/native_player');
   static const _events = AppEventChannel('fqapp/native_player/events');
@@ -601,6 +602,7 @@ class NativePlayer {
             // 初始化插件的测试与冷启动挂住；由 `DecoderPreferenceCache` 在启动/变更时维护。
             'videoDecoder': DecoderPreferenceCache.current.name,
             if (decoderOverride != null) 'decoderOverride': decoderOverride,
+            if (preloadOwner != null) 'preloadOwner': preloadOwner,
             // 纯音频播放器才带上变速引擎：视频用内建 Sonic（音频与视频必须同步计时），
             // 只有听书能选系统混音器变速（issue #129）。值同样取内存里的偏好（启动时
             // load 过），理由与解码器偏好相同：起播路径上不能 await 读盘。

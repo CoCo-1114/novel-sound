@@ -32,6 +32,7 @@ import '../services/shelf_view_store.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
+import '../services/drama_cache_preferences.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../services/screen_capture_protection.dart';
@@ -260,8 +261,18 @@ class _SettingsPageState extends State<SettingsPage> {
               SettingsItem(
                 icon: CupertinoIcons.square_grid_2x2,
                 title: '界面布局',
-                subtitle: '导航顺序、底栏与书架顶栏',
-                keywords: const ['导航排序', '悬浮底栏', '隐藏首页', '搜索位置', '继续阅读'],
+                subtitle: '导航顺序、底栏、书架顶栏与首页排行榜',
+                keywords: const [
+                  '导航排序',
+                  '悬浮底栏',
+                  '隐藏首页',
+                  '搜索位置',
+                  '继续阅读',
+                  '首页排行榜样式',
+                  '普通封面',
+                  '立体书架',
+                  '平面轮播',
+                ],
                 onTap: (context, _) => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const ShellLayoutPage()),
@@ -417,6 +428,10 @@ class _SettingsPageState extends State<SettingsPage> {
                   if (dramaVisible) ...[
                     if (!isMediaDesktop) _playerLayoutItem(),
                     _muteWhenColdStartItem(),
+                    if (isAndroidPlatform) ...[
+                      _dramaPreloadItem(),
+                      _dramaPreloadItem(wifiOnly: true),
+                    ],
                     if (!isMediaDesktop) _videoDecoderItem(),
                   ],
                 ],
@@ -1462,6 +1477,49 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   // ── 短剧 ──────────────────────────────────────────────────────────────
+
+  SettingsItem _dramaPreloadItem({bool wifiOnly = false}) {
+    final prefs = DramaCachePreferences.instance;
+    final flag = wifiOnly ? prefs.preloadWifiOnly : prefs.preload;
+    final title = wifiOnly ? '仅在 Wi-Fi 下预加载短剧' : '短剧预加载';
+    final note = wifiOnly ? '关闭后允许使用移动流量预加载，不影响整集缓存设置' : '提前缓冲下一集或下一部短剧的开头';
+    const icon = CupertinoIcons.forward_end;
+    Future<void> save(BuildContext context, bool next) async {
+      final saved = await (wifiOnly
+          ? prefs.setPreloadWifiOnly(next)
+          : prefs.setPreload(next));
+      if (saved || !context.mounted || flag.value != next) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('短剧预加载设置本次已生效，但未能保存'),
+          action: SnackBarAction(
+            label: '重试',
+            onPressed: () {
+              if (context.mounted && flag.value == next) {
+                unawaited(save(context, next));
+              }
+            },
+          ),
+        ),
+      );
+    }
+
+    return SettingsItem(
+      title: title,
+      subtitle: note,
+      icon: icon,
+      rowBuilder: (_) => ValueListenableBuilder<bool>(
+        valueListenable: flag,
+        builder: (context, value, _) => SettingsToggleRow(
+          title: title,
+          description: note,
+          icon: icon,
+          value: value,
+          onChanged: (next) => save(context, next),
+        ),
+      ),
+    );
+  }
 
   /// 官方设置项「开启应用时默认静音」（`GlobalMuteConfig` 标题，持久层
   /// `open_mute_when_cold_start`，默认 false＝有声起播）。

@@ -60,6 +60,7 @@ import 'services/sync/multi_device_sync_service.dart';
 import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
 import 'services/drama_cache_preferences.dart';
+import 'services/drama_preloader.dart';
 import 'services/audio_preferences.dart';
 import 'services/drama_feature_preferences.dart';
 import 'services/drama_mute_preferences.dart';
@@ -406,6 +407,7 @@ Future<void> _loadLocalData() async {
   // 自动暂停下载队列，半成品保留。监听失败只退化为「无自动暂停」。
   try {
     Connectivity().onConnectivityChanged.listen((results) {
+      DramaPreloader.network.value = results;
       final view = foldConnectivity(results);
       DramaDownloader.instance.updateConnectivity(
         online: view.online,
@@ -415,7 +417,7 @@ Future<void> _loadLocalData() async {
         online: view.online,
         metered: view.metered,
       );
-    });
+    }, onError: (Object _) => DramaPreloader.network.value = const []);
   } catch (_) {
     // 监听连通性只为自动暂停下载；拿不到不构成启动失败，但值得留一条记录，
     // 否则「断网没自动暂停」会被当成下载器自己的 bug。

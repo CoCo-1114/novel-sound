@@ -119,6 +119,13 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
   bool _clearingAll = false;
   bool _pumping = false;
 
+  /// 短时预加载只避让真正排队或正在传输的集。暂停、失败不能阻断播放。
+  bool isScheduled(String itemId) {
+    final status = _tasks[itemId]?.snapshot.status;
+    return status == DramaDownloadStatus.waiting ||
+        status == DramaDownloadStatus.downloading;
+  }
+
   void updateConnectivity({required bool online, bool metered = false}) {
     if (online && !metered) return;
     pauseAll(reason: online ? '已切换至计费网络，下载已暂停' : '网络已断开，下载已暂停');

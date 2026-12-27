@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,11 +10,50 @@ import 'desktop_shell_scope.dart';
 import 'desktop_window_bar.dart';
 import 'home/home_design.dart';
 
-final desktopTab = ValueNotifier<int>(0);
+final desktopTab = DesktopTabs();
+
+/// 桌面端主导航用保活的标签页，不会为切换标签创建路由。
+class DesktopTabs extends ValueNotifier<int> {
+  DesktopTabs() : super(0);
+
+  final _previous = <int>[];
+
+  void reset(int initial) {
+    _previous.clear();
+    super.value = initial;
+  }
+
+  @override
+  set value(int next) {
+    if (value == next) return;
+    // 每个标签只保留最近一次访问，连续后退不会在两页间循环。
+    _previous.remove(next);
+    _previous.add(value);
+    super.value = next;
+  }
+
+  void back() {
+    final visible = ShellLayoutStore.instance.value.visibleIds(
+      DramaFeaturePreferences.visible,
+    );
+    while (_previous.isNotEmpty) {
+      final tab = _previous.removeLast();
+      if (visible.contains(tab)) {
+        super.value = tab;
+        return;
+      }
+    }
+  }
+}
 
 class DesktopAppFrame extends StatefulWidget {
-  const DesktopAppFrame({super.key, required this.child});
+  const DesktopAppFrame({
+    super.key,
+    required this.child,
+    this.windowsChrome = true,
+  });
   final Widget child;
+  final bool windowsChrome;
 
   static const _destinations = <({IconData icon, String label})>[
     (icon: LucideIcons.house, label: '首页'),
@@ -31,6 +71,22 @@ class _DesktopAppFrameState extends State<DesktopAppFrame> {
   // clean-screen/reader chrome reparenting so playback and reading state stay
   // mounted in place.
   final _childKey = GlobalKey();
+  int? _handledBackPointer;
+
+  Future<void> _onPointerDown(PointerDownEvent event) async {
+    if (event.kind != PointerDeviceKind.mouse ||
+        event.buttons != kBackMouseButton) {
+      return;
+    }
+    // 正文先收到同一次按下，已回到阅读位置时不能再弹出整个阅读页。
+    if (_handledBackPointer == event.pointer) {
+      _handledBackPointer = null;
+      return;
+    }
+    final nav = DesktopPlatform.navigatorKey.currentState;
+    if (nav == null || await nav.maybePop()) return;
+    if (mounted && nav.mounted) desktopTab.back();
+  }
 
   void _select(int index) {
     if (index == 1 && !DramaFeaturePreferences.visible) return;
@@ -48,9 +104,21 @@ class _DesktopAppFrameState extends State<DesktopAppFrame> {
   }
 
   @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.opaque,
+    onPointerDown: _onPointerDown,
+    child: widget.windowsChrome
+        ? _windowsFrame(context)
+        : DesktopShellScope(
+            hasFrame: false,
+            onMouseBackHandled: (pointer) => _handledBackPointer = pointer,
+            child: widget.child,
+          ),
+  );
+
   // MaterialApp.builder is above its Navigator. The frame's own tooltips need
   // an overlay here; the page Navigator below cannot host a sibling's tooltip.
-  Widget build(BuildContext context) {
+  Widget _windowsFrame(BuildContext context) {
     final hostedChild = KeyedSubtree(key: _childKey, child: widget.child);
     return Overlay.wrap(
       child: ListenableBuilder(
@@ -89,6 +157,7 @@ class _DesktopAppFrameState extends State<DesktopAppFrame> {
           final roundedCorner = chromeVisible && !hideNavPane;
           return DesktopShellScope(
             hasFrame: chromeVisible,
+            onMouseBackHandled: (pointer) => _handledBackPointer = pointer,
             child: Material(
               type: chromeVisible
                   ? MaterialType.canvas

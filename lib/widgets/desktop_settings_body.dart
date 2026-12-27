@@ -25,7 +25,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
   TextEditingController get _search => widget.search ?? _localSearch;
   int _selected = 0;
   String? _highlightedTitle;
-  int _navigation = 0;
+  var _navigator = GlobalKey<NavigatorState>();
 
   @override
   void didUpdateWidget(DesktopSettingsBody oldWidget) {
@@ -34,6 +34,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
     final index = widget.categories.indexWhere(
       (item) => item.stableId == selectedId,
     );
+    if (index < 0) _navigator = GlobalKey<NavigatorState>();
     _selected = index < 0 ? 0 : index;
   }
 
@@ -42,7 +43,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
     setState(() {
       _selected = widget.categories.indexOf(category);
       _highlightedTitle = itemTitle;
-      _navigation++;
+      _navigator = GlobalKey<NavigatorState>();
     });
     _search.clear();
     _searchChanged('');
@@ -63,6 +64,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final category = widget.categories[_selected];
+    final searching = _search.text.isNotEmpty;
     return LayoutBuilder(
       builder: (context, constraints) {
         final railWidth = constraints.maxWidth >= 960 ? 264.0 : 232.0;
@@ -103,9 +105,15 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
             Expanded(
               child: ColoredBox(
                 color: palette.canvas,
-                child: KeyedSubtree(
-                  key: ValueKey('${category.stableId}-$_navigation'),
+                child: NavigatorPopHandler<Object?>(
+                  key: ObjectKey(_navigator),
+                  // 搜索时由外层先清空搜索。编辑器可通过 PopScope 确认放弃修改。
+                  enabled: !searching,
+                  onPopWithResult: (_) {
+                    if (!searching) _navigator.currentState?.maybePop();
+                  },
                   child: Navigator(
+                    key: _navigator,
                     onGenerateRoute: (_) => MaterialPageRoute<void>(
                       builder:
                           category.pageBuilder ??

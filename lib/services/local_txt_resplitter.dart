@@ -92,7 +92,12 @@ class LocalTxtResplitter {
     final byId = {
       for (var i = 0; i < old.length; i++) existing.chapters[i].itemId: old[i],
     };
-    _TxtChapter original(String id) => byId[id] ?? (throw _unmapped);
+    // The source may have gained or lost chapters since the first import.
+    // Only a surviving cut can keep its old ID, regardless of its ordinal.
+    final oldStarts = {for (var i = 0; i < old.length; i++) old[i].start: i};
+    final retained = {
+      for (var i = 0; i < next.length; i++) i: ?oldStarts[next[i].start],
+    };
     ({int index, int offset}) locate(int raw) {
       var low = 0;
       var high = next.length - 1;
@@ -137,15 +142,23 @@ class LocalTxtResplitter {
       bookId: bookId,
       normalizedSource: normalizedSource,
       split: split,
-      migrate: (updated, backup) {
+      previous: existing,
+      retainedChapters: retained,
+      migrate: (updated, install) {
         String id(int index) => updated.chapters[index].itemId;
         ReaderBookmark moveBookmark(ReaderBookmark mark) {
-          final pos = locate(original(mark.chapterId).toRaw(mark.sourceOffset));
+          // A source update may have removed an annotated chapter. Keep
+          // orphaned records available without binding them to another cut.
+          final original = byId[mark.chapterId];
+          if (original == null) return mark;
+          final pos = locate(original.toRaw(mark.sourceOffset));
           migratedBookmarks++;
           return ReaderBookmark(
             bookId: bookId,
             chapterId: id(pos.index),
-            title: updated.chapters[pos.index].title,
+            title: mark.title == original.title
+                ? updated.chapters[pos.index].title
+                : mark.title,
             text: mark.text,
             note: mark.note,
             sourceOffset: pos.offset,
@@ -154,7 +167,9 @@ class LocalTxtResplitter {
         }
 
         ReaderUnderline moveParagraph(ReaderUnderline mark) {
-          final blocks = original(mark.chapterId).blocks;
+          final original = byId[mark.chapterId];
+          if (original == null) return mark;
+          final blocks = original.blocks;
           final ordinal = mark.blockIndex + 1;
           if (mark.paraIndex != null ||
               ordinal <= 0 ||
@@ -181,7 +196,9 @@ class LocalTxtResplitter {
         }
 
         ReaderRangeUnderline moveRange(ReaderRangeUnderline mark) {
-          final (first, last) = original(mark.chapterId).range(mark);
+          final original = byId[mark.chapterId];
+          if (original == null) return mark;
+          final (first, last) = original.range(mark);
           final start = locate(first);
           final end = locate(last);
           final target = next[start.index];
@@ -210,15 +227,17 @@ class LocalTxtResplitter {
         // Both storage queues stay locked until the last write succeeds.
         return bookmarks.remapBook(
           bookId,
-          backup,
           moveBookmark,
-          () => underlines.remapBook(
+          (bookmarkPlan) => underlines.remapBook(
             bookId,
-            backup: backup,
             paragraph: moveParagraph,
             selection: moveRange,
-            commit: () => history.save(
-              {
+            commit: (underlinePlan) => install(
+              bookmarkPlan,
+              underlinePlan,
+              history: history,
+              previousPosition: saved,
+              position: {
                 ...?saved,
                 'id': bookId,
                 'kind': 'book',
@@ -228,30 +247,19 @@ class LocalTxtResplitter {
                 'episode': mappedPos.index,
                 'chapterCount': updated.chapters.length,
                 'textOffset': mappedPos.offset,
+                'sourceTextLength': length,
                 'positionVersion': 2,
                 'progress':
                     (mappedPos.index + fraction) / updated.chapters.length,
                 'time': DateTime.now().millisecondsSinceEpoch,
               },
-              createHistory: saved != null,
-              requireWrite: true,
             ),
           ),
         );
       },
     );
 
-    // Clear stale manual chapter content edits for this book so old chapter
-    // indices never overwrite newly split chapters.
-    try {
-      if (config.values.containsKey('chapterContentEdits')) {
-        await styles.updateBook(bookId, {
-          'chapterContentEdits': const <String, String>{},
-        });
-      }
-    } catch (_) {}
-
-    // 重切复用 `bookId:chapter:i`，旧 AI 校对状态和共享结果必须一起失效，
+    // 重切可能保留原章节 ID，旧 AI 校对状态和共享结果必须一起失效，
     // 否则全本校对恢复旧的“已校过（缓存）/失败”后会跳过新正文。
     // Fence old status writes before signalling the old runner to stop.
     final clearStatuses = AiReadingController.instance.clearBookChapterStatuses(

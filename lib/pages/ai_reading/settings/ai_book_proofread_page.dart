@@ -10,6 +10,7 @@ import '../../../services/ai_reading/ai_request_foreground.dart';
 import '../../../services/api_client.dart';
 import '../../../services/chapter_cache_store.dart';
 import '../../../services/imported_book_store.dart';
+import '../../../services/last_read_launcher.dart';
 import '../../../services/library_store.dart';
 import '../../../services/reader_chapter_order.dart';
 import '../../../services/reader_history.dart';
@@ -1067,17 +1068,46 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     if (action == 'read' && mounted && chapterIndex != null) {
       final shuqi = _shuqiLoader;
       final local = _isLocalBook;
+      var chapters = _sourceChapters;
+      if (local) {
+        final route = ModalRoute.of(context);
+        final book = await LocalBookUpdateActions(
+          context,
+        ).bookForReading(_importedBooks, widget.bookId);
+        if (!mounted || route?.isCurrent == false) return;
+        if (book == null || book.chapters.isEmpty) {
+          _snack('本地书籍不存在或已损坏，请重新导入后重试');
+          return;
+        }
+        chapters = book.chapters;
+      }
       // ReaderPage 会再次应用 ReaderChapterOrder，这里要传源顺序目录与索引。
-      final sourceIndex = _sourceChapters.indexWhere(
+      final sourceIndex = chapters.indexWhere(
         (chapter) => chapter.itemId == entry.chapterId,
       );
-      if (sourceIndex < 0) return;
+      if (sourceIndex < 0) {
+        if (local) {
+          _snack('原文件已更新，所选章节已不存在');
+          _scheduleRetiredRunnerRebind();
+        }
+        return;
+      }
       final cover = shuqi == null || widget.readerBuilder != null
           ? ''
           : await _shuqiCover();
       if (!mounted) return;
       final page =
-          widget.readerBuilder?.call(context, entry.chapterId, chapterIndex) ??
+          widget.readerBuilder?.call(
+            context,
+            entry.chapterId,
+            local
+                ? ReaderChapterOrder.instance
+                      .chapters(widget.bookId, chapters)
+                      .indexWhere(
+                        (chapter) => chapter.itemId == entry.chapterId,
+                      )
+                : chapterIndex,
+          ) ??
           ReaderPage(
             bookId: widget.bookId,
             title: widget.title,
@@ -1085,7 +1115,7 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
             shelfItem: shuqi == null
                 ? null
                 : widget.shelfItem?.copyWith(cover: cover),
-            chapters: _sourceChapters,
+            chapters: chapters,
             startIndex: sourceIndex,
             localOnly: shuqi != null || local,
             canRefreshChapter: shuqi == null ? null : true,

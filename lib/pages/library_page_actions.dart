@@ -245,6 +245,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         await _togglePinSingle(entry);
       case ShelfQuickAction.editInfo:
         await _editBookInfo(entry);
+      case ShelfQuickAction.linkOriginalFile:
+        await _linkOriginalFile(entry.item);
       case ShelfQuickAction.moveCategory:
         await _moveSingleToCategory(entry);
       case ShelfQuickAction.exportEpub:
@@ -252,6 +254,57 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         await _exportShelfBook(entry);
       case ShelfQuickAction.remove:
         await _removeSingleFromShelf(entry);
+    }
+  }
+
+  Future<void> _linkOriginalFile(MediaItem item) async {
+    if (_importingBook) return;
+    setState(() => _importingBook = true);
+    try {
+      final actions = LocalBookUpdateActions(context);
+      final updated = await ImportedBookStore.instance.linkOriginalFile(
+        item.id,
+        beforeMigrate: actions.beforeMigrate,
+        confirmEditConflicts: actions.confirmEditConflicts,
+        confirm: (name) async {
+          if (!mounted) return false;
+          return await showDialog<bool>(
+                context: context,
+                builder: (dialogContext) => AlertDialog(
+                  title: const Text('关联原文件'),
+                  scrollable: true,
+                  content: Text(
+                    '用「$name」更新《${item.title}》的正文和目录？\n\n以后每次打开都会检查这个文件。原文件不会被修改，无法读取时会保留上次的副本。',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogContext, false),
+                      child: const Text('取消'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(dialogContext, true),
+                      child: const Text('关联并更新'),
+                    ),
+                  ],
+                ),
+              ) ??
+              false;
+        },
+        selectTxtEncoding: (name) async =>
+            mounted ? _selectImportTxtEncoding(name) : null,
+      );
+      if (updated == null) return;
+      await onLocalBookUpdated(updated);
+      if (mounted) {
+        _load();
+        _showSnack('已关联原文件并更新书籍');
+      }
+    } catch (error) {
+      if (mounted) {
+        _showSnack(error is FormatException ? error.message : '无法关联原文件，已保留原书');
+      }
+    } finally {
+      if (mounted) setState(() => _importingBook = false);
     }
   }
 
@@ -630,17 +683,21 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       String? folderName;
       if (choice == 'folder') {
         final folder = await ImportedBookStore.instance.pickBookFolder();
-        if (folder == null || !mounted) return;
+        if (folder == null) return;
         folderName = folder.folderName;
         folderTruncated = folder.truncated;
         descriptors = folder.files;
         if (descriptors.isEmpty) {
-          _showSnack('文件夹「$folderName」中未找到 TXT 或 EPUB 文件');
+          if (mounted) _showSnack('文件夹「$folderName」中未找到 TXT 或 EPUB 文件');
           return;
         }
       } else {
         descriptors = await ImportedBookStore.instance.pickBookFiles();
-        if (descriptors == null || descriptors.isEmpty || !mounted) return;
+        if (descriptors == null || descriptors.isEmpty) return;
+      }
+      if (!mounted) {
+        await ImportedBookStore.instance.releasePickedBooks();
+        return;
       }
       await _runBatchImport(
         descriptors,
@@ -740,13 +797,15 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     }
     if (!mounted) return;
     if (result.imported.isNotEmpty) _load();
-    if (descriptors.length == 1 &&
+    if (result.grantLimitedCopies.isEmpty &&
+        descriptors.length == 1 &&
         result.imported.length == 1 &&
         result.failures.isEmpty) {
       _showSnack('已导入《${result.imported.first.title}》');
       return;
     }
-    if (result.failures.isEmpty &&
+    if (result.grantLimitedCopies.isEmpty &&
+        result.failures.isEmpty &&
         result.skippedDuplicates.isEmpty &&
         !folderTruncated) {
       _showSnack('已批量导入 ${result.imported.length} 本书籍');
@@ -769,6 +828,13 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
                   '${result.skippedDuplicates.isNotEmpty ? '，跳过重复 ${result.skippedDuplicates.length} 本' : ''}'
                   '${result.failures.isNotEmpty ? '，失败 ${result.failures.length} 本' : ''}。',
                 ),
+                if (result.grantLimitedCopies.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    '系统文件授权名额不足，以下 ${result.grantLimitedCopies.length} 本书只导入了副本，原文件修改后不会自动更新。',
+                  ),
+                  SelectableText(result.grantLimitedCopies.join('\n')),
+                ],
                 if (folderTruncated)
                   const Padding(
                     padding: EdgeInsets.only(top: 6),
@@ -938,7 +1004,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       item,
       readerStore: widget.readerStore,
     );
-    if (!opened && mounted) {
+    if (!opened && mounted && ModalRoute.of(context)?.isCurrent != false) {
       _showSnack('本地书籍文件不可用');
     }
   }

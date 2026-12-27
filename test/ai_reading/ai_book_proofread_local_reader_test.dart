@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -28,10 +29,98 @@ void main() {
 
   tearDownAll(disposeReaderPortTestConfiguration);
 
+  Future<void> waitFor(WidgetTester tester, Finder target) async {
+    for (var i = 0; i < 200 && target.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(target, findsOneWidget);
+  }
+
+  for (final deleted in [false, true]) {
+    testWidgets(deleted ? '原文件删除所选章节后校对页不打开其他章节' : '从校对结果阅读会检查原文件并按新目录定位章节', (
+      tester,
+    ) async {
+      AiBookProofread.resetShared();
+      addTearDown(AiBookProofread.resetShared);
+      await prepareReaderPortTestConfiguration(tester, localBookUpdates: true);
+      const channel = MethodChannel('fqapp/local_books');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const tail = '第二章 继续\n更多本地正文。\n\n第三章 结束\n最后一段。';
+      const original = '第一章 开始\n本地校对阅读证文。\n\n$tail';
+      final revised = deleted
+          ? tail
+          : '第零章 前言\n新增的前言。\n\n第一章 开始\n本地校对阅读正文。\n\n$tail';
+      var reads = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'readBookSource') {
+          reads++;
+          return {'name': '校对.txt', 'bytes': utf8.encode(revised)};
+        }
+        return switch (call.method) {
+          'pickBookFile' => {
+            'name': '校对.txt',
+            'bytes': utf8.encode(original),
+            'sourceToken': 'source',
+          },
+          'retainPickedBook' => true,
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final imported = await tester.runAsync(() async {
+        await LibraryStore.instance.init();
+        await ShelfStore.instance.init();
+        return ImportedBookStore.instance.pickAndImport();
+      });
+      final book = imported!;
+      final first = book.chapters.first;
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: AiBookProofreadPage(
+            bookId: book.id,
+            title: book.title,
+            aiReadyOverride: true,
+            priorLoader: (_) async =>
+                AiProofreadPriorHistory(cachedChapterIds: {first.itemId}),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      final previous = AiBookProofread.retained(book.id)!;
+      await tester.tap(
+        find.byKey(ValueKey('ai_proofread_entry_${first.itemId}')),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(reads, 0);
+      await tester.tap(find.byKey(const ValueKey('ai_proofread_open_reader')));
+      final target = deleted
+          ? find.text('原文件已更新，所选章节已不存在')
+          : find.textContaining('本地校对阅读正文');
+      await waitFor(tester, target);
+      await pumpReaderAndSettle(tester);
+      expect(reads, 1);
+      expect(previous.isRetired, isTrue);
+      if (deleted) {
+        expect(find.byType(ReaderPage), findsNothing);
+      } else {
+        final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+        expect(reader.chapters, hasLength(4));
+        expect(reader.startIndex, 1);
+        expect(reader.chapters[reader.startIndex].itemId, first.itemId);
+      }
+      await pumpReaderWidget(tester, const SizedBox.shrink());
+      await pumpReaderAndSettle(tester);
+    });
+  }
+
   testWidgets('本地导入书的校对条目可以在阅读器中打开并读取本地正文', (tester) async {
     AiBookProofread.resetShared();
     addTearDown(AiBookProofread.resetShared);
-    await prepareReaderPortTestConfiguration(tester);
+    await prepareReaderPortTestConfiguration(tester, localBookUpdates: true);
     final imported = await tester.runAsync(() async {
       await LibraryStore.instance.init();
       await ShelfStore.instance.init();
@@ -46,6 +135,7 @@ void main() {
       () => ReaderChapterOrder.instance.setReversed(book.id, true),
     );
     addTearDown(() => ReaderChapterOrder.instance.setReversed(book.id, false));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     var priorIds = {first.itemId};
     await pumpReaderWidget(
       tester,
@@ -70,6 +160,9 @@ void main() {
       findsOneWidget,
     );
     await tester.tap(find.byKey(const ValueKey('ai_proofread_open_reader')));
+    await waitFor(tester, find.byType(ReaderPage));
+    await pumpReaderAndSettle(tester);
+    await waitFor(tester, find.textContaining('本地校对阅读正文'));
     await pumpReaderAndSettle(tester);
 
     final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));

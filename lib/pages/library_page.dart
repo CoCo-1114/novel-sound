@@ -176,6 +176,14 @@ class LibraryPage extends StatefulWidget {
   /// 独立页面/测试把它设成宿主的下标即可；默认按主壳层的顺序取 2。
   final int shellIndex;
 
+  /// Offstage warm-up reads local records only. Covers, update checks and
+  /// cache scans still wait for the first visible visit.
+  final bool prepareLocalRecords;
+
+  /// Only defer the cache scan while the shell is sliding into the shelf.
+  /// Cover and progress animations must not delay offline filter results.
+  final Animation<double>? shellTransition;
+
   /// Optional cache-miss counter for focused large-shelf widget tests.
   @visibleForTesting
   final ValueNotifier<int>? debugVisibleProjectionBuildCount;
@@ -200,6 +208,8 @@ class LibraryPage extends StatefulWidget {
     this.updateSnapshotLoader,
     this.updateCheckInterval = const Duration(minutes: 10),
     this.shellIndex = 2,
+    this.prepareLocalRecords = false,
+    this.shellTransition,
     this.debugVisibleProjectionBuildCount,
     this.debugRecentReaderBuilder,
   });
@@ -525,6 +535,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _readTimeChanges = LibraryStore.instance.readTimeListenable
       ..addListener(_readTimeChanged);
     _shelfChanges = ShelfStore.instance.listenable..addListener(_shelfChanged);
+    if (widget.prepareLocalRecords) _readShelfRecords();
     _viewChanges = ShelfViewStore.instance..addListener(_presentationChanged);
     _classicLayout = ClassicShelfLayout.instance
       ..addListener(_presentationChanged);
@@ -683,27 +694,26 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       return;
     }
     _cacheScanScheduled = true;
-    final binding = WidgetsBinding.instance;
-    binding.addPostFrameCallback((_) {
+    _afterTransition(() {
       _cacheScanScheduled = false;
       if (mounted && _visible && !_cacheScanComplete) unawaited(_scanCache());
-    });
-    binding.ensureVisualUpdate();
+    }, shellOnly: true);
   }
 
   /// Wait for transition frames without polling the event loop. An idle
   /// scheduler task retries with zero-delay timers while animations run,
   /// which can spin forever when a widget test advances its fake clock.
-  /// Bound the frame wait so a persistent animation cannot starve the
-  /// background update sweep.
-  void _afterTransition(VoidCallback callback) {
+  /// Bound the wait for unrelated animations during background updates.
+  /// The finite shell transition can exceed 30 frames on high-refresh screens.
+  void _afterTransition(VoidCallback callback, {bool shellOnly = false}) {
     var frames = 0;
     final binding = WidgetsBinding.instance;
     void afterFrame(Duration _) {
       if (mounted &&
           _visible &&
-          binding.transientCallbackCount > 0 &&
-          frames++ < 30) {
+          (shellOnly
+              ? widget.shellTransition?.isAnimating == true
+              : binding.transientCallbackCount > 0 && frames++ < 30)) {
         binding.addPostFrameCallback(afterFrame);
         return;
       }
@@ -1044,24 +1054,26 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     }
   }
 
+  void _readShelfRecords() {
+    final records = ShelfStore.instance.records();
+    final collection = [
+      for (final record in records)
+        if (_isVideoKind(record.item.kind)) record,
+    ];
+    if (!_sameShelfRecords(_shelfRecordSnapshot, records)) {
+      _shelfDirty = true;
+    }
+    if (!_sameShelfRecords(_collectionRecordSnapshot, collection)) {
+      _collectionDirty = true;
+    }
+    _shelfRecordSnapshot = records;
+    _collectionRecordSnapshot = collection;
+    _shelfRecordsDirty = false;
+  }
+
   void _load() {
     if (!mounted || !_visible) return;
-    if (_shelfRecordsDirty) {
-      final records = ShelfStore.instance.records();
-      final collection = [
-        for (final record in records)
-          if (_isVideoKind(record.item.kind)) record,
-      ];
-      if (!_sameShelfRecords(_shelfRecordSnapshot, records)) {
-        _shelfDirty = true;
-      }
-      if (!_sameShelfRecords(_collectionRecordSnapshot, collection)) {
-        _collectionDirty = true;
-      }
-      _shelfRecordSnapshot = records;
-      _collectionRecordSnapshot = collection;
-      _shelfRecordsDirty = false;
-    }
+    if (_shelfRecordsDirty) _readShelfRecords();
 
     var historyChanged = false;
     if (_historySnapshot == null) {

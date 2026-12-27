@@ -787,7 +787,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return PopScope(
       canPop: _search.text.isEmpty,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _clearSearch();
+        if (!didPop && _search.text.isNotEmpty) _clearSearch();
       },
       child: body,
     );

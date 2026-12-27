@@ -73,6 +73,17 @@ class AiReadingController extends ChangeNotifier {
   final _chapterStatusGenerations = <String, int>{};
   Future<void> _statusMutationTail = Future<void>.value();
 
+  /// Rebase the idle queue before a widget test discards its fake async zone.
+  @visibleForTesting
+  Future<void> drainStatusWritesForTesting() async {
+    Future<void> pending;
+    do {
+      pending = _statusMutationTail;
+      await pending;
+    } while (!identical(pending, _statusMutationTail));
+    _statusMutationTail = Future<void>.value();
+  }
+
   (int, int) _statusGeneration(String bookId, String chapterId) => (
     _bookStatusGenerations[bookId] ?? 0,
     _chapterStatusGenerations[_chapterKey(bookId, chapterId)] ?? 0,

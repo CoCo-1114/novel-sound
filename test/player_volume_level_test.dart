@@ -137,6 +137,21 @@ void main() {
     expect(PlayerPanelPreferences.volumeLevel, .4);
   });
 
+  test('mute listeners see the selected level when sound comes back', () {
+    final levels = <double>[];
+    void record() => levels.add(PlayerPanelPreferences.playbackVolume);
+    final mute = PlayerPanelPreferences.defaultMuteListenable;
+    mute.addListener(record);
+    addTearDown(() => mute.removeListener(record));
+
+    PlayerPanelPreferences.setDefaultMute(true);
+    PlayerPanelPreferences.selectVolume(.4);
+    PlayerPanelPreferences.selectVolume(0);
+    PlayerPanelPreferences.selectVolume(.01);
+    expect(levels, [0, .4, 0, .01]);
+    expect(PlayerPanelPreferences.volumeLevel, .4);
+  });
+
   test('the chosen level is persisted and loaded on the next start', () async {
     PlayerPanelPreferences.selectVolume(.6);
     await Future<void>.delayed(const Duration(milliseconds: 500));

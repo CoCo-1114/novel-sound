@@ -1603,6 +1603,11 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     illustrationScope: _illustrationScopeFor(chapter),
     ordinalParagraphIdeas: widget.ordinalParagraphIdeas,
     paragraphBubbles: bubblesVisible ? ideas.bubbleCounts : const {},
+    // Picture discussions are positional. An edited chapter can reorder them.
+    allowImageBubbles:
+        chapter.version.isEmpty ||
+        ideas.itemVersion.isEmpty ||
+        chapter.version == ideas.itemVersion,
     paragraphBubbleVariants: bubblesVisible ? ideas.bubbleVariants : const {},
     underlinedParagraphs: underlines,
     paragraphUnderlineColors: {

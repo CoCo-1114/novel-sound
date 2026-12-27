@@ -162,6 +162,62 @@ void main() {
     onClearFinishedNovels: onClearFinished,
   );
 
+  testWidgets('下载管理列出空章，可按章节 ID 单独补下载或只补其余缺章', (tester) async {
+    final requests = <String>[];
+    var recovered = false;
+    final task = WholeBookDownload.start(
+      cache: MemoryChapterCache(),
+      book: CachedBook(
+        id: 'gaps',
+        title: '山间小记',
+        chapters: [
+          for (var i = 1; i <= 5; i++)
+            Chapter(itemId: 'c$i', title: '第$i章', volumeName: ''),
+        ],
+      ),
+      loader: (chapter) async {
+        requests.add(chapter.itemId);
+        if (!recovered && {'c2', 'c4'}.contains(chapter.itemId)) return '';
+        return _okText('正文');
+      },
+      startIndex: 0,
+      count: 5,
+    );
+    final manager = DownloadManager(
+      audioDownloader: audioDownloader,
+      dramaDownloader: dramaDownloader,
+      comics: comicDownloads,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CachedLibraryPage(library: library, downloadManager: manager),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(task.value.incomplete, isTrue);
+    expect(find.text('待补下载'), findsOneWidget);
+    expect(find.textContaining('已保存 3/5 章'), findsOneWidget);
+    expect(find.text('下载失败'), findsNothing);
+    await tester.tap(find.text('查看缺失章节（2）'));
+    await tester.pumpAndSettle();
+    expect(find.text('第2章'), findsOneWidget);
+    expect(find.text('第4章'), findsOneWidget);
+    expect(find.text('第3章'), findsNothing);
+    requests.clear();
+    recovered = true;
+    await tester.tap(find.byKey(const ValueKey('retry-missing-text-c4')));
+    await tester.pumpAndSettle();
+    expect(requests, ['c4']);
+    expect(task.value.missingTextChapters.single.itemId, 'c2');
+    expect(find.textContaining('已保存 4/5 章'), findsOneWidget);
+    await tester.tap(find.text('补下载缺章'));
+    await tester.pumpAndSettle();
+    expect(requests, ['c4', 'c2']);
+    expect(task.value.completed, 5);
+    expect(find.text('已完成'), findsOneWidget);
+    expect(find.textContaining('查看缺失章节'), findsNothing);
+  });
+
   testWidgets(
     'empty state renders download management title and clean notice',
     (tester) async {

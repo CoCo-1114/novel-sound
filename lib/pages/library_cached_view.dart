@@ -236,11 +236,11 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     );
   }
 
-  void _retryTask(DownloadTaskItem task) {
+  void _retryTask(DownloadTaskItem task, {Chapter? chapter}) {
     unawaited(
       _runTaskAction(
         task,
-        () => _downloads.retry(task),
+        () => _downloads.retry(task, chapter: chapter),
         errorMessage: '重试失败，请检查网络后再试',
       ),
     );
@@ -271,12 +271,16 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     final failed = tasks
         .where((t) => t.status == DownloadTaskStatus.failed)
         .length;
+    final incomplete = tasks
+        .where((t) => t.status == DownloadTaskStatus.incomplete)
+        .length;
     final completed = tasks
         .where((t) => t.status == DownloadTaskStatus.completed)
         .length;
     final parts = <String>[
       if (active > 0) '进行中 $active',
       if (paused > 0) '已暂停 $paused',
+      if (incomplete > 0) '待补下载 $incomplete',
       if (failed > 0) '失败 $failed',
       if (completed > 0) '已完成 $completed',
     ];
@@ -650,6 +654,9 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                   onResume: task.canResume ? () => _resumeTask(task) : null,
                   onCancel: task.canCancel ? () => _cancelTask(task) : null,
                   onRetry: task.canRetry ? () => _retryTask(task) : null,
+                  onRetryChapter: task.status == DownloadTaskStatus.incomplete
+                      ? (chapter) => _retryTask(task, chapter: chapter)
+                      : null,
                   onOpen: cachedEntry == null
                       ? null
                       : () => unawaited(_open(cachedEntry)),

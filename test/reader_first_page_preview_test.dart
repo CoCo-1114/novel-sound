@@ -142,6 +142,53 @@ void main() {
     );
   });
 
+  testWidgets(
+    'height-only resize keeps a saved page and cancels stale reflow',
+    (tester) async {
+      const initialSize = Size(900, 560);
+      await tester.binding.setSurfaceSize(initialSize);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = MemoryReaderStore();
+      await pumpReaderWidget(tester, MaterialApp(home: _reader(store)));
+      await pumpReaderAndSettle(tester);
+      ReaderPagedView pager() => tester.widget<ReaderPagedView>(_pager);
+      Future<void> nextPage() async {
+        final rect = tester.getRect(_pager);
+        await tester.tapAt(Offset(rect.right - 40, rect.center.dy));
+        await pumpReaderAndSettle(tester);
+        await tester.pump(const Duration(milliseconds: 600));
+        await pumpReaderAndSettle(tester);
+      }
+
+      final original = pager().layout;
+      await nextPage();
+      final anchor = original.pages[1].start;
+      expect(store.entry?['textOffset'], anchor);
+
+      // Start a width-dependent reflow and return to the previous width before
+      // it finishes. Only the height differs from the still-visible layout.
+      await tester.binding.setSurfaceSize(const Size(360, 460));
+      await tester.pump();
+      await tester.binding.setSurfaceSize(const Size(900, 460));
+      await pumpReaderAndSettle(tester);
+      final resized = pager();
+      expect(resized.layout.blocks, same(original.blocks));
+      expect(resized.layout.pages.length, greaterThan(original.pages.length));
+      expect(resized.layout.pages[resized.pageIndex].start, anchor);
+      expect(store.entry?['textOffset'], anchor);
+      expect(_preview, findsNothing);
+
+      await tester.binding.setSurfaceSize(initialSize);
+      await pumpReaderAndSettle(tester);
+      expect(pager().layout, same(original));
+      expect(pager().pageIndex, 1);
+      await nextPage();
+      expect(pager().pageIndex, 2);
+      expect(store.entry?['textOffset'], original.pages[2].start);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('a new viewport or chapter discards the pending preview', (
     tester,
   ) async {

@@ -230,7 +230,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
       if (_tab != 0) return toolbar;
       final kindFilter = ShelfKindFilter(
         selected: _shelfKindFilter,
-        onChanged: (value) => setState(() => _shelfKindFilter = value),
+        onChanged: _setShelfKindFilter,
       );
       final groupStrip = _buildShelfGroupStrip(0);
       final searchBar = _buildShelfSearchBar(0);

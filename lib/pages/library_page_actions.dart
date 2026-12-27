@@ -61,6 +61,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       if (_shelfSearchOpen) {
         _shelfSearchOpen = false;
         _shelfSearchQuery = '';
+        _pruneFolderSelection();
         _shelfSearchController.clear();
         _shelfSearchFocusNode.unfocus();
       } else {
@@ -76,12 +77,22 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   void _updateShelfSearch(String query) {
     if (_shelfSearchQuery == query) return;
-    setState(() => _shelfSearchQuery = query);
+    setState(() {
+      _shelfSearchQuery = query;
+      _pruneFolderSelection();
+    });
   }
 
   void _clearShelfSearch() {
     _shelfSearchController.clear();
-    setState(() => _shelfSearchQuery = '');
+    _updateShelfSearch('');
+  }
+
+  void _setShelfKindFilter(String? kind) {
+    setState(() {
+      _shelfKindFilter = kind;
+      _pruneFolderSelection();
+    });
   }
 
   Future<void> _selectCategory(String category) async {
@@ -107,9 +118,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   }
 
   List<_ShelfEntry> get _selectedShelfEntries {
-    final source = _tab == 2 ? _collection : _shelf;
     return [
-      for (final entry in source)
+      for (final entry in _selectionSource)
         if (_selected.contains(entry.selectionKey)) entry,
     ];
   }
@@ -302,6 +312,11 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   }
 
   Widget _buildShelfGroupStrip(int tab) {
+    if (tab == 0 && ShelfViewStore.instance.state.showFolders) {
+      return _insideFolder && !_editing
+          ? _folderBackButton()
+          : const SizedBox.shrink();
+    }
     final store = ShelfGroupStore.instance;
     if (tab != 0 ||
         _editing ||
@@ -336,6 +351,22 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       ),
     );
   }
+
+  Widget _folderBackButton({bool showName = false}) => Align(
+    alignment: Alignment.centerLeft,
+    child: TextButton.icon(
+      key: const Key('shelf-folder-back'),
+      icon: const Icon(Icons.arrow_back, size: 18),
+      label: Text(
+        showName
+            ? '返回书架 · ${ShelfGroupStore.instance.nameOf(_categoryForTab(0))}'
+            : '返回书架',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      onPressed: () => _selectCategory(ShelfCategory.all),
+    ),
+  );
 
   Widget _buildShelfSearchBar(int tab) {
     if (_editing || tab == 1) return const SizedBox.shrink();
@@ -451,6 +482,12 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       selected: _categoryForSheet,
       reduceMotion: _reduceMotion,
       items: items,
+      showFolders: scope == ShelfTabScope.shelf && !_editing
+          ? ShelfViewStore.instance.state.showFolders
+          : null,
+      onShowFolders: (enabled) => unawaited(
+        _persist(() => ShelfViewStore.instance.setShowFolders(enabled)),
+      ),
     );
     if (!mounted || result == null || !store.isReady) return;
     await _persist(
@@ -461,21 +498,23 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   Future<void> _clearFilters() async {
     final view = ShelfViewStore.instance;
+    final scope = _scope;
+    final keepFolder = _insideFolder;
     await _persist(() => view.setSort(ShelfSort.recentRead));
     await _persist(() => view.setFilter(ShelfReadingFilter.all));
     await _persist(() => view.setSource(ShelfSourceFilter.all));
-    await _persist(() => view.setCategoryOf(_scope, ShelfCategory.all));
-    if (mounted && _tab == 2) setState(() => _collectionFilter = null);
-    if (mounted && _tab == 0 && _shelfKindFilter != null) {
-      setState(() => _shelfKindFilter = null);
+    if (!keepFolder) {
+      await _persist(() => view.setCategoryOf(scope, ShelfCategory.all));
     }
-    if (mounted && (_shelfSearchQuery.isNotEmpty || _shelfSearchOpen)) {
-      _shelfSearchController.clear();
-      setState(() {
-        _shelfSearchQuery = '';
-        _shelfSearchOpen = false;
-      });
-    }
+    if (!mounted || _scope != scope) return;
+    _shelfSearchController.clear();
+    setState(() {
+      if (_tab == 2) _collectionFilter = null;
+      if (_tab == 0) _shelfKindFilter = null;
+      _shelfSearchQuery = '';
+      _shelfSearchOpen = false;
+      _pruneFolderSelection();
+    });
   }
 
   Future<void> _openMoreMenu(BuildContext anchor) async {
@@ -933,11 +972,12 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   /// 当前 tab 的可见条目：历史只按分类过滤、保持时间倒序；书架与收藏走
   /// 同一套排序 / 阅读状态 / 来源 / 分类投影（收藏先按 video/manju 过滤）。
-  List<_ShelfEntry> get _visibleEntries => _visibleEntriesForTab(_tab);
+  @override
+  List<_ShelfEntry> get _visibleEntries => _contentForTab(_tab).books;
 
   /// 邻页预览只读取目标 tab 的投影，不提前切换当前索引或触发副作用。
-  List<_ShelfEntry> _visibleEntriesForTab(int tab) {
-    if (tab == _cachedTabIndex) return const [];
+  _ShelfContent _contentForTab(int tab) {
+    if (tab == _cachedTabIndex) return const _ShelfContent.plain([]);
     final category = _categoryForTab(tab);
     final view = ShelfViewStore.instance.state;
     final entryRevision = switch (tab) {
@@ -954,13 +994,15 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       shelfKindFilter: _shelfKindFilter,
       collectionFilter: _collectionFilter,
       dramaVisible: DramaFeaturePreferences.visible,
-      groupRevision: _groupChanges.value,
+      groupRevision: ShelfGroupStore.instance.isReady
+          ? _groupChanges.value
+          : -1,
       cacheScanRevision: _cacheScanRevision,
       cacheScanComplete: _cacheScanComplete,
     );
     final cached = _visibleEntriesCache[tab];
     if (cached != null && cached.key == projectionKey) {
-      return cached.entries;
+      return cached.content;
     }
 
     final facts = ShelfFilterFacts(
@@ -1018,14 +1060,28 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         );
         break;
     }
-    final stableEntries = List<_ShelfEntry>.unmodifiable(entries);
+    final content =
+        tab == 0 &&
+            view.showFolders &&
+            store.isReady &&
+            category == ShelfCategory.all &&
+            !_hasShelfSearch
+        ? _ShelfContent.grouped(
+            entries,
+            store,
+            includeEmpty:
+                view.filter == ShelfReadingFilter.all &&
+                view.source == ShelfSourceFilter.all &&
+                _shelfKindFilter == null,
+          )
+        : _ShelfContent.plain(entries);
     _visibleEntriesCache[tab] = _VisibleEntriesCache(
       key: projectionKey,
-      entries: stableEntries,
+      content: content,
     );
     final debugCounter = widget.debugVisibleProjectionBuildCount;
     if (debugCounter != null) debugCounter.value++;
-    return stableEntries;
+    return content;
   }
 
   bool get _allSelected {
@@ -1109,7 +1165,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     if (_assigningCategory) return;
     final scope = _scope;
     final keys = {
-      for (final entry in _entriesForScope(scope))
+      for (final entry in _selectionSource)
         if (_selected.contains(entry.selectionKey)) entry.contentKey,
     };
     if (keys.isEmpty) return;
@@ -1128,10 +1184,13 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         reduceMotion: _reduceMotion,
       );
       if (!mounted || category == null || _scope != scope || !_editing) return;
+      if (_folderMode && !setEquals(_selected, keys)) return;
       await store.assignKeys(keys, category);
       if (!mounted) return;
       // A completed write must not dismiss a newer selection or another tab.
-      if (_scope == scope && _editing && setEquals(_selected, keys)) {
+      if (_scope == scope &&
+          _editing &&
+          (setEquals(_selected, keys) || (_folderMode && _selected.isEmpty))) {
         _exitEdit();
       }
       _showSnack('已移至「${store.nameOf(category)}」');
@@ -1149,10 +1208,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   /// 直接移出，在提示中说明阅读记录会保留，并提供限时撤销。
   Future<void> _removeFromShelf() async {
     final fromCollection = _tab == 2;
-    final selected = [
-      for (final entry in fromCollection ? _collection : _shelf)
-        if (_selected.contains(entry.selectionKey)) entry,
-    ];
+    final selected = _selectedShelfEntries;
     if (selected.isEmpty) return;
     // 撤销要按原 addedAt / pinnedAt / note / editedFields 恢复：移出前把 ShelfRecord 快照留在闭包里。
     final records = [for (final entry in selected) entry.toShelfRecord()];
@@ -1331,8 +1387,8 @@ typedef _VisibleEntriesCacheKey = ({
 });
 
 final class _VisibleEntriesCache {
-  const _VisibleEntriesCache({required this.key, required this.entries});
+  const _VisibleEntriesCache({required this.key, required this.content});
 
   final _VisibleEntriesCacheKey key;
-  final List<_ShelfEntry> entries;
+  final _ShelfContent content;
 }

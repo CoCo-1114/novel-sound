@@ -152,6 +152,13 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     return Column(
       children: [
         if (!_editing && tab != 1) _classicToolbar(palette, tab),
+        if (_insideFolderForTab(tab) && !_editing)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: _folderBackButton(
+              showName: _classicHeaderStyle == ClassicShelfHeaderStyle.pills,
+            ),
+          ),
         if (_classicHasFiltersForTab(tab)) _classicFilterStatus(palette, tab),
         if (tab != 1 &&
             ShelfViewStore.instance.state.source == ShelfSourceFilter.cached)
@@ -172,7 +179,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
   }
 
   Widget _classicContent(BuildContext context, int tab) {
-    final entries = _visibleEntriesForTab(tab);
+    final entries = _contentForTab(tab).cells;
     if (entries.isEmpty) {
       // Shrink the scroll viewport itself so its clipped content cannot paint
       // behind the root dock. The inner sliver remains scrollable for large
@@ -374,7 +381,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         _classicDockExtraInset(context);
   }
 
-  Widget _classicGrid(List<_ShelfEntry> entries, int tab) {
+  Widget _classicGrid(List<_ShelfCell> entries, int tab) {
     final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
     // Capture one delegate per parent build. The collapsing header changes
     // only the viewport height, which the GridView handles during layout.
@@ -408,7 +415,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             height + gap,
           ),
           physics: const AlwaysScrollableScrollPhysics(),
-          key: PageStorageKey('classic-shelf-grid-$tab'),
+          key: PageStorageKey(_folderScrollKey('classic-shelf-grid-$tab', tab)),
           padding: EdgeInsets.fromLTRB(
             ShelfTokens.screenPadding,
             ShelfTokens.spaceXS,
@@ -424,6 +431,8 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           itemCount: entries.length,
           itemBuilder: (context, index) {
             final entry = entries[index];
+            if (entry is _ShelfFolder) return _folderTile(entry, grid: true);
+            entry as _ShelfEntry;
             return BookshelfGridCard(
               key: ValueKey('shelf-grid-${entry.selectionKey}'),
               item: entry.item,
@@ -442,10 +451,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     );
   }
 
-  Widget _classicDoubleGrid(
-    List<_ShelfEntry> entries,
-    int tab,
-  ) => LayoutBuilder(
+  Widget _classicDoubleGrid(List<_ShelfCell> entries, int tab) => LayoutBuilder(
     builder: (context, constraints) {
       final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
       final bottom = _classicContentBottomInset(context);
@@ -464,7 +470,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           layout.height + ShelfTokens.gridSpacing,
         ),
         physics: const AlwaysScrollableScrollPhysics(),
-        key: PageStorageKey('classic-shelf-double-$tab'),
+        key: PageStorageKey(_folderScrollKey('classic-shelf-double-$tab', tab)),
         padding: EdgeInsets.fromLTRB(
           ShelfTokens.screenPadding,
           ShelfTokens.spaceXS,
@@ -480,6 +486,8 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         itemCount: entries.length,
         itemBuilder: (context, index) {
           final entry = entries[index];
+          if (entry is _ShelfFolder) return _folderTile(entry, grid: true);
+          entry as _ShelfEntry;
           return BookshelfDoubleCard(
             horizontal: layout.horizontal,
             key: ValueKey('shelf-double-${entry.selectionKey}'),
@@ -498,12 +506,12 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     },
   );
 
-  Widget _classicList(List<_ShelfEntry> entries, int tab) {
+  Widget _classicList(List<_ShelfCell> entries, int tab) {
     final palette = HomePalette.of(context);
     final minimal = palette.isMinimal;
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
-      key: PageStorageKey('classic-shelf-list-$tab'),
+      key: PageStorageKey(_folderScrollKey('classic-shelf-list-$tab', tab)),
       padding: EdgeInsets.only(
         left: minimal || isWindowsDesktop ? 16 : 0,
         right: minimal || isWindowsDesktop ? 16 : 0,
@@ -516,6 +524,8 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           : Divider(height: .5, thickness: .5, color: palette.line),
       itemBuilder: (context, index) {
         final entry = entries[index];
+        if (entry is _ShelfFolder) return _folderTile(entry, grid: false);
+        entry as _ShelfEntry;
         final card = BookshelfListCard(
           key: ValueKey('shelf-list-${entry.selectionKey}'),
           item: entry.item,

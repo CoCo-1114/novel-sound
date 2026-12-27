@@ -104,6 +104,7 @@ part 'library_classic_widgets.dart';
 part 'library_page_actions.dart';
 part 'library_shelf_chrome.dart';
 part 'library_shelf_entry.dart';
+part 'library_shelf_folders.dart';
 part 'library_shelf_views.dart';
 part 'library_shelf_widgets.dart';
 
@@ -474,7 +475,42 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   late final ValueNotifier<bool> _shelfDirectReader;
   RootBackCoordinatorController? _backCoordinator;
 
-  bool _editBackBlocker() => _visible && _editing;
+  bool _insideFolderForTab(int tab) {
+    final view = ShelfViewStore.instance.state;
+    return tab == 0 &&
+        view.showFolders &&
+        !view.category.startsWith('_') &&
+        ShelfGroupStore.instance.resolveCategory(view.category) ==
+            view.category;
+  }
+
+  List<_ShelfEntry> get _visibleEntries;
+
+  bool get _folderMode =>
+      _tab == 0 && ShelfViewStore.instance.state.showFolders;
+
+  // In folder mode a search can expose books that will disappear into a
+  // folder again. Never carry those selections into another projection.
+  List<_ShelfEntry> get _selectionSource => switch (_tab) {
+    1 => _browseHistory,
+    2 => _collection,
+    _ => _folderMode ? _visibleEntries : _shelf,
+  };
+
+  void _pruneSelection() {
+    if (_selected.isEmpty) return;
+    _selected.retainAll({
+      for (final entry in _selectionSource) entry.selectionKey,
+    });
+  }
+
+  void _pruneFolderSelection() {
+    if (_folderMode) _pruneSelection();
+  }
+
+  bool get _insideFolder => _insideFolderForTab(_tab);
+
+  bool _shelfBackBlocker() => _visible && (_editing || _insideFolder);
 
   @override
   void initState() {
@@ -509,9 +545,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     super.didChangeDependencies();
     final coordinator = RootBackCoordinator.maybeOf(context);
     if (!identical(_backCoordinator, coordinator)) {
-      _backCoordinator?.removeBlocker(_editBackBlocker);
+      _backCoordinator?.removeBlocker(_shelfBackBlocker);
       _backCoordinator = coordinator;
-      _backCoordinator?.addBlocker(_editBackBlocker);
+      _backCoordinator?.addBlocker(_shelfBackBlocker);
     }
     // 可见性由壳层的 [shellVisibleTab] 通知，不再读 `TickerMode`：后者会让
     // 整页在每次底部切页时 `didChangeDependencies` → 重建。
@@ -606,7 +642,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _presentationDirty = true;
     if (!_visible || !mounted) return;
     _presentationDirty = false;
-    setState(() {});
+    setState(_pruneFolderSelection);
   }
 
   void _refreshDeferredPresentation() {
@@ -617,7 +653,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _todayMinutesDirty = false;
     _presentationDirty = false;
     if (minutesChanged || presentationChanged) {
-      setState(() {});
+      setState(_pruneFolderSelection);
     }
   }
 
@@ -1084,17 +1120,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       _todayMinutesDirty = false;
       // 选中集合随数据回真：条目在别处被移出 / 删除后，它的键不该继续占着
       // 「已选择 N 本」，也不该把全选判定带偏。
-      if (_selected.isNotEmpty) {
-        final available = {
-          for (final entry in switch (_tab) {
-            1 => _browseHistory,
-            2 => _collection,
-            _ => _shelf,
-          })
-            entry.selectionKey,
-        };
-        _selected.removeWhere((key) => !available.contains(key));
-      }
+      _pruneSelection();
     }
 
     if (rebuildShelf || rebuildCollection || rebuildPage || todayChanged) {
@@ -1207,7 +1233,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     ShellLayoutStore.instance.removeListener(_presentationChanged);
     _groupChanges.removeListener(_presentationChanged);
     _shelfDirectReader.removeListener(_presentationChanged);
-    _backCoordinator?.removeBlocker(_editBackBlocker);
+    _backCoordinator?.removeBlocker(_shelfBackBlocker);
     _backCoordinator = null;
     _shelfSearchController.dispose();
     _shelfSearchFocusNode.dispose();
@@ -1277,13 +1303,18 @@ class _LibraryPageState extends State<LibraryPage>
       ),
     );
     return PopScope<Object?>(
-      // 编辑态拦下系统返回 / 侧滑：先退出编辑态，而不是把整页 pop 掉。
+      // 系统返回 / 侧滑先退出编辑态，再从文件夹回到书架。
       // 书架页是 RootShell 保活容器（移动端 Stack+Offstage / 桌面
       // LazyIndexedStack）的一个 child、不是独立路由，
       // 不拦的话返回事件会一路冒泡到根路由 —— 表现就是「侧滑直接退出应用」。
-      canPop: !(_visible && _editing),
+      canPop: !_shelfBackBlocker(),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _visible && _editing) _exitEdit();
+        if (didPop || !_visible) return;
+        if (_editing) {
+          _exitEdit();
+        } else if (_insideFolder) {
+          unawaited(_selectCategory(ShelfCategory.all));
+        }
       },
       child: classic
           ? _classicPage(context)

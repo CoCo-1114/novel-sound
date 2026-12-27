@@ -818,6 +818,19 @@ class ReaderChapterLayoutBuilder {
 
   ReaderChapterLayout? get result => _result;
 
+  /// A page is stable once the next page has begun. A trailing fragment in a
+  /// partial layout can still acquire more lines, including a second column.
+  /// Keep the very same blocks and line breaks used by the final pagination.
+  ReaderTextPage? get completedFirstPage {
+    if (isDone) return _result!.pages.firstOrNull;
+    if (_top < spec.pageFlowExtent) return null;
+    return ReaderChapterLayout._paginate(
+      _blocks,
+      spec,
+      firstCompletePageOnly: true,
+    ).firstOrNull;
+  }
+
   void measureAll() {
     while (!step(maxElements: 1 << 30)) {
       // Keep running until the whole chapter is measured.
@@ -2247,39 +2260,41 @@ class ReaderChapterLayout {
     List<ReaderContentBlock> blocks,
     ReaderLayoutSpec spec, {
     int? pageStart,
+    bool firstCompletePageOnly = false,
   }) {
     final pages = <ReaderTextPage>[];
     var fragments = <ReaderPageFragment>[];
     var column = 0;
     var used = 0.0;
-    void finishPage() {
-      if (fragments.isEmpty) return;
+    bool finishPage() {
+      if (fragments.isEmpty) return false;
       pages.add(ReaderTextPage(List.unmodifiable(fragments)));
       fragments = [];
       column = 0;
       used = 0;
+      return firstCompletePageOnly;
     }
 
     for (final block in blocks) {
       if (block.lines.isEmpty) continue;
       if (block.isTable) {
-        finishPage();
+        if (finishPage()) return pages;
         fragments.add(
           ReaderPageFragment(block: block, firstLine: 0, lastLine: 0, top: 0),
         );
-        finishPage();
+        if (finishPage()) return pages;
         continue;
       }
       for (var i = 0; i < block.lines.length; i++) {
         final line = block.lines[i];
-        if (block.start + line.start == pageStart) finishPage();
+        if (block.start + line.start == pageStart && finishPage()) return pages;
         if (fragments.isNotEmpty &&
             used + line.height > spec.pageFlowExtent + .001) {
           if (column + 1 < spec.columns) {
             column++;
             used = 0;
           } else {
-            finishPage();
+            if (finishPage()) return pages;
           }
         }
         if (fragments.isNotEmpty &&
@@ -2312,7 +2327,8 @@ class ReaderChapterLayout {
       }
       used += spec.spacingAfter(block);
     }
-    finishPage();
+    // The last page may grow when the next layout slice completes.
+    if (!firstCompletePageOnly) finishPage();
     return pages;
   }
 }

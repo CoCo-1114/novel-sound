@@ -97,34 +97,9 @@ jobs:
         run: flutter pub get --enforce-lockfile
       - name: Analyze application
         run: flutter analyze --no-pub
-      - name: Test portable update signatures and interrupted restarts
+      - name: Verify Windows core proxy over real FFI
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
-          $publicKey = (Get-Content windows/portable/public-key.xml -Raw).Trim()
-          $csp = New-Object System.Security.Cryptography.CspParameters 24
-          $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider 3072, $csp
-          try {
-            $rsa.FromXmlString($publicKey)
-            if (-not $rsa.PublicOnly -or $rsa.KeySize -ne 3072 -or $rsa.ToXmlString($false) -cne $publicKey) {
-              throw 'windows/portable/public-key.xml is not a canonical RSA-3072 public key'
-            }
-          } finally {
-            $rsa.Dispose()
-          }
-          $pubKeyOut = Join-Path $env:RUNNER_TEMP 'portable-pubkey-smoke'
-          try {
-            ./windows/portable/build.ps1 -PublicKey $publicKey -OutDir $pubKeyOut
-          } finally {
-            if (Test-Path $pubKeyOut) { Remove-Item $pubKeyOut -Recurse -Force }
-          }
-          ./windows/portable/package_test.ps1
-          ./windows/portable/profile_import_test.ps1
-          ./windows/portable/release_test.ps1
-          ./windows/portable/launcher_test.ps1 -Base $env:RUNNER_TEMP
-          flutter test --no-pub --dart-define=FQAPP_WINDOWS_PORTABLE=true test/windows_portable_profile_test.dart test/windows_portable_update_test.dart test/windows_portable_search_test.dart
-          if ($LASTEXITCODE) { throw 'Portable Windows regressions failed' }
+        run: ./scripts/run_rust_host_tests.ps1
       - name: Verify old-user Hive relocation on Windows paths
         shell: pwsh
         env:
@@ -172,6 +147,44 @@ jobs:
           flutter test --no-pub @testFiles
           if ($LASTEXITCODE -ne 0) { throw 'Layout and playback lifecycle regression failed' }
 
+  portable-tests:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - *win_checkout
+      - *win_node
+      - *install_flutter
+      - *pub_dependencies
+      - *win_packages
+      - name: Test portable update signatures and interrupted restarts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
+          $publicKey = (Get-Content windows/portable/public-key.xml -Raw).Trim()
+          $csp = New-Object System.Security.Cryptography.CspParameters 24
+          $rsa = New-Object System.Security.Cryptography.RSACryptoServiceProvider 3072, $csp
+          try {
+            $rsa.FromXmlString($publicKey)
+            if (-not $rsa.PublicOnly -or $rsa.KeySize -ne 3072 -or $rsa.ToXmlString($false) -cne $publicKey) {
+              throw 'windows/portable/public-key.xml is not a canonical RSA-3072 public key'
+            }
+          } finally {
+            $rsa.Dispose()
+          }
+          $pubKeyOut = Join-Path $env:RUNNER_TEMP 'portable-pubkey-smoke'
+          try {
+            ./windows/portable/build.ps1 -PublicKey $publicKey -OutDir $pubKeyOut
+          } finally {
+            if (Test-Path $pubKeyOut) { Remove-Item $pubKeyOut -Recurse -Force }
+          }
+          ./windows/portable/package_test.ps1
+          ./windows/portable/profile_import_test.ps1
+          ./windows/portable/release_test.ps1
+          ./windows/portable/launcher_test.ps1 -Base $env:RUNNER_TEMP
+          flutter test --no-pub --dart-define=FQAPP_WINDOWS_PORTABLE=true test/windows_portable_profile_test.dart test/windows_portable_update_test.dart test/windows_portable_search_test.dart
+          if ($LASTEXITCODE) { throw 'Portable Windows regressions failed' }
+
   build-windows:
     runs-on: windows-latest
     # Master/tag runs build the portable variant as well (see below).
@@ -206,15 +219,29 @@ jobs:
         env:
           FQAPP_BUILD_CHANNEL: ${{ github.ref_type == 'tag' && 'release' || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'preview') || 'ci' }}
           FQAPP_VPS_HMAC_SECRET: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
-        run: >-
-          flutter build windows --release --target lib/main.dart
-          --dart-define="FQAPP_BUILD_CHANNEL=$env:FQAPP_BUILD_CHANNEL"
-          --dart-define="FQAPP_BUILD_SHA=$env:GITHUB_SHA"
-          --dart-define="FQAPP_BUILD_REPOSITORY=$env:GITHUB_REPOSITORY"
-          --dart-define="FQAPP_VPS_HMAC_SECRET=$env:FQAPP_VPS_HMAC_SECRET"
-      - name: Verify Windows core proxy over real FFI
         shell: pwsh
-        run: ./scripts/run_rust_host_tests.ps1
+        run: |
+          # Warm Cargo's own target directory on PRs. The later staging step
+          # still runs its locked build and copies the DLL after verification.
+          $hostBuild = $null
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $env:CMAKE_BUILD_PARALLEL_LEVEL = '4'
+            # CMake schedules projects. Let MSVC compile two source files
+            # concurrently within large projects such as webview_windows.
+            $env:CL = "$env:CL /MP2"
+            $hostBuild = Start-Job -WorkingDirectory $env:GITHUB_WORKSPACE -ScriptBlock {
+              $env:CARGO_BUILD_JOBS = '2'
+              node scripts/build_plugin_host.cjs --windows "--out=$env:RUNNER_TEMP/plugin-host" 2>&1 | ForEach-Object { "$_" }
+              if ($LASTEXITCODE -ne 0) { throw 'Plugin host compilation failed' }
+            }
+          }
+          flutter build windows --release --no-pub --target lib/main.dart `
+            --dart-define="FQAPP_BUILD_CHANNEL=$env:FQAPP_BUILD_CHANNEL" `
+            --dart-define="FQAPP_BUILD_SHA=$env:GITHUB_SHA" `
+            --dart-define="FQAPP_BUILD_REPOSITORY=$env:GITHUB_REPOSITORY" `
+            --dart-define="FQAPP_VPS_HMAC_SECRET=$env:FQAPP_VPS_HMAC_SECRET"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed' }
+          if ($hostBuild) { Receive-Job $hostBuild -Wait -AutoRemoveJob -ErrorAction Stop }
       - name: Cache FFmpeg
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -327,6 +354,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: novel-sound-windows-x64-preview
+          compression-level: 0
           retention-days: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && 30 || 14 }}
           path: |
             fqapp-windows-x64-preview.zip

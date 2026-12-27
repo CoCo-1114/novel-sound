@@ -14,6 +14,7 @@ import '../pages/settings_page.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_feature_preferences.dart';
 import 'desktop_shell_scope.dart';
+import 'app_motion.dart';
 import 'desktop_window_bar.dart';
 import 'expressive/expressive_navigation.dart';
 import 'home/home_design.dart';
@@ -492,6 +493,7 @@ class _FluentNavItemState extends State<_FluentNavItem> {
     final navIcon = expressive
         ? ExpressiveNavIcon(selected: widget.selected, icon: icon)
         : icon;
+    final motion = !palette.eink && AppMotion.enabled(context);
     final content = MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.25,
       child: Padding(
@@ -504,84 +506,94 @@ class _FluentNavItemState extends State<_FluentNavItem> {
             button: true,
             selected: widget.selected,
             label: widget.label,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onTap,
-              child: AnimatedContainer(
-                duration:
-                    palette.eink || MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : const Duration(milliseconds: 110),
-                height: widget.expanded ? 40 : 48,
-                decoration: BoxDecoration(
-                  color: bg,
-                  borderRadius: BorderRadius.circular(expressive ? 24 : 8),
-                  border: widget.selected && !expressive
-                      ? Border.all(color: palette.line)
-                      : null,
-                ),
-                child: Stack(
-                  alignment: Alignment.centerLeft,
-                  children: [
-                    if (widget.selected && !expressive)
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: widget.onTap,
+                child: AnimatedContainer(
+                  duration: motion
+                      ? const Duration(milliseconds: 150)
+                      : Duration.zero,
+                  curve: Curves.easeOutCubic,
+                  height: widget.expanded ? 40 : 48,
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: widget.selected
+                        ? Border.all(color: palette.line)
+                        : null,
+                  ),
+                  child: Stack(
+                    alignment: Alignment.centerLeft,
+                    children: [
                       Positioned(
                         left: 0,
-                        child: Container(
+                        child: AnimatedContainer(
+                          duration: motion
+                              ? const Duration(milliseconds: 210)
+                              : Duration.zero,
+                          curve: widget.selected
+                              ? Curves.easeOutBack
+                              : Curves.easeOutCubic,
                           width: 3,
-                          height: widget.expanded ? 16 : 18,
+                          height: !widget.selected
+                              ? 0
+                              : (widget.expanded ? 16 : 18),
                           decoration: BoxDecoration(
                             color: accent,
                             borderRadius: BorderRadius.circular(2),
                           ),
                         ),
                       ),
-                    if (widget.expanded)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: Row(
-                          children: [
-                            navIcon,
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
+                      if (widget.expanded)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: Row(
+                            children: [
+                              navIcon,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  widget.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: widget.selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: palette.ink,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              navIcon,
+                              const SizedBox(height: 2),
+                              Text(
                                 widget.label,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 13.5,
+                                  fontSize: 10.5,
                                   fontWeight: widget.selected
                                       ? FontWeight.w600
                                       : FontWeight.w500,
-                                  color: expressive ? fg : palette.ink,
+                                  color: fg,
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      )
-                    else
-                      Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            navIcon,
-                            const SizedBox(height: 2),
-                            Text(
-                              widget.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: widget.selected
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                                color: fg,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

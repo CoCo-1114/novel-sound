@@ -1159,7 +1159,7 @@ class _SettingsPageState extends State<SettingsPage> {
     id: SettingsItemId.themeAnimation,
     icon: Icons.water_drop_outlined,
     title: '主题切换动画',
-    subtitle: einkModeNotifier.value ? '墨水屏模式下自动禁用' : '深浅色切换时以液体上涨揭示新主题',
+    subtitle: einkModeNotifier.value ? '墨水屏模式下自动禁用' : '切换深浅色时，沿水面映出上一主题的倒影',
     rowBuilder: (context) => ListenableBuilder(
       listenable: Listenable.merge([
         themeTransitionEnabledNotifier,
@@ -1174,7 +1174,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ? '墨水屏模式下自动禁用'
               : isMaterialSettings(HomePalette.of(context))
               ? '切换深浅色时使用水波动画'
-              : '深浅色切换时以液体上涨揭示新主题',
+              : '切换深浅色时，沿水面映出上一主题的倒影',
           value: !eink && themeTransitionEnabledNotifier.value,
           onChanged: eink
               ? null

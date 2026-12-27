@@ -1,10 +1,10 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/physics.dart';
 
 import '../../services/app_style_tokens.dart';
 import '../../services/app_theme.dart';
 import '../../services/app_theme_style.dart';
 import '../../services/theme_package.dart';
+import '../app_motion.dart';
 
 /// Home colours follow the inherited presentation, with device modes first.
 class HomePalette {
@@ -18,7 +18,9 @@ class HomePalette {
       ? Colors.black
       : HomePalette.of(context).accentTextForStrong;
   Color get accentTextForStrong =>
-      custom?.accent ?? _expressive?.primary ?? accentStrong;
+      custom?.accent ??
+      _expressive?.primary ??
+      (isStudy ? _studyAccent : accentStrong);
   final bool dark;
   final ThemeColors? custom;
 
@@ -123,16 +125,27 @@ class HomePalette {
       : style == AppThemeStyle.classic
       ? (dark ? const Color(0xFFA7A39E) : const Color(0xFF706C66))
       : (dark ? const Color(0xFFB7B7B7) : const Color(0xFF6E6D68));
+  Color get _studyAccent =>
+      dark ? AppTheme.studyAccentDark : AppTheme.studyAccent;
   Color get accentText => eink
       ? Colors.black
       : custom?.accent ??
             _expressive?.primary ??
-            (dark ? accent : accentStrong);
-  Color get accentFill =>
-      eink ? Colors.black : custom?.accent ?? _expressive?.primary ?? accent;
+            (isStudy
+                ? _studyAccent
+                : dark
+                ? accent
+                : accentStrong);
+  Color get accentFill => eink
+      ? Colors.black
+      : custom?.accent ??
+            _expressive?.primary ??
+            (isStudy ? _studyAccent : accent);
   Color get onAccent => eink
       ? Colors.white
-      : custom?.onAccent ?? _expressive?.onPrimary ?? Colors.white;
+      : custom?.onAccent ??
+            _expressive?.onPrimary ??
+            (isStudy && dark ? canvas : Colors.white);
 
   Color get soft {
     if (eink) return Colors.white;
@@ -247,7 +260,7 @@ RoundedRectangleBorder homeSheetShape(HomePalette palette, {double top = 24}) =>
 
 /// Pointer, keyboard and accessibility activation share the same action.
 /// The spring settles after interaction; no idle animation is scheduled.
-class HomePressable extends StatefulWidget {
+class HomePressable extends StatelessWidget {
   final Widget child;
   final VoidCallback onTap;
 
@@ -266,59 +279,19 @@ class HomePressable extends StatefulWidget {
   });
 
   @override
-  State<HomePressable> createState() => _HomePressableState();
-}
-
-class _HomePressableState extends State<HomePressable>
-    with SingleTickerProviderStateMixin {
-  late final _scale = AnimationController.unbounded(vsync: this, value: 1);
-
-  void _press(bool pressed) {
-    if (einkModeNotifier.value || MediaQuery.disableAnimationsOf(context)) {
-      _scale.stop();
-      _scale.value = 1;
-      return;
-    }
-    final palette = HomePalette.of(context);
-    final expressive = palette.isExpressive && palette.custom == null;
-    _scale.animateWith(
-      SpringSimulation(
-        expressive
-            ? Springs.expressiveFastSpatial
-            : const SpringDescription(mass: 1, stiffness: 420, damping: 30),
-        _scale.value,
-        pressed ? (expressive ? .952 : .972) : 1,
-        expressive ? _scale.velocity : 0,
-      ),
-    );
-  }
-
-  @override
-  void dispose() {
-    _scale.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _scale,
-    builder: (context, child) =>
-        Transform.scale(scale: _scale.value, child: child),
+  Widget build(BuildContext context) => JellyPress(
     child: Semantics(
-      label: widget.semanticLabel,
+      label: semanticLabel,
       button: true,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: widget.onTap,
-          onLongPress: widget.onLongPress,
-          onTapDown: (_) => _press(true),
-          onTapUp: (_) => _press(false),
-          onTapCancel: () => _press(false),
-          borderRadius: widget.borderRadius,
+          onTap: onTap,
+          onLongPress: onLongPress,
+          borderRadius: borderRadius,
           splashColor: HomePalette.accentOf(context).withValues(alpha: 0.08),
           highlightColor: Colors.transparent,
-          child: widget.child,
+          child: child,
         ),
       ),
     ),
@@ -345,14 +318,14 @@ class HomeEntrance extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!animate || MediaQuery.disableAnimationsOf(context)) return child;
+    if (!animate || !AppMotion.enabled(context)) return child;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: Duration(milliseconds: 380 + index.clamp(0, 5) * 45),
+      duration: Duration(milliseconds: 290 + index.clamp(0, 5) * 28),
       curve: Curves.easeOutCubic,
       child: child,
       builder: (context, value, child) => Transform.translate(
-        offset: Offset(0, 18 * (1 - value)),
+        offset: Offset(0, 12 * (1 - value)),
         child: child,
       ),
     );

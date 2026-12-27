@@ -1329,7 +1329,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(
+        content: ShelfRemovalNotice(
           '已移出 ${selected.length} ${fromCollection ? '部' : '本'}，阅读记录会保留',
         ),
         // 带操作的提示默认常驻（#211）。读屏时延长撤销时间，到时仍自动收起。

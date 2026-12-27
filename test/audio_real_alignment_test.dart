@@ -627,6 +627,45 @@ void main() {
     expect(playRect.left - tester.getRect(previous).right, closeTo(40, 0.6));
   });
 
+  testWidgets(
+    'long timecodes stay on the track at double text size and allow dragging',
+    (tester) async {
+      double? end;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MediaQuery(
+              data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+              child: Center(
+                child: SizedBox(
+                  width: 280,
+                  child: AudioTimeSeekRow(
+                    position: const Duration(hours: 1),
+                    duration: const Duration(hours: 2),
+                    onChanged: (_) {},
+                    onChangeEnd: (value) => end = value,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final track = tester.getRect(find.byKey(const ValueKey('audio-seek')));
+      final label = tester.getRect(find.byKey(const Key('audio-time-pill')));
+      expect(label.left, greaterThanOrEqualTo(track.left));
+      expect(label.right, lessThanOrEqualTo(track.right));
+      expect(label.height, greaterThan(AudioTimeSeekRow.realPillHeight));
+      final text = tester.getRect(find.text('1:00:00/2:00:00'));
+      expect(text.width, lessThanOrEqualTo(label.width));
+      expect(text.height, lessThanOrEqualTo(label.height));
+      await tester.dragFrom(label.center, const Offset(48, 0));
+      await tester.pumpAndSettle();
+      expect(end, greaterThan(const Duration(hours: 1).inMilliseconds));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('the pill switches to H:MM:SS past an hour', (tester) async {
     final session = _RealSession();
     await _mount(tester, session);

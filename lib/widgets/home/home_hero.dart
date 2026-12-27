@@ -7,6 +7,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/search_discovery.dart';
 import '../expressive/expressive_motion.dart';
+import '../app_motion.dart';
 import 'home_design.dart';
 
 /// 官方书城顶栏（`res/layout/alx.xml` 的 `fua` 搜索行）。
@@ -70,6 +71,8 @@ class HomeHero extends StatefulWidget {
 class _HomeHeroState extends State<HomeHero> {
   List<String> _words = const [];
   int _index = 0;
+  int _intervalMs = SearchCue.defaultIntervalMs;
+  bool _rotate = false;
   Timer? _timer;
 
   @override
@@ -89,7 +92,8 @@ class _HomeHeroState extends State<HomeHero> {
         .then((cue) {
           if (!mounted || cue.isEmpty) return;
           setState(() => _words = cue.words);
-          _startRotation(cue.rotateIntervalMs);
+          _intervalMs = cue.rotateIntervalMs;
+          _syncRotation();
         })
         .catchError((_) {});
   }
@@ -100,12 +104,21 @@ class _HomeHeroState extends State<HomeHero> {
     super.dispose();
   }
 
-  void _startRotation(int intervalMs) {
-    // 官方 `VerticalFlipper` 也只在多于一条时有翻页的意义。
-    if (_words.length < 2) return;
-    _timer = Timer.periodic(Duration(milliseconds: intervalMs), (_) {
-      // 页面切走（IndexedStack 里未选中）时暂停轮换，回来后下一拍继续。
-      if (!mounted || !TickerMode.valuesOf(context).enabled) return;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final rotate =
+        AppMotion.enabled(context) && TickerMode.valuesOf(context).enabled;
+    if (_rotate == rotate) return;
+    _rotate = rotate;
+    _syncRotation();
+  }
+
+  void _syncRotation() {
+    // Stop the timer altogether when offstage or using reduced motion.
+    _timer?.cancel();
+    if (!_rotate || _words.length < 2) return;
+    _timer = Timer.periodic(Duration(milliseconds: _intervalMs), (_) {
       setState(() => _index = (_index + 1) % _words.length);
     });
   }
@@ -119,7 +132,6 @@ class _HomeHeroState extends State<HomeHero> {
     final barBorder = expressive
         ? null
         : Border.all(color: palette.line, width: 0.8);
-    final animate = !MediaQuery.disableAnimationsOf(context);
     return Padding(
       padding: HomeHero.searchBarVerticalInsets.copyWith(left: 16, right: 16),
       // 桌面宽窗里不再把搜索行拉满整条：2560 的窗口下一枚 2528 宽的空胶囊
@@ -169,7 +181,7 @@ class _HomeHeroState extends State<HomeHero> {
                               color: HomePalette.accentOf(context),
                             ),
                             const SizedBox(width: 8),
-                            Expanded(child: _cueText(palette, animate)),
+                            Expanded(child: _cueText(palette)),
                           ],
                         ),
                       ),
@@ -228,8 +240,8 @@ class _HomeHeroState extends State<HomeHero> {
     );
   }
 
-  /// 热搜词轮换位：官方 `VerticalFlipper` 淡入淡出；无词时是静态提示语。
-  Widget _cueText(HomePalette palette, bool animate) {
+  /// Keep the old and new baselines one line apart throughout the swap.
+  Widget _cueText(HomePalette palette) {
     final text = _words.isEmpty ? HomeHero.searchHint : _words[_index];
     final word = Text(
       text,
@@ -238,16 +250,33 @@ class _HomeHeroState extends State<HomeHero> {
       key: ValueKey<String>(text),
       style: TextStyle(fontSize: 13.5, color: palette.searchBarText),
     );
-    if (!animate) return word;
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 300),
-      switchInCurve: Curves.easeOut,
-      switchOutCurve: Curves.easeIn,
-      layoutBuilder: (currentChild, previousChildren) => Stack(
-        alignment: Alignment.centerLeft,
-        children: [...previousChildren, ?currentChild],
+    if (!_rotate || _words.length < 2) return word;
+    return ClipRect(
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 260),
+        switchInCurve: Curves.easeInOut,
+        switchOutCurve: Curves.easeInOut,
+        transitionBuilder: _slideCue,
+        layoutBuilder: (currentChild, previousChildren) => Stack(
+          alignment: AlignmentDirectional.centerStart,
+          children: [...previousChildren, ?currentChild],
+        ),
+        child: word,
       ),
-      child: word,
     );
   }
+
+  static Widget _slideCue(Widget child, Animation<double> animation) =>
+      AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (context, child) {
+          final leaving = animation.status == AnimationStatus.reverse;
+          final distance = 1 - animation.value;
+          return FractionalTranslation(
+            translation: Offset(0, leaving ? -distance : distance),
+            child: child,
+          );
+        },
+      );
 }

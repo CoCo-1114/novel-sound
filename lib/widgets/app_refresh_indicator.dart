@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'app_motion.dart';
 import 'home/home_design.dart';
 import 'expressive/expressive_refresh.dart';
 import 'expressive/expressive_motion.dart';
@@ -50,7 +51,7 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
       key: _content,
       child: widget.loading ? _previous ?? widget.child : widget.child,
     );
-    final reduced = palette.eink || MediaQuery.disableAnimationsOf(context);
+    final reduced = !AppMotion.enabled(context);
     // 系统动画偏好改变时保持滚动视图的父节点不变，避免丢失滚动位置。
     return Stack(
       children: [

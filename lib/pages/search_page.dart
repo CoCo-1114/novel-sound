@@ -24,6 +24,7 @@ import '../services/desktop_platform.dart';
 import '../services/search_filters.dart';
 import '../services/search_history_store.dart';
 import '../services/user_facing_error.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/book_source_switcher.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -1290,11 +1291,23 @@ class _SearchPageState extends State<SearchPage> {
         children: [
           SizedBox(
             height: FrostedHeader.toolbarHeight,
-            child: Center(child: _searchBar(context)),
+            child: Center(child: _focusRing(_searchBar(context), 23)),
           ),
           SizedBox(height: _tabsHeight(context), child: _tabs(context)),
         ],
       ),
+    ),
+  );
+
+  /// Focus can change without rebuilding the field or its composing region.
+  Widget _focusRing(Widget field, double radius) => ListenableBuilder(
+    listenable: _searchFocus,
+    child: field,
+    builder: (context, child) => FlowBorder(
+      active: _searchFocus.hasFocus,
+      radius: radius,
+      color: HomePalette.accentOf(context),
+      child: child!,
     ),
   );
 
@@ -1899,8 +1912,13 @@ class _SearchPageState extends State<SearchPage> {
         elevation: 0,
         scrolledUnderElevation: 0,
         title: Padding(
-          padding: HomeHero.searchBarVerticalInsets,
-          child: _classicSearchField(palette),
+          padding: HomeHero.searchBarVerticalInsets.add(
+            const EdgeInsetsDirectional.only(end: homeGutter),
+          ),
+          child: _focusRing(
+            _classicSearchField(palette),
+            HomeHero.searchBarRadius,
+          ),
         ),
       ),
       body: ThemeBackdrop(
@@ -2005,7 +2023,6 @@ class _SearchPageState extends State<SearchPage> {
     return Container(
       key: const ValueKey('expanded-search-bar'),
       height: height,
-      margin: const EdgeInsetsDirectional.only(end: homeGutter),
       decoration: BoxDecoration(
         color: palette.searchBar,
         borderRadius: BorderRadius.circular(radius),

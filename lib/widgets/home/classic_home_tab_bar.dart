@@ -439,6 +439,10 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
   }
 
   TextStyle _labelStyle(bool selected, HomePalette palette) => TextStyle(
+    fontFamily: Theme.of(context).textTheme.labelLarge?.fontFamily,
+    fontFamilyFallback: Theme.of(
+      context,
+    ).textTheme.labelLarge?.fontFamilyFallback,
     fontSize: palette.isExpressive
         ? 15
         : palette.isMinimal

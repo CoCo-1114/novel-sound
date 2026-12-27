@@ -1,5 +1,6 @@
 import 'desktop_volume_control.dart';
 import 'expressive/expressive_motion.dart';
+import 'app_motion.dart';
 import '../services/desktop_platform.dart';
 import 'desktop_video_chrome.dart';
 

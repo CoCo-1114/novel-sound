@@ -233,19 +233,24 @@ class SurfacePanel extends StatelessWidget {
   /// Host `InkWell` ink and clip it to the shape.
   final bool ink;
 
-  @override
-  Widget build(BuildContext context) {
+  static double radiusOf(BuildContext context, [double? radius]) {
     final palette = HomePalette.of(context);
     final archiveSurface = palette.isArchive && AppUiScope.isAvailable(context);
-    final expressive = palette.isExpressive && !palette.eink;
-    final effectiveRadius = palette.custom != null
+    return palette.custom != null
         ? AppStyleTokens.of(context).panelRadius
         : radius ??
               (archiveSurface
                   ? 4.0
-                  : expressive
+                  : palette.isExpressive && !palette.eink
                   ? 24.0
                   : SettingsGroupCard.radius);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final expressive = palette.isExpressive && !palette.eink;
+    final effectiveRadius = radiusOf(context, radius);
     final body = Padding(padding: padding, child: child);
     if (!ink) {
       return DecoratedBox(
@@ -502,7 +507,18 @@ class SettingsRow extends StatelessWidget {
                 ],
               ),
             ),
-            if (trailing != null) ...[const SizedBox(width: 12), trailing],
+            if (trailing != null) ...[
+              const SizedBox(width: 12),
+              if (value == null)
+                trailing
+              else
+                Flexible(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: trailing,
+                  ),
+                ),
+            ],
           ],
         ),
       ),
@@ -630,7 +646,19 @@ class SettingsRow extends StatelessWidget {
             ),
           ),
         if (value != null)
-          Text(value!, style: TextStyle(fontSize: 13, color: palette.muted)),
+          Flexible(
+            child: Text(
+              value!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.35,
+                color: palette.muted,
+              ),
+            ),
+          ),
         if ((value != null || trailing != null) && chevron != null)
           const SizedBox(width: 4),
         ?chevron,

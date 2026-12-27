@@ -9,6 +9,7 @@ import '../../services/app_theme.dart';
 import '../../services/audio_page_theme.dart';
 import '../../services/book_cover_preferences.dart';
 import '../../services/poster_cache.dart';
+import '../app_motion.dart';
 import 'audio_floating_glyphs.dart';
 
 /// The expanded dk5/hm.xml player; experimental edge folding stays disabled.
@@ -72,12 +73,25 @@ class AudioFloatingPlayer extends StatefulWidget {
   State<AudioFloatingPlayer> createState() => _AudioFloatingPlayerState();
 }
 
-class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
+class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   static const _width = 162.0;
   double get _capsuleWidth =>
       widget.inReaderMenu && widget.onMore != null ? 182.0 : _width;
   static const _height = 50.0;
-  Color _background = const Color(0xFC666666);
+  late final _reveal = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 320),
+  );
+  // Let the expanding edge pass each glyph before bringing it into view.
+  // The button rectangles (including the drag target) never move.
+  late final _showPlay = _reveal.drive(
+    CurveTween(curve: const Interval(.18, .48, curve: Curves.easeOut)),
+  );
+  late final _showClose = _reveal.drive(
+    CurveTween(curve: const Interval(.4, .75, curve: Curves.easeOut)),
+  );
+  Color? _coverTint;
   bool _right = false;
   double _vertical = 1;
   Offset? _drag;
@@ -89,25 +103,42 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     einkModeNotifier.addListener(_motionChanged);
   }
 
+  bool _active =
+      WidgetsBinding.instance.lifecycleState == null ||
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   bool _offlineOnly = true;
 
   void _motionChanged() {
-    setState(() {});
+    setState(() => _systemReducedMotion = !AppMotion.enabled(context));
+    _syncMotion();
   }
 
   Future<void> _loadColor() async {
     final cover = widget.cover;
     // 官方 GlobalPlayerView 取 Palette swatch 的色相，再套固定的饱和度/明度。
     final hue = await fetchCoverPaletteHue(cover);
-    if (!mounted || widget.cover != cover) return;
+    if (!mounted || widget.cover != cover || hue == null) return;
     setState(() {
-      _background = hue == null
-          ? const Color(0xFC666666)
-          : HSVColor.fromAHSV(252 / 255, hue, 0.23, 0.54).toColor();
+      _coverTint = HSVColor.fromAHSV(252 / 255, hue, 0.23, 0.54).toColor();
     });
+  }
+
+  Color _capsuleBackground({required bool dark, required bool highContrast}) {
+    if (_eink) return Colors.white;
+    if (highContrast) return Colors.black;
+    // 无封面、取色中或取色失败时，主题默认灰已经是最终底色。
+    final tint = _coverTint;
+    if (tint == null) {
+      return dark ? const Color(0xFB4A4A4A) : const Color(0xFC666666);
+    }
+    return Color.alphaBlend(
+      Colors.black.withValues(alpha: dark ? .54 : .24),
+      tint,
+    );
   }
 
   @override
@@ -116,17 +147,39 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
     final offlineOnly = BookCoverScope.of(context).offlineOnly;
     if (_offlineOnly && !offlineOnly) unawaited(_loadColor());
     _offlineOnly = offlineOnly;
-    final media = MediaQuery.of(context);
-    _systemReducedMotion =
-        media.disableAnimations || media.accessibleNavigation;
+    _systemReducedMotion = !AppMotion.enabled(context);
+    _syncMotion();
   }
 
   @override
   void didUpdateWidget(AudioFloatingPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.cover != widget.cover) {
-      _background = const Color(0xFC666666);
+      _coverTint = null;
       if (!_offlineOnly) unawaited(_loadColor());
+    }
+    _syncMotion();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (_active == active) return;
+    setState(() => _active = active);
+    _syncMotion();
+  }
+
+  void _syncMotion() {
+    // Hidden routes mute tickers. Reset explicitly so the next appearance
+    // starts at the cover, even if the route was hidden for just one frame.
+    if (!widget.visible) {
+      _reveal.reset();
+    } else if (_reducedMotion || !_active) {
+      _reveal.value = 1;
+    } else if (_closing) {
+      _reveal.stop();
+    } else if (_reveal.isDismissed) {
+      _reveal.forward();
     }
   }
 
@@ -137,6 +190,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
       return;
     }
     setState(() => _closing = true);
+    _syncMotion();
     // A route may hide/mute the widget during the dismissal animation.
     _closeTimer = Timer(const Duration(milliseconds: 300), () {
       _closeTimer = null;
@@ -146,12 +200,14 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     einkModeNotifier.removeListener(_motionChanged);
     if (_closeTimer != null) {
       _closeTimer!.cancel();
       // Returning the menu's borrowed view must not cancel a requested stop.
       widget.onClose();
     }
+    _reveal.dispose();
     super.dispose();
   }
 
@@ -163,28 +219,55 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
     required VoidCallback? onTap,
     VoidCallback? onLongPress,
     String longPressHint = '全屏朗读',
+    Animation<double>? entrance,
     required Widget child,
-  }) => Semantics(
-    key: key,
-    container: true,
-    button: true,
-    enabled: onTap != null,
-    label: label,
-    onLongPressHint: onLongPress == null ? null : longPressHint,
-    onLongPress: onLongPress,
-    onTap: onTap,
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      excludeFromSemantics: true,
+  }) {
+    final opacity = widget.inReaderMenu ? null : entrance;
+    final button = Semantics(
+      key: key,
+      container: true,
+      button: true,
+      enabled: onTap != null,
+      label: label,
+      onLongPressHint: onLongPress == null ? null : longPressHint,
       onLongPress: onLongPress,
       onTap: onTap,
-      child: SizedBox(
-        width: width,
-        height: _height,
-        child: Center(child: ExcludeSemantics(child: child)),
+      child: JellyPress(
+        enabled: !_reducedMotion && onTap != null,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onLongPress: onLongPress,
+          onTap: onTap,
+          child: SizedBox(
+            width: width,
+            height: _height,
+            child: Center(
+              child: ExcludeSemantics(
+                child: opacity == null
+                    ? child
+                    : FadeTransition(opacity: opacity, child: child),
+              ),
+            ),
+          ),
+        ),
       ),
-    ),
-  );
+    );
+    if (opacity == null) return button;
+    return AnimatedBuilder(
+      animation: opacity,
+      child: button,
+      builder: (context, child) {
+        // The clip can expose a button before its glyph fades in. Keep the
+        // area draggable without passing taps through to the page below.
+        final hidden = opacity.value == 0;
+        return AbsorbPointer(
+          absorbing: hidden,
+          child: ExcludeSemantics(excluding: hidden, child: child),
+        );
+      },
+    );
+  }
 
   Widget _capsule(BuildContext context, {double closeProgress = 0}) {
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -205,29 +288,24 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
                   1,
                 ).transform((closeProgress * 1.5).clamp(0.0, 1.0)))
             .clamp(0.0, 1.0);
-    final background = eink
-        ? Colors.white
-        : dark
-        ? const Color(0xFB4A4A4A)
-        : _background;
-    final ink = eink
-        ? Colors.black
-        : const Color(0xFFF6F6F6).withValues(alpha: dark ? 0.8 : 1);
-    final controlInk = (player ? Colors.black87 : ink).withValues(
-      alpha: ink.a * controlFade,
-    );
-    // Official skin_loading_book_cover_light: a flat grey cover, no glyph.
+    final contrast = MediaQuery.highContrastOf(context);
+    final background = _capsuleBackground(dark: dark, highContrast: contrast);
+    final ink = eink ? Colors.black : Colors.white;
+    final hasPlate = player && !eink;
+    final ringInk = hasPlate ? Colors.black87 : ink;
+    final controlInk = ringInk.withValues(alpha: ink.a * controlFade);
+    // Local books can have no cover. Keep the entry identifiable even when
+    // it is the only visible part of the island.
+    final scheme = Theme.of(context).colorScheme;
     final placeholder = ColoredBox(
-      color: dark ? const Color(0xFF3A3A3A) : const Color(0xFFE8E8E8),
-      child: widget.onExpand == null
-          ? null
-          : Center(
-              child: Icon(
-                Icons.graphic_eq,
-                size: 22,
-                color: dark ? Colors.white : Colors.black87,
-              ),
-            ),
+      color: eink || contrast ? Colors.white : scheme.primaryContainer,
+      child: Center(
+        child: Icon(
+          widget.onExpand == null ? Icons.headphones_rounded : Icons.graphic_eq,
+          size: 22,
+          color: eink || contrast ? Colors.black : scheme.onPrimaryContainer,
+        ),
+      ),
     );
     final cover = ClipOval(
       child: SizedBox.square(
@@ -270,18 +348,24 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
     return TweenAnimationBuilder<Color?>(
       tween: ColorTween(end: background),
       // 官方用 TransitionDrawable 做 300ms 交叉淡入；夜间/墨水屏保持瞬切。
-      duration: eink || dark
+      duration: _reducedMotion || dark
           ? Duration.zero
           : const Duration(milliseconds: 300),
       builder: (context, color, child) {
         final tint = color ?? background;
         return Material(
           color: tint.withValues(alpha: tint.a * fade),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
-            side: eink ? const BorderSide() : BorderSide.none,
+          shape: StadiumBorder(
+            side: eink
+                ? const BorderSide()
+                : BorderSide(
+                    color: Colors.white.withValues(
+                      alpha: (contrast ? 1 : .20) * fade,
+                    ),
+                    width: contrast ? 1.5 : .75,
+                  ),
           ),
-          clipBehavior: Clip.antiAlias,
+          animationDuration: Duration.zero,
           child: child,
         );
       },
@@ -308,12 +392,13 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
             width: 32,
             // Buffering keeps the button live, as on the listening page.
             onTap: widget.canToggle ? widget.onToggle : null,
+            entrance: _showPlay,
             child: SizedBox.square(
               dimension: 32,
               child: Stack(
                 alignment: Alignment.center,
                 children: [
-                  if (player)
+                  if (hasPlate)
                     DecoratedBox(
                       decoration: BoxDecoration(
                         color: Colors.white.withValues(
@@ -327,7 +412,14 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
                   // rotating white sweep (`fa3/a.java:48-58`). The ring frame
                   // is not faded on close (`pn2/b0.java:288-314`).
                   if (widget.loading)
-                    LoadingRing(color: ink, animate: !_reducedMotion)
+                    LoadingRing(
+                      color: ringInk,
+                      animate:
+                          !_reducedMotion &&
+                          _active &&
+                          widget.visible &&
+                          !_closing,
+                    )
                   else
                     ListenableBuilder(
                       listenable: widget.progress,
@@ -339,7 +431,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
                             progress: value.isFinite
                                 ? value.clamp(0.0, 1.0)
                                 : 0,
-                            color: ink,
+                            color: ringInk,
                           ),
                         );
                       },
@@ -378,6 +470,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
             label: '\u5173\u95ed\u64ad\u653e',
             width: 36,
             onTap: _close,
+            entrance: _showClose,
             // Official swaps `cav` for the 16dp `alh` cross in code.
             child: Opacity(
               opacity: controlFade,
@@ -460,6 +553,9 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
                 child: IgnorePointer(
                   ignoring: _closing,
                   child: GestureDetector(
+                    // The pan target is the full 162dp slot from frame one.
+                    // Only controls already revealed by the clip accept taps.
+                    behavior: HitTestBehavior.translucent,
                     onPanStart: (_) => setState(() => _drag = position),
                     onPanUpdate: (details) => setState(() {
                       _drag = dragBounded((_drag ?? position) + details.delta);
@@ -607,7 +703,9 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
   /// anchored to the left; the capsule fades its own parts inside.
   Widget _dismissal() => TweenAnimationBuilder<double>(
     tween: Tween(end: _closing ? 1 : 0),
-    duration: const Duration(milliseconds: 300),
+    duration: _reducedMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 300),
     builder: (context, value, child) {
       final shrink = const Cubic(0.25, 0.1, 0.25, 1.0).transform(value);
       return Align(
@@ -615,14 +713,37 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer> {
         child: ClipRect(
           child: Align(
             alignment: Alignment.centerLeft,
-            widthFactor: 1 - shrink * (_width - 74) / _width,
+            widthFactor: 1 - shrink * (_capsuleWidth - 74) / _capsuleWidth,
             child: RepaintBoundary(
               child: Padding(
-                // The four-control reader variant keeps the official 138dp
-                // content footprint instead of growing toward the right-hand
-                // f7s listen button.
+                // Leave a 12dp gutter on each side so the morph never
+                // encroaches on the reader's adjacent listen button.
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: _capsule(context, closeProgress: value),
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween(end: widget.playing && !widget.loading ? 1 : 0),
+                  duration: _reducedMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 260),
+                  curve: Curves.easeInOutCubic,
+                  builder: (context, state, child) {
+                    // A brief squeeze marks a playback change, including a
+                    // change from a headset. Never move the drag/tap targets.
+                    final pulse = _reducedMotion || _closing
+                        ? 0.0
+                        : math.sin(math.pi * state);
+                    return Transform.scale(
+                      scaleX: 1 + .035 * pulse,
+                      scaleY: 1 - .055 * pulse,
+                      transformHitTests: false,
+                      child: child,
+                    );
+                  },
+                  child: ClipRRect(
+                    key: ValueKey('${widget.keyPrefix}-island'),
+                    clipper: _IslandEdge(_reveal, shrink),
+                    child: _capsule(context, closeProgress: value),
+                  ),
+                ),
               ),
             ),
           ),
@@ -687,4 +808,30 @@ class _RotatingCoverState extends State<_RotatingCover>
   @override
   Widget build(BuildContext context) =>
       RotationTransition(turns: _rotation, child: widget.child);
+}
+
+/// Grow the rounded edge away from the cover. Only the clip changes during
+/// arrival, so the image, progress ring and buttons retain their layout.
+class _IslandEdge extends CustomClipper<RRect> {
+  _IslandEdge(this.reveal, this.shrink) : super(reclip: reveal);
+
+  final Animation<double> reveal;
+  final double shrink;
+
+  @override
+  RRect getClip(Size size) {
+    final t = Curves.easeOutCubic.transform(reveal.value) * (1 - shrink);
+    final width = size.height + (size.width - size.height) * t;
+    return RRect.fromLTRBR(
+      0,
+      0,
+      width,
+      size.height,
+      Radius.circular(size.height / 2),
+    );
+  }
+
+  @override
+  bool shouldReclip(_IslandEdge oldClipper) =>
+      oldClipper.reveal != reveal || oldClipper.shrink != shrink;
 }

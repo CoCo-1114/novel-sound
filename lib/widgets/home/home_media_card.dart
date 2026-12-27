@@ -8,12 +8,14 @@ import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/poster_cache.dart';
 import '../../services/shelf_store.dart';
+import '../../services/theme_package.dart' show ThemePresentation;
 import '../cover_tag_chip.dart';
 import '../media_card.dart' show mediaLengthLabel;
 import 'classic_home_cover_artwork.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
 import 'poster_grid.dart';
+import '../shelf/book_binding.dart';
 import '../shelf/shelf_cover_image.dart'
     show applyThemeCoverStyle, ShelfCoverImage;
 import '../book_cover_template.dart';
@@ -40,11 +42,19 @@ String homeScoreText(double score) => score == score.roundToDouble()
     ? '${score.toStringAsFixed(0)}分'
     : '${score.toStringAsFixed(1)}分';
 
-bool needsBookCoverPipeline(BuildContext context, MediaItem item) =>
-    usesBookCover(item) &&
-    (BookCoverScope.of(context).value.active ||
-        (item.id.trim().isNotEmpty &&
-            ShelfStore.instance.editedCoverOf(item) != null));
+bool needsBookCoverPipeline(BuildContext context, MediaItem item) {
+  if (!usesBookCover(item)) return false;
+  if (BookCoverScope.of(context).value.active ||
+      (item.id.trim().isNotEmpty &&
+          ShelfStore.instance.editedCoverOf(item) != null)) {
+    return true;
+  }
+  // Honour the theme's chosen placeholder before generating a book cover.
+  final covers = Theme.of(context).extension<ThemePresentation>()?.covers;
+  return covers != null &&
+      ((covers.defaultCoverPath?.isNotEmpty ?? false) ||
+          covers.albumPaths.isNotEmpty);
+}
 
 class StoryCover extends StatelessWidget {
   final MediaItem item;
@@ -92,7 +102,17 @@ class StoryCover extends StatelessWidget {
         },
       );
     }
-    final fallback = AppStyleTokens.of(context).isClassic
+    final fallback = usesBookCover(item)
+        ? ColoredBox(
+            color: BookBinding.stock,
+            child: CustomPaint(
+              painter: BookBinding(
+                item,
+                monochrome: palette.eink || MediaQuery.highContrastOf(context),
+              ),
+            ),
+          )
+        : palette.isClassic
         ? CustomPaint(
             painter: ClassicHomeCoverArtwork(item.kind),
             child: Center(
@@ -145,7 +165,7 @@ class StoryCover extends StatelessWidget {
   }
 }
 
-/// 没有封面图时的档案兜底：按媒介取色的渐变 + 竖排衬线书名。
+/// 短剧和漫剧的档案兜底：按媒介取色的渐变 + 竖排衬线标题。
 ///
 /// 旧版是「几何圆环 + 线条图标」，和档案版式的细线、编号不成体系；新版照
 /// 搬 mockup 的封面块——书名竖排在左上，底部压一道暗角收边。墨水屏不在这

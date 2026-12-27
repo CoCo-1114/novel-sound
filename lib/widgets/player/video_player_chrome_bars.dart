@@ -832,13 +832,16 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
   ) => SizedBox(
     width: 40,
     height: 48,
-    child: IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      padding: EdgeInsets.zero,
-      color: Colors.white,
-      disabledColor: Colors.white24,
-      icon: _playbackIcon(icon, size: 25),
+    child: JellyPress(
+      enabled: onPressed != null,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        padding: EdgeInsets.zero,
+        color: Colors.white,
+        disabledColor: Colors.white24,
+        icon: _playbackIcon(icon, size: 25),
+      ),
     ),
   );
 
@@ -1231,15 +1234,17 @@ extension _VideoPlayerChromeBars on _VideoPlayerChromeState {
     String tooltip,
     VoidCallback onPressed, {
     double minSize = 32,
-  }) => IconButton(
-    key: ValueKey(key),
-    tooltip: tooltip,
-    onPressed: onPressed,
-    padding: EdgeInsets.zero,
-    constraints: BoxConstraints(minWidth: minSize, minHeight: minSize),
-    color: Colors.white,
-    iconSize: 32,
-    icon: _playbackIcon(icon, shadows: const [_landShadow]),
+  }) => JellyPress(
+    child: IconButton(
+      key: ValueKey(key),
+      tooltip: tooltip,
+      onPressed: onPressed,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints(minWidth: minSize, minHeight: minSize),
+      color: Colors.white,
+      iconSize: 32,
+      icon: _playbackIcon(icon, shadows: const [_landShadow]),
+    ),
   );
 
   /// 横屏横排里的文字按钮。[minSize] 是命中区下限：横屏底条给 40，

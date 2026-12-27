@@ -12,7 +12,9 @@ import '../services/app_style_tokens.dart';
 import '../services/book_cover_preferences.dart';
 import 'book_cover_template.dart';
 import 'cover_tag_chip.dart';
+import 'home/home_archive.dart' show homeSerifStyle;
 import 'home/home_design.dart';
+import 'shelf/book_binding.dart';
 import 'shelf/shelf_cover_image.dart';
 import 'shelf/shelf_design.dart';
 
@@ -230,9 +232,15 @@ class _DefaultCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final palette = HomePalette.of(context);
-    final accent = bookshelfKindColor(item.kind) ?? scheme.primary;
+    final tint =
+        usesBookCover(item) &&
+        !palette.eink &&
+        !MediaQuery.highContrastOf(context);
+    final accent = tint
+        ? BookBinding.colorFor(item)
+        : bookshelfKindColor(item.kind) ?? scheme.primary;
     final background = Color.alphaBlend(
-      accent.withValues(alpha: 0.14),
+      accent.withValues(alpha: tint ? (palette.dark ? .43 : .21) : .14),
       scheme.surfaceContainerHighest,
     );
     final cleaned = _cleanBookInfo(item.title, item.author);
@@ -243,7 +251,7 @@ class _DefaultCover extends StatelessWidget {
           background: background,
           accentColor: accent,
           titleColor: palette.ink,
-          authorColor: palette.muted,
+          authorColor: Color.lerp(palette.muted, palette.ink, .55)!,
           fontFamily: palette.isExpressive
               ? Theme.of(context).textTheme.bodyMedium?.fontFamily
               : null,
@@ -424,14 +432,11 @@ class _DefaultCoverPainter extends CustomPainter {
     final titlePainter = TextPainter(
       text: TextSpan(
         text: displayTitle,
-        style: TextStyle(
+        style: homeSerifStyle(
           color: titleColor,
-          fontFamily: fontFamily,
-          fontSize: titleFontSize,
-          fontWeight: FontWeight.w700,
+          size: titleFontSize,
           height: 1.25,
-          letterSpacing: 0.3,
-        ),
+        ).copyWith(fontFamily: fontFamily, letterSpacing: .3),
       ),
       textAlign: TextAlign.center,
       textDirection: TextDirection.ltr,
@@ -442,18 +447,16 @@ class _DefaultCoverPainter extends CustomPainter {
     TextPainter? authorPainter;
     if (author.isNotEmpty && size.height > 85) {
       final authorFontSize = (titleFontSize * 0.78).clamp(8.0, 10.0);
-      final authorText = author.length > 8 ? author.substring(0, 8) : author;
+      final authorText = author.characters.take(8).join();
       final displayAuthor = AppLocaleService.instance.convert('$authorText 著');
       authorPainter = TextPainter(
         text: TextSpan(
           text: displayAuthor,
-          style: TextStyle(
-            color: authorColor.withValues(alpha: 0.85),
-            fontFamily: fontFamily,
-            fontSize: authorFontSize,
-            fontWeight: FontWeight.w500,
-            letterSpacing: 0.2,
-          ),
+          style: homeSerifStyle(
+            color: authorColor,
+            size: authorFontSize,
+            weight: FontWeight.w500,
+          ).copyWith(fontFamily: fontFamily, letterSpacing: .2),
         ),
         textAlign: TextAlign.center,
         textDirection: TextDirection.ltr,
@@ -488,10 +491,10 @@ class _DefaultCoverPainter extends CustomPainter {
       const Radius.circular(3.5),
     );
 
-    // 书名签微透白底与雅致细描边
+    // 书名签沿用封面底色，深色下避免把浅色文字压在半透明白块上。
     canvas.drawRRect(
       plaqueRRect,
-      Paint()..color = Colors.white.withValues(alpha: 0.42),
+      Paint()..color = Color.lerp(background, titleColor, .06)!,
     );
     canvas.drawRRect(
       plaqueRRect,
@@ -506,6 +509,7 @@ class _DefaultCoverPainter extends CustomPainter {
     titlePainter.paint(canvas, titleOrigin);
 
     var currentY = startY + padV + titlePainter.height;
+    titlePainter.dispose();
 
     // 绘制雅致分割线（— ◆ —）与作者
     if (authorPainter != null) {
@@ -535,6 +539,7 @@ class _DefaultCoverPainter extends CustomPainter {
         canvas,
         Offset(centerX - authorPainter.width / 2, currentY),
       );
+      authorPainter.dispose();
     }
 
     // 6. 封面底部古典微章（Publisher Tag/Seal）
@@ -555,13 +560,11 @@ class _DefaultCoverPainter extends CustomPainter {
     final stampText = TextPainter(
       text: TextSpan(
         text: '精品',
-        style: TextStyle(
-          color: accentColor.withValues(alpha: 0.65),
-          fontFamily: fontFamily,
-          fontSize: 6.5,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 1.0,
-        ),
+        style: homeSerifStyle(
+          color: authorColor,
+          size: 6.5,
+          weight: FontWeight.w600,
+        ).copyWith(fontFamily: fontFamily, letterSpacing: 1.0),
       ),
       textAlign: TextAlign.center,
       textDirection: TextDirection.ltr,
@@ -570,6 +573,7 @@ class _DefaultCoverPainter extends CustomPainter {
       canvas,
       Offset(centerX - stampText.width / 2, bottomY - stampText.height / 2),
     );
+    stampText.dispose();
   }
 
   void _paintCompact(Canvas canvas, Size size, double spineWidth) {
@@ -577,13 +581,10 @@ class _DefaultCoverPainter extends CustomPainter {
     final titlePainter = TextPainter(
       text: TextSpan(
         text: displayTitle,
-        style: TextStyle(
+        style: homeSerifStyle(
           color: titleColor,
-          fontFamily: fontFamily,
-          fontSize: 8.5,
-          fontWeight: FontWeight.w700,
-          height: 1.2,
-        ),
+          size: 8.5,
+        ).copyWith(fontFamily: fontFamily),
       ),
       textAlign: TextAlign.center,
       textDirection: TextDirection.ltr,
@@ -596,6 +597,7 @@ class _DefaultCoverPainter extends CustomPainter {
       (size.height - titlePainter.height) / 2,
     );
     titlePainter.paint(canvas, origin);
+    titlePainter.dispose();
   }
 
   @override

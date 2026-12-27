@@ -6,6 +6,7 @@ import 'package:material_3_expressive/material_3_expressive.dart'
 import '../expressive/expressive_motion.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
+import '../app_motion.dart';
 import 'home_loading_indicator.dart';
 
 class _StatusIcon extends StatelessWidget {
@@ -78,61 +79,76 @@ class HomeStateView extends StatelessWidget {
     final palette = HomePalette.of(context);
     final actionLabel = this.actionLabel;
     final actionIcon = this.actionIcon;
-    final content = Padding(
-      padding: padding,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (useExpressiveControls(context, palette))
-            _StatusIcon(icon)
-          else
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: palette.soft,
-                borderRadius: BorderRadius.circular(homePanelRadius),
-                border: Border.all(color: palette.line),
-              ),
-              child: Icon(icon, size: 22, color: palette.accentText),
-            ),
-          const SizedBox(height: 14),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 16,
-              height: 1.3,
-              fontWeight: FontWeight.w700,
-              color: palette.ink,
-            ),
-          ),
-          if (message != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              message!,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, height: 1.5, color: palette.muted),
-            ),
-          ],
-          if (actionLabel != null) ...[
-            const SizedBox(height: 14),
+    final content = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 480),
+      child: Padding(
+        padding: padding,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
             if (useExpressiveControls(context, palette))
-              FilledButton.tonalIcon(
-                onPressed: onAction,
-                icon: actionIcon == null ? null : Icon(actionIcon, size: 18),
-                label: Text(actionLabel),
-              )
+              _StatusIcon(icon)
             else
-              _action(palette, actionLabel, actionIcon),
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: palette.soft,
+                  borderRadius: BorderRadius.circular(
+                    HomePalette.panelRadiusOf(context),
+                  ),
+                  border: Border.all(color: palette.line),
+                ),
+                child: Icon(icon, size: 22, color: palette.accentText),
+              ),
+            const SizedBox(height: 14),
+            Semantics(
+              header: true,
+              child: Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 16,
+                  height: 1.3,
+                  fontWeight: FontWeight.w700,
+                  color: palette.ink,
+                ),
+              ),
+            ),
+            if (message != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                message!,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: palette.muted,
+                ),
+              ),
+            ],
+            if (actionLabel != null) ...[
+              const SizedBox(height: 14),
+              if (useExpressiveControls(context, palette))
+                FilledButton.tonalIcon(
+                  onPressed: onAction,
+                  icon: actionIcon == null ? null : Icon(actionIcon, size: 18),
+                  label: Text(actionLabel),
+                )
+              else
+                JellyPress(
+                  enabled: onAction != null,
+                  child: _action(palette, actionLabel, actionIcon),
+                ),
+            ],
           ],
-        ],
+        ),
       ),
     );
     if (!scrollable) return content;
     return Align(
       alignment: alignment,
-      child: SingleChildScrollView(child: content),
+      child: SingleChildScrollView(primary: false, child: content),
     );
   }
 

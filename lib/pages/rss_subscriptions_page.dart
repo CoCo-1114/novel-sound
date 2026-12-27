@@ -7,6 +7,7 @@ import '../widgets/app_refresh_indicator.dart';
 import '../widgets/app_popup_menu.dart';
 import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/expressive/expressive_slide.dart';
+import '../widgets/home/home_feed_states.dart';
 import '../models/rss_subscription.dart';
 import '../services/rss_feed_parser.dart';
 import '../services/rss_feed_service.dart';
@@ -192,7 +193,7 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
         IconButton(
           key: const ValueKey('rss-refresh-all'),
           tooltip: '刷新全部',
-          onPressed: _busy ? null : _refreshAll,
+          onPressed: _busy || _subscriptions.isEmpty ? null : _refreshAll,
           icon: _busy
               ? const SizedBox.square(
                   dimension: 20,
@@ -211,18 +212,22 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
     body: _loading
         ? const Center(child: PageLoadingIndicator())
         : _loadError != null
-        ? _RssNotice(
+        ? HomeStateView(
             icon: LucideIcons.triangle_alert,
+            title: '订阅加载失败',
+            scrollable: true,
             message: _loadError!,
             actionLabel: '重试',
             onAction: _reload,
           )
         : _subscriptions.isEmpty
-        ? _RssNotice(
+        ? HomeStateView(
             icon: LucideIcons.rss,
-            message: '还没有订阅源。添加 RSS 2.0 或 Atom 地址后，就能在这里阅读更新。',
-            actionLabel: '添加订阅',
-            onAction: _addSubscription,
+            title: '还没有订阅源',
+            message: '添加 RSS 2.0 或 Atom 地址后，就能在这里阅读更新。',
+            scrollable: true,
+            actionLabel: _busy ? '正在添加…' : '添加订阅',
+            onAction: _busy ? null : _addSubscription,
           )
         : AppRefreshIndicator(
             loading: _busy,
@@ -462,14 +467,21 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
       body: _loading
           ? const Center(child: PageLoadingIndicator())
           : _loadError != null
-          ? _RssNotice(
+          ? HomeStateView(
               icon: LucideIcons.triangle_alert,
+              title: '订阅加载失败',
+              scrollable: true,
               message: _loadError!,
               actionLabel: '重试',
               onAction: _reload,
             )
           : subscription == null
-          ? const _RssNotice(icon: LucideIcons.rss, message: '此订阅已删除，请返回订阅列表。')
+          ? const HomeStateView(
+              icon: LucideIcons.rss,
+              title: '此订阅已删除',
+              message: '请返回订阅列表。',
+              scrollable: true,
+            )
           : AppRefreshIndicator(
               loading: _refreshing,
               onRefresh: () => _refresh(pull: true),
@@ -478,15 +490,18 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
                       physics: const AlwaysScrollableScrollPhysics(),
                       children: [
                         const SizedBox(height: 100),
-                        _RssNotice(
+                        HomeStateView(
+                          title: subscription.lastError == null
+                              ? '暂无文章'
+                              : '刷新失败',
                           icon: subscription.lastError == null
                               ? LucideIcons.rss
                               : LucideIcons.triangle_alert,
                           message: subscription.lastError == null
-                              ? '此订阅暂时没有文章，向下拉或点右上角刷新。'
-                              : '刷新失败：${subscription.lastError}\n已有文章不会因刷新失败而丢失。',
+                              ? '向下拉或点右上角刷新。'
+                              : '${subscription.lastError}\n已有文章不会因刷新失败而丢失。',
                           actionLabel: '重试刷新',
-                          onAction: _refresh,
+                          onAction: _refreshing ? null : _refresh,
                         ),
                       ],
                     )
@@ -566,39 +581,6 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
   }
 }
 
-class _RssNotice extends StatelessWidget {
-  const _RssNotice({
-    required this.icon,
-    required this.message,
-    this.actionLabel,
-    this.onAction,
-  });
-
-  final IconData icon;
-  final String message;
-  final String? actionLabel;
-  final VoidCallback? onAction;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 38),
-          const SizedBox(height: 14),
-          Text(message, textAlign: TextAlign.center),
-          if (actionLabel != null && onAction != null) ...[
-            const SizedBox(height: 16),
-            FilledButton(onPressed: onAction, child: Text(actionLabel!)),
-          ],
-        ],
-      ),
-    ),
-  );
-}
-
 class _RssSubscriptionDraft {
   const _RssSubscriptionDraft({required this.feedUrl, required this.title});
 
@@ -656,6 +638,8 @@ class _RssSubscriptionEditorDialogState
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.subscription == null ? '添加 RSS 订阅' : '编辑 RSS 订阅'),
+    scrollable: true,
+    insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
     content: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 460),
       child: Column(
@@ -669,7 +653,8 @@ class _RssSubscriptionEditorDialogState
             decoration: const InputDecoration(
               labelText: '订阅地址',
               hintText: 'https://example.com/feed.xml',
-              helperText: '仅支持 HTTP 或 HTTPS；不会附带书源 Cookie 或登录凭证。',
+              helperText: '仅支持 HTTP 或 HTTPS。不会附带书源 Cookie 或登录凭证。',
+              helperMaxLines: 6,
             ),
           ),
           const SizedBox(height: 10),

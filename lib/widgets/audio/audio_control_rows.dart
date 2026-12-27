@@ -13,6 +13,7 @@ import '../../services/audio_page_theme.dart';
 import '../../services/audio_time_format.dart';
 import '../expressive/expressive_motion.dart';
 import '../expressive/expressive_wavy_slider.dart';
+import '../app_motion.dart';
 import '../home/home_design.dart';
 
 class AudioIconRow extends StatelessWidget {
@@ -185,6 +186,7 @@ class AudioTimeSeekRow extends StatelessWidget {
       );
     }
     final max = maximum > 0 ? maximum : 1.0;
+    final ratio = value / max;
     final text = formatAudioProgress(
       Duration(milliseconds: value.round()),
       duration,
@@ -198,6 +200,7 @@ class AudioTimeSeekRow extends StatelessWidget {
             activeTrackColor: theme.accent,
             inactiveTrackColor: theme.line,
             thumbColor: theme.accent,
+            // 官方把播放头画成药丸，滑块本身不可见。
             thumbShape: const RoundSliderThumbShape(
               enabledThumbRadius: 0,
               disabledThumbRadius: 0,
@@ -213,10 +216,15 @@ class AudioTimeSeekRow extends StatelessWidget {
             onChangeEnd: active ? onChangeEnd : null,
           ),
         ),
+        // 药丸压在滑轨上、跟着进度走。IgnorePointer 保证拖拽仍然落在 Slider。
         Positioned.fill(
           child: IgnorePointer(
             child: CustomSingleChildLayout(
-              delegate: _TimePillLayout(value / max),
+              delegate: _TimePillPosition(
+                Directionality.of(context) == TextDirection.rtl
+                    ? 1 - ratio
+                    : ratio,
+              ),
               child: _TimePill(text: text, theme: theme),
             ),
           ),
@@ -226,28 +234,28 @@ class AudioTimeSeekRow extends StatelessWidget {
   }
 }
 
-/// Use the width of the actual text after layout, including font scaling and
-/// letter spacing. No second paragraph layout on every playback tick.
-class _TimePillLayout extends SingleChildLayoutDelegate {
-  const _TimePillLayout(this.ratio);
-
-  final double ratio;
+/// Reuse the laid-out label size, including text scaling. No extra text shaping
+/// on playback ticks, and even a multi-hour timecode stays inside the slider.
+class _TimePillPosition extends SingleChildLayoutDelegate {
+  const _TimePillPosition(this.fraction);
+  final double fraction;
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
-      const BoxConstraints();
+      constraints.loosen();
 
   @override
-  Offset getPositionForChild(Size size, Size childSize) {
-    final left = (ratio * size.width - childSize.width / 2)
-        .clamp(0.0, math.max(0.0, size.width - childSize.width))
-        .toDouble();
-    return Offset(left, (size.height - childSize.height) / 2);
-  }
+  Offset getPositionForChild(Size size, Size childSize) => Offset(
+    (fraction * size.width - childSize.width / 2).clamp(
+      0.0,
+      size.width - childSize.width,
+    ),
+    (size.height - childSize.height) / 2,
+  );
 
   @override
-  bool shouldRelayout(_TimePillLayout oldDelegate) =>
-      oldDelegate.ratio != ratio;
+  bool shouldRelayout(_TimePillPosition oldDelegate) =>
+      fraction != oldDelegate.fraction;
 }
 
 class _SkipLabel extends StatelessWidget {
@@ -263,14 +271,23 @@ class _SkipLabel extends StatelessWidget {
       semanticLabel: text.replaceAll(' ', ''),
       onTap: onTap ?? () {},
       borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 10),
-        child: Text(
-          text,
-          style: TextStyle(
-            color: onTap == null ? theme.line : theme.ink,
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minHeight: AudioTimeSeekRow.realHeight,
+          maxWidth: 64,
+        ),
+        child: Center(
+          widthFactor: 1,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              text,
+              style: TextStyle(
+                color: onTap == null ? theme.line : theme.ink,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
           ),
         ),
       ),
@@ -293,10 +310,12 @@ class _TimePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scaled = MediaQuery.textScalerOf(
+      context,
+    ).scale(AudioTimeSeekRow.realPillFontSize);
     return Container(
       key: const Key('audio-time-pill'),
-      height: AudioTimeSeekRow.realPillHeight,
-      alignment: Alignment.center,
+      height: (scaled + 7.5).clamp(AudioTimeSeekRow.realPillHeight, 36.0),
       padding: const EdgeInsets.symmetric(
         horizontal: AudioTimeSeekRow.realPillPadding,
       ),
@@ -304,10 +323,16 @@ class _TimePill extends StatelessWidget {
         color: theme.accent,
         borderRadius: BorderRadius.circular(AudioTimeSeekRow.realPillRadius),
       ),
-      child: Text(
-        text,
-        maxLines: 1,
-        style: realTextStyle.copyWith(color: theme.canvas),
+      child: Center(
+        widthFactor: 1,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            text,
+            maxLines: 1,
+            style: realTextStyle.copyWith(color: theme.canvas),
+          ),
+        ),
       ),
     );
   }
@@ -400,7 +425,7 @@ class AudioTransportRow extends StatelessWidget {
                 foreground: theme.canvas,
               )
             else
-              _playButton(theme),
+              _playButton(context, theme),
             SizedBox(width: gap),
             _BareIcon(
               icon: LucideIcons.skip_forward,
@@ -440,31 +465,38 @@ class AudioTransportRow extends StatelessWidget {
     return ((width - 252) / 3).clamp(8.0, 40.0);
   }
 
-  Widget _playButton(AudioPageTheme theme) => Semantics(
+  Widget _playButton(BuildContext context, AudioPageTheme theme) => Semantics(
     button: true,
-    child: SizedBox(
-      key: const Key('audio_play'),
-      width: 60,
-      height: 60,
-      child: IconButton(
-        tooltip: playing ? '暂停' : '播放',
-        onPressed: ready ? onPlayPause : null,
-        padding: EdgeInsets.zero,
-        iconSize: real ? realPlayIconSize : 40,
-        style: IconButton.styleFrom(
-          foregroundColor: theme.ink,
-          disabledForegroundColor: theme.muted.withValues(alpha: 0.5),
+    child: JellyPress(
+      enabled: ready && onPlayPause != null && theme != AudioPageTheme.eink,
+      child: SizedBox(
+        key: const Key('audio_play'),
+        width: 60,
+        height: 60,
+        child: IconButton(
+          tooltip: playing ? '暂停' : '播放',
+          onPressed: ready ? onPlayPause : null,
+          padding: EdgeInsets.zero,
+          iconSize: real ? realPlayIconSize : 40,
+          style: IconButton.styleFrom(
+            foregroundColor: theme.ink,
+            disabledForegroundColor: theme.muted.withValues(alpha: 0.5),
+            backgroundColor: theme == AudioPageTheme.eink ? null : theme.card,
+            shape: const CircleBorder(),
+          ),
+          icon: loading && !playing
+              ? theme == AudioPageTheme.eink || !AppMotion.enabled(context)
+                    ? const Icon(Icons.hourglass_empty, size: 26)
+                    : SizedBox(
+                        width: 26,
+                        height: 26,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: theme.accent,
+                        ),
+                      )
+              : Icon(playing ? LucideIcons.pause : LucideIcons.play),
         ),
-        icon: loading && !playing
-            ? SizedBox(
-                width: 26,
-                height: 26,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: theme.accent,
-                ),
-              )
-            : Icon(playing ? LucideIcons.pause : LucideIcons.play),
       ),
     ),
   );
@@ -551,16 +583,19 @@ class _BareIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!tight) {
-      return IconButton(
-        tooltip: tooltip,
-        onPressed: onTap,
-        visualDensity: VisualDensity.compact,
-        iconSize: iconSize,
-        style: IconButton.styleFrom(
-          foregroundColor: theme.ink,
-          disabledForegroundColor: theme.line,
+      return JellyPress(
+        enabled: onTap != null && theme != AudioPageTheme.eink,
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: onTap,
+          visualDensity: VisualDensity.compact,
+          iconSize: iconSize,
+          style: IconButton.styleFrom(
+            foregroundColor: theme.ink,
+            disabledForegroundColor: theme.line,
+          ),
+          icon: Icon(icon),
         ),
-        icon: Icon(icon),
       );
     }
     return Tooltip(

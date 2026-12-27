@@ -13,7 +13,7 @@ import '../services/plugin_media_router.dart';
 import '../widgets/book_source_error.dart';
 import '../widgets/book_source_switcher.dart';
 import '../widgets/category/category_dim_rail.dart';
-import '../widgets/home/classic_home_rank_rail.dart';
+import '../widgets/home/home_cell_blocks.dart';
 import '../widgets/home/home_archive.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_media_card.dart';
@@ -489,7 +489,8 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
       _rankBoards[selected] ?? const <PluginRankItem>[],
     );
     if (entries.isEmpty && _pendingBoard == null) return null;
-    return ClassicHomeRankRail(
+    return HomeRankPreview(
+      defaultCovers: true,
       title: '排行榜',
       names: [for (final board in _kPluginHomeRankBoards) board.label],
       selectedIndex: selected,

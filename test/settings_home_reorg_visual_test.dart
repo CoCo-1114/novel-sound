@@ -180,7 +180,7 @@ void main() {
     }
   });
 
-  testWidgets('Windows two-pane sidebar displays all 8 entries without scroll', (
+  testWidgets('Windows two-pane sidebar displays all 9 entries without scroll', (
     tester,
   ) async {
     for (final brightness in Brightness.values) {
@@ -191,7 +191,11 @@ void main() {
         size: const Size(1280, 800),
         platform: TargetPlatform.windows,
       );
-      expect(find.byType(SettingsCategoryRow), findsNWidgets(8));
+      expect(find.byType(SettingsCategoryRow), findsNWidgets(9));
+      expect(
+        find.byKey(const ValueKey('settings-entry-运行日志')).hitTestable(),
+        findsOneWidget,
+      );
       final aboutEntry = find.byKey(const ValueKey('settings-entry-关于'));
       expect(aboutEntry.hitTestable(), findsOneWidget);
       expect(tester.getBottomLeft(aboutEntry).dy, lessThanOrEqualTo(800));

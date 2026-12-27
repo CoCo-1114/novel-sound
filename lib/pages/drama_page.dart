@@ -1125,13 +1125,13 @@ class _DramaPageState extends ConsumerState<DramaPage>
     }
     // The session sets its target synchronously, so a card that is already
     // playing (or starting) is never kicked off again.
-    if (_inline.activeId.value == item.id) return;
-    unawaited(_inline.activate(item));
+    final changed = _inline.activeId.value != item.id;
+    if (changed) unawaited(_inline.activate(item));
+    if (_isPluginMode || widget.directoryLoader != null) return;
     final items = _visibleItems(_readChannelState(_current));
-    if (!_isPluginMode &&
-        widget.directoryLoader == null &&
-        _screenIndex + 1 < items.length) {
-      unawaited(_inline.prefetchNextDrama(items[_screenIndex + 1]));
+    // 分页可能只改变后续卡片。同步预取列表不需要重启正在播放的卡片。
+    _inline.prepareUpcoming(items.skip(_screenIndex + 1));
+    if (changed && _screenIndex + 1 < items.length) {
       // 一屏 5 部剧的详情一次批量取回（官方 `multi_video_detail/v1`，核心
       // `/api/v1/series/batch`）。只有列表级字段，播放页 band 仍走单条。
       unawaited(
@@ -1321,7 +1321,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (notification is ScrollStartNotification) {
       _paging = true;
       _screenChanged = false;
-      unawaited(_inline.pause());
+      unawaited(_inline.pause(swiping: true));
     } else if (notification is ScrollEndNotification) {
       final shouldRefresh = _pullDistance.value >= kDramaPullRefreshTrigger;
       if (_pullDistance.value > 0) _pullDistance.value = 0;

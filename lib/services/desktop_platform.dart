@@ -532,6 +532,25 @@ class DesktopPlatform with WindowListener {
   DesktopVolumeBoost? videoVolumeBoost(int? id) =>
       isMediaDesktop ? _players[id]?.volumeBoost : null;
 
+  // Use only cached Dart state. Querying MPV on export could block the UI
+  // or race a player being disposed when a user switches episodes.
+  Map<String, String?> windowsVideoDiagnostics() {
+    Map<String, String?> snapshot = const {};
+    for (final host in _players.values) {
+      if (host.disposed || host._reopening) continue;
+      final state = host.player.state;
+      final params = state.videoParams;
+      if (params.pixelformat == null && state.width == null) continue;
+      snapshot = {
+        'hwdec': host.video.notifier.value?.configuration.hwdec,
+        'pixelformat': params.pixelformat,
+        'hw-pixelformat': params.hwPixelformat,
+      };
+      if (state.playing) break;
+    }
+    return snapshot;
+  }
+
   Widget videoSurface(int id, {Key? key}) {
     final host = _players[id];
     return host == null
@@ -674,10 +693,7 @@ class DesktopPlatform with WindowListener {
     if (value && isMiniWindow) {
       await _exitMiniWindowInternal(restoreBounds: false);
     }
-    try {
-      await windowManager.setFullScreen(value);
-    } catch (_) {}
-    fullscreen.value = value;
+    await _applyFullscreen(value);
     if (!value) {
       try {
         maximized.value = await windowManager.isMaximized();
@@ -700,12 +716,7 @@ class DesktopPlatform with WindowListener {
 
     _boundsSaveTimer?.cancel();
 
-    if (fullscreen.value) {
-      try {
-        await windowManager.setFullScreen(false);
-      } catch (_) {}
-      fullscreen.value = false;
-    }
+    if (fullscreen.value) await _applyFullscreen(false);
 
     final previousMini = miniWindowMode.value;
     if (previousMini == DesktopMiniWindowMode.none) {
@@ -925,15 +936,40 @@ class DesktopPlatform with WindowListener {
     _scheduleSaveWindowBounds();
   }
 
-  @override
-  void onWindowLeaveFullScreen() {
-    fullscreen.value = false;
+  Future<void> _applyFullscreen(bool value) async {
+    if (isWindowsDesktop && fullscreen.value != value) {
+      // A native crash can precede the window manager's acknowledgement.
+      AppLog.i('desktop-player', 'fullscreen request=$value');
+      unawaited(AppLog.instance.flush());
+    }
+    try {
+      await windowManager.setFullScreen(value);
+    } catch (error) {
+      if (isWindowsDesktop) {
+        AppLog.w('desktop-player', 'fullscreen failed (${error.runtimeType})');
+      }
+      // Retain the existing UI fallback without logging native success.
+      fullscreen.value = value;
+      return;
+    }
+    _updateFullscreen(value);
+  }
+
+  void _updateFullscreen(bool value) {
+    // Plugin callbacks can arrive before or after the method reply.
+    if (fullscreen.value == value) return;
+    if (isWindowsDesktop) {
+      AppLog.i('desktop-player', 'fullscreen state=$value');
+      unawaited(AppLog.instance.flush());
+    }
+    fullscreen.value = value;
   }
 
   @override
-  void onWindowEnterFullScreen() {
-    fullscreen.value = true;
-  }
+  void onWindowLeaveFullScreen() => _updateFullscreen(false);
+
+  @override
+  void onWindowEnterFullScreen() => _updateFullscreen(true);
 
   @override
   void onWindowClose() async {
@@ -950,6 +986,10 @@ class DesktopPlatform with WindowListener {
         await beforeClose?.call();
       } catch (_) {}
       for (final host in _players.values.toList()) {
+        if (isWindowsDesktop) {
+          AppLog.i('desktop-player', 'id=${host.id} dispose on window close');
+          unawaited(AppLog.instance.flush());
+        }
         await host.dispose();
       }
       _players.clear();
@@ -959,7 +999,16 @@ class DesktopPlatform with WindowListener {
       _readerTimer?.cancel();
       await _setAwake(reader: false, player: false);
     } finally {
-      await windowManager.destroy();
+      try {
+        if (isWindowsDesktop) {
+          await AppLog.instance.closePersistence().timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {},
+          );
+        }
+      } finally {
+        await windowManager.destroy();
+      }
     }
   }
 

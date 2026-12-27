@@ -79,6 +79,7 @@ void main() {
       'classic-reader-add-bookmark',
       'classic-reader-bookmarks',
       'classic-reader-full-search',
+      'classic-reader-find',
     ]) {
       final size = tester.getSize(find.byKey(ValueKey(key)));
       expect(size.width, greaterThanOrEqualTo(48), reason: key);
@@ -174,6 +175,7 @@ void main() {
               onPressed: () async {
                 result = await showModalBottomSheet<String>(
                   context: context,
+                  isScrollControlled: true,
                   builder: (_) => const ReaderClassicMoreSheet(
                     title: '书名',
                     author: '作者',
@@ -181,6 +183,7 @@ void main() {
                     preset: ReaderThemePreset.light,
                     canBookmark: true,
                     canSearch: true,
+                    canFind: true,
                   ),
                 );
               },
@@ -196,6 +199,7 @@ void main() {
       ('classic-reader-add-bookmark', 'bookmark'),
       ('classic-reader-bookmarks', 'bookmarks'),
       ('classic-reader-full-search', 'search'),
+      ('classic-reader-find', 'find'),
     ]) {
       result = null;
       await tester.tap(find.text('打开'));
@@ -227,7 +231,7 @@ void main() {
         find.byKey(const ValueKey('classic-reader-bookmarks')),
       );
       expect(bookmarks.top, greaterThan(details.bottom));
-      for (final label in ['书籍详情', '添加书签', '书签管理', '全文搜索']) {
+      for (final label in ['书籍详情', '添加书签', '书签管理', '全文搜索', '本章查找']) {
         final paragraph = tester.renderObject<RenderParagraph>(
           find.text(label),
         );
@@ -247,7 +251,7 @@ void main() {
     });
   }
 
-  testWidgets('normal phone keeps four circular actions in one row', (
+  testWidgets('normal phone keeps the first four circular actions in one row', (
     tester,
   ) async {
     await _pumpSheet(tester, size: const Size(320, 700));
@@ -322,6 +326,7 @@ Future<void> _pumpSheet(
               preset: preset,
               canBookmark: canBookmark,
               canSearch: canSearch,
+              canFind: canSearch,
               onDetails: onDetails,
               onAuthor: onAuthor,
               onBookmarks: onBookmarks,

@@ -358,6 +358,13 @@ class _ReaderPageState extends State<ReaderPage>
   Color get debugEffectiveBackgroundColor => _effectiveBackgroundColor;
 
   bool _autoReadDisposed = false;
+
+  // The more sheet lives on a separate route. Publish readiness only while
+  // that route is open, after the reader has finished its layout.
+  ValueNotifier<bool>? _moreChapterReady;
+  bool get _chapterActionsReady =>
+      !_loading && _progressReady && _chapterLayout != null;
+
   late final VoidCallback _desktopFullscreenListener = _syncDesktopImmersion;
   late final VoidCallback _autoReadChangedListener = _onAutoReadChanged;
   late final VoidCallback _ruleConfigurationChangedListener =
@@ -876,6 +883,14 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   Widget build(BuildContext context) {
+    final ready = _moreChapterReady;
+    if (ready != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(ready, _moreChapterReady)) {
+          ready.value = _chapterActionsReady;
+        }
+      });
+    }
     if (_sourceChapters.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),

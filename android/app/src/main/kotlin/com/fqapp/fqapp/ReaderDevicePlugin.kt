@@ -155,13 +155,19 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                         else -> null
                     }
                 )
-                controller.systemBarsBehavior =
+                controller.systemBarsBehavior = if (policy.showNavigationBar) {
+                    WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+                } else {
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
                 val visibleTypes =
                     (if (policy.showStatusBar) WindowInsetsCompat.Type.statusBars() else 0) or
                         (if (policy.showNavigationBar) WindowInsetsCompat.Type.navigationBars() else 0)
-                controller.hide(types and visibleTypes.inv())
-                controller.show(visibleTypes)
+                // Leave the system caption bar alone in windowed mode.
+                val managed = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
+                val hidden = managed and visibleTypes.inv()
+                if (hidden != 0) controller.hide(hidden)
+                if (visibleTypes != 0) controller.show(visibleTypes)
             }
 
             override fun restore(state: ReaderSystemBarsSession.State) {
@@ -269,7 +275,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                     systemBars.open(
                         id,
                         showStatusBar = call.argument<Boolean>("showStatusBar") == true,
-                        showNavigationBar = call.argument<Boolean>("showNavigationBar") == true,
+                        showNavigationBar = call.argument<Boolean>("showNavigationBar") != false,
                         avoidCutout = call.argument<Boolean>("avoidCutout") == true,
                     )
                 } else {

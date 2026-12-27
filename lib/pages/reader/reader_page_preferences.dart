@@ -226,6 +226,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
       readerHasConfiguredTips(_preferences.style) &&
       _preferences.style.integer('headerMode', 2) == 1;
 
+  // Keep system navigation reachable while operating the reader, even
+  // when the user explicitly chose to hide it on the reading surface.
+  bool get _showReaderNavigation =>
+      _preferences.showSystemNavigationBar ||
+      _controlsVisible ||
+      _readerPanelOpen ||
+      _ideasSheetOpen;
+
   void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
     final request = (
@@ -237,7 +245,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
           _chapters.isNotEmpty,
       showStatusBar:
           _preferences.showSystemStatusBar && !_headerReplacesStatusBar,
-      showNavigationBar: _preferences.showSystemNavigationBar,
+      showNavigationBar: _showReaderNavigation,
       avoidCutout: _menuSettings.avoidCutout,
     );
     if (!force && request == _lastSystemBarsRequest) return;
@@ -538,6 +546,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     } else {
       unawaited(_chrome.reverse());
     }
+    _syncSystemBars();
     _syncVolumeKeyEnabled();
     if (!visible) _resumeAutoReadAfterMenu();
   }

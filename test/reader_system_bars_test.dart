@@ -62,7 +62,53 @@ void main() {
     expect(find.text('翻页与点击区域').hitTestable(), findsOneWidget);
   }
 
-  testWidgets('沉浸阅读同步隐藏两栏，单独恢复时保留点击区域与其他偏好', (tester) async {
+  for (final legacy in [null, false, true]) {
+    testWidgets('导航栏默认可用，旧设置 $legacy 不再强制隐藏', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'reader_show_system_navigation_bar': ?legacy,
+        'reader_show_system_status_bar': false,
+      });
+      await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+      await pumpReaderAndSettle(tester);
+      final first = calls.singleWhere((call) => call.method == 'setImmersive');
+      expect(first.arguments['showNavigationBar'], isTrue);
+      expect(first.arguments['showStatusBar'], isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpReaderAndSettle(tester);
+      final resumed = calls.lastWhere((call) => call.method == 'setImmersive');
+      expect(resumed.arguments['enabled'], isTrue);
+      expect(resumed.arguments['showNavigationBar'], isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('选择沉浸阅读后，打开菜单临时显示导航栏，收起后恢复偏好', (tester) async {
+    await const ReaderPreferences(
+      showSystemStatusBar: false,
+      showSystemNavigationBar: false,
+    ).save();
+    await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+    await pumpReaderAndSettle(tester);
+
+    for (final visible in [true, false]) {
+      await tester.tapAt(tester.getRect(_surface).center);
+      await pumpReaderAndSettle(tester);
+      final latest = calls.lastWhere((call) => call.method == 'setImmersive');
+      expect(latest.arguments['showNavigationBar'], visible);
+      expect(latest.arguments['showStatusBar'], isFalse);
+      expect((await ReaderPreferences.load()).showSystemNavigationBar, isFalse);
+    }
+    expect(
+      calls
+          .where((call) => call.method == 'setImmersive')
+          .map((call) => call.arguments['showNavigationBar']),
+      [false, true, false],
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('系统栏选项保留点击区域与其他偏好，设置面板不隐藏导航栏', (tester) async {
     await const ReaderPreferences(
       showSystemNavigationBar: true,
       tapZones: fullscreenReaderTapZones,
@@ -98,15 +144,16 @@ void main() {
     await pumpReaderAndSettle(tester);
 
     Future<void> change(String label, bool status, bool navigation) async {
-      calls.clear();
       await tester.tap(find.text(label));
       await pumpReaderAndSettle(tester);
-      expect(immersiveRequests(), [true]);
-      final request = calls.singleWhere(
-        (call) => call.method == 'setImmersive',
-      );
+      final request = calls.lastWhere((call) => call.method == 'setImmersive');
+      expect(request.arguments['enabled'], isTrue);
       expect(request.arguments['showStatusBar'], status);
-      expect(request.arguments['showNavigationBar'], navigation);
+      expect(request.arguments['showNavigationBar'], isTrue);
+      expect(
+        find.text('收起菜单后隐藏系统导航栏，打开菜单可恢复'),
+        navigation ? findsNothing : findsOneWidget,
+      );
       expect(request.arguments['avoidCutout'], isTrue);
       final saved = await ReaderPreferences.load();
       expect(saved.showSystemStatusBar, status);
@@ -600,9 +647,10 @@ void main() {
     testWidgets(
       'paragraph-ideas sheet preserves status bar choice $showStatusBar (#57)',
       (tester) async {
-        SharedPreferences.setMockInitialValues({
-          'reader_show_system_status_bar': showStatusBar,
-        });
+        await ReaderPreferences(
+          showSystemStatusBar: showStatusBar,
+          showSystemNavigationBar: false,
+        ).save();
         final navigator = GlobalKey<NavigatorState>();
         await pumpReaderWidget(
           tester,
@@ -630,6 +678,12 @@ void main() {
         expect(find.text('这段太真实了'), findsNothing);
         expect(immersiveRequests(), isNot(contains(false)));
         expect(immersiveRequests().last, isTrue);
+        expect(
+          calls
+              .where((call) => call.method == 'setImmersive')
+              .map((call) => call.arguments['showNavigationBar']),
+          [false, true, false],
+        );
         expect(tester.takeException(), isNull);
         expect(
           calls
@@ -748,6 +802,36 @@ void main() {
     );
   }
 
+  testWidgets('横屏侧边三键导航不遮挡正文或菜单', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 390));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const side = EdgeInsets.only(right: 48);
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(padding: side, viewPadding: side),
+          child: child!,
+        ),
+        home: _reader(),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final viewport = tester.getRect(_surface);
+    expect(viewport.right, lessThanOrEqualTo(752));
+    await tester.tapAt(viewport.center);
+    await pumpReaderAndSettle(tester);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('reader-settings'))).right,
+      lessThanOrEqualTo(752),
+    );
+    expect(tester.getRect(_surface), viewport);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   for (final bottom in [24.0, 48.0]) {
     for (final mode in ['paged', 'scroll']) {
       testWidgets('$mode keeps content and controls above a $bottom inset', (
@@ -831,10 +915,10 @@ void main() {
   testWidgets(
     'reader inside StableSystemInsetsScope stays immersive (0 bottom) while underlying bar stays steady',
     (tester) async {
-      SharedPreferences.setMockInitialValues({
-        'reader_page_mode': 'paged',
-        'reader_show_reading_info': false,
-      });
+      await const ReaderPreferences(
+        showSystemNavigationBar: false,
+        showReadingInfo: false,
+      ).save();
       await tester.binding.setSurfaceSize(const Size(390, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       final controller = SystemBottomInsetController(connectPlatform: false);
@@ -888,6 +972,17 @@ void main() {
       // Reader itself opts out via RawSystemInsets and keeps full bottom edge.
       final viewport = tester.getRect(_surface);
       expect(viewport.bottom, greaterThan(800 - 24));
+
+      // During the menu transition the raw inset may still be zero.
+      await tester.tapAt(viewport.center);
+      await pumpReaderAndSettle(tester);
+      expect(
+        tester.getRect(find.byKey(const ValueKey('reader-settings'))).bottom,
+        lessThanOrEqualTo(800 - 24),
+      );
+      await tester.tapAt(viewport.center);
+      await pumpReaderAndSettle(tester);
+      expect(tester.getRect(_surface), viewport);
 
       // Pop back while Android has NOT restored the nav bar yet (raw still 0).
       navigator.currentState!.pop();

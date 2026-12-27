@@ -15,6 +15,28 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test('旧导航偏好可同步，新版隐藏选择可备份和恢复', () async {
+    const legacy = 'reader_show_system_navigation_bar';
+    const current = 'reader_show_system_navigation_bar_v2';
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(legacy, false);
+    expect(
+      () => SyncSnapshot.validateKey('st|$legacy', {'v': false}),
+      returnsNormally,
+    );
+    expect((await ReaderPreferences.load()).showSystemNavigationBar, isTrue);
+    await const ReaderPreferences(showSystemNavigationBar: false).save();
+    final backup = PortableSettingsStore.captureSettings(sp);
+    expect(backup.values[current], false);
+    expect(
+      () => SyncSnapshot.validateKey('st|$current', {'v': false}),
+      returnsNormally,
+    );
+    await sp.clear();
+    await PortableSettingsStore.applySettings(sp, backup, replace: true);
+    expect((await ReaderPreferences.load()).showSystemNavigationBar, isFalse);
+  });
+
   test('comment batch sizes default, persist, export and clamp', () async {
     final defaults = await ReaderPreferences.load();
     expect(defaults.paragraphCommentCount, 20);

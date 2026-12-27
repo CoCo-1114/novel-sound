@@ -16,7 +16,7 @@ class ReaderSystemBarsSession {
     private var window: Window? = null
     private var original: State? = null
     private var owner: String? = null
-    private var policy = Policy(false, false, false)
+    private var policy = Policy(false, true, false)
 
     fun attach(window: Window) {
         detach()
@@ -32,7 +32,7 @@ class ReaderSystemBarsSession {
     fun open(
         session: String,
         showStatusBar: Boolean = false,
-        showNavigationBar: Boolean = false,
+        showNavigationBar: Boolean = true,
         avoidCutout: Boolean = false,
     ) {
         val next = Policy(showStatusBar, showNavigationBar, avoidCutout)

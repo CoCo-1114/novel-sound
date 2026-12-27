@@ -27,7 +27,8 @@ const Set<String> portableSettingsAllowlist = {
   'reader_show_reading_info',
   'reader_info_mode',
   'reader_show_system_status_bar',
-  'reader_show_system_navigation_bar',
+  'reader_show_system_navigation_bar', // Accept older sync snapshots.
+  'reader_show_system_navigation_bar_v2',
   'reader_follow_system_brightness',
   'reader_brightness',
   'reader_negative_brightness',

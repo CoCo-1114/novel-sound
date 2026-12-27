@@ -205,8 +205,10 @@ class ReaderPreferences {
   static const _showReadingInfoKey = 'reader_show_reading_info';
   static const _readingInfoModeKey = 'reader_info_mode';
   static const _showSystemStatusBarKey = 'reader_show_system_status_bar';
+  // Old versions saved false on every unrelated preference change, so the
+  // legacy key cannot distinguish a deliberate hide from the old default.
   static const _showSystemNavigationBarKey =
-      'reader_show_system_navigation_bar';
+      'reader_show_system_navigation_bar_v2';
   static const _followSystemBrightnessKey = 'reader_follow_system_brightness';
   static const _brightnessKey = 'reader_brightness';
   static const _negativeBrightnessKey = 'reader_negative_brightness';
@@ -436,7 +438,7 @@ class ReaderPreferences {
     bool? showReadingInfo,
     ReaderInfoMode readingInfoMode = ReaderInfoMode.compact,
     this.showSystemStatusBar = true,
-    this.showSystemNavigationBar = false,
+    this.showSystemNavigationBar = true,
     this.followSystemBrightness = true,
     this.brightness = 0.5,
     this.negativeBrightness = 0,
@@ -1063,7 +1065,7 @@ class ReaderPreferences {
       showSystemStatusBar:
           _boolean(preferences, _showSystemStatusBarKey) ?? true,
       showSystemNavigationBar:
-          _boolean(preferences, _showSystemNavigationBarKey) ?? false,
+          _boolean(preferences, _showSystemNavigationBarKey) ?? true,
       followSystemBrightness:
           _boolean(preferences, _followSystemBrightnessKey) ?? true,
       brightness: _number(preferences, _brightnessKey) ?? 0.5,

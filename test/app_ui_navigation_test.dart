@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -531,9 +532,18 @@ void main() {
       await _switchStyle(tester, store, AppThemeStyle.archive);
       expectDesktopKeepers(AppThemeStyle.archive, 'archive again');
 
+      Future<void> mouseBack() async {
+        final gesture = await tester.startGesture(
+          const Offset(800, 400),
+          kind: PointerDeviceKind.mouse,
+          buttons: kBackMouseButton,
+        );
+        await gesture.up();
+        await pumpReaderAndSettle(tester);
+      }
+
       // Back out of the subpage: the pushed theme route and its State remain.
-      nestedNavigator.pop();
-      await pumpReaderAndSettle(tester);
+      await mouseBack();
       expect(find.byType(TextReplacementPage), findsNothing);
       expect(find.byType(ThemePage), findsOneWidget);
       expect(tester.state(find.byType(ThemePage)), same(themePageState));
@@ -543,8 +553,32 @@ void main() {
         isTrue,
       );
 
-      nestedNavigator.pop();
+      final create = find.byKey(const ValueKey('theme-create'));
+      await tester.ensureVisible(create);
+      await tester.tap(create);
       await pumpReaderAndSettle(tester);
+      await tester.tap(find.byType(SimpleDialogOption).first);
+      await pumpReaderAndSettle(tester);
+      final name = find.byKey(const ValueKey('theme-name'));
+      await tester.enterText(name, '未保存的主题');
+      await tester.pump();
+      final search = find.byKey(const ValueKey('settings-search'));
+      await tester.enterText(search, '字体');
+      await pumpReaderAndSettle(tester);
+      await mouseBack();
+      expect(tester.widget<TextField>(search).controller!.text, isEmpty);
+      expect(find.text('放弃未保存的修改？'), findsNothing);
+      expect(find.text('未保存的主题'), findsOneWidget);
+      await mouseBack();
+      expect(find.text('放弃未保存的修改？'), findsOneWidget);
+      await mouseBack();
+      expect(find.text('放弃未保存的修改？'), findsNothing);
+      expect(find.text('未保存的主题'), findsOneWidget);
+      await mouseBack();
+      await tester.tap(find.text('放弃修改'));
+      await pumpReaderAndSettle(tester);
+      expect(tester.state(find.byType(ThemePage)), same(themePageState));
+      await mouseBack();
       expect(find.byType(ThemePage), findsNothing);
       expect(find.text('主题风格'), findsOneWidget);
       expect(nestedNavigator.canPop(), isFalse);
@@ -554,8 +588,7 @@ void main() {
       );
 
       // Back out of settings: the desktop frame and its navigator stay.
-      rootNavigator!.pop();
-      await pumpReaderAndSettle(tester);
+      await mouseBack();
       expect(find.byType(SettingsPage), findsNothing);
       expect(find.byType(DesktopAppFrame), findsOneWidget);
       expect(DesktopPlatform.navigatorKey.currentState, same(rootNavigator));

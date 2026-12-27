@@ -1056,6 +1056,41 @@ void main() {
   });
 
   group('离线缓存扫描状态', () {
+    testWidgets('高刷切页超过 30 帧，动画完成后才扫描一次', (tester) async {
+      final slide = AnimationController(
+        vsync: tester,
+        duration: const Duration(milliseconds: 260),
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        slide.dispose();
+      });
+      var scans = 0;
+      slide.forward();
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            shellTransition: slide.view,
+            cacheStore: _ScanCache(() async {
+              scans++;
+              return const [];
+            }),
+          ),
+        ),
+      );
+      for (var i = 0; i < 31; i++) {
+        await tester.pump(const Duration(milliseconds: 8));
+      }
+      expect(slide.isAnimating, isTrue);
+      expect(scans, 0);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(slide.isCompleted, isTrue);
+      expect(scans, 1);
+      await pumpReaderAndSettle(tester);
+      expect(scans, 1);
+    });
+
     testWidgets('5000 本书架按需构建，干净返回复用投影/滚动/封面且真实变化失效', (tester) async {
       await tester.binding.setSurfaceSize(const Size(400, 800));
       addTearDown(() async {

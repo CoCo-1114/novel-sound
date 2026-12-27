@@ -11,8 +11,10 @@ import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_menu_settings.dart';
+import 'package:fqapp/widgets/desktop_app_frame.dart';
 import 'package:fqapp/widgets/desktop_shell_scope.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
@@ -51,6 +53,8 @@ void main() {
     int paragraphCount = 100,
     bool docked = true,
     bool chapterSeek = false,
+    bool inDesktopFrame = false,
+    Future<void>? waitForChapterC,
     TargetPlatform platform = TargetPlatform.windows,
     Future<ChapterIdeas> Function(String)? loadIdeas,
   }) async {
@@ -75,10 +79,21 @@ void main() {
     });
     calls.clear();
     store.entry = null;
+    Widget host(Widget reader) {
+      if (!inDesktopFrame) return MaterialApp(home: reader);
+      return MaterialApp(
+        navigatorKey: DesktopPlatform.navigatorKey,
+        builder: (_, child) => DesktopAppFrame(child: child!),
+        home: const Scaffold(body: Text('上一个页面')),
+        initialRoute: '/reader',
+        routes: {'/reader': (_) => reader},
+      );
+    }
+
     await pumpReaderWidget(
       t,
-      MaterialApp(
-        home: ReaderPage(
+      host(
+        ReaderPage(
           bookId: 'nav',
           title: '导航测试',
           chapters: [
@@ -89,6 +104,9 @@ void main() {
           readerStore: store,
           chapterCache: MemoryChapterCache(),
           chapterLoader: (chapter) async {
+            if (chapter.itemId == 'c' && waitForChapterC != null) {
+              await waitForChapterC;
+            }
             final body = List.generate(short ? 4 : paragraphCount, (i) {
               if (joined && i == 1) {
                 return '<p idx="1">第 1 段，章节${chapter.itemId}。</p>';
@@ -146,9 +164,9 @@ void main() {
     await pumpReaderAndSettle(t);
   }
 
-  Future<void> side(WidgetTester t, int button) async {
+  Future<void> side(WidgetTester t, int button, {Finder? over}) async {
     final g = await t.startGesture(
-      t.getCenter(surface),
+      t.getCenter(over ?? surface),
       kind: PointerDeviceKind.mouse,
       buttons: button,
     );
@@ -335,6 +353,43 @@ void main() {
     await turn;
     expect(chapter(t), 1);
     expect(t.getRect(status).bottom, bottom);
+  });
+
+  testWidgets('鼠标停在固定目录上时侧键按阅读位置返回，历史用尽才退出', (t) async {
+    await open(t, inDesktopFrame: true);
+    await go(t, 'b');
+    final row = key('reader-directory-chapter-b');
+    await side(t, kBackMouseButton, over: row);
+    expect(chapter(t), 0);
+    await side(t, kForwardMouseButton, over: row);
+    expect(chapter(t), 1);
+    await side(t, kBackMouseButton, over: row);
+    expect(chapter(t), 0);
+    await side(t, kBackMouseButton, over: row);
+    expect(find.text('上一个页面'), findsOneWidget);
+  });
+
+  testWidgets('慢切章时按后退不会关闭阅读器，加载完仍可返回', (t) async {
+    final pending = Completer<void>();
+    await open(t, inDesktopFrame: true, waitForChapterC: pending.future);
+    await go(t, 'b');
+    await t.tap(key('reader-directory-chapter-c'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
+    expect(chapter(t), 2);
+    final g = await t.startGesture(
+      t.getCenter(key('desktop-reader-page')),
+      kind: PointerDeviceKind.mouse,
+      buttons: kBackMouseButton,
+    );
+    await g.up();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(DesktopPlatform.navigatorKey.currentState!.canPop(), isTrue);
+    pending.complete();
+    await pumpReaderAndSettle(t);
+    expect(chapter(t), 2);
+    await side(t, kBackMouseButton);
+    expect(chapter(t), 1);
   });
 
   testWidgets('全书进度条只记录松手后的跨章跳转，能回到原页再前进', (t) async {

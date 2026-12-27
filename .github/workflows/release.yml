@@ -552,12 +552,17 @@ jobs:
           sparse-checkout: |
             /pubspec.yaml
             /windows/portable/
+            /scripts/android_update_metadata.py
+            /scripts/publish_release.py
+            /test/publish_release_test.py
           sparse-checkout-cone-mode: false
+
+      - name: Test release scripts
+        run: python3 -m unittest discover -s test -p publish_release_test.py
 
       - name: Download build artifacts
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s test -p publish_release_test.py
           rm -rf artifacts
           mkdir -p artifacts/android artifacts/windows artifacts/linux
           # Independent destinations. Reap every child and fail on any missing input.

@@ -379,9 +379,15 @@ class AppTheme {
           color: scheme.onSurfaceVariant,
         ),
       ),
-      filledButtonTheme: FilledButtonThemeData(style: button),
-      outlinedButtonTheme: OutlinedButtonThemeData(style: secondary),
-      textButtonTheme: TextButtonThemeData(style: secondary),
+      filledButtonTheme: tokens.isExpressive
+          ? theme.filledButtonTheme
+          : FilledButtonThemeData(style: button),
+      outlinedButtonTheme: tokens.isExpressive
+          ? theme.outlinedButtonTheme
+          : OutlinedButtonThemeData(style: secondary),
+      textButtonTheme: tokens.isExpressive
+          ? theme.textButtonTheme
+          : TextButtonThemeData(style: secondary),
       progressIndicatorTheme: ProgressIndicatorThemeData(
         color: scheme.primary,
         linearTrackColor: scheme.primary.withValues(alpha: .14),

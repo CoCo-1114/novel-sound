@@ -100,6 +100,8 @@ enum SettingsItemId {
   discoveryReading(Icons.search_rounded),
   backgroundAudio(Icons.headphones_rounded),
   rateEngine(Icons.graphic_eq_rounded),
+  dramaPreload(Icons.fast_forward_rounded),
+  dramaPreloadWifiOnly(Icons.wifi_rounded),
   muteOnStart(Icons.volume_off_rounded),
   videoDecoder(Icons.video_settings_rounded),
   clearHistory(Icons.delete_rounded),

@@ -101,7 +101,7 @@ Future<void> _pumpExpressive(
       home: Material(
         child: AudioFloatingPlayer(
           title: '听书标题和播放进度',
-          cover: '',
+          cover: playing ? 'https://example.invalid/expressive.png' : '',
           progress: progress,
           readProgress: () => progress.value,
           playing: playing,

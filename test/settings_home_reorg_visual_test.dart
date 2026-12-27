@@ -163,7 +163,14 @@ void main() {
           expect(find.byType(M3EListItem), findsNWidgets(8));
         }
         final icons = find.byType(M3EShapeContainer);
-        expect(icons, findsNWidgets(8));
+        // Windows also exposes the diagnostics log category.
+        expect(icons, findsNWidgets(desktop ? 9 : 8));
+        if (desktop) {
+          expect(
+            find.byKey(const ValueKey("settings-entry-运行日志")),
+            findsOneWidget,
+          );
+        }
 
         for (final glyph in [
           Icons.auto_stories_rounded,

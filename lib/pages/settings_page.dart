@@ -1641,6 +1641,9 @@ class _SettingsPageState extends State<SettingsPage> {
     }
 
     return SettingsItem(
+      id: wifiOnly
+          ? SettingsItemId.dramaPreloadWifiOnly
+          : SettingsItemId.dramaPreload,
       title: title,
       subtitle: note,
       icon: icon,

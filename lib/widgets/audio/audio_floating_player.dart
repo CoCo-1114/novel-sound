@@ -313,6 +313,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
         child: _RotatingCover(
           animate:
               widget.visible &&
+              widget.cover.isNotEmpty &&
               widget.playing &&
               !widget.loading &&
               !_reducedMotion &&
@@ -602,7 +603,10 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
                           child: widget.cover.isEmpty
                               ? const Icon(Icons.graphic_eq)
                               : CachedNetworkImage(
+                                  key: ValueKey(_offlineOnly),
                                   imageUrl: widget.cover,
+                                  httpHeaders:
+                                      PosterCacheFileService.coverHeaders,
                                   cacheManager: PosterCache.instance,
                                   fit: BoxFit.cover,
                                   memCacheWidth: 112,

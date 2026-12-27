@@ -1,0 +1,179 @@
+name: iOS unsigned IPA on Linux ARM64
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+      build_channel:
+        type: string
+        required: true
+    secrets:
+      FQAPP_VPS_HMAC_SECRET:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-device:
+    name: Build unsigned iOS device IPA
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source_sha || github.sha }}
+
+      - name: Prepare iDroid and Xcode 27.3
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@c0ca50d52c8bb23a05502d997573c8e765a6c0a5
+        with:
+          enable-network: 'true'
+          mount-workspace: 'true'
+          prepare-swiftpm: 'false'
+
+      # Stage Darwin binaries outside the project. Linux downloads and unpacks
+      # them, but only the guest executes them and generates Flutter paths.
+      - name: Stage macOS ARM64 tools in the guest
+        env:
+          ROOT: ${{ steps.xcode.outputs.root }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$ROOT/work/tools"
+          cd "$ROOT/work/tools"
+          fetch() {
+            curl -fsSL --retry 2 -o "$1" "$2"
+            printf '%s  %s\n' "$3" "$1" | sha256sum -c -
+          }
+
+          fetch flutter.zip \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.0-stable.zip \
+            ed2d08a3e3c023e84cbe9316d21bd88fda6ee9552f90c1eb4da41a07c170fb35
+          unzip -q flutter.zip
+
+          fetch node.tar.gz \
+            https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.gz \
+            3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b
+          mkdir node
+          tar -xzf node.tar.gz --strip-components=1 -C node
+
+          fetch ruby.tar.gz \
+            https://github.com/Homebrew/homebrew-portable-ruby/releases/download/3.4.5/portable-ruby-3.4.5.arm64_big_sur.bottle.tar.gz \
+            20fa657858e44a4b39171d6e4111f8a9716eb62a78ebbd1491d94f90bb7b830a
+          tar -xzf ruby.tar.gz
+
+          fetch rustup-init \
+            https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-apple-darwin/rustup-init \
+            217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8
+          chmod +x rustup-init
+
+      - name: Resolve dependencies and build unsigned device IPA in iDroid
+        env:
+          ROOT: ${{ steps.xcode.outputs.root }}
+          IKERNEL: ${{ steps.xcode.outputs.ikernel }}
+          GUEST_RUNNER: ${{ steps.xcode.outputs.runner }}
+          FQAPP_BUILD_CHANNEL: ${{ inputs.build_channel || 'ci' }}
+          FQAPP_VPS_HMAC_SECRET: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
+        run: |
+          set -euo pipefail
+          # The guest runner does not forward arbitrary environment variables.
+          # Pass data outside the checkout, without embedding it in a script or argv.
+          revision="$(git rev-parse HEAD)"
+          build_env="$ROOT/work/ios-build.env"
+          trap 'rm -f "$build_env"' EXIT
+          (umask 077; printf '%s\0' "$FQAPP_BUILD_CHANNEL" "$revision" "$FQAPP_VPS_HMAC_SECRET" > "$build_env")
+          unset FQAPP_VPS_HMAC_SECRET
+
+          cat > "$ROOT/work/build-ios.sh" <<'GUEST'
+          set -euo pipefail
+          cd /work/workspace
+          export PATH="/work/tools/flutter/bin:/work/tools/node/bin:/work/tools/portable-ruby/3.4.5/bin:$HOME/.cargo/bin:$PATH"
+          export LANG=en_US.UTF-8 CI=true FLUTTER_SUPPRESS_ANALYTICS=true
+          export COCOAPODS_DISABLE_STATS=true COCOAPODS_ALLOW_ROOT=true
+          # Flutter 3.50.0 also passes CODE_SIGNING_ALLOWED=NO to xcodebuild
+          # through the project's flutter build ios --no-codesign.
+          export CODE_SIGNING_ALLOWED=NO
+          stage() {
+            echo "[${SECONDS}s] $1"
+          }
+          trap 'echo "[${SECONDS}s] Guest exit status $?"' EXIT
+
+          stage "Check Xcode and Flutter"
+          uname -sm
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          flutter --version
+
+          stage "Resolve locked Flutter dependencies"
+          flutter config --no-enable-swift-package-manager
+          flutter pub get --enforce-lockfile
+
+          stage "Install CocoaPods from the Podfile.lock version"
+          ruby --version
+          # The guest puts Xcode's clang directly on PATH. Native gems need
+          # the macOS SDK here, without exporting it to the iOS build.
+          macos_sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "macOS SDK for native gems: $macos_sdk"
+          test -f "$macos_sdk/usr/include/stdio.h"
+          SDKROOT="$macos_sdk" gem install cocoapods \
+            --version "$(awk '/^COCOAPODS:/ {print $2}' ios/Podfile.lock)" --no-document
+          export PATH="$(ruby -rrubygems -e 'puts Gem.bindir'):$PATH"
+          pod --version --allow-root
+
+          stage "Prepare the native plugin host toolchain"
+          node --version
+          /work/tools/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable --target aarch64-apple-ios
+          cargo --version
+
+          stage "Build, verify and package the unsigned IPA"
+          {
+            IFS= read -r -d '' FQAPP_BUILD_CHANNEL
+            IFS= read -r -d '' FQAPP_BUILD_SHA
+            IFS= read -r -d '' FQAPP_VPS_HMAC_SECRET
+          } < /work/ios-build.env
+          rm -f /work/ios-build.env
+          export FQAPP_BUILD_CHANNEL FQAPP_BUILD_SHA FQAPP_VPS_HMAC_SECRET
+          echo "Building $FQAPP_BUILD_SHA ($FQAPP_BUILD_CHANNEL)"
+          # CocoaPods renames temporary files into the Pods project. Keep them
+          # on the workspace bind mount so that rename doesn't fail with EXDEV.
+          build_tmp="$(mktemp -d "$PWD/.idroid.XXXXXX")"
+          TMPDIR="$build_tmp" bash scripts/build_ios.sh device
+          xcrun otool -l build/ios/iphoneos/Runner.app/Runner > /work/runner-load-commands.txt
+          if grep -q LC_CODE_SIGNATURE /work/runner-load-commands.txt; then
+            echo "Unexpected code signature on Runner" >&2
+            exit 1
+          fi
+          GUEST
+          "$GUEST_RUNNER" --root "$ROOT" --ikernel "$IKERNEL" --timeout 2700 \
+            -- /bin/bash /work/build-ios.sh
+
+      - name: Verify IPA and checksum on Linux
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum -c ./*.ipa.sha256
+          unzip -tq ./*.ipa
+          unzip -Z1 ./*.ipa | grep -Fx 'Payload/Runner.app/Runner'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: ipa
+        with:
+          # ios.yml and release.yml consume the standard name. Keep the standalone
+          # manual workflow's existing artifact name and retention.
+          name: ${{ inputs.source_sha && 'novel-sound-ios-unsigned' || 'novel-sound-ios-unsigned-idroid' }}
+          path: |
+            dist/*.ipa
+            dist/*.ipa.sha256
+          retention-days: ${{ inputs.source_sha && 14 || 7 }}
+          if-no-files-found: error
+
+      - name: Write device build summary
+        env:
+          IPA_URL: ${{ steps.ipa.outputs.artifact-url }}
+        run: |
+          printf '[未签名 IPA artifact](%s) · Linux ARM64 + iDroid\n\n' "$IPA_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '真机安装前需要自行签名。\n' >> "$GITHUB_STEP_SUMMARY"

@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
@@ -323,6 +325,29 @@ void main() {
     expect(title.format(title.max), '+20 pt');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('段评图标大小滑块可调整并保存', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var contentChanged = 0;
+    await _pumpForm(tester, onContentChanged: () => contentChanged++);
+    final sliderFinder = find.byWidgetPredicate(
+      (widget) =>
+          widget is ReaderValueSlider &&
+          widget.sliderKey == const ValueKey('reader-paragraph-bubble-size'),
+    );
+    expect(sliderFinder, findsOneWidget);
+    final slider = tester.widget<ReaderValueSlider>(sliderFinder);
+    expect(slider.min, 8);
+    expect(slider.max, 48);
+    slider.onCommitted?.call(28);
+    await tester.pump();
+    await tester.pump();
+    expect(
+      ReaderContentConfig.global.number('paragraphCommentIcon.size', 16),
+      28,
+    );
+    expect(contentChanged, greaterThan(0));
+  });
 }
 
 Finder _slider(String label) => find.byWidgetPredicate(
@@ -336,6 +361,7 @@ Future<void> _pumpForm(
   ReaderPreferences initial = const ReaderPreferences(),
   AppThemeStyle style = AppThemeStyle.classic,
   ValueChanged<ReaderPreferences>? onChanged,
+  VoidCallback? onContentChanged,
   bool embeddedListening = false,
   Widget? sheetOverride,
 }) async {
@@ -350,6 +376,7 @@ Future<void> _pumpForm(
       ReaderMoreSettingsSheet(
         initialValue: initial,
         onChanged: onChanged ?? (_) {},
+        onContentChanged: onContentChanged,
         embedded: embeddedListening,
         category: embeddedListening
             ? ReaderBehaviorCategory.listening

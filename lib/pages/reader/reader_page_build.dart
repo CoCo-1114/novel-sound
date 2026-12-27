@@ -1653,10 +1653,7 @@ extension _ReaderPageBuild on _ReaderPageState {
                   order: 1,
                   onPressed: () => Navigator.pop(menu, 'refresh-chapter'),
                 ),
-              if (!_loading &&
-                  _error == null &&
-                  _ideas.total > 0 &&
-                  _chapterEndParagraph() != null)
+              if (!_loading && _error == null && _ideas.canOpenChapterComments)
                 GlassMenuItem(
                   key: ValueKey('${keyPrefix}reader-toolbar-chapter-comments'),
                   icon: CupertinoIcons.chat_bubble,

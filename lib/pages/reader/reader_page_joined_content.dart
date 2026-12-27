@@ -75,7 +75,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
             ReaderCharacterStore.instance.revision != characterRevision ||
             store.changes.value != underlineRevision;
 
-        final ideasFuture = _joinedIdeas(chapter);
+        final ideasFuture = _joinedIdeas(chapter, isCancelled);
         final marksFuture = _joinedMarks(chapter);
         final loaded = await _chapterText(chapter);
         ensureActive();
@@ -113,7 +113,18 @@ extension _ReaderJoinedContent on _ReaderPageState {
           view.composition.replacement,
           bookConfig,
         );
-        final ideas = await ideasFuture;
+        // Text sources may need additional network requests after the body
+        // is ready. Bound the wait without cancelling the decoration itself.
+        var deferredIdeas = false;
+        final ideas = widget.textIdeasLoader == null
+            ? await ideasFuture
+            : await ideasFuture.timeout(
+                const Duration(seconds: 2),
+                onTimeout: () {
+                  deferredIdeas = true;
+                  return ChapterIdeas.empty;
+                },
+              );
         ensureActive();
         final marks = await marksFuture;
         ensureActive();
@@ -172,6 +183,17 @@ extension _ReaderJoinedContent on _ReaderPageState {
             layout.characterRuleRevision != characterRevision) {
           continue;
         }
+        if (deferredIdeas) {
+          unawaited(
+            _applyDeferredIdeas(
+              index,
+              chapter,
+              loaded.text,
+              ideasFuture,
+              isCancelled,
+            ),
+          );
+        }
         return JoinedReaderChapter(
           loaded.text,
           content,
@@ -225,18 +247,61 @@ extension _ReaderJoinedContent on _ReaderPageState {
     }
   }
 
-  Future<ChapterIdeas> _joinedIdeas(Chapter chapter) async {
+  Future<void> _applyDeferredIdeas(
+    int index,
+    Chapter chapter,
+    String text,
+    Future<ChapterIdeas> pending,
+    bool Function()? isCancelled,
+  ) async {
+    final ideas = await pending;
+    if (!mounted || ideas.isEmpty || !_joined) return;
+    // The result may have arrived during layout. Allow the scroll view to
+    // install the measured chapter before looking it up.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted ||
+        !_joined ||
+        !_paragraphCommentsEnabled ||
+        (isCancelled?.call() ?? false) ||
+        index >= _chapters.length ||
+        _chapters[index] != chapter) {
+      return;
+    }
+    final key = '${widget.bookId}\u0000${chapter.itemId}';
+    if (!identical(_ideasCache[key]?.ideas, ideas)) return;
+    if (index == _index) {
+      if (_loading || _content != text || _sameChapterIdeas(_ideas, ideas)) {
+        return;
+      }
+      _setState(() {
+        _ideas = ideas;
+        ++_ideasRevision;
+      });
+    } else {
+      final scroll = _joinedKey.currentState;
+      if (scroll == null || scroll.chapterAt(index)?.text != text) return;
+      await scroll.refreshChapters();
+    }
+  }
+
+  Future<ChapterIdeas> _joinedIdeas(
+    Chapter chapter,
+    bool Function()? isCancelled,
+  ) async {
     if (!_paragraphCommentsEnabled) return ChapterIdeas.empty;
-    if (widget.localOnly ||
-        widget.ideasLoader == null && widget.chapterCache != null) {
+    final loader = _ideasLoaderFor(chapter);
+    if (loader == null && (widget.localOnly || widget.chapterCache != null)) {
       return ChapterIdeas.empty;
     }
     final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
     final cached = _ideasCache[cacheKey];
     if (cached?.version == chapter.version) return cached!.ideas;
     try {
-      final ideas = await (widget.ideasLoader ?? _defaultIdeas)(chapter.itemId);
-      if (mounted) {
+      final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
+      if (mounted &&
+          _paragraphCommentsEnabled &&
+          !(isCancelled?.call() ?? false) &&
+          identical(_ideasCache[cacheKey], cached)) {
         _ideasCache[cacheKey] = (version: chapter.version, ideas: ideas);
         while (_ideasCache.length > 12) {
           _ideasCache.remove(_ideasCache.keys.first);
@@ -455,7 +520,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
       marksRefresher: _refreshJoinedChapterMarks,
       onChapterComments: (index, chapter) => unawaited(
         _showIdeas(
-          focusParaIndex: chapter.ideas.paragraphs.last.paraIndex,
+          focusParaIndex: chapter.ideas.chapterCommentsTarget,
           sourceChapter: _chapters[index],
           sourceIdeas: chapter.ideas,
         ),

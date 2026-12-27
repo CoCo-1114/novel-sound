@@ -733,6 +733,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         onListeningSource: _supportsReaderListening
             ? () => unawaited(_openListening(chooseSource: true))
             : null,
+        onContentChanged: () => unawaited(_reloadReaderContentSettings()),
         initialSection: section,
         onPresets: () => unawaited(
           showReaderPresetsSheet(

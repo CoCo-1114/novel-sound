@@ -21,6 +21,7 @@ import 'package:fqapp/widgets/reader/reader_ideas_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
+
 import 'support/fakes.dart';
 
 void main() {
@@ -789,23 +790,25 @@ void main() {
       expect(after, closeTo(before, 1));
     });
   }
-  testWidgets('章末空桶回退时引用与实际评论段落一致', (t) async {
+  testWidgets('文本源没有章末桶时，本章评论回退到最后一个段评桶', (t) async {
     await open(
       t,
       docked: false,
       scroll: true,
       short: true,
       loadIdeas: (_) async => const ChapterIdeas(
+        chapterEndParaIndex: 1000000,
         paragraphs: [
           ParagraphIdeas(paraIndex: 1, count: 17),
-          ParagraphIdeas(paraIndex: 2, count: 0),
+          ParagraphIdeas(paraIndex: 2, count: 5),
         ],
       ),
     );
+    expect(key('reader-scroll-chapter-comments'), findsOneWidget);
+    expect(calls, isEmpty);
     await tap(t, key('reader-scroll-chapter-comments'));
-    final quote = t.widget<ReaderIdeasSheet>(comments).quote;
-    expect(calls, ['a-1']);
-    expect(quote, contains('第 1 段'));
+    expect(calls, ['a-2']);
+    expect(find.text('评论a-2-0'), findsOneWidget);
   });
 
   for (final show in [false, true]) {

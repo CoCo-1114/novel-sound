@@ -121,12 +121,10 @@ class TextReplacementResult {
   final String? error;
 
   List<ChapterBlock> bodyBlocks(String title) {
-    final indices = {
-      for (var i = 0; i < source.blocks.length; i++) source.blocks[i]: i,
-    };
+    final omitted = source.leadingTitleIndex(title);
     return [
-      for (final block in source.withoutLeadingTitle(title).blocks)
-        content.blocks[indices[block]!],
+      for (final (i, block) in content.blocks.indexed)
+        if (i != omitted) block,
     ];
   }
 

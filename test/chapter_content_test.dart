@@ -196,6 +196,63 @@ void main() {
     },
   );
 
+  test('与章名相似的对白仍是正文', () {
+    final content = ChapterContent.fromPlainText('“再见！”');
+    expect(content.withoutLeadingTitle('再见').isEmpty, isFalse);
+  });
+
+  test('逐位中文章号不能只比较最后一位', () {
+    final content = ChapterContent.fromPlainText('第二〇二五章');
+    expect(content.withoutLeadingTitle('第5章').isEmpty, isFalse);
+    expect(chapterTitlesMatch('第二〇二五章', '第2025章'), isTrue);
+    expect(chapterTitlesMatch('第二零二五章', '第２０２５章'), isTrue);
+    expect(chapterTitlesMatch('第2.5章', '第25章'), isFalse);
+    expect(chapterTitlesMatch('第1章 1.5倍', '第1章 15倍'), isFalse);
+    expect(chapterTitlesMatch('第1卷 第1-2章', '第1卷 第12章'), isFalse);
+  });
+
+  test(
+    'leading chapter title variants fold Arabic/Chinese ordinals and punctuation',
+    () {
+      for (final variant in [
+        '第二十一章 圣洞（上）',
+        '第二十一章圣洞(上)',
+        '第 21 章 圣洞（上）',
+        '第021章：圣洞(上)',
+        '第一百零一章 圣洞（上）',
+      ]) {
+        final expectedTitle = variant.startsWith('第一百零一')
+            ? '第101章 圣洞（上）'
+            : '第21章 圣洞（上）';
+        expect(
+          chapterTitlesMatch(expectedTitle, variant),
+          isTrue,
+          reason: '$expectedTitle should match $variant',
+        );
+        final content = parseChapterContent(
+          '<h1>$variant</h1><p>正文</p>',
+        ).withoutLeadingTitle(expectedTitle);
+        expect(_sequence(content), ['正文'], reason: variant);
+        expect(
+          splitChapterParagraphs('$variant\n正文', chapterTitle: expectedTitle),
+          ['正文'],
+          reason: variant,
+        );
+      }
+      expect(chapterTitlesMatch('第1章', '第11章'), isFalse);
+      expect(chapterTitlesMatch('第21章 圣洞', '第22章 圣洞'), isFalse);
+      expect(chapterTitlesMatch('', '第一章'), isFalse);
+    },
+  );
+
+  test('Only the leading title is removed with an ordinal/script variant', () {
+    final content = parseChapterContent(
+      '<img src="https://images.test/a"/>'
+      '<h2>第二十一章 圣洞（上）</h2><p>正文</p><p>第21章 圣洞（上）</p>',
+    ).withoutLeadingTitle('第21章 圣洞（上）');
+    expect(_sequence(content), ['image', '正文', '第21章 圣洞（上）']);
+  });
+
   test(
     'truncated or unsupported structured caches fail instead of showing JSON',
     () {

@@ -9,7 +9,6 @@ import 'package:fqapp/services/reader_background_library.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/library_store.dart';
@@ -300,10 +299,9 @@ void main() {
   });
 
   testWidgets(
-    'local-only reader skips ideas and offers system listening without caching',
+    'local-only reader without ideas loader offers system listening without caching',
     (tester) async {
       setSingleChapterPrefs({'reader_page_mode': 'paged'});
-      var ideaRequests = 0;
       final store = _FakeReaderStore()
         ..entry = {
           'id': 'reader-test',
@@ -318,14 +316,9 @@ void main() {
           readerStore: store,
           chapterLoader: _longChapterLoader,
           localOnly: true,
-          ideasLoader: (_) async {
-            ideaRequests++;
-            return ChapterIdeas.empty;
-          },
         ),
       );
       await pumpReaderAndSettle(tester);
-      expect(ideaRequests, 0);
       final pager = tester.widget<ReaderPagedView>(
         find.byType(ReaderPagedView),
       );

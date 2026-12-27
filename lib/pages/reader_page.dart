@@ -16,6 +16,7 @@ import 'system_tts_settings_page.dart';
 import '../widgets/reader/settings/reader_font_picker_sheet.dart';
 
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui' show ColorFilter, ImageFilter;
@@ -210,6 +211,35 @@ typedef ParagraphCommentResolver =
       String? cursor,
     );
 
+/// Resolves the reply page for one comment in a paragraph's idea sheet when
+/// the source supplies its own reply rule (Legado `ruleComment.replies`).
+typedef ParagraphReplyResolver =
+    Future<CommentReplyPage> Function(
+      String itemId,
+      int paraIndex,
+      String commentId,
+      String? cursor,
+    );
+
+/// Text-based sources resolve both comments and replies against the same
+/// accepted body as the bubbles, even while another chapter is loading.
+class ReaderTextIdeas extends ChapterIdeas {
+  ReaderTextIdeas({
+    required ChapterIdeas ideas,
+    required String textVersion,
+    required this.comments,
+    this.replies,
+  }) : super(
+         paragraphs: ideas.paragraphs,
+         chapterEndParaIndex: ideas.chapterEndParaIndex,
+         hasUncountedChapterComments: ideas.hasUncountedChapterComments,
+         itemVersion: '${ideas.itemVersion}:$textVersion',
+       );
+
+  final ParagraphCommentResolver comments;
+  final ParagraphReplyResolver? replies;
+}
+
 class ReaderPage extends StatefulWidget {
   final String bookId;
   final String title;
@@ -249,8 +279,20 @@ class ReaderPage extends StatefulWidget {
   /// driving its own data).
   final ChapterIdeasLoader? ideasLoader;
 
+  /// Reads the body via the reader's shared chapter request and bounded cache.
+  final Future<ChapterIdeas> Function(String itemId, ChapterContent content)?
+  textIdeasLoader;
+
+  /// Text-only sources have no upstream `<p idx>` paragraph ids; when true,
+  /// paragraph comment buckets are keyed by the body paragraph ordinal.
+  final bool ordinalParagraphIdeas;
+
   /// Resolves one paragraph's comment bodies. See [ParagraphCommentResolver].
   final ParagraphCommentResolver? commentResolver;
+
+  /// Resolves one comment's replies for injected comment data. See
+  /// [ParagraphReplyResolver].
+  final ParagraphReplyResolver? replyResolver;
 
   /// 加入书架时用的条目（issue #103）。详情页传入原 `MediaItem`，书架卡片因此
   /// 保留作者/徽标等字段；其他入口省略，按 [bookId]/[title]/[cover] 兜底成小说。
@@ -275,7 +317,10 @@ class ReaderPage extends StatefulWidget {
     this.readerDevice,
     this.imageProviderFactory,
     this.ideasLoader,
+    this.textIdeasLoader,
+    this.ordinalParagraphIdeas = false,
     this.commentResolver,
+    this.replyResolver,
     this.shelfItem,
     this.bookDetail,
     this.bookDetailLoader,

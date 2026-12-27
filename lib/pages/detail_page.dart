@@ -3259,10 +3259,13 @@ Future<void> openBookDetail(
     return;
   }
   if (LegadoReaderBridge.isLegadoItem(item)) {
+    final preferences = BookOpenPreferences.instance;
+    await preferences.load();
+    if (!context.mounted) return;
     await LegadoReaderBridge.openFromShelfOrHistory(
       context,
       item,
-      resume: resume,
+      resume: resume || preferences.directReaderFor(entry),
     );
     return;
   }

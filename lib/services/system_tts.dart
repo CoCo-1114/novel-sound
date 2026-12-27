@@ -321,8 +321,7 @@ class SystemTtsPreferences {
   final firstBody = paragraphs
       .map((text) => text.trim())
       .firstWhere((text) => text.isNotEmpty, orElse: () => '');
-  if (firstBody.isNotEmpty &&
-      _withoutWhitespace(firstBody) == _withoutWhitespace(title)) {
+  if (firstBody.isNotEmpty && chapterTitlesMatch(firstBody, title)) {
     return (text: body, titleLength: 0);
   }
   return (
@@ -330,8 +329,6 @@ class SystemTtsPreferences {
     titleLength: title.length,
   );
 }
-
-String _withoutWhitespace(String value) => value.replaceAll(RegExp(r'\s+'), '');
 
 /// Length of the title prefix (the spoken title plus its '\n' separator)
 /// that precedes the body in [systemTtsSpokenText] output, or 0 when the
@@ -1085,21 +1082,18 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     final title = chapter.title;
     final source = display.source;
-    final body = source.withoutLeadingTitle(title).blocks;
+    final body = source.readingBody(title);
     var raw = title.isEmpty ? 0 : title.length + 1;
     var spoken = _spokenTitleLength == 0 ? 0 : _spokenTitleLength + 1;
-    var blockIndex = 0;
     final positions = <int, int>{0: 0};
     final boundaries = <int>{
       for (final entry in entries) entry.start!,
       ?sourceOffset,
     }.toList()..sort();
     var cursor = 0;
-    for (final block in body) {
-      while (blockIndex < source.blocks.length &&
-          !identical(source.blocks[blockIndex], block)) {
-        blockIndex++;
-      }
+    for (final (index, block) in body.blocks.indexed) {
+      raw += body.sourceGapBefore(index);
+      final blockIndex = body.sourceIndex(index);
       if (blockIndex >= display.content.blocks.length) return;
       final shown = display.content.blocks[blockIndex];
       final end = raw + block.readerText.length;
@@ -1118,7 +1112,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (shown is ChapterParagraph) spoken += shown.text.length + 1;
       raw = end + 1;
-      blockIndex++;
     }
     if (sourceOffset != null) _offset = positions[sourceOffset] ?? _offset;
     final active = sourceOffset == null
@@ -2163,7 +2156,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final source = display.source;
     final rawTitle = chapter.title;
     final hasTitle = _spokenTitleLength > 0;
-    final body = source.withoutLeadingTitle(rawTitle);
+    final body = source.readingBody(rawTitle);
     var sourceStart = rawTitle.isEmpty ? 0 : rawTitle.length + 1;
     var spokenStart = hasTitle
         ? (_fullSpeechLength > _spokenTitleLength
@@ -2179,19 +2172,12 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           : absolute.clamp(0, rawTitle.length);
       found = true;
     }
-    var sourceCursor = 0;
-    for (final block in body.blocks) {
+    for (final (index, block) in body.blocks.indexed) {
+      sourceStart += body.sourceGapBefore(index);
       final sourceLength = block.readerText.length;
       if (block is ChapterParagraph) {
-        while (sourceCursor < source.blocks.length &&
-            !identical(source.blocks[sourceCursor], block)) {
-          sourceCursor++;
-        }
-        final originalIndex = sourceCursor < source.blocks.length
-            ? sourceCursor++
-            : source.blocks.indexOf(block);
-        if (originalIndex < 0 ||
-            originalIndex >= display.content.blocks.length) {
+        final originalIndex = body.sourceIndex(index);
+        if (originalIndex >= display.content.blocks.length) {
           sourceStart += sourceLength + 1;
           continue;
         }
@@ -2286,22 +2272,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         mappedEnd = rawTitle.length;
       }
     }
-    final body = source.withoutLeadingTitle(rawTitle);
+    final body = source.readingBody(rawTitle);
     var sourceStart = rawTitle.isEmpty ? 0 : rawTitle.length + 1;
     var spokenStart = hasTitle ? titleSpokenEnd : 0;
-    var sourceCursor = 0;
-    for (final block in body.blocks) {
+    for (final (index, block) in body.blocks.indexed) {
+      sourceStart += body.sourceGapBefore(index);
       final sourceLength = block.readerText.length;
       if (block is ChapterParagraph) {
-        while (sourceCursor < source.blocks.length &&
-            !identical(source.blocks[sourceCursor], block)) {
-          sourceCursor++;
-        }
-        final originalIndex = sourceCursor < source.blocks.length
-            ? sourceCursor++
-            : source.blocks.indexOf(block);
-        if (originalIndex < 0 ||
-            originalIndex >= display.content.blocks.length) {
+        final originalIndex = body.sourceIndex(index);
+        if (originalIndex >= display.content.blocks.length) {
           sourceStart += sourceLength + 1;
           continue;
         }

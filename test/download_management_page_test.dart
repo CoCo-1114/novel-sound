@@ -227,7 +227,7 @@ void main() {
       );
 
       unawaited(batch.start(startIndex: 0, count: 4, pin: true));
-      gates[0].complete(_okText('第一章'));
+      gates[0].complete(_okText('第一章\n\n这是正文。'));
       await _waitFor(tester, () => batch.value.completed == 1);
 
       await tester.pumpWidget(
@@ -268,9 +268,9 @@ void main() {
       );
 
       // Complete remaining chapters and tap resume.
-      gates[1].complete(_okText('第二章'));
-      gates[2].complete(_okText('第三章'));
-      gates[3].complete(_okText('第四章'));
+      gates[1].complete(_okText('第二章\n\n这是正文。'));
+      gates[2].complete(_okText('第三章\n\n这是正文。'));
+      gates[3].complete(_okText('第四章\n\n这是正文。'));
       await tester.tap(
         find.byKey(const ValueKey('download-task-resume-book:b-run')),
       );

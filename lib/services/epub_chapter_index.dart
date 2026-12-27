@@ -12,16 +12,15 @@ class EpubSectionText {
     this.placeholder = false,
     this.onlyHeading = false,
   }) {
-    final body = content.withoutLeadingTitle(title).blocks;
+    // The physical text uses the same offsets as stored reader marks.
+    final omitted = content.leadingTitleIndex(title, exactOnly: true);
     final starts = <int>[];
     final buffer = StringBuffer(title);
-    var next = 0;
-    for (final block in content.blocks) {
-      if (next == body.length || !identical(body[next], block)) {
+    for (final (index, block) in content.blocks.indexed) {
+      if (index == omitted) {
         starts.add(0);
         continue;
       }
-      next++;
       if (buffer.isNotEmpty) buffer.write('\n');
       starts.add(buffer.length);
       buffer.write(block.readerText);

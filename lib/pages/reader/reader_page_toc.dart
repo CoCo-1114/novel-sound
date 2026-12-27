@@ -404,10 +404,11 @@ extension _ReaderToc on _ReaderPageState {
           if (layout == null) return;
           ReaderContentBlock? target;
           for (final block in layout.blocks) {
-            if (block.isTitle || block.isImage) continue;
-            if (mark.paraIndex != null
+            if (block.textId == null) continue;
+            final matches = mark.paraIndex != null
                 ? block.paraIndex == mark.paraIndex
-                : block.index == mark.blockIndex + 1) {
+                : layout.storedIndexForDisplay(block.start) == mark.blockIndex;
+            if (matches) {
               target = block;
               break;
             }

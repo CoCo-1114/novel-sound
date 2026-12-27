@@ -51,6 +51,132 @@ const _hiddenTags = {
 final _lineBreaks = RegExp(r'\r\n?|[\u0085\u2028\u2029]');
 final _edgeMarkers = RegExp(r'^[\u200B\uFEFF]+|[\u200B\uFEFF]+$');
 final _titleSpaces = RegExp(r'\s+');
+final _titleSymbols = RegExp(
+  r'''[\s\u3000·・•—–\-_=+~～`'"“”‘’.,，。、:：;；!！?？()（）\[\]【】{}<>〈〉《》「」『』/\\|｜]+''',
+);
+final _chapterOrdinalPattern = RegExp(
+  r'^第([0-9零〇○一二两三四五六七八九十百千万廿卅]+)([章节回卷集部篇])',
+);
+final _chapterOrdinalUnitPattern = RegExp(r'[十百千万廿卅]');
+const _chineseOrdinalDigits = {
+  '零': 0,
+  '〇': 0,
+  '○': 0,
+  '一': 1,
+  '二': 2,
+  '两': 2,
+  '三': 3,
+  '四': 4,
+  '五': 5,
+  '六': 6,
+  '七': 7,
+  '八': 8,
+  '九': 9,
+};
+const _chineseOrdinalUnits = {'十': 10, '百': 100, '千': 1000, '万': 10000};
+
+/// The original whitespace-only comparison defines saved reader positions.
+bool chapterTitlesMatchExactly(String a, String b) {
+  final key = a.replaceAll(_titleSpaces, '');
+  return key.isNotEmpty && key == b.replaceAll(_titleSpaces, '');
+}
+
+/// Only a numbered heading may ignore punctuation and numbering style.
+/// In particular, the first line of dialogue can repeat an ordinary title.
+String chapterTitleKey(String title) {
+  final compact = title.replaceAll(_titleSpaces, '');
+  final normalized = _toAsciiDigits(compact);
+  final match = _chapterOrdinalPattern.firstMatch(normalized);
+  if (match == null) return compact;
+  final number = _parseChapterOrdinal(match[1]!);
+  if (number == null) return compact;
+  final rest = normalized.substring(match.end);
+  // Joining digits changes the meaning of decimal numbers and ranges.
+  bool digitAt(int i) =>
+      i >= 0 &&
+      i < rest.length &&
+      rest.codeUnitAt(i) >= 48 &&
+      rest.codeUnitAt(i) <= 57;
+  final suffix = rest.replaceAllMapped(
+    _titleSymbols,
+    (m) => digitAt(m.start - 1) && digitAt(m.end) ? m[0]! : '',
+  );
+  return '第$number${match[2]}${suffix.toLowerCase()}';
+}
+
+/// Whether [a] and [b] refer to the same chapter heading after folding
+/// numbering style and common punctuation differences.
+bool chapterTitlesMatch(String a, String b) {
+  final key = chapterTitleKey(a);
+  return key.isNotEmpty && key == chapterTitleKey(b);
+}
+
+String _toAsciiDigits(String value) {
+  var changed = false;
+  final buffer = StringBuffer();
+  for (final code in value.codeUnits) {
+    if (code >= 0xFF10 && code <= 0xFF19) {
+      buffer.writeCharCode(code - 0xFF10 + 0x30);
+      changed = true;
+    } else {
+      buffer.writeCharCode(code);
+    }
+  }
+  return changed ? buffer.toString() : value;
+}
+
+int? _parseChapterOrdinal(String raw) {
+  // Without units 二〇二五 is a sequence of decimal digits.
+  if (!_chapterOrdinalUnitPattern.hasMatch(raw)) {
+    final digits = StringBuffer();
+    for (final char in raw.split('')) {
+      digits.write(_chineseOrdinalDigits[char] ?? char);
+    }
+    final value = int.tryParse(digits.toString());
+    return value != null && value > 0 ? value : null;
+  }
+  var total = 0;
+  var section = 0;
+  var number = 0;
+  var sawValue = false;
+  for (final rune in raw.runes) {
+    final char = String.fromCharCode(rune);
+    final digit = _chineseOrdinalDigits[char];
+    if (digit != null) {
+      number = digit;
+      sawValue = true;
+      continue;
+    }
+    if (char == '廿' || char == '卅') {
+      section += char == '廿' ? 20 : 30;
+      number = 0;
+      sawValue = true;
+      continue;
+    }
+    final unit = _chineseOrdinalUnits[char];
+    if (unit == null) return null;
+    if (unit == 10000) {
+      section = (section + number) * unit;
+      total += section;
+      section = 0;
+      number = 0;
+      sawValue = true;
+      continue;
+    }
+    if (number == 0) {
+      // "十" is ten on its own; "百"/"千" after a higher unit without a
+      // coefficient are malformed headings rather than implicit ones.
+      if (unit != 10 || section != 0 || total != 0) return null;
+      number = 1;
+    }
+    section += number * unit;
+    number = 0;
+    sawValue = true;
+  }
+  if (!sawValue) return null;
+  final value = total + section + number;
+  return value > 0 ? value : null;
+}
 
 /// Inline content markers that are data for other pages, never 正文. The
 /// audiobook header is the loudest one: `{!-- PGC_VOICE:{...} --}` carries the
@@ -164,6 +290,40 @@ List<ChapterBlkSpan> _remapBlkSpans(
   return spans;
 }
 
+/// Maps visible body blocks to their original content and saved positions.
+/// A variant heading newly hidden by ordinal matching still occupies its old
+/// slot in paragraph IDs, range marks and progress. Exact duplicates never did.
+class ChapterBody {
+  ChapterBody._(this._source, this.hiddenTitleIndex, this._preservedLength);
+
+  final ChapterContent _source;
+  final int? hiddenTitleIndex;
+  final int _preservedLength;
+
+  late final List<ChapterBlock> blocks = hiddenTitleIndex == null
+      ? _source.blocks
+      : List.unmodifiable([..._source.blocks]..removeAt(hiddenTitleIndex!));
+
+  int sourceIndex(int index) =>
+      hiddenTitleIndex != null && index >= hiddenTitleIndex!
+      ? index + 1
+      : index;
+
+  int storedIndex(int index) =>
+      _preservedLength == 0 ? index : sourceIndex(index);
+
+  int sourceGapBefore(int index) =>
+      index == hiddenTitleIndex ? _preservedLength : 0;
+
+  String get legacyText => hiddenTitleIndex == null || _preservedLength > 0
+      ? _source.legacyText
+      : _dropLeadingTitleParagraph(
+          _source.legacyText,
+          _source.blocks,
+          hiddenTitleIndex!,
+        );
+}
+
 // Note: 图文缓存、旧文字锚点迁移与原始 HTML 来源见
 // .agents/notes/implemented/bug-fix/2026-09-10-reader-illustrations.md
 class ChapterContent {
@@ -261,35 +421,36 @@ class ChapterContent {
       !illustrationsChecked ||
       (refreshImageUrls && needsImageRefresh(now: now));
 
+  /// Only the first ordinary paragraph is eligible, even when media or
+  /// captions precede it. Later occurrences of the title belong to the body.
+  int? leadingTitleIndex(String title, {bool exactOnly = false}) {
+    if (title.trim().isEmpty) return null;
+    for (final (i, block) in blocks.indexed) {
+      if (block is! ChapterParagraph || block.isImageCaption) continue;
+      final matches = exactOnly
+          ? chapterTitlesMatchExactly(block.text, title)
+          : chapterTitlesMatch(block.text, title);
+      return matches ? i : null;
+    }
+    return null;
+  }
+
+  ChapterBody readingBody(String title, {bool removeSameTitle = true}) {
+    final index = removeSameTitle ? leadingTitleIndex(title) : null;
+    if (index == null) return ChapterBody._(this, null, 0);
+    final text = blocks[index].readerText;
+    final preserved = chapterTitlesMatchExactly(text, title)
+        ? 0
+        : text.length + 1;
+    return ChapterBody._(this, index, preserved);
+  }
+
   ChapterContent withoutLeadingTitle(String title) {
-    final wanted = title.replaceAll(_titleSpaces, '');
-    // The upstream title is the first ordinary paragraph; image-alt captions
-    // and standalone image blocks may precede it without shifting the match.
-    // Only that leading paragraph is removed, never a later body paragraph
-    // that happens to repeat the title (kept contract).
-    var candidate = -1;
-    for (var i = 0; i < blocks.length; i++) {
-      final block = blocks[i];
-      if (block is! ChapterParagraph) continue;
-      if (block.isImageCaption) continue;
-      candidate = i;
-      break;
-    }
-    final body = [...blocks];
-    var legacy = legacyText;
-    if (candidate >= 0 &&
-        wanted.isNotEmpty &&
-        (blocks[candidate] as ChapterParagraph).text.replaceAll(
-              _titleSpaces,
-              '',
-            ) ==
-            wanted) {
-      body.removeAt(candidate);
-      legacy = _dropLeadingTitleParagraph(legacyText, blocks, candidate);
-    }
+    final index = leadingTitleIndex(title);
+    if (index == null) return this;
     return ChapterContent(
-      blocks: body,
-      legacyText: legacy,
+      blocks: [...blocks]..removeAt(index),
+      legacyText: _dropLeadingTitleParagraph(legacyText, blocks, index),
       illustrationsChecked: illustrationsChecked,
       paragraphIdsChecked: paragraphIdsChecked,
       timelineChecked: timelineChecked,
@@ -895,8 +1056,7 @@ List<String> splitChapterParagraphs(String text, {String chapterTitle = ''}) {
       .toList();
   if (chapterTitle.trim().isNotEmpty &&
       paragraphs.isNotEmpty &&
-      paragraphs.first.replaceAll(_titleSpaces, '') ==
-          chapterTitle.replaceAll(_titleSpaces, '')) {
+      chapterTitlesMatch(paragraphs.first, chapterTitle)) {
     paragraphs.removeAt(0);
   }
   return List.unmodifiable(paragraphs);

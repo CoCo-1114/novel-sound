@@ -370,6 +370,11 @@ class ReaderContentBlock {
   /// highlighting resolves through it rather than through [index].
   final int? paraIndex;
 
+  /// Paragraph key used by paragraph-comment bubbles. Equal to [paraIndex]
+  /// when the source carried an explicit id, or the body ordinal for
+  /// text-only sources when the reader opted into ordinal buckets.
+  final int? bubbleParaIndex;
+
   /// Inline `<blk>` boundaries of this paragraph, in reading order.
   ///
   /// `positionV2` from the audio timeline addresses text as
@@ -426,6 +431,7 @@ class ReaderContentBlock {
     this.ruleMatches = const [],
     this.illustrationScope,
     this.paraIndex,
+    this.bubbleParaIndex,
     this.textId,
     this.startMs,
     this.bubbleCount,
@@ -443,6 +449,9 @@ class ReaderContentBlock {
   bool get isTable => table != null;
   bool get isProse => !isImage && !isCode && !isTable;
   bool get hasBubble => bubbleCount != null;
+
+  /// Paragraph-comment bucket this block belongs to, if any.
+  int? get commentParaIndex => bubbleParaIndex ?? paraIndex;
 }
 
 /// Translates a TTS sentence range into layout display-text coordinates.
@@ -644,10 +653,12 @@ class _SourceBlock {
     this.displayLength,
     this.map,
     this.sourceIndex,
+    this.storedIndex,
+    this.sceneIndex,
   );
   final int start, displayStart, displayLength;
   final String text;
-  final int? sourceIndex;
+  final int? sourceIndex, storedIndex, sceneIndex;
   final TextOffsetMap? map;
   int get end => start + text.length;
 }
@@ -694,47 +705,29 @@ class ReaderChapterLayoutBuilder {
     this.inlineImages = const {},
     this.inlineImageHeight = .65,
     this.bubbleBuilder,
+    this.ordinalParagraphIdeas = false,
   }) {
     final source = replacement?.source ?? content;
     final removeSameTitle = spec.preferences.style.flag(
       '_removeSameTitle',
       true,
     );
-    final body = removeSameTitle ? source.withoutLeadingTitle(title) : source;
-    // AI 快照始终剔除开头的同标题正文段；关闭「移除重复标题」时该段仍
-    // 显示在布局里，但跳转映射必须依旧跳过它，否则段落下标会错位一段。
+    _body = source.readingBody(title, removeSameTitle: removeSameTitle);
+    // AI snapshots and ordinal comments skip the title even if it is visible.
     if (!removeSameTitle) {
-      final titleKey = title.replaceAll(RegExp(r'\s+'), '');
-      if (titleKey.isNotEmpty) {
-        for (var i = 0; i < source.blocks.length; i++) {
-          final block = source.blocks[i];
-          if (block is! ChapterParagraph || block.isImageCaption) continue;
-          if (block.text.replaceAll(RegExp(r'\s+'), '') == titleKey) {
-            _snapshotTitleElementIndex = i + 1;
-          }
-          break;
-        }
-      }
+      final duplicate = source.leadingTitleIndex(title);
+      if (duplicate != null) _duplicateTitleElementIndex = duplicate + 1;
     }
-    _sourceIndices = {
-      for (var i = 0; i < source.blocks.length; i++) source.blocks[i]: i,
-    };
     _legacyText = [
       if (title.isNotEmpty) title,
-      ...splitChapterParagraphs(body.legacyText),
+      ...splitChapterParagraphs(_body.legacyText),
     ].join('\n');
     final effectiveTitle = replacement?.displayTitle ?? title;
-    _elements = [ChapterParagraph(title), ...body.blocks];
+    _elements = [ChapterParagraph(title), ..._body.blocks];
     _display = [
-      for (var i = 0; i < _elements.length; i++)
-        i == 0
-            ? ChapterParagraph(effectiveTitle)
-            : (_sourceIndices[_elements[i]] == null
-                  ? _elements[i]
-                  : replacement
-                            ?.content
-                            .blocks[_sourceIndices[_elements[i]]!] ??
-                        _elements[i]),
+      ChapterParagraph(effectiveTitle),
+      for (final (i, block) in _body.blocks.indexed)
+        replacement?.content.blocks[_body.sourceIndex(i)] ?? block,
     ];
     final ruleContexts = <int, ({String text, int start})>{
       0: (text: effectiveTitle, start: 0),
@@ -788,13 +781,17 @@ class ReaderChapterLayoutBuilder {
   )?
   bubbleBuilder;
 
-  late final Map<ChapterBlock, int> _sourceIndices;
+  /// Whether paragraphs without an upstream `<p idx>` may be addressed by
+  /// their body ordinal for paragraph-comment bubbles (text-only sources).
+  final bool ordinalParagraphIdeas;
+
+  late final ChapterBody _body;
   final List<_SourceBlock> _sourceBlocks = <_SourceBlock>[];
   late final String _legacyText;
   late final List<ChapterBlock> _elements;
   late final List<ChapterBlock> _display;
   late final Map<int, ({String text, int start})> _ruleContexts;
-  int? _snapshotTitleElementIndex;
+  int? _duplicateTitleElementIndex;
   int? _snapshotTitleBlockIndex;
   late final ReaderRuleResolver _ruleResolver;
   late final int highlightRuleRevision;
@@ -808,6 +805,7 @@ class ReaderChapterLayoutBuilder {
   double _top = 0.0;
   int _generatedTextLength = 0;
   int _paragraphIndex = 0;
+  int _commentOrdinal = 0;
   ReaderChapterLayout? _result;
 
   bool get isDone => _result != null;
@@ -834,12 +832,19 @@ class ReaderChapterLayoutBuilder {
       final elementIndex = _elementIndex;
       final element = _elements[elementIndex];
       final sourceText = element.readerText;
-      final originalIndex = _sourceIndices[element];
-      final transformed = elementIndex == 0
-          ? _display[0]
-          : (originalIndex == null
-                ? element
-                : replacement?.content.blocks[originalIndex] ?? element);
+      final bodyIndex = elementIndex - 1;
+      final originalIndex = elementIndex == 0
+          ? null
+          : _body.sourceIndex(bodyIndex);
+      final gap = _body.sourceGapBefore(bodyIndex);
+      // A newly hidden variant heading still occupies a saved scene slot.
+      if (gap > 0) _paragraphIndex++;
+      final sceneIndex = elementIndex > 0 && element is! ChapterImage
+          ? _paragraphIndex++
+          : null;
+      _sourceOffset += gap;
+      _legacyCursor = math.min(_legacyCursor + gap, _legacyText.length);
+      final transformed = _display[elementIndex];
       final text = transformed.readerText;
       _sourceBlocks.add(
         _SourceBlock(
@@ -853,6 +858,8 @@ class ReaderChapterLayoutBuilder {
                     ? null
                     : replacement?.paragraphMaps[originalIndex]),
           originalIndex,
+          elementIndex == 0 ? null : _body.storedIndex(bodyIndex),
+          sceneIndex,
         ),
       );
       _sourceOffset +=
@@ -871,31 +878,38 @@ class ReaderChapterLayoutBuilder {
         );
       }
       final paraIndex = element is ChapterParagraph ? element.paraIndex : null;
+      final commentOrdinal =
+          ordinalParagraphIdeas &&
+              element is ChapterParagraph &&
+              elementIndex > 0 &&
+              elementIndex != _duplicateTitleElementIndex
+          ? _commentOrdinal++
+          : null;
+      final bubbleParaIndex = paraIndex ?? commentOrdinal;
       final startMs = element is ChapterParagraph ? element.startMs : null;
       final blkSpans = element is ChapterParagraph
           ? element.blkSpans
           : const <ChapterBlkSpan>[];
-      final bubbleCount = paraIndex == null
+      final bubbleCount = bubbleParaIndex == null
           ? null
-          : paragraphBubbles[paraIndex];
-      final bubbleVariant = paraIndex == null
+          : paragraphBubbles[bubbleParaIndex];
+      final bubbleVariant = bubbleParaIndex == null
           ? ParagraphBubbleVariant.plain
-          : paragraphBubbleVariants[paraIndex] ?? ParagraphBubbleVariant.plain;
+          : paragraphBubbleVariants[bubbleParaIndex] ??
+                ParagraphBubbleVariant.plain;
       final bubble = bubbleCount == null || bubbleBuilder == null
           ? null
-          : bubbleBuilder!(paraIndex!, bubbleCount, bubbleVariant);
+          : bubbleBuilder!(bubbleParaIndex!, bubbleCount, bubbleVariant);
       final blockIndex = _blocks.length;
-      if (elementIndex == _snapshotTitleElementIndex) {
+      if (elementIndex == _duplicateTitleElementIndex) {
         _snapshotTitleBlockIndex = blockIndex;
       }
-      // The title is block 0 and is not an editable paragraph, so the ordinal
-      // used for identity starts at the first body paragraph. The title itself
-      // must not take a textId: its ordinal fallback would be -(-1 + 1) = 0,
-      // colliding with an upstream idx="0" on the first body paragraph.
+      // The synthetic title never has an ID. Body IDs use the original
+      // stored ordinal, independent of generated images and hidden variants.
       final textId = element is ChapterParagraph && elementIndex > 0
           ? paragraphUnderlineId(
               paraIndex: paraIndex,
-              blockIndex: elementIndex - 1,
+              blockIndex: _body.storedIndex(bodyIndex),
             )
           : null;
       final underlined =
@@ -948,6 +962,7 @@ class ReaderChapterLayoutBuilder {
               top: _top,
               spec: spec,
               paraIndex: paraIndex,
+              bubbleParaIndex: bubbleParaIndex,
               textId: textId,
               startMs: startMs,
               blkSpans: blkSpans,
@@ -967,9 +982,9 @@ class ReaderChapterLayoutBuilder {
       }
       // Paragraph actions count every body element except source images.
       // Generated images affect layout only, never source indices or identities.
-      if (elementIndex > 0 && element is! ChapterImage) {
+      if (sceneIndex != null) {
         for (final image
-            in inlineImages[_paragraphIndex] ?? const <ChapterImage>[]) {
+            in inlineImages[sceneIndex] ?? const <ChapterImage>[]) {
           final illustration = ReaderChapterLayout._measureImage(
             image,
             index: _blocks.length,
@@ -989,7 +1004,6 @@ class ReaderChapterLayoutBuilder {
           _generatedTextLength += length;
           _top += illustration.height + spec.spacingAfter(illustration);
         }
-        _paragraphIndex++;
       }
     }
     if (_elementIndex < _elements.length) return false;
@@ -1093,6 +1107,7 @@ ReaderContentBlock _restyleReaderBlock(
       documentText: block.documentText,
       ruleContextStart: block.ruleContextStart,
       paraIndex: block.paraIndex,
+      bubbleParaIndex: block.bubbleParaIndex,
       textId: block.textId,
       startMs: block.startMs,
       blkSpans: block.blkSpans,
@@ -1175,11 +1190,11 @@ ReaderContentBlock _restyleReaderBlock(
       ),
       if (bubbleBuilder != null &&
           block.bubbleCount != null &&
-          block.paraIndex != null)
+          block.commentParaIndex != null)
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: bubbleBuilder(
-            block.paraIndex!,
+            block.commentParaIndex!,
             block.bubbleCount!,
             block.bubbleVariant ?? ParagraphBubbleVariant.plain,
           ),
@@ -1204,6 +1219,7 @@ ReaderContentBlock _restyleReaderBlock(
     ruleMatches: ruleMatches,
     illustrationScope: block.illustrationScope,
     paraIndex: block.paraIndex,
+    bubbleParaIndex: block.bubbleParaIndex,
     textId: block.textId,
     startMs: block.startMs,
     bubbleCount: block.bubbleCount,
@@ -1305,6 +1321,7 @@ class ReaderChapterLayout {
     double inlineImageHeight = .65,
     Widget Function(int paraIndex, int count, ParagraphBubbleVariant variant)?
     bubbleBuilder,
+    bool ordinalParagraphIdeas = false,
   }) {
     final builder = ReaderChapterLayoutBuilder(
       title: title,
@@ -1320,6 +1337,7 @@ class ReaderChapterLayout {
       inlineImages: inlineImages,
       inlineImageHeight: inlineImageHeight,
       bubbleBuilder: bubbleBuilder,
+      ordinalParagraphIdeas: ordinalParagraphIdeas,
     );
     builder.measureAll();
     return builder.result!;
@@ -1385,6 +1403,23 @@ class ReaderChapterLayout {
         _sourceBlocks.length,
         (i) => _sourceBlocks[i].displayStart <= offset,
       )];
+
+  int? sourceIndexForDisplay(int offset) =>
+      _sourceBlockAtDisplayOffset(offset).sourceIndex;
+
+  /// Saved paragraph ordinal, even if the current text now has upstream IDs.
+  int? storedIndexForDisplay(int offset) =>
+      _sourceBlockAtDisplayOffset(offset).storedIndex;
+
+  /// Saved scene ordinals exclude images, unlike whole-paragraph underlines.
+  int sceneIndexForDisplay(int offset) {
+    int? last;
+    for (final block in _sourceBlocks) {
+      if (block.displayStart > offset && last != null) break;
+      last = block.sceneIndex ?? last;
+    }
+    return last ?? 0;
+  }
 
   int sourceOffsetForDisplay(
     int offset, {
@@ -1930,6 +1965,7 @@ class ReaderChapterLayout {
     required double top,
     required ReaderLayoutSpec spec,
     int? paraIndex,
+    int? bubbleParaIndex,
     int? textId,
     int? startMs,
     List<ChapterBlkSpan> blkSpans = const [],
@@ -2063,6 +2099,7 @@ class ReaderChapterLayout {
         align: align,
         lines: immutableLines,
         paraIndex: paraIndex,
+        bubbleParaIndex: bubbleParaIndex,
         textId: textId,
         startMs: startMs,
         blkSpans: blkSpans,
@@ -2089,6 +2126,7 @@ class ReaderChapterLayout {
         align: align,
         lines: const [],
         paraIndex: paraIndex,
+        bubbleParaIndex: bubbleParaIndex,
         textId: textId,
         startMs: startMs,
         blkSpans: blkSpans,
@@ -2192,6 +2230,7 @@ class ReaderChapterLayout {
             ),
         ]),
         paraIndex: paraIndex,
+        bubbleParaIndex: bubbleParaIndex,
         textId: textId,
         startMs: startMs,
         blkSpans: blkSpans,

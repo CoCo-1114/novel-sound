@@ -331,14 +331,26 @@ class _ProjectionBuilder {
       for (var i = 0; i < _blocks.length; i++)
         if (!used.contains(i)) i,
     ];
+    _DomBlock? headingBlock;
     if (omitted.isNotEmpty) {
       if (omitted.length != 1 ||
           _blocks[omitted.single].kind != 'paragraph' ||
-          _blocks[omitted.single].text.replaceAll(RegExp(r'\s+'), '') !=
-              title.sourceText.replaceAll(RegExp(r'\s+'), '')) {
+          !chapterTitlesMatch(_blocks[omitted.single].text, title.sourceText)) {
         throw const ReaderEpubProjectionException('原书存在未对应的正文块');
       }
-      _bind(_blocks[omitted.single], title);
+      final original = _blocks[omitted.single];
+      // Applying title styles (including "hidden") to a shared container
+      // would also hide the prose. Leave its body slots bound and let the
+      // projection clear just the omitted text, then use a separate heading.
+      if (original.element != _body &&
+          !_bindings.any(
+            (b) => _isWithin(b.domBlock.element, original.element),
+          )) {
+        headingBlock = original;
+      }
+    }
+    if (headingBlock != null) {
+      _bind(headingBlock, title);
     } else if (title.sourceText.isNotEmpty) {
       final heading = dom.Element.tag('h1')..text = title.sourceText;
       _body.nodes.insert(0, heading);
@@ -1009,15 +1021,6 @@ class _ProjectionBuilder {
     final binding = _bindings
         .where((binding) => binding.source.block.isTitle)
         .firstOrNull;
-    if (binding != null &&
-        (binding.domBlock.element == _body ||
-            _bindings.any(
-              (other) =>
-                  other != binding &&
-                  _isWithin(other.domBlock.element, binding.domBlock.element),
-            ))) {
-      throw const ReaderEpubProjectionException('原书标题与其他正文共用容器，无法独立设置标题');
-    }
     return {
       'element': binding?.domBlock.element.attributes['data-fq-epub-node'],
       'start': layout.sourceOffsetForDisplay(block.start),

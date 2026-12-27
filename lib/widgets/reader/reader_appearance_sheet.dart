@@ -52,6 +52,7 @@ Future<void> showReaderSettingsSheet({
   bool oledOverride = false,
   VoidCallback? onTextReplacement,
   VoidCallback? onListeningSource,
+  VoidCallback? onContentChanged,
   ReaderSettingsSection initialSection = ReaderSettingsSection.all,
   ValueChanged<bool>? onPreviewChanged,
   VoidCallback? onMarks,
@@ -98,6 +99,7 @@ Future<void> showReaderSettingsSheet({
           oledOverride: oledOverride,
           onTextReplacement: onTextReplacement,
           onListeningSource: onListeningSource,
+          onContentChanged: onContentChanged,
           initialSection: initialSection,
           onPreviewChanged: onPreviewChanged,
           onMarks: onMarks,
@@ -130,6 +132,7 @@ class ReaderAppearanceSheet extends StatefulWidget {
     this.oledOverride = false,
     this.onTextReplacement,
     this.onListeningSource,
+    this.onContentChanged,
     this.initialSection = ReaderSettingsSection.all,
     this.onPreviewChanged,
     this.onMarks,
@@ -155,6 +158,7 @@ class ReaderAppearanceSheet extends StatefulWidget {
   final bool oledOverride;
   final VoidCallback? onTextReplacement;
   final VoidCallback? onListeningSource;
+  final VoidCallback? onContentChanged;
   final ReaderSettingsSection initialSection;
   final ValueChanged<bool>? onPreviewChanged;
   final VoidCallback? onMarks;
@@ -921,6 +925,7 @@ class _ReaderAppearanceSheetState
       oledOverride: widget.oledOverride,
       backgroundLocked: _backgroundLocked,
       showListeningSource: widget.onListeningSource != null,
+      onContentChanged: widget.onContentChanged,
       onChanged: (next) {
         if (!_alive) return;
         adoptPreferences(next);
@@ -1137,6 +1142,7 @@ class _ReaderAppearanceSheetState
       key: _behaviorKey,
       initialValue: value,
       onChanged: _apply,
+      onContentChanged: widget.onContentChanged,
       einkOverride: widget.einkOverride,
       oledOverride: widget.oledOverride,
       backgroundLocked: _backgroundLocked,

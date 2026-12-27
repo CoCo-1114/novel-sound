@@ -259,15 +259,17 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
   // Hive writes are serialized. Expose only the committed deletions while
   // notifying listeners, without retaining a deleted book's whole catalogue.
   Iterable<({String itemId, String toneId})>? _removedChapters;
+  bool _needsRecheck = false;
 
-  /// Empty for a save, null outside a known [changes] notification.
+  /// Empty for a save, null when the exact deletions are unknown.
   Iterable<({String itemId, String toneId})>? get removedChapters =>
       _removedChapters;
 
   void _notifyChanges([
     Iterable<({String itemId, String toneId})> removed = const [],
   ]) {
-    _removedChapters = removed;
+    _removedChapters = _needsRecheck ? null : removed;
+    _needsRecheck = false;
     try {
       changes.value++;
     } finally {
@@ -412,17 +414,32 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
     return (ids: ids, bytes: bytes);
   });
 
+  Future<void> _deleteRecords(
+    Box<dynamic> box,
+    List<String> keys, {
+    bool flush = false,
+  }) async {
+    try {
+      await box.deleteAll(keys);
+      if (flush) await box.flush();
+    } catch (_) {
+      // Hive can commit before compaction or flush fails. Let the next
+      // successful notification reconcile the queue against the actual box.
+      _needsRecheck = true;
+      rethrow;
+    }
+  }
+
   @override
   Future<void> removeChapter(String itemId, {required String toneId}) =>
       _serialize((box) async {
         if (itemId.isEmpty || toneId.isEmpty) return;
         final raw = box.get(_chapterKey(itemId, toneId));
         if (_isChapter(raw)) await _deleteOwnedFile(raw['filePath'] as String);
-        await box.deleteAll([
+        await _deleteRecords(box, [
           _chapterKey(itemId, toneId),
           _keyKey(itemId, toneId),
-        ]);
-        await box.flush();
+        ], flush: true);
         _notifyChanges([(itemId: itemId, toneId: toneId)]);
       });
 
@@ -445,7 +462,7 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
             ..add(_keyKey(itemId, toneId));
           await _deleteOwnedFile(value['filePath'] as String);
         }
-        await box.deleteAll(doomed);
+        await _deleteRecords(box, doomed);
         _notifyChanges(removed);
       });
 

@@ -217,6 +217,54 @@ void main() {
     expect(reads, 3);
   });
 
+  for (final wholeBook in [false, true]) {
+    final scope = wholeBook ? '整本' : '单章';
+    test('听书$scope删除提交后压缩失败，下次写入重新核对已完成任务', () async {
+      await books.enqueue(book: book, chapters: book.chapters);
+      await waitUntil(
+        () =>
+            books.value.every((t) => t.status == AudioDownloadStatus.completed),
+      );
+      final first = await audio.chapter('one', toneId: 'voice');
+      if (!wholeBook) await File(first!.filePath).delete();
+
+      // Hive runs its compaction strategy after committing the transaction.
+      const failure = FileSystemException('compaction failed');
+      var failOnce = true;
+      await Hive.box<dynamic>('audio_download_v1').close();
+      await Hive.openBox<dynamic>(
+        'audio_download_v1',
+        compactionStrategy: (_, _) {
+          if (!failOnce) return false;
+          failOnce = false;
+          throw failure;
+        },
+      );
+      final revision = audio.changes.value;
+      await expectLater(
+        wholeBook
+            ? audio.removeBook(book.bookId, toneId: 'voice')
+            : audio.removeChapter('one', toneId: 'voice'),
+        throwsA(same(failure)),
+      );
+      expect(audio.changes.value, revision);
+      final kept = <String>{if (!wholeBook) 'two'};
+      expect(await audio.downloadedIds(book.bookId, toneId: 'voice'), kept);
+
+      var reads = 0;
+      audio.beforeRead = () async {
+        reads++;
+      };
+      await audio.ensureBook(book);
+      await Future<void>.delayed(Duration.zero);
+      expect(books.value.map((t) => t.itemId), unorderedEquals(kept));
+      expect(reads, 2);
+      await audio.ensureBook(book);
+      await Future<void>.delayed(Duration.zero);
+      expect(reads, 2);
+    });
+  }
+
   test('听书登记时发生的删除在任务释放后仍会被发现', () async {
     Future<void>? removal;
     audio.changes.addListener(() {

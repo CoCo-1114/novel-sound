@@ -500,7 +500,8 @@
     else if (o.color) root.style.setProperty('color', String(o.color));
     if (off('paragraph')) set(root, 'line-height', number(o.lineHeight, 1.5));
     for (const el of [body, ...body.querySelectorAll('*')]) {
-      if(el.closest('[data-fq-reader-runtime]'))continue;
+      // Older WebViews expose MathML as plain Elements without inline styles.
+      if (!el.style || el.closest('[data-fq-reader-runtime]')) continue;
       if (off('font')) { set(el, 'font-family', family); set(el, 'font-weight', number(o.fontWeight, 400)); set(el, 'font-style', 'normal'); }
       if (off('size')) set(el, 'font-size', `${number(o.fontSize, 20)}px`);
       if (overrideColor) set(el, 'color', el.tagName === 'A' ? (o.accentColor || '#5577bb') : (o.color || '#222'));
@@ -574,7 +575,7 @@
     // Gather computed values first. Interleaved writes would lay out the
     // entire chapter once for every element with a publisher override.
     for (const el of document.body.querySelectorAll('*')) {
-      if (el.ownerSVGElement || el.hasAttribute('data-fq-reader-runtime')) continue;
+      if (!el.style || el.ownerSVGElement || el.hasAttribute('data-fq-reader-runtime')) continue;
       const s = getComputedStyle(el);
       if (s.display === 'none') continue;
       const fix = (key, value) => changes.push([el, key, value]);
@@ -597,7 +598,7 @@
       // A text-only MathML token can occupy the full column plus the
       // first-line indent. Leave actual mathematical expressions intact.
       if (el.matches('math') && el.children.length === 1 &&
-          el.firstElementChild.matches('mtext') && crossesColumn(el)) {
+          el.firstElementChild.matches('mtext') && el.firstElementChild.style && crossesColumn(el)) {
         fix('display', 'inline');
         changes.push([el.firstElementChild, 'display', 'inline']);
       }

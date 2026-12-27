@@ -47,7 +47,7 @@ function column(name, html, marked) {
   const slot = {section, name, marked, start:lengthInBook};
   slots.push(slot);
   for (const el of section.querySelectorAll('*')) {
-    el.dataset.fqEpubNode = String(++id);
+    el.setAttribute('data-fq-epub-node', String(++id));
     if (el.tagName === 'IMG') {
       media.push({element:id, start:lengthInBook, end:++lengthInBook});
       lengthInBook++;

@@ -69,6 +69,7 @@ android {
         manifestPlaceholders["appLabel"] = if (coexistBuild) "什锦铺·改" else "什锦铺"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -197,6 +198,7 @@ dependencies {
     implementation("androidx.core:core:1.17.0")
     implementation("androidx.media:media:1.7.0")
 
+    androidTestImplementation("androidx.test:runner:1.7.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.mockito:mockito-core:5.23.0")
 }

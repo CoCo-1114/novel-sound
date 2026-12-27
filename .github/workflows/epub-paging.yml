@@ -1,0 +1,47 @@
+name: EPUB pagination
+
+on:
+  pull_request:
+    paths: &paging_paths
+      - android/app/src/main/assets/reader_epub.js
+      - android/app/src/main/kotlin/**/ReaderEpubPlugin.kt
+      - lib/services/reader_epub*.dart
+      - lib/widgets/reader/reader_epub_surface.dart
+      - test/reader_epub_*_test.html
+      - scripts/test_epub_pixels.py
+      - .github/workflows/epub-paging.yml
+  push:
+    branches: [master]
+    paths: *paging_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: epub-pagination-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pixels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check page boundaries, reading positions and rendered pixels
+        run: |
+          google-chrome --version
+          python3 -m venv "$RUNNER_TEMP/epub-venv"
+          source "$RUNNER_TEMP/epub-venv/bin/activate"
+          python -m pip install --disable-pip-version-check playwright==1.62.0 Pillow==13.0.0
+          python scripts/test_epub_pixels.py
+      - name: Save the failing page
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: epub-pixel-failure
+          path: epub-pixel-failure.png
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/android_apk_download.dart';
@@ -20,8 +21,27 @@ void main() {
     final file = File(
       '${directory.path}/invalid-${DateTime.now().microsecondsSinceEpoch}.apk',
     );
-    await file.writeAsString('invalid package');
+    final invalid = 'invalid package'.codeUnits;
+    await file.writeAsBytes(invalid);
     addTearDown(() => file.delete());
+    if (identity.official) {
+      // A different file with exactly the expected length must be rejected
+      // before Android attempts parsing or requests installer permission.
+      await expectLater(
+        AndroidUpdatePlatform.install(
+          file.path,
+          identity.version,
+          identity.code,
+          'arm64-v8a',
+          operationId: AndroidUpdatePlatform.newOperationId(),
+          sha256: '0' * 64,
+          bytes: invalid.length,
+        ),
+        throwsA(
+          isA<PlatformException>().having((e) => e.code, 'code', 'INTEGRITY'),
+        ),
+      );
+    }
     // Debug builds fail the local identity check. Official builds reach the
     // Android archive parser. Neither path should prompt for installation.
     await expectLater(
@@ -31,6 +51,8 @@ void main() {
         identity.code,
         'arm64-v8a',
         operationId: AndroidUpdatePlatform.newOperationId(),
+        sha256: sha256.convert(invalid).toString(),
+        bytes: invalid.length,
       ),
       throwsA(
         isA<PlatformException>().having(
@@ -47,7 +69,7 @@ void main() {
   // and FQAPP_BUILD_REPOSITORY defines as CI. Use a disposable test profile
   // with a newer V2 target. FQAPP_TEST_PREVIEW=true selects rolling builds.
   // Set FQAPP_TEST_INSTALL_HANDOFF=settings before granting permission (API 26+),
-  // then installer after granting it. This asserts hand-off only. On both ABIs
+  // grant it and return. Use installer when already granted. On both ABIs
   // manually cancel, retry and confirm installation; verify version, bookshelf
   // and reading/playback positions after relaunch. Never auto-confirm install.
   const handoff = String.fromEnvironment('FQAPP_TEST_INSTALL_HANDOFF');
@@ -59,13 +81,22 @@ void main() {
     expect(result.apk, isNotNull, reason: result.status.name);
     final apk = result.apk!;
     final file = await AndroidApkDownload().download(apk, progress: (_) {});
-    final opened = await AndroidUpdatePlatform.install(
+    final id = AndroidUpdatePlatform.newOperationId();
+    Future<bool> install() => AndroidUpdatePlatform.install(
       file.path,
       apk.version,
       apk.code,
       apk.abi,
-      operationId: AndroidUpdatePlatform.newOperationId(),
+      operationId: id,
+      sha256: apk.digest,
+      bytes: apk.bytes,
     );
+    final opened = await install();
     expect(opened, handoff == 'installer');
+    if (!opened) {
+      expect(await AndroidUpdatePlatform.requestInstallPermission(id), isTrue);
+      await tester.pumpAndSettle();
+      expect(await install(), isTrue);
+    }
   }, skip: !Platform.isAndroid || handoff.isEmpty);
 }

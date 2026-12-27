@@ -13,7 +13,7 @@ WORKFLOW = (Path(__file__).resolve().parents[1] / "workflows/release.yml").read_
 
 class ReleaseDownloads(unittest.TestCase):
     def test_checkout_keeps_history_and_portable_verification_files(self):
-        checkout = WORKFLOW.split("      - name: Check out the commit\n", 1)[1].split(
+        checkout = WORKFLOW.split("      - name: Check out the publishing tools from the workflow revision\n", 1)[1].split(
             "\n      - ", 1
         )[0]
         self.assertIn("          fetch-depth: 0\n", checkout)

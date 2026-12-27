@@ -2,6 +2,9 @@ import 'dart:io' show Platform, stderr;
 
 import 'services/tablet_preferences.dart';
 import 'pages/drama_calendar_page.dart';
+import 'widgets/android_update_dialog.dart';
+import 'widgets/android_update_tools.dart';
+import 'services/android_update_platform.dart';
 import 'widgets/tablet_layout.dart';
 import 'widgets/liquid_theme_reveal.dart';
 import 'widgets/system_insets_scope.dart';
@@ -736,6 +739,9 @@ class _FqAppState extends State<FqApp> {
                           initializer: _initializeData,
                           child: RootShell(
                             backendStarter: widget.backendStarter,
+                            takeReturnedInstall: Platform.isAndroid
+                                ? AndroidUpdatePlatform.takeReturnedInstall
+                                : null,
                           ),
                         ),
                       ),
@@ -1029,6 +1035,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
 
 class RootShell extends StatefulWidget {
   final Future<void> Function()? backendStarter;
+  final Future<AndroidReturnedInstall?> Function()? takeReturnedInstall;
 
   @visibleForTesting
   final Future<bool> Function(BuildContext context)? autoOpenLastReadLauncher;
@@ -1036,6 +1043,7 @@ class RootShell extends StatefulWidget {
   const RootShell({
     super.key,
     this.backendStarter,
+    this.takeReturnedInstall,
     this.autoOpenLastReadLauncher,
   });
 
@@ -1045,8 +1053,10 @@ class RootShell extends StatefulWidget {
 
 class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   late int _index = StartupPreferences.instance.resolveDefaultPage().tabIndex;
-  bool _legacyNoticeScheduled = false;
-  bool _autoOpenLastReadScheduled = false;
+  bool _startupNoticesScheduled = false;
+  late final Future<bool> _startupHandled;
+  AndroidReturnedInstall? _pendingInstall;
+  AppLifecycleListener? _installListener;
   RootBackCoordinatorController? _backCoordinator;
 
   bool _switchingTabs() => _premount != null || _pageMotion.isAnimating;
@@ -1329,7 +1339,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     DramaFeaturePreferences.visibility.addListener(_onNavigationChanged);
     ShellLayoutStore.instance.addListener(_onNavigationChanged);
     if (isMediaDesktop) desktopTab.addListener(_desktopSelectionChanged);
-    _scheduleAutoOpenLastRead();
+    _startupHandled = _prepareStartupNavigation();
     _startBackend();
     _scheduleShelfWarmup();
   }
@@ -1339,7 +1349,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   void _scheduleShelfWarmup() {
     if (!isAndroidPlatform ||
         _index != ShellTab.home.id ||
-        _autoOpenLastReadScheduled) {
+        StartupPreferences.instance.autoOpenLastRead.value) {
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1365,17 +1375,58 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     });
   }
 
-  void _scheduleAutoOpenLastRead() {
-    if (_autoOpenLastReadScheduled ||
-        !StartupPreferences.instance.autoOpenLastRead.value) {
+  // Android may restart the activity after the user grants permission. Give
+  // that one-shot result priority over auto-reading and optional notices,
+  // independently of whether the local backend manages to start.
+  Future<bool> _prepareStartupNavigation() async {
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return false;
+    final take = widget.takeReturnedInstall;
+    if (take != null) {
+      final install = await take();
+      if (!mounted) return false;
+      if (install != null) {
+        _pendingInstall = install;
+        _presentPendingInstall(immediate: true);
+        return true;
+      }
+    }
+    // After an in-app upgrade, offer the verified changelog once before
+    // restoring the reader. Never stack another update prompt on top of it.
+    final shown = Platform.isAndroid && await showInstalledUpdate(context);
+    if (!mounted) return shown;
+    if (StartupPreferences.instance.autoOpenLastRead.value &&
+        _backendError == null &&
+        ModalRoute.of(context)?.isCurrent == true) {
+      unawaited((widget.autoOpenLastReadLauncher ?? openLastReadBook)(context));
+    }
+    return shown;
+  }
+
+  void _presentPendingInstall({bool immediate = false}) {
+    final install = _pendingInstall;
+    if (!mounted || install == null) return;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      _installListener ??= AppLifecycleListener(
+        onResume: _presentPendingInstall,
+      );
       return;
     }
-    _autoOpenLastReadScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _backendError != null) return;
-      if (ModalRoute.of(context)?.isCurrent != true) return;
-      unawaited((widget.autoOpenLastReadLauncher ?? openLastReadBook)(context));
-    });
+    // ModalRoute.of subscribes to isCurrent changes. If a page was opened
+    // during the native call, didChangeDependencies retries when it is popped.
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    _pendingInstall = null;
+    _installListener?.dispose();
+    _installListener = null;
+    // Returning from an unrelated page or background session may be much
+    // later. Keep the file, but require a fresh tap before opening the installer.
+    unawaited(
+      showAndroidUpdate(
+        context,
+        returnedInstall: install,
+        autoInstall: immediate,
+      ),
+    );
   }
 
   void _onDramaChromeChanged() {
@@ -1400,6 +1451,11 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       _backCoordinator?.removeBlocker(_switchingTabs);
       _backCoordinator = coordinator;
       _backCoordinator?.addBlocker(_switchingTabs);
+    }
+    if (_pendingInstall != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _presentPendingInstall(),
+      );
     }
   }
 
@@ -1483,7 +1539,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
         WindowsPortableProfile.current.confirm();
       }
       // 成功路径不再有整屏闸门，界面不需要为此重建；只有失败才要换屏。
-      if (mounted) _scheduleLegacyUiNotice();
+      if (mounted) unawaited(_showStartupNotices());
     } catch (e) {
       if (mounted) {
         _backCoordinator?.resetExit();
@@ -1494,21 +1550,20 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     }
   }
 
-  void _scheduleLegacyUiNotice() {
-    if (_legacyNoticeScheduled) return;
-    _legacyNoticeScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_maybeShowLegacyUiNotice());
-    });
-  }
-
-  Future<void> _maybeShowLegacyUiNotice() async {
-    if (!mounted ||
-        ModalRoute.of(context)?.isCurrent != true ||
-        !await LegacyUiNotice.shouldShow()) {
+  Future<void> _showStartupNotices() async {
+    if (_startupNoticesScheduled) return;
+    _startupNoticesScheduled = true;
+    if (await _startupHandled || !mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final legacy = await LegacyUiNotice.shouldShow();
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (!legacy) {
+      if (isAndroidPlatform) {
+        await showAndroidUpdate(context, startup: true);
+      }
       return;
     }
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     // Mark before showing: if the process is killed while the dialog is on
     // screen, the next launch must not show it again.
     await LegacyUiNotice.markSeen();
@@ -1550,6 +1605,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   @override
   void dispose() {
     _shelfWarmup?.cancel();
+    _installListener?.dispose();
     _dramaReminder.dispose();
     dramaLightPageNotifier.removeListener(_onDramaChromeChanged);
     PluginManager.instance.removeListener(_onDramaChromeChanged);

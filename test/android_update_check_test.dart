@@ -100,6 +100,23 @@ Future<List<String>> _pythonCommand() async {
 }
 
 void main() {
+  test('正式版链接锁定解析到的标签，预览版使用滚动标签，不信任显示文字和无效版本', () async {
+    const base = 'https://github.com/ch6vip/novel-sound/releases';
+    for (final tag in ['v1.0.9', 'v1.0.10', 'preview']) {
+      final result = await checker(
+        (_) async => response(release(tag)),
+      ).check(tag == 'preview');
+      expect(result.releasePage(tag == 'preview'), '$base/tag/$tag');
+    }
+    const unknown = AndroidUpdateResult(
+      UpdateStatus.unverified,
+      target: '1.0.10 · abcdefg',
+      releaseVersion: '../bad',
+    );
+    expect(unknown.releasePage(false), '$base/latest');
+    expect(unknown.releasePage(true), '$base/tag/preview');
+  });
+
   testWidgets('原生身份查询失败后可重试，并发和后续调用共用身份', (tester) async {
     const channel = MethodChannel('fqapp/android_update');
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -381,6 +398,97 @@ void main() {
       isEmpty,
     );
   });
+  test('TLS 握手挂起时响应超时会释放下载占用，允许立即重试', () async {
+    final root = await Directory.systemTemp.createTemp('worker-tls');
+    addTearDown(() => root.delete(recursive: true));
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final handshake = Completer<void>();
+    server.listen((socket) {
+      addTearDown(socket.destroy);
+      socket.listen((_) {
+        if (!handshake.isCompleted) handshake.complete();
+        // Leave the connection open without replying to the TLS ClientHello.
+      }, onError: (Object error) => expect(error, isA<SocketException>()));
+    });
+    AndroidApk fixture(String url) => AndroidApk(
+      direct: url,
+      digest: sha256.convert(bytes).toString(),
+      bytes: bytes.length,
+      version: '1.0.9',
+      code: 2009,
+      abi: 'arm64-v8a',
+    );
+    final task = AndroidApkDownload(
+      cache: root,
+      responseTimeout: const Duration(seconds: 1),
+    );
+    addTearDown(task.cancel);
+    await expectLater(
+      task
+          .download(
+            fixture('https://127.0.0.1:${server.port}/file'),
+            direct: true,
+            progress: (_) {},
+          )
+          .timeout(const Duration(seconds: 8)),
+      throwsA(AndroidDownloadFailure.timeout),
+    );
+    expect(handshake.isCompleted, isTrue);
+    final retry = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => retry.close(force: true));
+    retry.listen((request) {
+      request.response.add(bytes);
+      unawaited(request.response.close());
+    });
+    final file = await AndroidApkDownload(cache: root).download(
+      fixture('http://127.0.0.1:${retry.port}/file'),
+      direct: true,
+      progress: (_) {},
+    );
+    expect(await file.readAsBytes(), bytes);
+  });
+  test('gzip 响应按解压后的大小和摘要校验，超限或内容被替换时拒绝写入', () async {
+    final root = await Directory.systemTemp.createTemp('worker-gzip');
+    addTearDown(() => root.delete(recursive: true));
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) {
+      expect(
+        request.headers.value(HttpHeaders.acceptEncodingHeader),
+        'identity',
+      );
+      final payload = switch (request.uri.path) {
+        '/large' => [...bytes, 0],
+        '/wrong' => bytes.reversed.toList(),
+        _ => bytes,
+      };
+      final encoded = gzip.encode(payload);
+      request.response.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
+      request.response.contentLength = encoded.length;
+      request.response.add(encoded);
+      unawaited(request.response.close());
+    });
+    for (final path in ['large', 'wrong', 'valid']) {
+      final apk = AndroidApk(
+        direct: 'http://127.0.0.1:${server.port}/$path',
+        digest: sha256.convert(bytes).toString(),
+        bytes: bytes.length,
+        version: '1.0.9',
+        code: 2009,
+        abi: 'arm64-v8a',
+      );
+      final result = AndroidApkDownload(
+        cache: root,
+      ).download(apk, direct: true, progress: (_) {});
+      if (path == 'valid') {
+        expect(await (await result).readAsBytes(), bytes);
+      } else {
+        await expectLater(result, throwsA(AndroidDownloadFailure.integrity));
+        expect(root.listSync(recursive: true).whereType<File>(), isEmpty);
+      }
+    }
+  });
   test('后台下载保留资源变更、网络和摘要错误类型', () async {
     final root = await Directory.systemTemp.createTemp('worker-errors');
     addTearDown(() => root.delete(recursive: true));
@@ -441,6 +549,43 @@ void main() {
     await lease.delete();
     expect(await AndroidApkCache.invalidate(file), ApkInvalidation.removed);
   });
+  for (final cached in [true, false]) {
+    test('目标清理标记存在时拒绝交付，过期后重试恢复（已有缓存 $cached）', () async {
+      final root = await Directory.systemTemp.createTemp('apk-cleanup');
+      addTearDown(() => root.delete(recursive: true));
+      final dir = await Directory('${root.path}/apk-updates').create();
+      final apk = (await checker(
+        (_) async => response(release('v1.0.10')),
+      ).check(false)).apk!;
+      final file = File('${dir.path}/${apk.digest}.apk');
+      if (cached) await file.writeAsBytes(bytes);
+      final marker = await File('${file.path}.deleting').create();
+      final other = await File('${dir.path}/other.apk.deleting').create();
+      var requests = 0;
+      Future<File> download() => AndroidApkDownload(
+        cache: root,
+        client: MockClient((_) async {
+          requests++;
+          return http.Response.bytes(bytes, 200);
+        }),
+      ).download(apk, progress: (_) {});
+
+      await expectLater(download(), throwsA(AndroidDownloadFailure.busy));
+      expect(requests, 0);
+      expect(await marker.exists(), isTrue);
+      expect(await file.exists(), cached);
+
+      await marker.setLastModified(
+        DateTime.now().subtract(
+          AndroidApkCache.grace + const Duration(seconds: 1),
+        ),
+      );
+      expect(await (await download()).readAsBytes(), bytes);
+      expect(requests, cached ? 0 : 1);
+      expect(await marker.exists(), isFalse);
+      expect(await other.exists(), isTrue);
+    });
+  }
   test('缓存预算同时计算临时文件和受保护的安装包', () async {
     final root = await Directory.systemTemp.createTemp('quota');
     addTearDown(() => root.delete(recursive: true));
@@ -554,18 +699,25 @@ void main() {
       expect(result.freshnessUnknown, isTrue);
     }
   });
-  test('Compare 结构错误时用直连结果', () async {
-    final hosts = <String>[];
-    final result = await checker((req) async {
-      hosts.add(req.url.host);
-      final direct = req.url.host == 'api.github.com';
-      if (req.url.path.contains('/compare/')) {
-        return response(direct ? {'status': 'ahead'} : {'message': 'invalid'});
-      }
-      return response({...release('preview'), if (!direct) 'assets': []});
-    }).check(true);
-    expect(hosts, ['api.github.com', 'v6.gh-proxy.org', 'api.github.com']);
-    expect(result.apk, isNotNull);
+  test('同版本回退不能由代理确认提交先后，官方不可用时不提供 APK', () async {
+    for (final status in ['behind', 'invalid']) {
+      final hosts = <String>[];
+      final result = await checker((req) async {
+        hosts.add(req.url.host);
+        if (req.url.path.contains('/compare/')) {
+          return response({
+            'status': req.url.host == 'api.github.com' ? status : 'ahead',
+          });
+        }
+        return response(release('v1.0.9'));
+      }, channel: 'preview').check(false);
+      expect(hosts, ['api.github.com', 'api.github.com']);
+      expect(
+        result.status,
+        status == 'behind' ? UpdateStatus.behind : UpdateStatus.unverified,
+      );
+      expect(result.apk, isNull);
+    }
   });
   test('403 普通拦截、限流和重试时间分开处理', () async {
     for (final status in [403, 429]) {
@@ -580,6 +732,39 @@ void main() {
     ).check(false);
     expect(result.status, UpdateStatus.unavailable);
   });
+  test('HTTP 限流支持整天及更长秒数，非法值回退到 GitHub 重置时间', () async {
+    final reset = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 7200;
+    for (final value in ['86400', '172800', 'invalid', '9' * 40, '-1']) {
+      final start = DateTime.now();
+      final result = await checker(
+        (_) async => http.Response(
+          '',
+          429,
+          headers: {
+            'retry-after': value,
+            'x-ratelimit-reset': reset.toString(),
+          },
+        ),
+      ).check(false, direct: true);
+      expect(result.status, UpdateStatus.rateLimited);
+      if (value == '86400' || value == '172800') {
+        final delay = Duration(seconds: int.parse(value));
+        expect(
+          result.retryAt!.microsecondsSinceEpoch,
+          inInclusiveRange(
+            start.add(delay).microsecondsSinceEpoch,
+            DateTime.now().add(delay).microsecondsSinceEpoch,
+          ),
+        );
+      } else {
+        expect(
+          result.retryAt,
+          DateTime.fromMillisecondsSinceEpoch(reset * 1000),
+        );
+      }
+    }
+  });
+
   test('新预览元数据按实际构建比较，无需 Compare 或中文标题', () async {
     for (final item in [
       (101, 2008, UpdateStatus.behind),
@@ -646,10 +831,8 @@ void main() {
     final operation = check.check(true);
     await tester.pump();
     await tester.pump(const Duration(seconds: 6));
-    expect(calls, ['api.github.com', 'v6.gh-proxy.org']);
-    await tester.pump(const Duration(seconds: 5));
-    expect(calls.length, 3);
-    await tester.pump(const Duration(seconds: 4));
+    expect(calls, ['api.github.com', 'api.github.com']);
+    await tester.pump(const Duration(seconds: 9));
     final result = await operation;
     expect(result.status, UpdateStatus.unverified);
     expect(result.target, contains('1234567'));

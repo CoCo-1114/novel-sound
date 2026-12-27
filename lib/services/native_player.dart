@@ -505,6 +505,8 @@ class NativePlayer {
 
   int? get textureId => _textureId;
   int? get playerId => _playerId;
+  bool _clearAudio = false;
+  int? get transcriptPlayerId => !_disposed && _clearAudio ? _playerId : null;
   bool get isCreated => _textureId != null && !_disposed;
 
   Duration _position = Duration.zero;
@@ -601,6 +603,7 @@ class NativePlayer {
 
   Future<int> _create(String cdnUrl, String keyHex, int? startMs) async {
     _ensureGlobalListener();
+    _clearAudio = audioOnly && keyHex.isEmpty;
     _audioRateEngine = audioOnly ? AudioRateEngineCache.current : null;
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.

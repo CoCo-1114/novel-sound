@@ -227,7 +227,10 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
           return const SizedBox.shrink();
         }
         _syncLayout(constraints.maxWidth, style, scaler, direction, locale);
-        if (_lines.isEmpty) return _statusLine(style);
+        if (_lines.isEmpty ||
+            (_shownIndex < 0 && _lines.cues.first.endMs != null)) {
+          return _statusLine(style);
+        }
         final key = (
           _layoutKey,
           _shownIndex,

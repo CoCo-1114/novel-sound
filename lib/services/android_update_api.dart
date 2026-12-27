@@ -17,16 +17,23 @@ class AndroidRateLimited implements Exception {
 
 DateTime? _retryTime(Map<String, String> headers) {
   final now = DateTime.now();
-  final retry = headers['retry-after'];
+  final retry = headers['retry-after']?.trim();
   if (retry != null) {
-    final seconds = int.tryParse(retry);
-    if (seconds != null && seconds >= 0 && seconds < 86400) {
-      return now.add(Duration(seconds: seconds));
-    }
-    try {
-      return HttpDate.parse(retry).toLocal();
-    } on HttpException {
-      return null;
+    if (RegExp(r'^[0-9]+$').hasMatch(retry)) {
+      final seconds = int.tryParse(retry);
+      // HTTP delay-seconds has no one-day cutoff. Bound the sum to a valid
+      // DateTime before multiplying, including on very large header values.
+      const maxMillis = 8640000000000000;
+      if (seconds != null &&
+          seconds <= (maxMillis - now.millisecondsSinceEpoch) ~/ 1000) {
+        return now.add(Duration(seconds: seconds));
+      }
+    } else {
+      try {
+        return HttpDate.parse(retry).toLocal();
+      } on Exception {
+        // Fall through to GitHub's reset timestamp.
+      }
     }
   }
   final reset = int.tryParse(headers['x-ratelimit-reset'] ?? '');
@@ -57,13 +64,9 @@ class AndroidUpdateApi {
     bool reserveCompare = false,
     bool release = false,
   }) async {
-    // Only GitHub can confirm a release. A proxy fallback supplies a label
-    // for diagnostics only; Compare for immutable commit pairs can use either.
-    final routes = direct
-        ? ['']
-        : release
-        ? ['', androidProxy]
-        : [androidProxy, ''];
+    // Only GitHub can confirm a release or the ancestry of two builds.
+    // A proxy fallback may supply a release label for manual diagnostics.
+    final routes = release && !direct ? ['', androidProxy] : [''];
     for (final prefix in routes) {
       if (stop.isCompleted) throw const HttpException('cancelled');
       final abort = Completer<void>();
@@ -106,7 +109,7 @@ class AndroidUpdateApi {
       } on Exception catch (error) {
         if (stop.isCompleted ||
             prefix == routes.last ||
-            (release && error is AndroidRateLimited)) {
+            error is AndroidRateLimited) {
           rethrow;
         }
       } finally {
@@ -128,6 +131,10 @@ class AndroidUpdateApi {
     final bytes = buffer.takeBytes();
     if (response.statusCode == 200) return bytes;
     final headers = response.headers;
+    // Proxy diagnostics have no authority over the official feed's schedule.
+    if (request.url.host != 'api.github.com') {
+      throw HttpException('Proxy HTTP ${response.statusCode}');
+    }
     if (response.statusCode == 429 ||
         (response.statusCode == 403 &&
             (headers['x-ratelimit-remaining'] == '0' ||

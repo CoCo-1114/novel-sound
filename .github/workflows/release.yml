@@ -42,14 +42,28 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
+  reject-invalid-dispatch:
+    if: >-
+      github.event_name == 'workflow_dispatch' && (github.ref != 'refs/heads/master' ||
+      (inputs.recover_only && inputs.tag != '') || (inputs.restore_missing_tag && !inputs.recover_only))
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo '::error::Dispatch from master. Recovery requires a blank tag. restore_missing_tag requires recover_only.'
+          exit 1
+
   recover-preview:
+    permissions:
+      contents: write
     if: github.event_name == 'workflow_dispatch' && inputs.recover_only && github.ref == 'refs/heads/master' && inputs.tag == ''
     runs-on: ubuntu-latest
-    concurrency: release-assets-preview
+    concurrency:
+      group: release-assets-preview
+      queue: max
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -61,12 +75,21 @@ jobs:
           RESTORE_MISSING_TAG: ${{ inputs.restore_missing_tag }}
         run: python3 scripts/publish_release.py recover-only
 
+  contracts:
+    if: github.event_name == 'push' || (!inputs.recover_only && !inputs.restore_missing_tag && github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s test -p '*release*_test.py'
+
   runs:
     # Supersede build waits, never an in-progress release swap or rollback.
     concurrency:
       group: release-resolve-${{ inputs.tag || 'preview' }}
       cancel-in-progress: ${{ inputs.tag == '' }}
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.recover_only && !inputs.restore_missing_tag)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.recover_only && !inputs.restore_missing_tag)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     outputs:
@@ -94,12 +117,12 @@ jobs:
             [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
               || { echo '::error::A v<major>.<minor>.<patch> tag is required'; exit 1; }
             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$INPUT_TAG" --silent
-            SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$INPUT_TAG" --jq '.sha')
+            SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$INPUT_TAG" --jq '.sha')
             resolve_run() {
               gh run list --workflow "$1" --commit "$SHA" --event push \
                 --branch "$INPUT_TAG" --limit 30 \
                 --json databaseId,headSha,status,conclusion \
-                --jq "[.[] | select(.headSha == \"$SHA\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty"
+                --jq "[.[] | select(.headSha == \"$SHA\")][0] | select(.status == \"completed\" and .conclusion == \"success\") | .databaseId // empty"
             }
             android_id=$(resolve_run android-apk.yml)
             windows_id=$(resolve_run windows.yml)
@@ -266,8 +289,7 @@ jobs:
           }
           # Fetch all statuses (not just success) so a failure, cancellation,
           # or in-progress run on a newer commit blocks falling back past it.
-          latest_runs = {}
-          for key, workflow in workflows.items():
+          def fetch_runs(workflow):
               data = gh_api(
                   f'repos/{repo}/actions/workflows/{workflow}/runs'
                   '?branch=master&event=push&per_page=100'
@@ -282,7 +304,9 @@ jobs:
                           prev['id'],
                       ):
                           by_sha[sha] = run
-              latest_runs[key] = by_sha
+              return by_sha
+
+          latest_runs = {key: fetch_runs(workflow) for key, workflow in workflows.items()}
 
           # Build the linear first-parent master commit chain so interior
           # feature-branch commits from merge PRs are never misread as master tips.
@@ -318,21 +342,25 @@ jobs:
               cmp_data = compare_cache[pair]
               if not cmp_data or cmp_data.get('status') not in ('ahead', 'identical'):
                   return True
-              files = cmp_data.get('files') or []
-              # GitHub compare API caps files at 300; fail safe if truncated.
-              if len(files) >= 300:
+              files = cmp_data.get('files')
+              # No reuse on missing or truncated data. A rename also removes
+              # the old path, even when its destination is outside the build.
+              if not isinstance(files, list) or len(files) >= 300:
                   return True
-              rules = platform_path_regexes[plat]
               for entry in files:
-                  filename = entry.get('filename', '')
-                  matched = False
-                  for negated, rx in rules:
-                      if rx.match(filename):
-                          matched = not negated
-                  if matched:
-                      return True
+                  paths = [entry.get('filename')]
+                  if entry.get('status') == 'renamed' or 'previous_filename' in entry:
+                      paths.append(entry.get('previous_filename'))
+                  for filename in paths:
+                      if not isinstance(filename, str) or not filename:
+                          return True
+                      matched = False
+                      for negated, rx in platform_path_regexes[plat]:
+                          if rx.match(filename):
+                              matched = not negated
+                      if matched:
+                          return True
               return False
-
 
           # On push, preview always targets the pushed (latest) commit: wait
           # for its platform builds to finish instead of falling back to an
@@ -345,23 +373,15 @@ jobs:
               while True:
                   pending = []
                   for plat in ('android', 'windows', 'linux'):
-                      run = latest_runs[plat].get(latest_master_sha)
-                      if run is None:
-                          # No run at the tip (paths unchanged there): the
-                          # nearest earlier run is the one we will reuse, so
-                          # wait for it if it is still building.
-                          for sha_j in chain:
-                              if sha_j in latest_runs[plat]:
-                                  run = latest_runs[plat][sha_j]
-                                  break
-                      if run is not None:
-                          if run.get('status') != 'completed':
-                              pending.append(plat)
-                      elif time.monotonic() < appear_deadline and platform_paths_changed(
-                          plat, chain[1] if len(chain) > 1 else latest_master_sha,
-                          latest_master_sha,
-                      ):
-                          pending.append(plat + '(awaiting run)')
+                      prior = next((sha for sha in chain if sha in latest_runs[plat]), None)
+                      # GitHub may list the previous success before registering the
+                      # new run. Only consider it if the entire gap is reusable.
+                      if prior is None or (prior != latest_master_sha and
+                              platform_paths_changed(plat, prior, latest_master_sha)):
+                          if time.monotonic() < appear_deadline:
+                              pending.append(plat + '(awaiting run)')
+                      elif latest_runs[plat][prior].get('status') != 'completed':
+                          pending.append(plat)
                   if not pending:
                       break
                   if time.monotonic() > deadline:
@@ -369,21 +389,7 @@ jobs:
                       raise SystemExit(1)
                   print(f'Waiting for {latest_master_sha[:7]} builds: {pending}')
                   time.sleep(30)
-                  for key, workflow in workflows.items():
-                      data = gh_api(
-                          f'repos/{repo}/actions/workflows/{workflow}/runs'
-                          '?branch=master&event=push&per_page=100'
-                      )
-                      by_sha = {}
-                      for run in data.get('workflow_runs', []):
-                          if run.get('head_branch') == 'master' and run.get('event') == 'push':
-                              sha = run['head_sha']
-                              prev = by_sha.get(sha)
-                              if prev is None or (run.get('created_at', ''), run['id']) > (
-                                  prev.get('created_at', ''), prev['id'],
-                              ):
-                                  by_sha[sha] = run
-                      latest_runs[key] = by_sha
+                  latest_runs = {key: fetch_runs(workflow) for key, workflow in workflows.items()}
 
           required = ('android', 'windows', 'linux')
           selected = None
@@ -519,15 +525,21 @@ jobs:
       build_channel: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && 'release' || 'preview' }}
 
   release:
-    needs: [runs, ios]
-    # Serialize preview recreation with the short post-review ZIP upload.
-    concurrency: release-assets-${{ inputs.tag || 'preview' }}
+    permissions:
+      contents: write
+      actions: read
+    needs: [runs, ios, contracts]
+    # An older iOS fallback can finish after a newer build. Keep all writers
+    # queued and let prepare compare against the public tag under the lock.
+    concurrency:
+      group: release-assets-${{ inputs.tag || 'preview' }}
+      queue: max
     outputs:
       new_windows_sha256: ${{ steps.preview.outputs.new_windows_sha256 }}
       base_version: ${{ steps.assemble.outputs.base_version }}
     # A failed or skipped (reused) optional iOS job must not skip assembly of
     # the three required platforms, for either preview or formal releases.
-    if: always() && !cancelled() && needs.runs.result == 'success' && needs.runs.outputs.ready == 'true'
+    if: always() && !cancelled() && needs.contracts.result == 'success' && needs.runs.result == 'success' && needs.runs.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -544,11 +556,10 @@ jobs:
       # preview build installs over the formal one and vice versa.
       EXPECTED_CERT: e8471cd8a935fd71fd8197355b5558d245449d5bc8294f60f88616f60451c550
     steps:
-      - name: Check out the commit
+      - name: Check out the publishing tools from the workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SHA }}
-          # Release notes need the history and tags. Assets come from the build runs.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           sparse-checkout: |
             /pubspec.yaml
@@ -560,6 +571,16 @@ jobs:
 
       - name: Test release scripts
         run: python3 -m unittest discover -s test -p publish_release_test.py
+
+      - name: Read selected build version
+        run: |
+          set -euo pipefail
+          # Only read version data from the selected build. Never execute a
+          # historical tag's tests or publisher with the release write token.
+          git show "$SHA:pubspec.yaml" > release-pubspec.yaml
+          version=$(awk '/^version:/ {print $2}' release-pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]] || exit 1
+          echo "PUBSPEC_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Download build artifacts
         run: |
@@ -588,9 +609,9 @@ jobs:
           set -euo pipefail
           ios_run_id="${IOS_REUSED_ID:-$GITHUB_RUN_ID}"
           gh run download "$ios_run_id" --name novel-sound-ios-unsigned --dir artifacts/ios/package
-          pubspec_version=$(awk '/^version:/ {print $2}' pubspec.yaml)
+          pubspec_version=$PUBSPEC_VERSION
           ipa="fqapp-$pubspec_version-ios-unsigned.ipa"
-          (cd artifacts/ios/package && sha256sum --check "$ipa.sha256")
+          (cd artifacts/ios/package && sha256sum -- "$ipa" | diff - "$ipa.sha256")
           test -s "artifacts/ios/package/$ipa"
           python3 - "artifacts/ios/package/$ipa" "$pubspec_version" <<'PY'
           import plistlib
@@ -619,7 +640,7 @@ jobs:
           IOS_ASSETS_OUTCOME: ${{ steps.ios_assets.outcome }}
         run: |
           set -euo pipefail
-          pubspec_version=$(awk '/^version:/ {print $2}' pubspec.yaml)
+          pubspec_version=$PUBSPEC_VERSION
           base_version="${pubspec_version%%+*}"
           release_kind='正式版'
           if [ "$RELEASE_TAG" = preview ]; then
@@ -669,7 +690,7 @@ jobs:
           IOS_AVAILABLE: ${{ steps.ios_status.outputs.available }}
         run: |
           set -euo pipefail
-          pubspec_version=$(grep -E '^version:' pubspec.yaml | awk '{print $2}')
+          pubspec_version=$PUBSPEC_VERSION
           base_version="${pubspec_version%%+*}"
           if [ "$RELEASE_TAG" != preview ] && [ "$RELEASE_TAG" != "v$base_version" ]; then
             echo "::error::Tag $RELEASE_TAG does not match pubspec $pubspec_version"
@@ -854,7 +875,16 @@ jobs:
             || { echo '::error::Linux SHA256SUMS is missing or empty'; exit 1; }
           grep -Fxq "source_commit=$LINUX_SHA" "$linux_dir/build-manifest.txt" \
             || { echo "::error::Linux build manifest does not match selected Linux commit $LINUX_SHA"; exit 1; }
-          (cd "$linux_dir" && sha256sum --check SHA256SUMS)
+          # Recompute the exact upstream inventory. --check alone accepts a
+          # manifest omitting the package we are about to publish.
+          [ "$(dirname "$linux_package")" = "$linux_dir" ] \
+            || { echo '::error::Linux package and checksums must share a directory'; exit 1; }
+          (
+            cd "$linux_dir" || exit 1
+            export LC_ALL=C
+            sha256sum -- fqapp-source.tar.zst fqapp-bundle.tar.zst "${linux_package##*/}" build-manifest.txt \
+              | sort | diff - <(sort SHA256SUMS)
+          ) || { echo '::error::Linux SHA256SUMS incomplete or incorrect'; exit 1; }
           python3 - "$linux_package" "$linux_bundle" <<'PY'
           import pathlib
           import shutil
@@ -1117,13 +1147,17 @@ jobs:
             echo
           } > notes.md
           cat android-update.txt >> notes.md
-          prev_tag=$(git tag -l 'v*' | sort -V | tail -1 || true)
-          if [ -n "$prev_tag" ]; then
-            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
-              -f tag_name="$RELEASE_TAG" -f target_commitish="$SHA" \
-              -f previous_tag_name="$prev_tag" \
-              --jq '.body' >> notes.md 2>/dev/null \
-              || git log --oneline "$prev_tag..$SHA" | sed 's/^/- /' >> notes.md
+          # GitHub ignores target_commitish when the requested tag exists.
+          # Generate against this build without moving the live preview tag.
+          prev_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          if [[ "$prev_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && git rev-parse --verify -q "refs/tags/$prev_tag" >/dev/null; then
+            if gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+                -f tag_name="preview-$SHA" -f target_commitish="$SHA" \
+                -f previous_tag_name="$prev_tag" --jq '.body' > generated-notes.md; then
+              sed "s/\.\.\.preview-$SHA/...$SHA/g" generated-notes.md >> notes.md
+            else
+              git log --oneline "refs/tags/$prev_tag..$SHA" | sed 's/^/- /' >> notes.md
+            fi
           else
             git log --oneline -20 "$SHA" | sed 's/^/- /' >> notes.md
           fi
@@ -1224,7 +1258,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: windows/portable/preview_pack.ps1
           sparse-checkout-cone-mode: false
-      - name: Request manual review of the new Windows preview build
+      - name: Request automatic packaging of the new Windows preview build
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

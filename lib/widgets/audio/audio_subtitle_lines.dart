@@ -106,7 +106,9 @@ SubtitleTrack layoutInlineSubtitleLines({
         offset += text.length;
         start = end;
       }
-      final endMs = cueIndex + 1 < track.cues.length
+      final endMs = cue.endMs != null
+          ? track.endMsAt(cueIndex)
+          : cueIndex + 1 < track.cues.length
           ? track.cues[cueIndex + 1].startMs
           : duration.inMilliseconds > cue.startMs
           ? duration.inMilliseconds
@@ -119,6 +121,7 @@ SubtitleTrack layoutInlineSubtitleLines({
           SubtitleCue(
             startMs: cue.startMs + span * line.offset ~/ cue.text.length,
             text: text,
+            endMs: cue.endMs == null ? null : endMs,
           ),
         );
       }

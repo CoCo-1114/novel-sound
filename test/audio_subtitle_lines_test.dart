@@ -37,6 +37,23 @@ void main() {
     expect(source.cues.first.text, '\u4e00' * 20);
   });
 
+  test(
+    'partial transcript lines stop at their own end even across large gaps',
+    () {
+      final track = SubtitleTrack([
+        SubtitleCue(startMs: 1000, endMs: 3000, text: '甲' * 20),
+        const SubtitleCue(startMs: 70000, endMs: 71000, text: '乙'),
+      ]);
+      final lines = layout(track, duration: const Duration(minutes: 10));
+      expect(lines.cues.map((c) => c.startMs), [1000, 2000, 70000]);
+      expect(lines.indexAt(const Duration(milliseconds: 2999)), 1);
+      expect(lines.indexAt(const Duration(seconds: 3)), -1);
+      expect(lines.windowAt(const Duration(seconds: 60)).$2?.text, '乙');
+      expect(lines.indexAt(const Duration(seconds: 71)), -1);
+      expect(lines.windowAt(const Duration(seconds: 72)), (null, null));
+    },
+  );
+
   test('uses chapter duration to time the final cue lines', () {
     final source = SubtitleTrack([SubtitleCue(startMs: 1000, text: 'x' * 20)]);
     expect(

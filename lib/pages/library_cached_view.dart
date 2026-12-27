@@ -350,20 +350,78 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     }
   }
 
+  Future<({CachedBook book, int index})?> _verifiedBookStart(
+    CachedContent entry,
+  ) async {
+    final snapshot = _snapshot;
+    if (_failed ||
+        _refreshing ||
+        _pending ||
+        snapshot == null ||
+        snapshot.failedKinds.isNotEmpty ||
+        !snapshot.entries.contains(entry)) {
+      return null;
+    }
+    final store = widget.library.novels;
+    final revision = store.changes.value;
+    final order = ReaderChapterOrder.instance;
+    final id = entry.item.id;
+    try {
+      await order.load();
+      final reversed = order.isReversed(id);
+      final start = await store.verifiedBookStart(
+        id,
+        expectedIds: entry.cachedIds,
+        reversed: reversed,
+      );
+      if (revision != store.changes.value || reversed != order.isReversed(id)) {
+        return null;
+      }
+      return start;
+    } catch (_) {
+      // A failed lookup must still get the full inventory's repair path.
+      return null;
+    }
+  }
+
   Future<void> _open(CachedContent previous) async {
-    if (_opening || _deleting.contains(previous.key)) return;
+    if (_opening || _clearing || _deleting.contains(previous.key)) return;
     if (!DramaFeaturePreferences.allowsKind(previous.item.kind)) {
       _message(DramaFeaturePreferences.hiddenReason);
       return;
     }
     _opening = true;
+    var refreshAfterOpen = true;
     try {
-      // Recheck on tap: another page or the OS may have removed the files.
-      final latest = await widget.library.load();
-      if (!mounted) return;
+      final library = widget.library;
+      if (previous.item.kind == 'book') {
+        final start = await _verifiedBookStart(previous);
+        if (!mounted || !identical(library, widget.library) || !_visible) {
+          return;
+        }
+        if (_clearing || _deleting.contains(previous.key)) return;
+        if (start != null && !_pending) {
+          await openCachedBook(
+            context,
+            book: start.book,
+            verifiedStartIndex: start.index,
+            cache: library.novels,
+            readerStore: widget.readerStore,
+          );
+          return;
+        }
+      }
+
+      // Other media and stale books still need full file reconciliation.
+      _pending = false;
+      final latest = await library.load();
+      if (!mounted || !identical(library, widget.library) || !_visible) return;
+      if (_clearing || _deleting.contains(previous.key)) return;
       setState(() => _snapshot = latest);
       final matches = latest.entries.where((e) => e.key == previous.key);
       if (matches.isEmpty) {
+        // The list is already current and there is no reader to return from.
+        refreshAfterOpen = false;
         _message('缓存已失效，请重新下载');
         return;
       }
@@ -409,7 +467,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
             cover: item.cover,
             chapters: entry.chapters,
           ),
-          cache: widget.library.novels,
+          cache: library.novels,
           readerStore: widget.readerStore,
           startAtFirstCachedChapter: true,
         );
@@ -496,7 +554,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       _message('无法打开缓存，请重试');
     } finally {
       _opening = false;
-      if (mounted) await _reload();
+      if (mounted && (refreshAfterOpen || _pending)) await _reload();
     }
   }
 

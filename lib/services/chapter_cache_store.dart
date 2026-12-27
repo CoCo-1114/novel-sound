@@ -1158,6 +1158,48 @@ class ChapterCacheStore
     return books;
   });
 
+  /// Recheck a book from [verifiedBooks] without enumerating other books or
+  /// their chapter keys. A stale inventory needs the full reconciliation again.
+  Future<({CachedBook book, int index})?> verifiedBookStart(
+    String bookId, {
+    required Set<String> expectedIds,
+    required bool reversed,
+  }) {
+    if (bookId.isEmpty || expectedIds.isEmpty) return Future.value(null);
+    final token = writeToken(bookId);
+    return _serialize((data) async {
+      if (!_isWriteTokenCurrent(token)) return null;
+      final catalog = await _catalogBox();
+      final raw = await catalog.read('book:$bookId');
+      if (raw is! Map ||
+          raw['id'] != bookId ||
+          raw['cachedChapterCount'] != expectedIds.length) {
+        return null;
+      }
+      final ids = raw['cachedChapterIds'];
+      if (ids is! List || ids.length != expectedIds.length) return null;
+      final unlisted = ids.toSet();
+      if (!setEquals(unlisted, expectedIds)) return null;
+      final book = CachedBook.fromMap(raw);
+      if (book == null) return null;
+      // A refreshed catalogue can drop a downloaded chapter. The full scan
+      // restores such chapters from their bodies before choosing the start.
+      unlisted.removeAll(book.chapters.map((chapter) => chapter.itemId));
+      if (unlisted.isNotEmpty) return null;
+      bool available(Chapter chapter) => expectedIds.contains(chapter.itemId);
+      final index = reversed
+          ? book.chapters.lastIndexWhere(available)
+          : book.chapters.indexWhere(available);
+      final chapterId = book.chapters[index].itemId;
+      final body = await data.get(_key(bookId, chapterId));
+      if (!_matchesChapter(body, bookId, chapterId) ||
+          !_isWriteTokenCurrent(token)) {
+        return null;
+      }
+      return (book: book, index: index);
+    });
+  }
+
   /// Reconcile the catalogue against stored bodies without loading the whole
   /// chapter box into memory. Only the aggregate tab pays for this scan.
   Future<List<CachedBookSummary>> verifiedBooks() => _serializeCatalog((

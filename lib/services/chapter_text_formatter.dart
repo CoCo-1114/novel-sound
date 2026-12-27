@@ -491,6 +491,9 @@ class ChapterContent {
               },
               ChapterImage() => {
                 'type': 'image',
+                // A null value distinguishes checked, unnumbered pictures
+                // from older caches that never recorded picture ids.
+                'ideaIndex': block.ideaIndex,
                 'url': block.url,
                 'alt': block.alt,
                 'width': ?block.width,
@@ -520,6 +523,7 @@ class ChapterContent {
       throw const FormatException('章节缓存格式无效');
     }
     final blocks = <ChapterBlock>[];
+    var imageIdsChecked = true;
     for (final raw in data['blocks'] as List) {
       if (raw is! Map) throw const FormatException('章节缓存内容无效');
       if (raw['type'] == 'text' && raw['text'] is String) {
@@ -545,11 +549,17 @@ class ChapterContent {
           );
         }
       } else if (raw['type'] == 'image' && raw['url'] is String) {
+        if (!raw.containsKey('ideaIndex')) imageIdsChecked = false;
+        final ideaIndex = raw['ideaIndex'];
         final url = _chapterImageUrl(raw['url'] as String);
         if (url == null) throw const FormatException('章节插图地址无效');
         blocks.add(
           ChapterImage(
             url: url,
+            ideaIndex:
+                ideaIndex is int && ideaIndex >= ChapterImage.firstIdeaIndex
+                ? ideaIndex
+                : null,
             alt: raw['alt'] is String ? raw['alt'] as String : '',
             width: _imageDimension(raw['width']),
             height: _imageDimension(raw['height']),
@@ -588,6 +598,7 @@ class ChapterContent {
       // Older parsers could lose ids after an empty break/image. Keep their
       // content usable offline; the reader refreshes ids only if ideas need it.
       paragraphIdsChecked:
+          imageIdsChecked &&
           data['paragraphParserRevision'] == _paragraphParserRevision &&
           data['paragraphIdsChecked'] == true,
       // A cache written before this revision never recorded start times, so it
@@ -614,6 +625,10 @@ ChapterContent parseChapterContent(
   var pending = StringBuffer();
   // Upstream paragraph id currently in scope, from `<p idx="N">`.
   int? activeIndex;
+  // Reserve each slot in source order, before URL validation or display
+  // transformations. Captions, bare img tags and EPUB images are not slots.
+  var nextPictureIndex = ChapterImage.firstIdeaIndex;
+  final pictureIds = <dom.Element, int>{};
   // Start of the spoken audio for the paragraph in scope, from its first
   // `<span start_time="N">`.
   int? activeStartMs;
@@ -680,6 +695,21 @@ ChapterContent parseChapterContent(
     } else if (node is dom.Element) {
       final tag = node.localName;
       if (_hiddenTags.contains(tag)) return;
+      if (tag == 'div' &&
+          imageUrlResolver == null &&
+          node.attributes['data-fanqie-type'] == 'image') {
+        final index = nextPictureIndex++;
+        final images = node.querySelectorAll('img');
+        if (images.length == 1) {
+          final picture = images.single.parent;
+          if (picture != null &&
+              picture.parent == node &&
+              picture.localName == 'p' &&
+              picture.classes.contains('picture')) {
+            pictureIds[images.single] = index;
+          }
+        }
+      }
       if (onAnchor != null) {
         final id = node.id;
         final name = tag == 'a' ? node.attributes['name'] : null;
@@ -756,6 +786,7 @@ ChapterContent parseChapterContent(
           blocks.add(
             ChapterImage(
               url: url,
+              ideaIndex: pictureIds[node],
               alt: alt,
               width: _imageDimension(
                 node.attributes['img-width'] ??

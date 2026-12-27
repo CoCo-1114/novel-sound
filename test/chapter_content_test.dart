@@ -71,7 +71,62 @@ void main() {
     );
     expect(content.images.first.aspectRatio, 2 / 3);
     expect(content.images.last.height, 2103);
+    expect(content.images.map((image) => image.ideaIndex), [20000, null]);
     expect(content.legacyText, '正文前半段。\n女主人设\n正文后半段。');
+  });
+
+  test(
+    'picture ids follow source order, independent of caption and group ids',
+    () {
+      final chapter = parseChapterContent(
+        '<p idx="23">前文</p>'
+        '<div data-fanqie-type="image"><p class="picture" group-id="2">'
+        '<img src="https://images.test/a"/></p>'
+        '<p class="pictureDesc" group-id="2" idx="24">图注</p></div>'
+        '<p idx="25">后文</p><img src="https://images.test/inline"/>'
+        '<div data-fanqie-type="image"><p class="picture" group-id="1">'
+        '<img src="https://images.test/a"/></p></div>',
+      );
+      for (final value in [
+        chapter,
+        ChapterContent.fromCacheText(chapter.toCacheText()),
+      ]) {
+        expect(value.images.map((im) => im.ideaIndex), [20000, null, 20001]);
+        expect(
+          value.blocks.whereType<ChapterParagraph>().map((p) => p.paraIndex),
+          [23, 24, 25],
+        );
+        expect(value.paragraphIdsChecked, isTrue);
+      }
+      final old = ChapterContent.fromCacheText(
+        chapter.toCacheText().replaceAll(
+          RegExp(r'"ideaIndex":(\d+|null),'),
+          '',
+        ),
+      );
+      expect(old.images, hasLength(3));
+      expect(old.images.every((im) => im.ideaIndex == null), isTrue);
+      expect(old.paragraphIdsChecked, isFalse);
+      expect(old.timelineChecked, isTrue);
+      expect(
+        ChapterContent.fromCacheText(old.toCacheText()).paragraphIdsChecked,
+        isFalse,
+      );
+    },
+  );
+
+  test('broken and ambiguous picture groups do not shift later ids', () {
+    const source =
+        '<div data-fanqie-type="image"><p class="picture">'
+        '<img src="javascript:void(0)" alt="缺图"/></p></div>'
+        '<div data-fanqie-type="image"><p class="picture">'
+        '<img src="https://images.test/b"/><img src="https://images.test/c"/></p></div>'
+        '<div data-fanqie-type="image"><p class="picture">'
+        '<img src="https://images.test/d"/></p></div>';
+    final chapter = parseChapterContent(source);
+    expect(chapter.images.map((im) => im.ideaIndex), [null, null, 20002]);
+    final epub = parseChapterContent(source, imageUrlResolver: (url) => url);
+    expect(epub.images.every((im) => im.ideaIndex == null), isTrue);
   });
 
   test(

@@ -460,6 +460,7 @@ Future<void> _loadLocalData() async {
     // 播放页布局（短剧上下分屏/左右分栏）同样是可选偏好：读不到退化为
     // 沉浸式，不阻塞启动。
     PlayerLayoutPreferences.load(sp.getString(PlayerLayoutPreferences.key));
+    PlayerPanelPreferences.loadVideoFit(sp);
     // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
     // 页面在 initState 同步取用，首帧不会先闪「推荐」。
     DramaChannelPreferences.load(sp);

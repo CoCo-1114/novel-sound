@@ -21,6 +21,7 @@ import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../models/related_series.dart';
+import '../models/video_fit.dart';
 import '../widgets/player/related_series_sheet.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'about_page.dart' show AboutPage;
@@ -178,6 +179,7 @@ class _PlayerPageState extends State<_PlayerSession>
   Timer? _decoderRecoveryTimer;
   double? _restoredPlaybackRate;
   NativePlayer? _player;
+  Future<void>? _muteUpdate;
   Timer? _progressTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
   VoidCallback? _unregisterFairMemoryFlush;
@@ -270,14 +272,6 @@ class _PlayerPageState extends State<_PlayerSession>
   String _seriesCover = '';
   String _episodeLabel = '';
 
-  /// 官方「画面撑满」（SP `is_fill_screen`）。
-  bool _fillScreen = false;
-  int _panelPrefsGeneration = 0;
-  bool? _panelPrefsOrientation;
-
-  /// 官方「默认静音」：**不落盘**，只在进程内（`tm3/b.java:17-20`）。
-  bool _defaultMute = PlayerPanelPreferences.defaultMute;
-
   void _setState(VoidCallback fn) => setState(fn);
 
   PlayerHistory get _history =>
@@ -294,6 +288,7 @@ class _PlayerPageState extends State<_PlayerSession>
   void initState() {
     super.initState();
     DramaCalendarPage.registerPlayback(context, _pauseWhileRouteOnTop);
+    PlayerPanelPreferences.defaultMuteListenable.addListener(_syncDefaultMute);
     WidgetsBinding.instance.addObserver(this);
     PipService.instance.inPictureInPicture.addListener(
       _onPictureInPictureChanged,
@@ -428,15 +423,14 @@ class _PlayerPageState extends State<_PlayerSession>
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
-    // 画面撑满的缺省值取决于竖/横屏（`FillScreenDataManager.a()` 的
-    // `e.q()` 分支），因此要等 MediaQuery 可用之后才能读。
-    final portrait = MediaQuery.orientationOf(context) == Orientation.portrait;
-    unawaited(_loadPanelPreferences(portrait: portrait));
   }
 
   @override
   void dispose() {
     DramaCalendarPage.unregisterPlayback(context);
+    PlayerPanelPreferences.defaultMuteListenable.removeListener(
+      _syncDefaultMute,
+    );
     WidgetsBinding.instance.removeObserver(this);
     PipService.instance.inPictureInPicture.removeListener(
       _onPictureInPictureChanged,
@@ -547,6 +541,26 @@ class _PlayerPageState extends State<_PlayerSession>
   bool get _appActive {
     final state = WidgetsBinding.instance.lifecycleState;
     return _playbackActive(state);
+  }
+
+  // 详情页下方保留的播放器也要跟随开关，否则返回原集时只更新了界面。
+  void _syncDefaultMute() {
+    final level = PlayerPanelPreferences.defaultMute
+        ? 0.0
+        : PlayerPanelPreferences.takeUnmuteLevel();
+    final player = _player;
+    if (player == null || !player.isCreated) return;
+    _muteUpdate = player.setVolume(level).catchError((
+      Object error,
+      StackTrace stack,
+    ) {
+      AppLog.w(
+        'player-volume',
+        'PlayerPage sync default mute failed',
+        error: error,
+        stack: stack,
+      );
+    });
   }
 
   void _resumePendingAutoplay() {
@@ -672,6 +686,7 @@ class _PlayerPageState extends State<_PlayerSession>
     _autoCacheTimerIndex = null;
     final old = _player;
     _player = null;
+    _muteUpdate = null;
     _activeIndex = null;
     _hasDisplayed = false;
     _pendingAutoplay = null;
@@ -992,8 +1007,7 @@ class _PlayerPageState extends State<_PlayerSession>
     // 播放器都要重新套一遍。音量失败不能拖垮播放：官方音量只是表现层。
     try {
       await player.setVolume(
-        recovery?.volume ??
-            (_defaultMute ? 0 : PlayerPanelPreferences.sessionVolumeLevel),
+        recovery?.volume ?? PlayerPanelPreferences.playbackVolume,
       );
     } catch (_) {
       if (recovery != null) rethrow;
@@ -1351,6 +1365,8 @@ class _PlayerPageState extends State<_PlayerSession>
       listenable: Listenable.merge([
         PlayerLayoutPreferences.mode,
         PlayerLayoutPreferences.hasSavedMode,
+        PlayerPanelPreferences.defaultMuteListenable,
+        if (_page.shortSeries) PlayerPanelPreferences.videoFit,
       ]),
       builder: (context, _) => _chrome(PlayerLayoutPreferences.mode.value),
     );
@@ -1450,10 +1466,14 @@ class _PlayerPageState extends State<_PlayerSession>
             : null,
       ),
       panel: PlayerPanelChromeBinding(
-        fillScreen: _fillScreen,
-        onFillScreenChanged: _page.shortSeries ? _setFillScreen : null,
-        defaultMute: _defaultMute,
-        onDefaultMuteChanged: _page.shortSeries ? _setDefaultMute : null,
+        videoFit: _page.shortSeries
+            ? PlayerPanelPreferences.videoFit.value
+            : VideoFit.contain,
+        onVideoFitChanged: _page.shortSeries ? _setVideoFit : null,
+        defaultMute: PlayerPanelPreferences.defaultMute,
+        onDefaultMuteChanged: _page.shortSeries
+            ? PlayerPanelPreferences.setDefaultMute
+            : null,
         onPlaybackVolumeChanged: _setPlaybackVolume,
         // 听视频（官方 `jm3.d0.y()`）：暂停视频页播放，打开听书页；关闭时
         // 回传进度写回视频页续看。

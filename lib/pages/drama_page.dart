@@ -1564,8 +1564,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
             onOpenQuality: _inline.variants.length > 1
                 ? () => _pendingFeedQuality = true
                 : null,
-            // feed 没有画面撑满，行随回调缺省隐藏。
-            fillScreen: false,
             defaultMute: _inline.muted.value,
             onDefaultMuteChanged: (_) => unawaited(_inline.toggleMute()),
             danmakuEnabled: _feedDanmakuEnabled,

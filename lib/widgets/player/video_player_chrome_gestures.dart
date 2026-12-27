@@ -174,6 +174,8 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
       _clearScreen = clear;
       _visible = true;
     });
+    // 清屏切换会改变竖屏可见画面，通知宿主在本帧布局结束后更新小窗来源。
+    if (_portraitBrowse) widget.onPictureInPictureLayoutChanged?.call();
     if (!clear) _scheduleHide();
   }
 

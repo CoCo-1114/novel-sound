@@ -13,15 +13,83 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/controlled_player.dart';
+import 'support/fakes.dart' show MemoryChapterCache;
 
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     AudioPreferences.instance.resetForTest();
+  });
+
+  testWidgets('local audio estimates subtitles once the duration arrives', (
+    tester,
+  ) async {
+    final cache = MemoryChapterCache()..content['book'] = {'1': '甲。\n乙。'};
+    final session = _Session(
+      offlineCache: cache,
+      factory: () => _AudioPlayer()..totalDuration = Duration.zero,
+    );
+    await _mount(tester, session);
+    final player = session.players.single;
+    expect(player.isPlaying, isTrue);
+    expect(find.byKey(const Key('audio-estimated-badge')), findsNothing);
+    player.emitDuration(const Duration(seconds: 20));
+    await _flush(tester);
+    expect(find.byKey(const Key('audio-estimated-badge')), findsOneWidget);
+    expect(
+      ListeningSession.instance.subtitles?.cues.map((cue) => cue.startMs),
+      [0, 10000],
+    );
+    player.emitPosition(const Duration(seconds: 15));
+    await _flush(tester);
+    expect(ListeningSession.instance.cue, '乙。');
+    await tester.ensureVisible(find.byTooltip('下一章'));
+    await tester.tap(find.byTooltip('下一章'));
+    await _flush(tester);
+    session.players.last.emitDuration(const Duration(seconds: 30));
+    await _flush(tester);
+    expect(session.players.last.isPlaying, isTrue);
+    expect(ListeningSession.instance.subtitles?.isEmpty, isTrue);
+    expect(find.byKey(const Key('audio-estimated-badge')), findsNothing);
+  });
+
+  testWidgets('offline subtitle reads wait for the initial playing event', (
+    tester,
+  ) async {
+    final cache = _DelayedCache()..oldText.complete('第一章。');
+    final gate = Completer<void>();
+    final session = _Session(
+      offlineCache: cache,
+      factory: () => _AudioPlayer()..playGate = gate,
+    );
+    await _mount(tester, session);
+    expect(cache.reads, 0);
+    expect(session.players.single.playbackRequested, isTrue);
+    gate.complete();
+    await _flush(tester);
+    expect(cache.reads, 1);
+    expect(ListeningSession.instance.subtitles?.cues.single.text, '第一章。');
+  });
+
+  testWidgets('a late text cache cannot overwrite a new chapter', (
+    tester,
+  ) async {
+    final cache = _DelayedCache()..content['book'] = {'2': '新章。'};
+    final session = _Session(offlineCache: cache);
+    await _mount(tester, session);
+    expect(cache.reads, 1);
+    await tester.ensureVisible(find.byTooltip('下一章'));
+    await tester.tap(find.byTooltip('下一章'));
+    await _flush(tester);
+    cache.oldText.complete('旧章。');
+    await _flush(tester);
+    expect(cache.reads, 2);
+    expect(ListeningSession.instance.subtitles?.cues.single.text, '新章。');
   });
 
   testWidgets('Linux republishes MPRIS volume on local mute', (tester) async {
@@ -1609,7 +1677,21 @@ class _BufferingAudioPlayer extends _AudioPlayer {
   }
 }
 
+class _DelayedCache extends MemoryChapterCache {
+  final oldText = Completer<String?>();
+  int reads = 0;
+
+  @override
+  Future<String?> read({required String bookId, required String chapterId}) {
+    reads++;
+    return chapterId == '1'
+        ? oldText.future
+        : super.read(bookId: bookId, chapterId: chapterId);
+  }
+}
+
 class _Session {
+  final MemoryChapterCache? offlineCache;
   final ControlledReaderStore store;
   final Future<AudioSource> Function(String, {String? toneId})? loader;
   final Future<List<AudioVoice>> Function()? voices;
@@ -1624,6 +1706,7 @@ class _Session {
   final players = <_AudioPlayer>[];
   final requests = <String>[];
   _Session({
+    this.offlineCache,
     ControlledReaderStore? store,
     this.loader,
     this.voices,
@@ -1649,6 +1732,9 @@ class _Session {
       bookId: 'book',
       title: '测试听书',
       chapters: chapters,
+      initialToneId: offlineCache == null ? null : '97',
+      sourceLoaderToneId: offlineCache == null ? null : '97',
+      offlineTextCache: offlineCache,
       startPosition: startPosition,
       startParagraph: startParagraph,
       startFraction: startFraction,

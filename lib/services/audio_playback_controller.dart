@@ -169,6 +169,8 @@ class _AudioPlaybackController extends ChangeNotifier
 
   /// 当前字幕轨是否由本地估算生成（服务端没有文稿时的兜底）。
   bool _subtitlesEstimated = false;
+  ({int generation, CachedAudioChapter? recognize, bool serverAnswered})?
+  _missingSubtitles;
 
   /// 听书 → 正文的同步映射（官方 AudioTimePoint）。驱动阅读页的朗读高亮。
   ///
@@ -459,6 +461,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _autoSpeechTimer?.cancel();
     _autoSpeechEligible = false;
     _transcriptComplete = false;
+    _missingSubtitles = null;
     _transcription.cancel();
     _transcription.status.value = '';
     final cancellation = _trackCancellation;
@@ -1880,26 +1883,6 @@ class _AudioPlaybackController extends ChangeNotifier
         _transcriptComplete = estimated;
       }
     }
-    if (track.isEmpty) {
-      // The server track may be genuinely unavailable or exhausted its retry
-      // budget. Keep the existing local synthesis fallback either way.
-      try {
-        final synthesisRequest = BackendRequest();
-        unawaited(cancel.then((_) => synthesisRequest.cancel()));
-        final synth = await ApiClient.instance.withCancellation(
-          synthesisRequest,
-          () => _synthesizeSubtitles(this, itemId, generation: generation),
-        );
-        if (synth != null && synth.isNotEmpty) {
-          track = synth;
-          estimated = true;
-        }
-      } catch (_) {
-        // Synthesis is optional decoration and must not escape this detached
-        // request after the server track has reached its terminal state.
-      }
-    }
-    if (!_current(generation)) return;
     _subtitlesRecoveryPending = recoverableFailure;
     if (track.isNotEmpty && !estimated) {
       _autoSpeechEligible = false;
@@ -1927,23 +1910,17 @@ class _AudioPlaybackController extends ChangeNotifier
       }
     }
     _detectRepeats();
+    _missingSubtitles = track.isEmpty
+        ? (
+            generation: generation,
+            recognize: local,
+            serverAnswered: serverAnswered,
+          )
+        : null;
+    _tryEstimateSubtitles(this, generation);
     _publishReadAlong();
     _publishListeningSession(playing: _player?.playing ?? false);
     _scheduleTrackRecovery(this);
-    _autoSpeechEligible =
-        serverAnswered &&
-        track.isEmpty &&
-        OfflineTranscript.isSupported() &&
-        (local == null
-            ? _player?.transcriptPlayerId != null
-            : local.keyHex.isEmpty);
-    if (_autoSpeechEligible) {
-      if (local != null) {
-        unawaited(_recognizeLocal(generation, local, automatic: true));
-      } else {
-        _scheduleAutoSpeech();
-      }
-    }
   }
 
   /// Loads the 听书 → 正文 mapping for a chapter and publishes it if the
@@ -1977,6 +1954,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _timeTrackRecoveryPending = recoverableFailure;
     _timeTrack = track;
     _timeTrackReady = true;
+    _tryEstimateSubtitles(this, generation);
     _publishReadAlong();
     _publishListeningSession(playing: _player?.playing ?? false);
     _scheduleTrackRecovery(this);
@@ -2258,6 +2236,7 @@ class _AudioPlaybackController extends ChangeNotifier
           _duration = duration;
           _position.value = _boundedPosition(_position.value, duration);
         });
+        _tryEstimateSubtitles(this, generation);
         _publishReadAlong();
         // 总时长是系统媒体卡片两侧时间的来源，一拿到就得同步一次。
         _detectRepeats();
@@ -2313,6 +2292,9 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   void _syncListenClock() {
+    if (_missingSubtitles?.generation == _generation) {
+      _tryEstimateSubtitles(this, _generation);
+    }
     final player = _player;
     if (_wantPlay &&
         !_completed &&

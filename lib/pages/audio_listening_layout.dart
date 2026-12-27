@@ -192,6 +192,22 @@ extension _AudioListeningLayout on _AudioPageState {
                       _AudioPageState._expandedTextId(snapshot).isNotEmpty,
                   onExpand: () => _expandTranscript(snapshot),
                 ),
+                if (c.subtitlesEstimated &&
+                    c._subtitles is! RecognizedTranscript)
+                  Positioned(
+                    right: 16,
+                    bottom: 0,
+                    child: IgnorePointer(
+                      child: ColoredBox(
+                        color: AudioPageThemeScope.of(context).canvas,
+                        child: Text(
+                          '估算字幕',
+                          key: const Key('audio-estimated-badge'),
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                      ),
+                    ),
+                  ),
                 if (hasStatus)
                   Positioned(
                     top: 0,

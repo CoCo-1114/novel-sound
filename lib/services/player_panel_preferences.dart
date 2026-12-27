@@ -5,7 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/video_fit.dart';
 import 'desktop_platform.dart' show isMediaDesktop;
-import 'player_style_config.dart';
 
 /// 短剧播放器的全局偏好。
 ///

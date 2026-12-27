@@ -774,7 +774,8 @@ class NativePlayerPlugin internal constructor(
                     player.setMediaSource(prepared.source, startPositionMs)
                 }
             } else if (keyHex.isEmpty()) {
-                createPlayerWithUri(playerId, cdnUrl, options, startPositionMs)
+                val clear = if (options.audioOnly) options.copy(transcriptPlayerId = playerId) else options
+                createPlayerWithUri(playerId, cdnUrl, clear, startPositionMs)
             } else {
                 createPlayerWithCrypto(playerId, cdnUrl, keyHex, options, startPositionMs)
             }
@@ -1610,6 +1611,7 @@ internal data class PlayerBuildOptions(
     val decoderSelectionState: SoftwareDecoderSelectionState? = null,
     val preloadOwner: Int? = null,
     val prepared: DramaPreloadPool.Entry? = null,
+    val transcriptPlayerId: Int? = null,
 ) {
     /** 真正生效的变速引擎：视频播放器永远强制内建变速。 */
     val effectiveRateEngine: AudioRateEngine
@@ -1657,17 +1659,16 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
      * 只替换「谁来做时伸缩」。
      */
     val wsola = options.effectiveRateEngine == AudioRateEngine.WSOLA
-    val factory = if (wsola) {
+    val factory = if (wsola || options.transcriptPlayerId != null) {
         object : DefaultRenderersFactory(context) {
-            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                DefaultAudioSink.Builder(context)
-                    .setAudioProcessorChain(
-                        WsolaProcessorChain(nativeOutputSampleRate())
-                    )
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
+                val builder = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
-                    // 时伸缩已由 WSOLA 完成，AudioTrack 不能再做一次。
-                    .setEnableAudioTrackPlaybackParams(false)
-                    .build()
+                    .setEnableAudioTrackPlaybackParams(!wsola && enableAudioTrackPlaybackParams)
+                if (wsola) builder.setAudioProcessorChain(WsolaProcessorChain(nativeOutputSampleRate()))
+                val sink = builder.build()
+                return options.transcriptPlayerId?.let { TranscriptAudioSink(sink, it) } ?: sink
+            }
         }
     } else {
         DefaultRenderersFactory(context)

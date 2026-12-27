@@ -51,6 +51,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        updates?.restoreState(savedInstanceState)
         registerDisplayRefreshRateListener()
         requestHighRefreshRate()
         ScreenCaptureProtection.applyPersisted(
@@ -158,11 +159,23 @@ class MainActivity : FlutterActivity() {
             RendererCompatibility.configure(this, it)
         }
 
+    private var updateProgress: UpdateDownloadService.Bridge? = null
     private var updates: AndroidUpdate? = null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        updates?.saveState(outState)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        updates?.onActivityResult(requestCode)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         updates = AndroidUpdate(this, flutterEngine.dartExecutor.binaryMessenger)
+        updateProgress = UpdateDownloadService.Bridge(this, flutterEngine.dartExecutor.binaryMessenger)
 
         // Native ExoPlayer host for DRM short dramas (CENC streaming decrypt).
         flutterEngine.plugins.add(NativePlayerPlugin())
@@ -334,6 +347,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        updateProgress?.close()
+        updateProgress = null
         updates?.close()
         updates = null
         hapticsChannel?.setMethodCallHandler(null)
@@ -475,6 +490,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onStop() {
         logNavigation("stop")
+        updates?.onStop()
         super.onStop()
     }
 

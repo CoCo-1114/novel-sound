@@ -87,7 +87,13 @@ class _AudioPlaybackController extends ChangeNotifier
   bool get _wantPlay => _playIntent;
   set _wantPlay(bool value) {
     _playIntent = value;
-    if (!value) _transcription.cancelAutomatic();
+    if (!value) {
+      _autoSpeechTimer?.cancel();
+      if (_transcription.listening) _transcription.cancel();
+      _transcription.cancelAutomatic();
+    } else {
+      _scheduleAutoSpeech();
+    }
   }
 
   bool _completed = false;
@@ -120,10 +126,19 @@ class _AudioPlaybackController extends ChangeNotifier
       _displaySubtitles = track;
       return;
     }
+    int shifted(int time) {
+      final ms = time + _subtitleDelay;
+      return ms < 0 ? 0 : ms;
+    }
+
     final cues = List<SubtitleCue>.unmodifiable(
       track.cues.map((cue) {
-        final start = cue.startMs + _subtitleDelay;
-        return SubtitleCue(startMs: start < 0 ? 0 : start, text: cue.text);
+        final end = cue.endMs;
+        return SubtitleCue(
+          startMs: shifted(cue.startMs),
+          text: cue.text,
+          endMs: end == null ? null : shifted(end),
+        );
       }),
     );
     _displaySubtitles = track is RecognizedTranscript
@@ -148,6 +163,9 @@ class _AudioPlaybackController extends ChangeNotifier
   }
 
   final _transcription = OfflineTranscript();
+  Timer? _autoSpeechTimer;
+  bool _autoSpeechEligible = false;
+  bool _transcriptComplete = false;
 
   /// 当前字幕轨是否由本地估算生成（服务端没有文稿时的兜底）。
   bool _subtitlesEstimated = false;
@@ -438,6 +456,9 @@ class _AudioPlaybackController extends ChangeNotifier
       (player == null || identical(player, _player));
 
   void _cancelTrackRequests() {
+    _autoSpeechTimer?.cancel();
+    _autoSpeechEligible = false;
+    _transcriptComplete = false;
     _transcription.cancel();
     _transcription.status.value = '';
     final cancellation = _trackCancellation;
@@ -1054,7 +1075,12 @@ class _AudioPlaybackController extends ChangeNotifier
     if (_closed) return;
     _appActive = playbackAppIsActive(state);
     _syncShake(this);
-    if (!_appActive) _transcription.cancel();
+    if (!_appActive) {
+      _autoSpeechTimer?.cancel();
+      _transcription.cancel();
+    } else {
+      _scheduleAutoSpeech();
+    }
     if (isLinuxDesktop && state == AppLifecycleState.detached) {
       _visibilityResumeGeneration = null;
       unawaited(close());
@@ -1770,16 +1796,30 @@ class _AudioPlaybackController extends ChangeNotifier
     String toneId, {
     required String bookId,
   }) async {
+    final cached = await _validDownload(itemId, toneId, bookId: bookId);
+    return cached?.toSource();
+  }
+
+  Future<CachedAudioChapter?> _validDownload(
+    String itemId,
+    String toneId, {
+    required String bookId,
+  }) async {
     final store = request.downloadStore ?? HiveAudioDownloadStore.instance;
     if (!store.isReady) return null;
     try {
       final cached = await store.chapter(itemId, toneId: toneId);
-      if (cached == null || cached.bookId != bookId) return null;
+      if (cached == null ||
+          cached.bookId != bookId ||
+          cached.itemId != itemId ||
+          cached.toneId != toneId) {
+        return null;
+      }
       final stat = await File(cached.filePath).stat();
       if (stat.type != FileSystemEntityType.file || stat.size != cached.bytes) {
         return null;
       }
-      return cached.toSource();
+      return cached;
     } catch (_) {
       return null;
     }
@@ -1837,6 +1877,7 @@ class _AudioPlaybackController extends ChangeNotifier
         track = await _transcription.read(local, cached: true);
         if (!_current(generation)) return;
         estimated = track.isNotEmpty;
+        _transcriptComplete = estimated;
       }
     }
     if (track.isEmpty) {
@@ -1860,6 +1901,11 @@ class _AudioPlaybackController extends ChangeNotifier
     }
     if (!_current(generation)) return;
     _subtitlesRecoveryPending = recoverableFailure;
+    if (track.isNotEmpty && !estimated) {
+      _autoSpeechEligible = false;
+      _autoSpeechTimer?.cancel();
+      _transcription.cancelRecognition();
+    }
     if (_subtitles is RecognizedTranscript && (estimated || track.isEmpty)) {
       _scheduleTrackRecovery(this);
       return;
@@ -1884,11 +1930,19 @@ class _AudioPlaybackController extends ChangeNotifier
     _publishReadAlong();
     _publishListeningSession(playing: _player?.playing ?? false);
     _scheduleTrackRecovery(this);
-    if (serverAnswered &&
+    _autoSpeechEligible =
+        serverAnswered &&
         track.isEmpty &&
-        local != null &&
-        local.keyHex.isEmpty) {
-      unawaited(_recognizeLocal(generation, local, automatic: true));
+        OfflineTranscript.isSupported() &&
+        (local == null
+            ? _player?.transcriptPlayerId != null
+            : local.keyHex.isEmpty);
+    if (_autoSpeechEligible) {
+      if (local != null) {
+        unawaited(_recognizeLocal(generation, local, automatic: true));
+      } else {
+        _scheduleAutoSpeech();
+      }
     }
   }
 
@@ -2644,6 +2698,7 @@ class _AudioPlaybackController extends ChangeNotifier
       _seekPreview.value = null;
       _position.value = target;
       _checkpoint = target;
+      _transcription.prioritize(position: target);
       if (skippedFrom != null) _notifySkip(skippedFrom, target);
       _publishReadAlong();
       _publishListeningSession(

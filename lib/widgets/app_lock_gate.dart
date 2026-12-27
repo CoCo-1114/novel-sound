@@ -5,10 +5,20 @@ import 'package:material_ui/material_ui.dart';
 import '../services/app_lock_service.dart';
 import 'android_back_guard.dart';
 
+// A covered Navigator stays mounted and its top route is still current.
+class _CoveredByLock extends InheritedWidget {
+  const _CoveredByLock({required super.child});
+  @override
+  bool updateShouldNotify(_CoveredByLock oldWidget) => false;
+}
+
 /// Covers the whole application above the root Navigator so a locked route is
 /// not painted into the first frame or a recent-task snapshot.
 class AppLockGate extends StatefulWidget {
   const AppLockGate({required this.child, this.service, super.key});
+
+  static bool covers(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_CoveredByLock>() != null;
 
   final Widget child;
   final AppLockService? service;
@@ -157,7 +167,7 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
               child: Focus(
                 canRequestFocus: false,
                 descendantsAreFocusable: false,
-                child: widget.child,
+                child: _CoveredByLock(child: widget.child),
               ),
             ),
           ),

@@ -9,6 +9,7 @@ on:
       - 'test/*_test.py'
       - '.github/workflows/update-checks.yml'
       - '.github/workflows/release.yml'
+      - '.github/workflows/windows-portable-sign.yml'
       - 'windows/portable/preview_reuse*.ps1'
   pull_request:
     paths: *paths
@@ -21,5 +22,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s test -p publish_release_test.py
+      - run: python3 -m unittest discover -s test -p '*release*_test.py'
       - run: python3 -m unittest discover -s test -p verify_android_apk_test.py

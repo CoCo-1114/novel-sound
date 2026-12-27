@@ -39,6 +39,11 @@ class SignatureClassificationTest(unittest.TestCase):
     E: uses-permission (line=2)
       A: android:name(0x01010003)="android.permission.REQUEST_INSTALL_PACKAGES"
     E: application (line=3)
+      E: service (line=4)
+        A: android:name(0x01010003)="com.fqapp.fqapp.UpdateDownloadService"
+        A: android:exported(0x01010010)=(type 0x12)0x0
+        A: android:stopWithTask(0x0101036a)=(type 0x12)0xffffffff
+        A: android:foregroundServiceType(0x01010599)=(type 0x11)0x1
       E: provider (line=4)
         A: android:name(0x01010003)="androidx.core.content.FileProvider"
         A: android:exported(0x01010010)=(type 0x12)0x0
@@ -51,7 +56,19 @@ class SignatureClassificationTest(unittest.TestCase):
         A: android:name(0x01010003)="other"
 """
         resources = 'spec resource 0x7f020000 com.fqapp.fqapp:xml/update_paths: flags=0x0'
+        required = ('INTERNET', 'ACCESS_NETWORK_STATE', 'FOREGROUND_SERVICE',
+                    'FOREGROUND_SERVICE_DATA_SYNC', 'WAKE_LOCK', 'POST_NOTIFICATIONS')
+        permissions = ''.join('    E: uses-permission (line=2)\n'
+                              f'      A: android:name(0x01010003)="android.permission.{name}"\n'
+                              for name in required)
+        tree = tree.replace('    E: application', permissions + '    E: application')
         verifier.verify_update_manifest(tree, resources, True)
+        for name in required:
+            with self.subTest(name=name), self.assertRaisesRegex(verifier.VerificationError, name):
+                verifier.verify_update_manifest(tree.replace(f'.{name}"', '.INVALID"'), resources, True)
+        capped = tree.replace('.WAKE_LOCK"', '.WAKE_LOCK"\n      A: android:maxSdkVersion=32')
+        with self.assertRaisesRegex(verifier.VerificationError, 'WAKE_LOCK'):
+            verifier.verify_update_manifest(capped, resources, True)
         verifier.verify_update_manifest('E: manifest\n  E: application', '', False)
         verifier.verify_update_manifest(tree.replace('  ', '    ').replace('(type 0x12)0x0', 'false')
                                         .replace('(type 0x12)0xffffffff', 'true'), resources, True)
@@ -59,7 +76,8 @@ class SignatureClassificationTest(unittest.TestCase):
             verifier.verify_update_manifest(tree.replace('uses-permission', 'meta-data'), resources, True)
         with self.assertRaises(verifier.VerificationError):
             verifier.verify_update_manifest(tree, resources, False)
-        for value in ['REQUEST_INSTALL_PACKAGES', 'FileProvider', '7f020000', 'exported']:
+        for value in ['REQUEST_INSTALL_PACKAGES', 'FileProvider', '7f020000', 'exported',
+                      'UpdateDownloadService', 'stopWithTask', 'foregroundServiceType']:
             with self.assertRaises(verifier.VerificationError):
                 verifier.verify_update_manifest(tree.replace(value, 'invalid'), resources, True)
 

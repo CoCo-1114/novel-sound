@@ -88,6 +88,30 @@ class AndroidApkCache {
     }
   }
 
+  static File resumeFile(File target) => File('${target.path}.resume.part');
+
+  // Called with the same exclusive download slot as prepare(). Native
+  // installers can still own an APK, so always go through invalidate().
+  static Future<int> maintain(Directory dir, {required bool clear}) async {
+    if (!await dir.exists()) return 0;
+    var bytes = 0;
+    await for (final item in dir.list(followLinks: false)) {
+      if (item is! File) continue;
+      final apk = item.path.endsWith('.apk');
+      if (!apk && !item.path.endsWith('.part')) continue;
+      if (clear) {
+        if (apk) {
+          await invalidate(item);
+        } else {
+          await item.delete();
+        }
+      }
+      final stat = await item.stat();
+      if (stat.type == FileSystemEntityType.file) bytes += stat.size;
+    }
+    return bytes;
+  }
+
   // Reserve space for the new APK before writing. Never evict active leases
   // or fresh staging files; fail early if they exhaust the budget.
   Future<bool> prepare(Directory dir, File target, AndroidApk apk) async {
@@ -104,6 +128,8 @@ class AndroidApkCache {
         );
       }
       if (item is! File || item.uri == target.uri) continue;
+      // The reservation includes any bytes already present in this prefix.
+      if (item.uri == resumeFile(target).uri) continue;
       final stat = await item.stat();
       if (item.path.endsWith('.apk.deleting')) {
         if (now.difference(stat.modified) >= grace) {
@@ -116,6 +142,11 @@ class AndroidApkCache {
         continue;
       }
       if (stat.type == FileSystemEntityType.file) old.add((item, stat));
+    }
+    // Native installation refuses a marked APK, even on a valid cache hit.
+    // Keep retries in prepare so they can reclaim an abandoned marker.
+    if (await File('${target.path}.deleting').exists()) {
+      throw AndroidCacheBusy();
     }
     const capacity = 512 * 1024 * 1024;
     var reserved = apk.bytes;

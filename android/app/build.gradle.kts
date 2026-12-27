@@ -178,7 +178,7 @@ kotlin {
 }
 
 dependencies {
-    // On-device recognition of downloaded narration. The model is opt-in.
+    // On-device recognition of clear playback and downloaded narration. The model is opt-in.
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("com.alphacephei:vosk-android:0.3.75@aar")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
@@ -205,6 +205,7 @@ dependencies {
 
     androidTestImplementation("androidx.test:runner:1.7.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
     testImplementation("org.mockito:mockito-core:5.23.0")
 }
 

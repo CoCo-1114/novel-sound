@@ -15,6 +15,8 @@ class AndroidUpdateResult {
   const AndroidUpdateResult(
     this.status, {
     this.target = '',
+    this.releaseVersion,
+    this.revision,
     this.notes = '',
     this.apk,
     this.retryAt,
@@ -22,6 +24,21 @@ class AndroidUpdateResult {
   });
   final UpdateStatus status;
   final String target;
+  final String? releaseVersion;
+  final String? revision;
+
+  // Never build a URL from display text or a remote link. Preview is a
+  // rolling tag, while an official release tag is fixed by its V2 manifest.
+  String releasePage(bool preview) {
+    final version = apk?.version ?? releaseVersion;
+    if (!preview &&
+        version != null &&
+        androidVersionPattern.hasMatch(version)) {
+      return '$androidReleases/tag/v$version';
+    }
+    return AndroidUpdateCheck.releasePage(preview);
+  }
+
   final String notes;
   final AndroidApk? apk;
   final DateTime? retryAt;
@@ -192,6 +209,7 @@ class AndroidUpdateCheck {
         return AndroidUpdateResult(
           UpdateStatus.rateLimited,
           target: target,
+          releaseVersion: release.version,
           retryAt: error.retryAt,
         );
       } on Exception {
@@ -201,6 +219,8 @@ class AndroidUpdateCheck {
     return AndroidUpdateResult(
       status,
       target: target,
+      releaseVersion: release.version,
+      revision: release.ref,
       notes: release.notes,
       apk: status == UpdateStatus.available ? release.apk : null,
     );
@@ -215,4 +235,92 @@ int _compare(String remote, String local) {
     if (order != 0) return order;
   }
   return 0;
+}
+
+/// Per-surface cancellation with one in-flight transport per feed and policy.
+/// A manual check can join an official-only lookup, never the reverse.
+class AndroidUpdatePool {
+  AndroidUpdatePool({AndroidUpdateCheck Function()? create})
+    : _create = create ?? AndroidUpdateCheck.new;
+  static final instance = AndroidUpdatePool();
+  final AndroidUpdateCheck Function() _create;
+  final _jobs = <(bool, bool), _CheckJob>{};
+
+  AndroidUpdateCheck client() => _SharedCheck(this);
+
+  _CheckJob _join(bool preview, bool direct) {
+    final strict = _jobs[(preview, true)];
+    if (strict != null) return strict;
+    final key = (preview, direct);
+    return _jobs.putIfAbsent(key, () {
+      final check = _create();
+      late final _CheckJob job;
+      void remove() {
+        if (identical(_jobs[key], job)) _jobs.remove(key);
+      }
+
+      job = _CheckJob(
+        check.check(preview, direct: direct).whenComplete(remove),
+        () {
+          remove();
+          check.cancel();
+        },
+      );
+      return job;
+    });
+  }
+}
+
+class _CheckJob {
+  _CheckJob(this.result, this.abort);
+  final Future<AndroidUpdateResult> result;
+  final void Function() abort;
+  int users = 0;
+}
+
+class _SharedCheck extends AndroidUpdateCheck {
+  _SharedCheck(this.pool);
+  final AndroidUpdatePool pool;
+  void Function()? _leave;
+  (bool, bool)? _key;
+  Future<AndroidUpdateResult>? _active;
+
+  @override
+  void cancel() => _leave?.call();
+
+  @override
+  Future<AndroidUpdateResult> check(bool preview, {bool direct = false}) {
+    final key = (preview, direct);
+    if (_active != null && _key == key) return _active!;
+    cancel();
+    final job = pool._join(preview, direct);
+    job.users++;
+    final done = Completer<AndroidUpdateResult>();
+    _key = key;
+    _active = done.future;
+    void detach() {
+      _leave = null;
+      _active = null;
+      job.users--;
+    }
+
+    _leave = () {
+      detach();
+      done.complete(const AndroidUpdateResult(UpdateStatus.unavailable));
+      if (job.users == 0) job.abort();
+    };
+    job.result.then(
+      (value) {
+        if (done.isCompleted) return;
+        detach();
+        done.complete(value);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (done.isCompleted) return;
+        detach();
+        done.completeError(error, stack);
+      },
+    );
+    return done.future;
+  }
 }

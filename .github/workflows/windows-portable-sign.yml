@@ -4,8 +4,8 @@ run-name: ${{ inputs.preview_normal_sha256 != '' && format('Preview pack v{0} ·
 # Isolated signing for the optional Windows portable ZIP (see
 # windows/portable/README.md). Ordinary build jobs never see the private
 # key: windows.yml only stages an unsigned portable app directory, and
-# the signing job runs in the protected "windows-signing"
-# environment, builds the launcher/signer from the reviewed dispatched
+# the signing job runs in a dedicated signing environment,
+# builds the launcher/signer from the dispatched
 # ref (github.sha) with windows/portable/public-key.xml, and feeds the
 # private key to Signer.exe over stdin only.
 #
@@ -21,13 +21,13 @@ run-name: ${{ inputs.preview_normal_sha256 != '' && format('Preview pack v{0} ·
 # release.yml can request preview pack only; those automatic packs use
 # the windows-signing-preview environment (no required reviewer, master
 # only). Manual pack/approve use windows-signing (required reviewer).
-# Manual pack/approve should wait until release.yml has finished publishing.
+# Manual pack/approve share the release lock. Automatic pack locks only its final upload.
 #
 # pack    - sign the staged portable app directory from a successful
 #           windows.yml push run, verify it against the target release's
 #           fqapp-windows-v<ver>.zip digest and archive the signed ZIP for
 #           30 days. Only a manual pack can replace a ZIP or delete a stale
-#           .zip.signed. Automated requests publish the reviewed archive
+#           .zip.signed. Automated requests publish the signed archive
 #           separately without overwriting assets. Neither grants upgrades.
 # approve - after source -> target data compatibility is verified,
 #           sign the outer .zip.signed feed manifest for the tested
@@ -82,7 +82,7 @@ permissions:
 
 concurrency:
   # A rerun retains its original inputs. Never let a previous ZIP cancel a
-  # newer review, or interrupt a signing job already running for the same ZIP.
+  # newer request, or interrupt a signing job already running for the same ZIP.
   group: ${{ inputs.preview_normal_sha256 != '' && format('windows-preview-pack-{0}', inputs.preview_normal_sha256) || format('windows-portable-sign-{0}', inputs.release_tag) }}
   cancel-in-progress: false
 
@@ -105,7 +105,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: windows/portable/preview_pack.ps1
           sparse-checkout-cone-mode: false
-      - name: Check the current preview before requesting environment review
+      - name: Check the current preview before automatic signing
         id: preview
         shell: pwsh
         env:
@@ -130,6 +130,11 @@ jobs:
        (inputs.preview_normal_sha256 != '' && needs.preflight.result == 'success' && needs.preflight.outputs.ready == 'true'))
     runs-on: windows-latest
     timeout-minutes: 30
+    # Manual jobs write by tag. Serialize them with publication, recovery
+    # and automatic uploads. Automatic signing never holds the release lock.
+    concurrency:
+      group: ${{ inputs.preview_normal_sha256 == '' && format('release-assets-{0}', inputs.release_tag) || format('auto-sign-{0}', github.run_id) }}
+      queue: max
     # Automatic preview packs (bound to the current preview ZIP) run in
     # windows-signing-preview with no required reviewer, per maintainer
     # decision 2026-12-24. Manual pack/approve and all formal-release
@@ -302,7 +307,7 @@ jobs:
           if (-not (Test-Path $zip)) { throw "Signed portable ZIP missing: $zip" }
 
           if ($env:PREVIEW_NORMAL_SHA256) {
-            # Bind the upload to these signed bytes and the page checked after review.
+            # Bind the upload to these signed bytes and the page checked before signing.
             "release_id=$($release.id)" >> $env:GITHUB_OUTPUT
             "zip_sha256=$((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           } else {
@@ -444,9 +449,11 @@ jobs:
   publish-preview-pack:
     needs: sign
     if: inputs.mode == 'pack' && inputs.preview_normal_sha256 != ''
-    # Never block a regular release while a reviewer is deciding. Only
+    # Never block a regular release while the ZIP is being signed. Only
     # serialize the final write with release.yml's preview recreation.
-    concurrency: release-assets-preview
+    concurrency:
+      group: release-assets-preview
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -460,7 +467,7 @@ jobs:
         with:
           name: windows-portable-packed
           path: packed
-      - name: Publish only the approved pack job's ZIP
+      - name: Publish only the verified pack job's ZIP
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

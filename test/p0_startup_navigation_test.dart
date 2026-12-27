@@ -2,7 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart' show MethodCall, StandardMethodCodec;
+import 'package:flutter/services.dart';
+import 'package:fqapp/services/app_lock_service.dart';
+import 'package:fqapp/services/android_update_platform.dart';
+import 'package:fqapp/widgets/app_lock_gate.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fqapp/widgets/android_back_guard.dart';
 import 'package:fqapp/widgets/root_back_coordinator.dart';
@@ -460,6 +464,7 @@ void main() {
           child: MaterialApp(
             home: RootShell(
               backendStarter: () async {},
+              takeReturnedInstall: () async => null,
               autoOpenLastReadLauncher: (context) async {
                 launchCount++;
                 await Navigator.push<void>(
@@ -486,6 +491,180 @@ void main() {
       expect(launchCount, 1);
     },
   );
+
+  for (final (locked, delayed, relock, description) in [
+    (false, false, false, '授权重建优先于自动续读，后端尚未就绪时也只安装一次'),
+    (true, false, false, '授权重建后应用锁解锁前不安装，解锁后可手动安装原包'),
+    (true, false, true, '验包中重新上锁时撤销原请求，解锁后手动重试同一文件'),
+    (false, true, false, '授权结果延迟到达时，等返回首页再显示手动安装按钮'),
+  ]) {
+    testWidgets(description, (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'android_update_on_start': false,
+      });
+      StartupPreferences.instance.autoOpenLastRead.value = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      if (locked) {
+        String? credential;
+        const storage = MethodChannel('fqapp/secure_keys');
+        messenger.setMockMethodCallHandler(storage, (call) async {
+          if (call.method == 'read') return credential;
+          credential = call.arguments['value'];
+          return null;
+        });
+        final lock = AppLockService.instance;
+        addTearDown(() async {
+          credential = null;
+          await lock.load(retry: true);
+          messenger.setMockMethodCallHandler(storage, null);
+        });
+        await tester.runAsync(
+          () => lock.enable(passcode: '123456', confirmation: '123456'),
+        );
+        expect(lock.isEnabled, isTrue);
+      }
+      final digest = 'a' * 64;
+      final apk = <String, Object>{
+        'path': '/cache/apk-updates/$digest.apk',
+        'sha256': digest,
+        'version': '1.0.209',
+        'code': 225,
+        'bytes': 12345,
+        'preview': true,
+        'abi': 'arm64-v8a',
+      };
+      final returned = Completer<void>();
+      if (!delayed) returned.complete();
+      var reads = 0;
+      final pending = Completer<bool>();
+      final requests = <int>[];
+      final cancellations = <int>[];
+      var installs = 0;
+      var launches = 0;
+      const update = MethodChannel('fqapp/android_update');
+      messenger.setMockMethodCallHandler(update, (call) async {
+        if (call.method == 'takeReturnedInstall') {
+          reads++;
+          await returned.future;
+          return apk;
+        }
+        if (call.method == 'cancelInstall') {
+          cancellations.add(call.arguments['operationId'] as int);
+          return null;
+        }
+        expect(call.method, 'install');
+        requests.add(call.arguments['operationId'] as int);
+        installs++;
+        for (final entry in apk.entries) {
+          expect(call.arguments[entry.key], entry.value);
+        }
+        if (relock && installs == 1) return pending.future;
+        return true;
+      });
+      final backend = Completer<void>();
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            builder: (_, child) => AppLockGate(child: child!),
+            home: RootShell(
+              backendStarter: () => backend.future,
+              takeReturnedInstall: AndroidUpdatePlatform.takeReturnedInstall,
+              autoOpenLastReadLauncher: (_) async {
+                launches++;
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(launches, 0);
+      expect(reads, 1);
+      if (delayed) {
+        final navigator = tester.state<NavigatorState>(
+          find.byType(Navigator).first,
+        );
+        unawaited(
+          navigator.push<void>(
+            MaterialPageRoute(builder: (_) => const Text('阅读中')),
+          ),
+        );
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        returned.complete();
+        await tester.pump();
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('阅读中'), findsOneWidget);
+        expect(find.text('安装更新'), findsNothing);
+        expect(installs, 0);
+        navigator.pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      Future<void> unlockGate() async {
+        expect(find.text('应用已锁定'), findsOneWidget);
+        expect(find.text('安装更新'), findsNothing);
+        await tester.enterText(
+          find.byKey(const ValueKey('app-lock-pin-input')),
+          '123456',
+        );
+        final unlock = tester.widget<FilledButton>(
+          find.byKey(const ValueKey('app-lock-unlock')),
+        );
+        // The real verifier runs in an isolate. Await the button callback
+        // outside the fake clock before advancing the next frame.
+        await tester.runAsync(unlock.onPressed! as Future<void> Function());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+
+      if (locked) await unlockGate();
+      if (locked || delayed) {
+        expect(find.text('安装更新'), findsOneWidget);
+        expect(installs, 0);
+        await tester.tap(find.text('安装更新'));
+        await tester.pump();
+      }
+      expect(installs, 1);
+      if (relock) {
+        for (final state in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.paused,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+          await tester.pump();
+        }
+        expect(cancellations, [requests.single]);
+        // A late native result must not open Settings over the PIN screen.
+        pending.complete(false);
+        await tester.pump();
+        await unlockGate();
+        expect(find.text('安装更新'), findsOneWidget);
+        await tester.tap(find.text('安装更新'));
+        await tester.pump();
+        expect(requests.toSet(), hasLength(2));
+      }
+      backend.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('已交给系统安装器'), findsOneWidget);
+      expect(launches, 0);
+      expect(reads, 1);
+      expect(installs, relock ? 2 : 1);
+    });
+  }
 
   testWidgets(
     'RootShell double-back-to-exit shows confirm toast on 1st back and exits on 2nd within 2s',

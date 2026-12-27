@@ -52,12 +52,28 @@ class AndroidApkDownload {
     this._client,
     this.cache,
     this.deadline = const Duration(minutes: 20),
+    this.responseTimeout = const Duration(seconds: 20),
   });
   final Directory? cache;
   final Duration deadline;
+  final Duration responseTimeout;
   // All production downloads originate on the UI isolate. Keep the slot until
   // worker exit, including when a dialog closes before cancellation completes.
   static final _activeCaches = <Uri>{};
+  static Future<int> cacheBytes({bool clear = false, Directory? cache}) async {
+    final base = cache ?? await getTemporaryDirectory();
+    final key = base.absolute.uri.normalizePath();
+    if (!_activeCaches.add(key)) throw AndroidDownloadFailure.busy;
+    try {
+      return await AndroidApkCache.maintain(
+        Directory('${base.path}/apk-updates'),
+        clear: clear,
+      );
+    } finally {
+      _activeCaches.remove(key);
+    }
+  }
+
   final http.Client? _client;
   SendPort? _cancelPort;
   Isolate? _workerIsolate;
@@ -143,7 +159,7 @@ class AndroidApkDownload {
     try {
       _workerIsolate = await Isolate.spawn(
         _worker,
-        (events.sendPort, base.path, apk, direct),
+        (events.sendPort, base.path, apk, direct, responseTimeout),
         onError: events.sendPort,
         onExit: events.sendPort,
       );
@@ -175,10 +191,15 @@ class AndroidApkDownload {
     }
   }
 
-  static Future<void> _worker((SendPort, String, AndroidApk, bool) args) async {
-    final (events, base, apk, direct) = args;
+  static Future<void> _worker(
+    (SendPort, String, AndroidApk, bool, Duration) args,
+  ) async {
+    final (events, base, apk, direct, responseTimeout) = args;
     final command = ReceivePort();
-    final task = AndroidApkDownload(client: http.Client());
+    final task = AndroidApkDownload(
+      client: http.Client(),
+      responseTimeout: responseTimeout,
+    );
     final space = Completer<int>();
     command.listen((message) {
       if (message is int) {
@@ -189,6 +210,7 @@ class AndroidApkDownload {
       }
     });
     events.send(command.sendPort);
+    Object outcome;
     try {
       final file = await task._write(
         Directory(base),
@@ -202,13 +224,16 @@ class AndroidApkDownload {
               }
             : null,
       );
-      events.send(file.path);
+      outcome = file.path;
     } on Exception catch (error) {
-      events.send(AndroidDownloadFailure.from(error));
+      outcome = AndroidDownloadFailure.from(error);
     } finally {
       task.cancel();
       command.close();
     }
+    // A stalled TLS handshake can outlive client.close(). Finish explicitly
+    // after cleanup so the parent gets the result and onExit together.
+    Isolate.exit(events, outcome);
   }
 
   Future<File> _write(
@@ -219,6 +244,7 @@ class AndroidApkDownload {
     Future<int> Function()? available,
   }) async {
     File? partial;
+    var retain = false;
     try {
       final dir = await Directory(
         '${base.path}/apk-updates',
@@ -230,10 +256,23 @@ class AndroidApkDownload {
         return target;
       }
       _checkActive();
+      // Only a digest from the verified manifest identifies reusable bytes.
+      // No partial is ever offered to Android. Even a resumed download is
+      // hashed from byte zero, including the entire local prefix.
+      final part = partial = AndroidApkCache.resumeFile(target);
+      final stat = await part.stat();
+      var offset = stat.type == FileSystemEntityType.file ? stat.size : 0;
+      if (offset >= apk.bytes ||
+          (offset > 0 &&
+              DateTime.now().difference(stat.modified) >=
+                  const Duration(days: 1))) {
+        await part.delete();
+        offset = 0;
+      }
       if (available != null) {
         final bytes = await available();
         _checkActive();
-        if (bytes >= 0 && bytes < apk.bytes) {
+        if (bytes >= 0 && bytes < apk.bytes - offset) {
           throw AndroidDownloadFailure.insufficientStorage;
         }
       }
@@ -241,32 +280,60 @@ class AndroidApkDownload {
         'GET',
         Uri.parse(direct ? apk.direct : apk.url),
         abortTrigger: _abort.future,
-      );
+      )..headers[HttpHeaders.acceptEncodingHeader] = 'identity';
+      if (offset > 0) {
+        request.headers[HttpHeaders.rangeHeader] = 'bytes=$offset-';
+      }
       final response = await Future.any<http.StreamedResponse>([
         _client!.send(request),
         _abort.future.then<http.StreamedResponse>(
           (_) => throw AndroidDownloadFailure.cancelled,
         ),
-      ]).timeout(const Duration(seconds: 20));
+      ]).timeout(responseTimeout);
       _checkActive();
-      if (response.statusCode == 404 || response.statusCode == 410) {
+      if ([404, 410, 416].contains(response.statusCode)) {
         throw AndroidDownloadFailure.assetChanged;
       }
-      if (response.statusCode != 200) {
+      final headers = response.headers.map(
+        (key, value) => MapEntry(key.toLowerCase(), value),
+      );
+      final encoding = headers[HttpHeaders.contentEncodingHeader];
+      final identity = encoding == null || encoding.toLowerCase() == 'identity';
+      if (response.statusCode == 206) {
+        if (!identity ||
+            offset == 0 ||
+            headers[HttpHeaders.contentRangeHeader] !=
+                'bytes $offset-${apk.bytes - 1}/${apk.bytes}') {
+          throw const FormatException();
+        }
+      } else if (response.statusCode == 200) {
+        // A server may ignore Range. Truncate instead of appending a full APK.
+        offset = 0;
+      } else {
         throw HttpException('HTTP ${response.statusCode}');
       }
-      if (response.contentLength != null &&
-          response.contentLength != apk.bytes) {
+      if (identity &&
+          response.contentLength != null &&
+          response.contentLength != apk.bytes - offset) {
         throw const FormatException();
       }
-      partial = File(
-        '${target.path}.${DateTime.now().microsecondsSinceEpoch}.part',
-      );
       var received = 0;
-      var percent = -1;
+      final report = Stopwatch()..start();
       final digest = _DigestSink();
       final hashing = sha256.startChunkedConversion(digest);
-      final sink = partial.openWrite();
+      if (offset > 0) {
+        await for (final chunk in part.openRead()) {
+          _checkActive();
+          received += chunk.length;
+          if (received > offset) throw const FormatException();
+          hashing.add(chunk);
+        }
+        if (received != offset) throw const FormatException();
+        progress(received / apk.bytes);
+      }
+      final sink = part.openWrite(
+        mode: offset > 0 ? FileMode.append : FileMode.write,
+      );
       try {
         await sink.addStream(
           response.stream.timeout(const Duration(seconds: 30)).map((chunk) {
@@ -274,9 +341,10 @@ class AndroidApkDownload {
             received += chunk.length;
             if (received > apk.bytes) throw const FormatException();
             hashing.add(chunk);
-            final next = received * 100 ~/ apk.bytes;
-            if (next != percent) {
-              percent = next;
+            if (received == apk.bytes ||
+                report.elapsedMilliseconds >= 150 ||
+                received == chunk.length) {
+              report.reset();
               progress(received / apk.bytes);
             }
             return chunk;
@@ -303,8 +371,16 @@ class AndroidApkDownload {
       final file = await partial.rename(target.path);
       partial = null;
       return file;
+    } on Exception catch (error) {
+      final failure = AndroidDownloadFailure.from(error);
+      retain =
+          !_abort.isCompleted &&
+          (failure == AndroidDownloadFailure.network ||
+              failure == AndroidDownloadFailure.timeout ||
+              failure == AndroidDownloadFailure.insufficientStorage);
+      rethrow;
     } finally {
-      if (partial != null) {
+      if (!retain && partial != null) {
         try {
           await partial.delete();
         } on FileSystemException {

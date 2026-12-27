@@ -1121,6 +1121,16 @@ class _AudioPageState extends State<AudioPage> {
   }
 
   Future<void> _showSubtitleSheet() async {
+    final task = c._transcription;
+    task.prioritize(visible: true, position: c._position.value);
+    try {
+      await _showSubtitleContent();
+    } finally {
+      task.prioritize(visible: false);
+    }
+  }
+
+  Future<void> _showSubtitleContent() async {
     final palette = HomePalette.of(context);
     await showModalBottomSheet<void>(
       context: context,

@@ -747,6 +747,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
           onChanged: _changeMenuSettings,
           onToolSelected: (tool) => next = tool,
           onPageTurning: () => next = ReaderBottomTool.pageTurning,
+          tapLayout: readerTapZoneLayoutLabel(_preferences.tapZones),
           systemBarSettings:
               !kIsWeb && defaultTargetPlatform == TargetPlatform.android
               ? _systemBarSettings()
@@ -790,11 +791,10 @@ extension _ReaderPageConfiguration on _ReaderPageState {
   Widget _pageTurningSettings() => StatefulBuilder(
     builder: (context, refresh) => Column(
       children: [
-        ListTile(
-          contentPadding: ReaderPanelStyle.rowPadding,
-          title: const Text('点击区域'),
-          subtitle: Text(readerTapZoneLayoutLabel(_preferences.tapZones)),
-          trailing: const Icon(Icons.chevron_right),
+        ReaderConfigLink(
+          icon: Icons.grid_view_rounded,
+          title: '点击区域',
+          value: readerTapZoneLayoutLabel(_preferences.tapZones),
           onTap: () async {
             final zones = await showReaderTapZoneEditor(
               context: context,
@@ -809,6 +809,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
           },
         ),
         ReaderTurnSettings(
+          inlineChoices: false,
           value: _preferences,
           onChanged: (value) => _commitPanelPreferences(value, refresh),
         ),

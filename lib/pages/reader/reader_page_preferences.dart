@@ -238,9 +238,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
       showStatusBar:
           _preferences.showSystemStatusBar && !_headerReplacesStatusBar,
       showNavigationBar: _preferences.showSystemNavigationBar,
-      avoidCutout:
-          _menuSettings.flag('paddingDisplayCutouts') ||
-          !_menuSettings.flag('readBodyToLh', true),
+      avoidCutout: _menuSettings.avoidCutout,
     );
     if (!force && request == _lastSystemBarsRequest) return;
     _lastSystemBarsRequest = request;

@@ -77,17 +77,24 @@ void main() {
           .arguments['avoidCutout'],
       isFalse,
     );
-    await tester.ensureVisible(find.text('避开刘海与挖孔'));
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.text('刘海与挖孔'), findsNothing);
+    expect(find.text('横屏与平板分栏'), findsNothing);
+    expect(find.byType(TextFormField), findsNothing);
+    await tester.tap(find.text('屏幕与显示'));
     await pumpReaderAndSettle(tester);
-    await tester.tap(find.text('避开刘海与挖孔'));
+    await tester.tap(find.text('刘海与挖孔'));
     await pumpReaderAndSettle(tester);
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, '避开'));
+    await pumpReaderAndSettle(tester);
+    expect((await ReaderMenuSettings.load()).avoidCutout, isTrue);
     expect(
       calls
           .lastWhere((call) => call.method == 'setImmersive')
           .arguments['avoidCutout'],
       isTrue,
     );
-    await tester.ensureVisible(find.text('底部工具栏'));
+    await tester.tap(find.byTooltip('关闭屏幕与显示'));
     await pumpReaderAndSettle(tester);
 
     Future<void> change(String label, bool status, bool navigation) async {
@@ -109,14 +116,14 @@ void main() {
     }
 
     await change('沉浸阅读', false, false);
-    expect(
-      tester.widget<ListTile>(find.widgetWithText(ListTile, '沉浸阅读')).enabled,
-      isFalse,
-    );
-    await change('系统状态栏', true, false);
-    await change('底部导航栏', true, true);
-    await change('系统状态栏', false, true);
-    await change('底部导航栏', false, false);
+    calls.clear();
+    await tester.tap(find.text('沉浸阅读'));
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), isEmpty);
+    await change('仅状态栏', true, false);
+    await change('全部显示', true, true);
+    await change('仅导航栏', false, true);
+    await change('沉浸阅读', false, false);
     calls.clear();
     await tester.tap(find.byTooltip('关闭更多设置'));
     await pumpReaderAndSettle(tester);
@@ -189,11 +196,13 @@ void main() {
       style: ReaderConfigValues({'tipsConfigured': true, 'headerMode': 1}),
     ).save();
     await openQuickSettings(tester);
-    final toggle = tester.widget<SwitchListTile>(
-      find.widgetWithText(SwitchListTile, '系统状态栏'),
-    );
-    expect(toggle.value, isFalse);
-    expect(toggle.onChanged, isNull);
+    expect(find.text('仅状态栏'), findsNothing);
+    expect(find.text('全部显示'), findsNothing);
+    await tester.tap(find.text('仅导航栏'));
+    await pumpReaderAndSettle(tester);
+    final request = calls.lastWhere((call) => call.method == 'setImmersive');
+    expect(request.arguments['showStatusBar'], isFalse);
+    expect(request.arguments['showNavigationBar'], isTrue);
     expect(find.text('关闭自定义页眉信息后可显示状态栏'), findsOneWidget);
     expect((await ReaderPreferences.load()).showSystemStatusBar, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -210,12 +219,29 @@ void main() {
     await openQuickSettings(tester);
     await tester.tap(find.text('翻页与点击区域'));
     await pumpReaderAndSettle(tester);
+    expect(find.text('平移'), findsOneWidget);
+    expect(find.text('水墨消散'), findsNothing);
+    await tester.tap(find.text('翻页方式'));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.widgetWithText(CheckedPopupMenuItem<String>, '覆盖'));
+    await pumpReaderAndSettle(tester);
+    expect(
+      (await ReaderPreferences.load()).pageTurnStyle,
+      ReaderPageTurnStyle.cover,
+    );
     expect(find.text('自定义'), findsWidgets);
+    expect(find.byType(TextFormField), findsNothing);
+    await tester.tap(find.text('按键与触摸'));
+    await pumpReaderAndSettle(tester);
+    expect(find.byType(TextFormField), findsNWidgets(4));
+    await tester.tap(find.text('按键与触摸'));
+    await pumpReaderAndSettle(tester);
+
     Future<void> edit() async {
       await tester.tap(find.text('点击区域'));
       await pumpReaderAndSettle(tester);
       expect(find.text('添加书签'), findsOneWidget);
-      await tester.tap(find.text('单手模式（两侧下一页）'));
+      await tester.tap(find.text('单手模式'));
       await pumpReaderAndSettle(tester);
     }
 
@@ -226,9 +252,10 @@ void main() {
     await edit();
     await tester.tap(find.text('完成'));
     await pumpReaderAndSettle(tester);
-    expect(find.text('单手模式（两侧下一页）'), findsOneWidget);
+    expect(find.text('单手模式'), findsOneWidget);
     final saved = await ReaderPreferences.load();
     expect(saved.tapZones, oneHandReaderTapZones);
+    expect(saved.pageTurnStyle, ReaderPageTurnStyle.cover);
     expect(saved.showSystemStatusBar, isFalse);
     await tester.tap(find.byTooltip('关闭翻页设置'));
     await pumpReaderAndSettle(tester);

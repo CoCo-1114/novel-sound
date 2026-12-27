@@ -73,7 +73,7 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await choose(find.text('单手模式（两侧下一页）'));
+      await choose(find.text('单手模式'));
       await choose(find.text('下一页').first);
       await choose(find.text(ReaderTapZoneAction.toggleNarration.label));
       await choose(find.text('完成'));
@@ -88,7 +88,7 @@ void main() {
     tester,
   ) async {
     final pending = await openEditor(tester, defaultReaderTapZones);
-    await tester.tap(find.text('单手模式（两侧下一页）'));
+    await tester.tap(find.text('单手模式'));
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('左上，下一页'), findsOneWidget);
     expect(find.bySemanticsLabel('正中，菜单'), findsOneWidget);
@@ -110,7 +110,7 @@ void main() {
 
   testWidgets('closing without 完成 discards the edits', (tester) async {
     final pending = await openEditor(tester, defaultReaderTapZones);
-    await tester.tap(find.text('单手模式（两侧下一页）'));
+    await tester.tap(find.text('单手模式'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();

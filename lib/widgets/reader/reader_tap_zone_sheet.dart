@@ -1,9 +1,5 @@
-// Restyled with the shared Wenku8_Flutter (revision ebcd7f1) glass controls.
-// Upstream has no tap-zone editor, so this is not counted as a ported upstream
-// screen: the 3x3 editor, presets and action picker keep fqapp's own behaviour,
-// geometry and result contract, while the header uses `GlassIconButton`, the
-// presets use `GlassTextButton`, cells use `JellyTapSurface` and the confirm
-// action uses the same glass button.
+// The reader's 3×3 action editor uses the shared Wenku glass close button
+// and tap feedback. Keep the original layout and result contract for callers.
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -16,7 +12,7 @@ import '../system_insets_scope.dart';
 import '../wenku/wenku_ui.dart';
 import 'reader_theme.dart';
 
-const _oneHandLabel = '单手模式（两侧下一页）';
+const _oneHandLabel = '单手模式';
 
 String readerTapZoneLayoutLabel(List<ReaderTapZoneAction> zones) {
   if (listEquals(zones, defaultReaderTapZones)) return '默认';
@@ -119,10 +115,12 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
   Widget build(BuildContext context) {
     final preset = widget.preset;
     final hasMenu = _zones.contains(ReaderTapZoneAction.menu);
+    final palette = preset.paletteOf(context);
+    final oneHand = listEquals(_zones, oneHandReaderTapZones);
     return Dialog(
       backgroundColor: preset.paletteOf(context).sheetColor,
       insetPadding: const EdgeInsets.all(16),
-      constraints: const BoxConstraints(maxWidth: 560),
+      constraints: const BoxConstraints(maxWidth: 440),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: Theme(
         data: preset.theme(Theme.of(context)),
@@ -130,11 +128,9 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              // Reserve space for the heading, presets and confirmation on a
-              // phone. Scroll the entire editor when height or text size requires it.
-              final gridHeight = (constraints.maxHeight - 304).clamp(
-                216.0,
-                520.0,
+              final gridHeight = (constraints.maxHeight - 244).clamp(
+                240.0,
+                constraints.maxWidth.clamp(240.0, 400.0),
               );
               return SingleChildScrollView(
                 child: Column(
@@ -161,6 +157,12 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
                       ],
                     ),
                     const SizedBox(height: 8),
+                    _PresetButtons(
+                      zones: _zones,
+                      onApplyPreset: _applyPreset,
+                      palette: palette,
+                    ),
+                    const SizedBox(height: 14),
                     SizedBox(
                       height: gridHeight,
                       child: Column(
@@ -173,7 +175,7 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
                                     Expanded(
                                       child: _ZoneCell(
                                         index: row * 3 + column,
-                                        label: _zones[row * 3 + column].label,
+                                        action: _zones[row * 3 + column],
                                         preset: preset,
                                         onTap: () =>
                                             _pickAction(row * 3 + column),
@@ -186,10 +188,13 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    _PresetButtons(zones: _zones, onApplyPreset: _applyPreset),
-                    const SizedBox(height: 8),
                     Text(
-                      hasMenu ? '点九宫格换动作；至少保留一个菜单区域' : '没有菜单区域，完成时中间自动恢复为菜单',
+                      !hasMenu
+                          ? '保存时会将中间区域恢复为菜单'
+                          : oneHand
+                          ? '两侧翻到下一页，中间打开菜单'
+                          : '点按格子修改操作，至少保留一个菜单区',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         color: preset.paletteOf(context).mutedTextColor,
                         fontSize: 13,
@@ -198,7 +203,21 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
                     const SizedBox(height: 12),
                     SizedBox(
                       width: double.infinity,
-                      child: GlassTextButton(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                          backgroundColor: palette.accentColor,
+                          foregroundColor:
+                              ThemeData.estimateBrightnessForColor(
+                                    palette.accentColor,
+                                  ) ==
+                                  Brightness.dark
+                              ? Colors.white
+                              : Colors.black,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
                         onPressed: () => Navigator.pop(
                           context,
                           ensureReaderTapZonesHaveMenu(_zones),
@@ -217,45 +236,76 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
   }
 }
 
-/// 预设按钮行：默认 / 单手模式 / 全屏翻页，一键套用整套九宫格。
 class _PresetButtons extends StatelessWidget {
-  const _PresetButtons({required this.zones, required this.onApplyPreset});
+  const _PresetButtons({
+    required this.zones,
+    required this.onApplyPreset,
+    required this.palette,
+  });
 
   final List<ReaderTapZoneAction> zones;
-
   final ValueChanged<List<ReaderTapZoneAction>> onApplyPreset;
+  final ReaderThemePalette palette;
 
-  Widget _button(String label, List<ReaderTapZoneAction> zones) {
-    return GlassTextButton(
-      compact: true,
-      selected: listEquals(this.zones, zones),
-      onPressed: () => onApplyPreset(zones),
-      child: Text(label, textAlign: TextAlign.center),
+  Widget _button(String label, List<ReaderTapZoneAction> layout) {
+    final selected = listEquals(zones, layout);
+    final active = selected && !palette.preset.isEink;
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        child: Material(
+          color: active ? palette.panelColor : Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: selected && !active
+                ? BorderSide(color: palette.textColor)
+                : BorderSide.none,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => onApplyPreset(layout),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Center(
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                    color: selected ? palette.accentColor : palette.textColor,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(4),
+    decoration: BoxDecoration(
+      color: palette.fieldColor,
+      borderRadius: BorderRadius.circular(14),
+    ),
+    child: Row(
       children: [
-        Row(
-          children: [
-            Expanded(child: _button('默认', defaultReaderTapZones)),
-            const SizedBox(width: 12),
-            Expanded(child: _button('全屏翻页', fullscreenReaderTapZones)),
-          ],
-        ),
+        _button('默认', defaultReaderTapZones),
         _button(_oneHandLabel, oneHandReaderTapZones),
+        _button('全屏翻页', fullscreenReaderTapZones),
       ],
-    );
-  }
+    ),
+  );
 }
 
 class _ZoneCell extends StatelessWidget {
   const _ZoneCell({
     required this.index,
-    required this.label,
+    required this.action,
     required this.onTap,
     required this.preset,
   });
@@ -272,32 +322,53 @@ class _ZoneCell extends StatelessWidget {
     '右下',
   ];
   final int index;
-  final String label;
+  final ReaderTapZoneAction action;
   final VoidCallback onTap;
   final ReaderThemePreset preset;
 
   @override
   Widget build(BuildContext context) {
-    return JellyTapSurface(
-      onTap: onTap,
-      child: Container(
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: preset.paletteOf(context).fieldColor,
-          border: Border.all(color: preset.paletteOf(context).borderColor),
-        ),
-        child: LayoutBuilder(
-          builder: (context, bounds) => FittedBox(
-            fit: BoxFit.scaleDown,
-            child: SizedBox(
-              width: bounds.maxWidth,
-              child: Text(
-                label,
-                semanticsLabel: '${_positions[index]}，$label',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: preset.paletteOf(context).textColor,
-                  fontSize: 18,
+    final palette = preset.paletteOf(context);
+    final menu = action == ReaderTapZoneAction.menu;
+    final color = menu ? palette.accentColor : palette.textColor;
+    final icon = switch (action) {
+      ReaderTapZoneAction.menu => Icons.menu_rounded,
+      ReaderTapZoneAction.nextPage => Icons.arrow_forward_rounded,
+      ReaderTapZoneAction.prevPage => Icons.arrow_back_rounded,
+      _ => null,
+    };
+    return Padding(
+      padding: const EdgeInsets.all(3),
+      child: JellyTapSurface(
+        onTap: onTap,
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: menu && !preset.isEink
+                ? color.withValues(alpha: .10)
+                : palette.fieldColor,
+            borderRadius: BorderRadius.circular(12),
+            border: preset.isEink ? Border.all(color: color) : null,
+          ),
+          child: LayoutBuilder(
+            builder: (context, bounds) => FittedBox(
+              fit: BoxFit.scaleDown,
+              child: SizedBox(
+                width: bounds.maxWidth,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (icon != null) ...[
+                      Icon(icon, size: 21, color: color),
+                      const SizedBox(height: 6),
+                    ],
+                    Text(
+                      action.label,
+                      semanticsLabel: '${_positions[index]}，${action.label}',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: color, fontSize: 14),
+                    ),
+                  ],
                 ),
               ),
             ),

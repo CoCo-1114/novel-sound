@@ -48,8 +48,13 @@ class ReaderEpubTurnViewTest {
                 val event = MotionEvent.obtain(0, 1, action, 80f, 100f, 0)
                 try { frame.dispatchTouchEvent(event) } finally { event.recycle() }
             }
-            check(received == actions && turn.interrupted)
-            check(completions == if (started) 1 else 0)
+            check(received == actions)
+            check(completions == 0 && frame.turn === turn)
+            val image = page(Color.RED)
+            frame.draw(Canvas(image))
+            check(image.getPixel(100, 100) == Color.WHITE)
+            turn.expedite()
+            check(frame.turn === turn && completions == 0)
             frame.turn = null
         }
     }

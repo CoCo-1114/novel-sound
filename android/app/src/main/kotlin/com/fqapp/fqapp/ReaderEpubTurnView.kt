@@ -1,8 +1,5 @@
 package com.fqapp.fqapp
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -13,7 +10,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.view.MotionEvent
+import android.os.SystemClock
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
@@ -36,10 +33,22 @@ internal class ReaderEpubFrame(context: Context) : FrameLayout(context) {
         if (turn != null && child !== turn) return false
         return super.drawChild(canvas, child, drawingTime)
     }
+}
 
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) turn?.finishAnimation()
-        return super.dispatchTouchEvent(event)
+/** Advance only when the overlay is actually drawn. A delayed first frame or
+ * a queued turn must never jump straight from the outgoing to the live page. */
+internal class ReaderEpubTurnClock {
+    private var last: Long? = null
+    private var fraction = 0f
+    var expedited = false
+
+    fun advance(now: Long, duration: Long): Float {
+        if (duration <= 0) return 1f
+        val elapsed = (now - (last ?: now)).coerceAtLeast(0)
+        last = now
+        val period = if (expedited) minOf(90L, duration) else duration
+        fraction = minOf(1f, fraction + minOf(.33f, elapsed.toFloat() / period))
+        return fraction
     }
 }
 
@@ -52,45 +61,34 @@ internal class ReaderEpubTurnView(
     private val background: Int,
 ) : View(context) {
     private var after: Bitmap? = null
-    private var progress = 0f
-    private var animator: ValueAnimator? = null
+    private val clock = ReaderEpubTurnClock()
+    private val easing = AccelerateDecelerateInterpolator()
+    private var durationMs = 0L
     private var completion: (() -> Unit)? = null
+    private var posted = false
+    private val finish = Runnable {
+        val callback = completion
+        completion = null
+        callback?.invoke()
+    }
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-    // A second pointer-down can arrive before the destination has a bitmap.
-    // This view is visual only. Let the WebView receive the complete gesture.
-    var interrupted = false
-        private set
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
     fun showTarget(bitmap: Bitmap, duration: Long, complete: () -> Unit) {
         after = bitmap
+        durationMs = duration.coerceIn(0L, 2000L)
         completion = complete
-        animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            this.duration = duration.coerceIn(0L, 2000L)
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener { progress = it.animatedValue as Float; invalidate() }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    val callback = completion
-                    completion = null
-                    callback?.invoke()
-                }
-            })
-            start()
-        }
+        invalidate()
     }
 
-    fun finishAnimation() {
-        interrupted = true
-        animator?.end()
-    }
+    // Only a committed navigation request, never a raw pointer down, can
+    // accelerate a turn. Leave WebView in charge of the complete gesture.
+    fun expedite() { clock.expedited = true }
 
     fun close() {
+        removeCallbacks(finish)
         completion = null
-        animator?.cancel()
-        animator = null
         before = null
         after = null
     }
@@ -102,7 +100,21 @@ internal class ReaderEpubTurnView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        drawFrame(canvas, after, progress)
+        val target = after
+        if (target == null) {
+            drawFrame(canvas, null, 0f)
+            return
+        }
+        val fraction = clock.advance(SystemClock.uptimeMillis(), durationMs)
+        drawFrame(canvas, target, easing.getInterpolation(fraction))
+        if (fraction < 1f) {
+            postInvalidateOnAnimation()
+        } else if (!posted) {
+            // Keep the final page through this draw. Removing a child inside
+            // dispatchDraw or before the last frame exposes stale live pixels.
+            posted = true
+            postOnAnimation(finish)
+        }
     }
 
     internal fun drawFrame(canvas: Canvas, target: Bitmap?, progress: Float) {

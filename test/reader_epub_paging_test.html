@@ -39,7 +39,7 @@ Range.prototype.getClientRects = function () {
   queries++;
   return original.call(this);
 };
-function verifyPosition(position) {
+function visibleRange() {
   // Independent full scan of one-line paragraphs, including the clamped last page.
   const visible = [...document.querySelectorAll('p')].filter(p => {
     const range = document.createRange();
@@ -49,6 +49,10 @@ function verifyPosition(position) {
   });
   const first = Number(visible[0].dataset.fqEpubNode) * 3;
   const end = Number(visible[visible.length - 1].dataset.fqEpubNode) * 3 + 2;
+  return {first, end};
+}
+function verifyPosition(position) {
+  const {first, end} = visibleRange();
   check(position.offset === first && position.endOffset === end,
     'Expected ' + [first, end] + ', got ' + [position.offset, position.endOffset]);
 }
@@ -71,6 +75,38 @@ function tapTwice() {
     document.body.dispatchEvent(new MouseEvent('click', {...point, bubbles:true}));
   }
 }
+async function staleViewportReplay() {
+  // Model a delayed native WebView scroll write after the page has committed.
+  // No gesture or new navigation command should be needed to keep the page.
+  const next = await move('next');
+  const anchor = document.querySelector('[data-fq-epub-node="' + next.offset / 3 + '"]');
+  const left = anchor.getBoundingClientRect().left;
+  events.length = 0;
+  for (const x of [0,innerWidth,0,innerWidth,0]) {
+    window.scrollTo(x, 0);
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    check(Math.abs(anchor.getBoundingClientRect().left - left) < 1,
+      'Previous page flashed back after root viewport replay');
+  }
+  await sleep(150);
+  check(!events.some(e => e.type === 'position'), 'Stale viewport changed reading progress');
+  verifyPosition(next);
+  check((await move('previous')).pageIndex === 0, 'Lost reverse turn after replay');
+}
+function swipeOnce() {
+  events.length = 0;
+  const from = {clientX:innerWidth - 40, clientY:100};
+  const to = {clientX:40, clientY:100};
+  const fire = (name, data) => document.body.dispatchEvent(
+    Object.assign(new Event(name, {bubbles:true, cancelable:true}), data));
+  fire('touchstart',{touches:[from]});
+  fire('touchmove',{touches:[to]});
+  const nativeClick = fire('touchend',{changedTouches:[to]});
+  if (nativeClick) document.body.dispatchEvent(new MouseEvent('click', {...to, bubbles:true}));
+  const actions = events.filter(e => e.type === 'turnRequest' || e.type === 'tap');
+  check(actions.length === 1 && actions[0].direction === 1, 'Swipe duplicated as a tap');
+  check(!nativeClick, 'Swipe did not cancel the compatibility click');
+}
 async function turnDuringStyleChange(options) {
   // Run the style debounce between the two animation frames of the turn.
   events.length = 0;
@@ -85,13 +121,18 @@ async function turnDuringStyleChange(options) {
     window.setTimeout = timer;
   }
   await new Promise(resolve => requestAnimationFrame(resolve));
+  const anchor = visibleRange().first;
   apply();
   await waitFor('ready');
   await sleep(150);
   const positions = events.filter(e => e.type === 'position');
   check(positions.length === 1 && positions[0].requestId === 'reflow', 'Lost or duplicate completion');
-  check(positions[0].pageIndex === 1 && scrollX === innerWidth, 'Reflow undid the turn');
-  verifyPosition(positions[0]);
+  check(positions[0].pageIndex === 1 && positions[0].scroll === innerWidth, 'Reflow undid the turn');
+  // A font settling between frames can move the original anchor one line
+  // inside the page. It must remain visible and be reported exactly.
+  const {first, end} = visibleRange();
+  check(positions[0].offset === anchor && first <= anchor && anchor < end &&
+    positions[0].endOffset === end, 'Reflow lost the destination anchor');
 }
 async function expandOnSecondPage(options) {
   // Reserve space so opening the details changes the visible runs but not the
@@ -108,9 +149,9 @@ async function expandOnSecondPage(options) {
   events.length = 0;
   window.__fqEpub.apply(options);
   await waitFor('ready');
-  const width = document.documentElement.scrollWidth;
+  const width = document.body.scrollWidth;
   details.open = true;
-  check(document.documentElement.scrollWidth === width, 'Fixture changed column count');
+  check(document.body.scrollWidth === width, 'Fixture changed column count');
   events.length = 0;
   window.__fqEpub.command({name:'next', requestId:'expand'});
   const expanded = await waitFor('position');
@@ -125,6 +166,8 @@ async function run() {
     projection:{nodes, sourceLength:nodes.length * 3}});
   await waitFor('ready');
   verifyPosition(await waitFor('position'));
+  await staleViewportReplay();
+  swipeOnce();
   tapTwice();
   check(events.filter(e => e.type === 'tap').length === 2, 'Second tap swallowed');
   check((await move('next')).pageIndex === 1, 'First turn');

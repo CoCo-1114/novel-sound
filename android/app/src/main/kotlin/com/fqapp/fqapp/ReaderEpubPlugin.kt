@@ -380,7 +380,7 @@ private class ReaderEpubView(
                     }
                 }
                 movements.add(Movement(value, result))
-                turn?.finishAnimation()
+                turn?.expedite()
                 dispatchMovement()
             }
             "decorations" -> {
@@ -550,8 +550,7 @@ private class ReaderEpubView(
         }
         fun captureTarget(retry: Boolean) {
             if (disposed || turn !== overlay) return
-            if (overlay.interrupted || epoch != epochAtCommit || revision != layoutRevision ||
-                !ready || movements.isNotEmpty()) {
+            if (epoch != epochAtCommit || revision != layoutRevision || !ready) {
                 finish()
                 return
             }
@@ -560,6 +559,7 @@ private class ReaderEpubView(
                 if (retry) web.postOnAnimation { captureTarget(false) } else finish()
                 return
             }
+            if (movements.isNotEmpty()) overlay.expedite()
             overlay.showTarget(target, options.optLong("animationDurationMs", 240), ::finish)
         }
         captureTarget(true)
@@ -575,6 +575,7 @@ private class ReaderEpubView(
 
     private fun removeTurn() {
         boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
+        if (turn != null) web.invalidate()
         frame.turn = null
         boundaryTurn = false
         handler.removeCallbacks(releaseSnapshots)

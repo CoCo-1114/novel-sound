@@ -10,6 +10,28 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 
 class ReaderEpubSnapshotsTest {
+    @Test fun drawnFramesAdvanceWithoutSkippingOrReversingUnderLoad() {
+        for (queued in listOf(false, true)) {
+            val clock = ReaderEpubTurnClock()
+            clock.expedited = queued
+            val frames = listOf(500L, 516L, 535L, 901L, 985L, 1300L, 1540L, 1900L)
+                .map { clock.advance(it, 300) }
+            assertTrue(frames.first() == 0f && frames.last() == 1f)
+            assertTrue(frames.count { it > 0f && it < 1f } >= 3)
+            assertTrue(frames.zipWithNext().all { (a, b) -> b >= a && b - a <= .331f })
+        }
+    }
+
+    @Test fun queuedTurnSpeedsUpWithoutEndingOrRewindingTheCurrentTurn() {
+        val clock = ReaderEpubTurnClock()
+        clock.advance(0, 300)
+        val before = clock.advance(60, 300)
+        clock.expedited = true
+        val next = clock.advance(78, 300)
+        assertTrue(next > before + .15f && next < 1f)
+        assertTrue(ReaderEpubTurnClock().advance(0, 0) == 1f)
+    }
+
     @Test fun bothSnapshotsUseTheCurrentScrollInViewPixels() {
         val view = mock(View::class.java)
         val canvas = mock(Canvas::class.java)

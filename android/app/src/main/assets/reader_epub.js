@@ -265,8 +265,8 @@
       right = Math.max(right, box.right);
     }
     if (left === Infinity) return;
-    const first = Math.max(0, Math.floor((left + scrollX) / width) - 1);
-    const last = Math.min(pages - 1, Math.floor((right + scrollX) / width) + 1);
+    const first = Math.max(0, Math.floor((left + pageX()) / width) - 1);
+    const last = Math.min(pages - 1, Math.floor((right + pageX()) / width) + 1);
     if (last - first > 6) { index.shared.push(entry); return; }
     for (let i = first; i <= last; i++) {
       if (!index.byPage.has(i)) index.byPage.set(i, []);
@@ -310,13 +310,23 @@
     }
     return [first === null ? savedOffset : first, last === null ? savedOffset : last];
   }
+  // Keep the Android WebView's root viewport stationary. Its native scroll
+  // position can be replayed independently of the JS/bitmap commit. Only the
+  // inner column scroller owns the current page, including during a reflow.
+  function pageX() { return options.paged ? document.body.scrollLeft : 0; }
+  function scrollReaderTo(x, y) {
+    if (options.paged) document.body.scrollLeft = x;
+    else window.scrollTo(0, y);
+  }
   function dimensions() {
     width = Math.max(1, innerWidth); height = viewportHeight();
-    const scrolling = document.scrollingElement || document.documentElement;
+    const scrolling = options.paged ? document.body : document.scrollingElement || document.documentElement;
     const maxScroll = Math.max(0, options.embedded ? contentHeight() - height : options.paged ? scrolling.scrollWidth - width : scrolling.scrollHeight - height);
     pages = Math.max(1, Math.ceil((maxScroll - .5) / (options.paged ? width : height)) + 1);
-    const scrollPos = options.embedded ? clipTop : scrollY;
-    page = clamp(options.paged ? Math.round(scrollX / width) : (maxScroll > 0 && scrollPos >= maxScroll - 1 ? pages - 1 : Math.floor(scrollPos / height)), 0, pages - 1);
+    const scrollPos = options.embedded ? clipTop : options.paged ? pageX() : scrollY;
+    // An odd last column in two-column mode can stop half a screen early.
+    const atEnd = maxScroll > 0 && scrollPos >= maxScroll - 1;
+    page = clamp(atEnd ? pages - 1 : options.paged ? Math.round(scrollPos / width) : Math.floor(scrollPos / height), 0, pages - 1);
     return maxScroll;
   }
   function contentHeight() {
@@ -339,7 +349,7 @@
     }
     const top=options.embedded?clipTop:0,bottom=options.embedded?Math.min(clipBottom,contentHeight()):height,body=document.body.getBoundingClientRect(),ratio=Math.min(2,devicePixelRatio||1);
     const h=Math.max(1,bottom-top);
-    Object.assign(backPaint.style,{position:'absolute',pointerEvents:'none',zIndex:'-1',left:(-body.left-document.body.clientLeft)+'px',top:(top-body.top-document.body.clientTop)+'px',width:width+'px',height:h+'px'});
+    Object.assign(backPaint.style,{position:'absolute',pointerEvents:'none',zIndex:'-1',left:(pageX()-body.left-document.body.clientLeft)+'px',top:(top-body.top-document.body.clientTop)+'px',width:width+'px',height:h+'px'});
     backPaint.width=Math.ceil(width*ratio);backPaint.height=Math.ceil(h*ratio);
     const canvas=backPaint.getContext('2d');canvas.scale(ratio,ratio);canvas.translate(0,-top);return canvas;
   }
@@ -437,28 +447,28 @@
     const maxScroll = dimensions(), bounds = visibleBounds();
     rememberVisibleOffset(bounds);
     renderPaint();
-    return send({ type: type || 'position', offset: savedOffset, endOffset: bounds[1], pageIndex: page, pageCount: pages, textLength: sourceLength, sourceLength, contentHeight: contentHeight(), scroll: options.embedded ? clipTop : options.paged ? scrollX : scrollY, maxScroll, viewportHeight: height, viewportWidth: width, moving: !!moving, requestId: id || null });
+    return send({ type: type || 'position', offset: savedOffset, endOffset: bounds[1], pageIndex: page, pageCount: pages, textLength: sourceLength, sourceLength, contentHeight: contentHeight(), scroll: options.embedded ? clipTop : options.paged ? pageX() : scrollY, maxScroll, viewportHeight: height, viewportWidth: width, moving: !!moving, requestId: id || null });
   }
   function go(offset) {
     dimensions();
     if (options.embedded) return;
     savedOffset = offset;
-    if (offset < 0) { scrollTo(options.paged ? (pages - 1) * width : 0, options.paged ? 0 : dimensions()); return; }
+    if (offset < 0) { scrollReaderTo(options.paged ? (pages - 1) * width : 0, options.paged ? 0 : dimensions()); return; }
     const rects = rectsFor(offset, offset), rect = rects.find(usable);
     if (rect) {
-      if (options.paged) scrollTo(Math.max(0, Math.floor((rect.left + scrollX + .5) / width)) * width, 0);
+      if (options.paged) scrollReaderTo(Math.max(0, Math.floor((rect.left + pageX() + .5) / width)) * width, 0);
       else scrollTo(0, Math.max(0, rect.top + scrollY - number(options.paddingTop, 0)));
     } else if (!entries.length && media.length) {
       const item = media.reduce((best, value) => Math.abs(value.from - offset) < Math.abs(best.from - offset) ? value : best, media[0]);
       const box = item.el.getBoundingClientRect();
-      scrollTo(options.paged ? Math.floor((box.left + scrollX) / width) * width : 0, options.paged ? 0 : Math.max(0, box.top + scrollY));
-    } else if (offset === 0 || sourceLength === 0) scrollTo(0, 0);
+      scrollReaderTo(options.paged ? Math.floor((box.left + pageX()) / width) * width : 0, options.paged ? 0 : Math.max(0, box.top + scrollY));
+    } else if (offset === 0 || sourceLength === 0) scrollReaderTo(0, 0);
     else {
       const point = pointForSource(offset, 'start');
       if (!point) throw new Error('该源位置没有可验证的 DOM 投影');
       const box = nodeRange(point[0], Math.max(0, point[1] - (point[1] === point[0].length ? 1 : 0)), Math.min(point[0].length, point[1] + 1)).getBoundingClientRect();
       if (!usable(box)) throw new Error('该源位置当前不可见');
-      scrollTo(options.paged ? Math.floor((box.left + scrollX) / width) * width : 0, options.paged ? 0 : Math.max(0, box.top + scrollY - number(options.paddingTop, 0)));
+      scrollReaderTo(options.paged ? Math.floor((box.left + pageX()) / width) * width : 0, options.paged ? 0 : Math.max(0, box.top + scrollY - number(options.paddingTop, 0)));
     }
   }
   function readerStyles() {
@@ -516,7 +526,10 @@
     if (o.paged) {
       set(root, 'height', `${innerHeight}px`); set(root, 'overflow', 'hidden');
       set(body, 'height', `${innerHeight}px`); set(body, 'width', `${innerWidth}px`);
-      set(body, 'column-count', number(o.columns, 1) === 2 ? 2 : 1); set(body, 'column-gap', `${number(o.paddingLeft,0)+number(o.paddingRight,0)}px`); set(body, 'column-fill', 'auto'); set(body, 'overflow', 'visible');
+      set(body, 'column-count', number(o.columns, 1) === 2 ? 2 : 1); set(body, 'column-gap', `${number(o.paddingLeft,0)+number(o.paddingRight,0)}px`); set(body, 'column-fill', 'auto');
+      set(body, 'overflow', 'hidden');
+      set(body, 'scroll-behavior', 'auto'); set(body, 'scroll-snap-type', 'none');
+      set(body, 'overflow-anchor', 'none');
       css += 'body p,body li{orphans:2;widows:2}';
     } else {
       set(root, 'height', 'auto'); set(root, 'overflow-x', 'hidden'); set(root, 'overflow-y', o.embedded ? 'hidden' : 'auto');
@@ -548,7 +561,7 @@
     for(const value of Array.from(document.styleSheets))sheet(value);
     for(const element of document.querySelectorAll('[style]'))if(!element.closest('[data-fq-reader-runtime]'))declaration(element.style,false);
   }
-  function signature() { const s = document.scrollingElement || document.documentElement; return [innerWidth,viewportHeight(),s.scrollWidth,options.embedded ? contentHeight() : s.scrollHeight].join('/'); }
+  function signature() { const s = options.paged ? document.body : document.scrollingElement || document.documentElement; return [innerWidth,viewportHeight(),s.scrollWidth,options.embedded ? contentHeight() : s.scrollHeight].join('/'); }
   async function settle(target, reason, nextOptions) {
     // A paged scroll is synchronous, but its tagged report waits two frames.
     // Anchor a concurrent reflow in the destination using the old layout.
@@ -676,13 +689,13 @@
     const name = command.name;
     try {
       if (name === 'next' || name === 'previous') {
-        const direction = name === 'next' ? 1 : -1, current = options.paged ? scrollX : scrollY;
+        const direction = name === 'next' ? 1 : -1, current = options.paged ? pageX() : scrollY;
         if (direction > 0 ? current >= max - 1 : current <= 1) { send({type:'boundary',direction,requestId:id,offset:savedOffset}); requestId=null; return; }
-        scrollTo(options.paged ? clamp((page+direction)*width,0,max) : 0, options.paged ? 0 : clamp(scrollY+direction*height*.85,0,max));
+        scrollReaderTo(options.paged ? clamp((page+direction)*width,0,max) : 0, options.paged ? 0 : clamp(scrollY+direction*height*.85,0,max));
       } else if (name === 'page') {
-        const target = clamp(Math.floor(number(command.index,0)),0,pages-1); scrollTo(options.paged ? target*width : 0,options.paged ? 0 : Math.min(max,target*height));
+        const target = clamp(Math.floor(number(command.index,0)),0,pages-1); scrollReaderTo(options.paged ? target*width : 0,options.paged ? 0 : Math.min(max,target*height));
       } else if (name === 'fraction') {
-        const fraction = clamp(number(command.fraction,0),0,1); scrollTo(options.paged ? Math.round(fraction*(pages-1))*width : 0,options.paged ? 0 : max*fraction);
+        const fraction = clamp(number(command.fraction,0),0,1); scrollReaderTo(options.paged ? Math.round(fraction*(pages-1))*width : 0,options.paged ? 0 : max*fraction);
       } else if (name === 'scrollAdvance') {
         if (options.paged) throw new Error('scrollAdvance 仅支持滚动排版');
         const delta = number(command.delta,number(command.amount,height*.1));
@@ -738,11 +751,8 @@
       document.addEventListener('change', invalidatePages, true);
       document.addEventListener('selectionchange',selectionChanged);
       addEventListener('scroll',()=>{
-        if(busy)return;
+        if (busy || options.paged) return;
         if(userGesture){clearTimeout(gestureTimer);if(!pointerDown)gestureTimer=setTimeout(()=>gesture(false),140);}
-        // Paged commands already send the final, tagged position after two frames.
-        // Keep gesture timers above and leave free scrolling untouched.
-        if (options.paged && requestId !== null) return;
         report('position',true,null);clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>{report('position',false,null);selectionChanged();},100);
       },{passive:true});
       addEventListener('resize',()=>scheduleReflow('resize'));
@@ -767,8 +777,15 @@
         }
         const selected=getSelection();if(!options.paged||!event.changedTouches.length||selected&&!selected.isCollapsed||Date.now()-downAt>800)return;
         const dx=event.changedTouches[0].clientX-downX,dy=event.changedTouches[0].clientY-downY;
-        if(moved&&Math.abs(dx)>Math.max(24,number(options.pageTouchSlop,8)*3)&&Math.abs(dx)>Math.abs(dy)*1.5){suppressClick=true;send({type:'turnRequest',direction:dx<0?1:-1});setTimeout(()=>{suppressClick=false;},350);}
-      },{passive:true});
+        if (moved && Math.abs(dx) > Math.max(24,number(options.pageTouchSlop,8)*3) && Math.abs(dx) > Math.abs(dy)*1.5) {
+          // A compatibility click lands in the opposite tap zone after a swipe.
+          // Cancel it at the source, even if the next touch starts immediately.
+          if (event.cancelable) event.preventDefault();
+          suppressClick = true;
+          setTimeout(() => { suppressClick = false; }, 350);
+          send({type:'turnRequest',direction:dx<0?1:-1});
+        }
+      },{passive:false});
       document.addEventListener('touchcancel',()=>{pointerDown=false;gesture(false);},{passive:true});
       document.addEventListener('click',event=>{const target=event.target instanceof Element?event.target:null;if(target&&target.closest('a[href]'))event.preventDefault();clearTimeout(clickTimer);if(options.doubleTap)clickTimer=setTimeout(()=>clickAt(event,'tap'),310);else clickAt(event,'tap');});
       document.addEventListener('dblclick',event=>{event.preventDefault();clearTimeout(clickTimer);clickAt(event,'doubleTap');});

@@ -314,12 +314,20 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     final chaptersChanged = oldWidget.chapters != widget.chapters;
     final reverseChanged = oldWidget.reverseToc != widget.reverseToc;
     final indexChanged = oldWidget.currentIndex != widget.currentIndex;
-    if (bookChanged || chaptersChanged || reverseChanged) {
+    // A docked directory can mount before the publication is ready. Switch
+    // once when it becomes available, and back when a saved chapter no longer
+    // matches. Keep a user's choice across ordinary position updates.
+    final outlineChanged =
+        (oldWidget.epubOutline == null) != (widget.epubOutline == null) ||
+        (oldWidget.epubNavigation.isNotEmpty && widget.epubNavigation.isEmpty);
+    if (bookChanged || outlineChanged) {
+      _expandedEpubNodes.clear();
+      _showEpubNavigation = widget.epubOutline != null;
+    }
+    if (bookChanged || chaptersChanged || reverseChanged || outlineChanged) {
       if (chaptersChanged) _wordCounts.clear();
       if (bookChanged) {
         _collapsedVolumes.clear();
-        _expandedEpubNodes.clear();
-        _showEpubNavigation = widget.epubOutline != null;
         _titles = const {};
         _wordCounts.clear();
         unawaited(_reloadBookmarks());

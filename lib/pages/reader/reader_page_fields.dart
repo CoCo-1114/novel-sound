@@ -109,6 +109,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _isEpub = false;
   bool _useSavedEpubText = false;
   ReaderEpubDocument? _epubDocument;
+  bool _epubVerificationStarted = false;
   ReaderConfigValues _epubFeatures = const ReaderConfigValues();
   final _epubController = ReaderEpubController();
   ReaderEpubPosition? _epubPosition;

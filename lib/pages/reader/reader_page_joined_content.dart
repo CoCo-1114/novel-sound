@@ -51,6 +51,21 @@ extension _ReaderJoinedContent on _ReaderPageState {
     bool Function()? isCancelled,
   }) async {
     final chapter = _chapters[index];
+    final document = _epubDocument;
+    if (document != null) {
+      try {
+        await document.verifyChapter(chapter.itemId);
+      } on Exception {
+        // Native projection needs the original document. Desktop can lay out
+        // the saved text and drop stale anchors only when it becomes active.
+        if (_nativeEpub) rethrow;
+      }
+      if (!mounted ||
+          !identical(document, _epubDocument) ||
+          (isCancelled?.call() ?? false)) {
+        throw const _JoinedLoadCancelled();
+      }
+    }
     final controller = AiReadingController.instance;
     final statusGeneration = controller.chapterStatusGeneration(
       widget.bookId,
@@ -430,7 +445,11 @@ extension _ReaderJoinedContent on _ReaderPageState {
       _replacementCancellation?.cancel();
       AiReadingController.instance.cancelPrefetch();
       final chapter = position.chapter;
+      final useSavedText =
+          _epubDocument?.isChapterVerified(_chapters[position.index].itemId) ==
+          false;
       _setState(() {
+        if (useSavedText) _releaseEpubDocument();
         _index = position.index;
         ++_loadGeneration;
         _progressPreviewActive = false;
@@ -475,6 +494,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
         }
         _narrationRange = null;
       });
+      if (useSavedText) _showEpubFallback();
       _saveTimer?.cancel();
     }
     _lastPosition = position.scroll;

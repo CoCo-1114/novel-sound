@@ -597,6 +597,7 @@ class _ReaderPageState extends State<ReaderPage>
       nextUnderlineStore.changes.addListener(_underlineStoreChangedListener);
     }
     if (oldWidget.bookId != widget.bookId) {
+      _releaseEpubDocument();
       _desktopComments = null;
       _resetDesktopNavigation();
       _stopAutoTurn();
@@ -640,6 +641,7 @@ class _ReaderPageState extends State<ReaderPage>
     });
     if (_routeCurrent != current) {
       _routeCurrent = current;
+      _epubDocument?.pauseVerification(!current || !_appActive);
       if (!current) {
         ++_chapterPrefetchGeneration;
         _pauseAutoTurn();
@@ -773,6 +775,8 @@ class _ReaderPageState extends State<ReaderPage>
     _settleReadTime();
     _sessionActive = false;
     unawaited(_persistProgress(lifecycleFlush: true));
+    // The last progress snapshot still needs the logical EPUB anchor.
+    _releaseEpubDocument();
     EinkRefreshService.instance.flashRequest.removeListener(
       _onEinkFlashRequest,
     );
@@ -812,9 +816,11 @@ class _ReaderPageState extends State<ReaderPage>
       _settleReadTime();
       _sessionActive = false;
       _appActive = false;
+      _epubDocument?.pauseVerification(true);
       unawaited(_persistProgress(lifecycleFlush: true));
     } else if (resumed && !_appActive) {
       _appActive = true;
+      _epubDocument?.pauseVerification(!_routeCurrent);
       if (!_loading && _content.isNotEmpty) {
         _readStart = DateTime.now();
         _sessionActive = true;

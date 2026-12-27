@@ -610,15 +610,23 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
       if (current == null) return;
       widget.onPosition(current);
       final indices = _indices;
-      final viewport = widget.controller.position.viewportDimension;
+      final metrics = widget.controller.position;
+      final viewport = metrics.viewportDimension;
       final offset = widget.controller.offset;
-      if (indices.first == current.index ||
-          offset - chapterStart(indices.first) < viewport * 2) {
+      // When a short target is the entire list, prepending first would clamp
+      // its scroll correction and make the previous chapter the new anchor.
+      final next = indices.last + 1;
+      final fillingViewport =
+          metrics.maxScrollExtent <= 0 &&
+          next < widget.chapterCount &&
+          !_errors.contains(next);
+      if (!fillingViewport &&
+          (indices.first == current.index ||
+              offset - chapterStart(indices.first) < viewport * 2)) {
         unawaited(_load(indices.first - 1));
       }
-      if (indices.last == current.index ||
-          widget.controller.position.extentAfter < viewport * 2) {
-        unawaited(_load(indices.last + 1));
+      if (indices.last == current.index || metrics.extentAfter < viewport * 2) {
+        unawaited(_load(next));
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -688,6 +696,8 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         _pending.remove(index);
         _errors.add(index);
       });
+      // A failed forward load must also release any deferred prepend.
+      _schedulePosition();
     } finally {
       if (!pending.isCompleted) pending.complete();
     }

@@ -578,12 +578,14 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     );
     _bookAuthor = widget.shelfItem?.author ?? '';
     if (ImportedBookStore.isLocalBookId(widget.bookId)) {
-      final book = await ImportedBookStore.instance.book(widget.bookId);
+      final bookId = widget.bookId;
+      final book = await ImportedBookStore.instance.book(bookId);
+      if (!mounted || widget.bookId != bookId) return fallback;
       _isEpub = book?.format == 'epub';
       _isLocalTxtBook = book?.format == 'txt';
       _bookAuthor = book?.author ?? _bookAuthor;
+      if (_isEpub && !kIsWeb) await _loadEpubConfiguration(book!);
     }
-    await _loadEpubConfiguration();
     await ReaderCharacterStore.instance.load();
     if (!mounted) return fallback;
     final profile = await ReaderCharacterStore.instance.ensureProfile(

@@ -274,9 +274,12 @@ void main() {
     );
   }
 
-  Future<void> waitForIdeas(WidgetTester tester, bool Function() loaded) async {
-    // Hive writes can finish after the last frame, before the reader asks
-    // for comments on the refreshed chapter or its next neighbour.
+  Future<void> waitForReaderState(
+    WidgetTester tester,
+    bool Function() loaded,
+  ) async {
+    // Hive or platform I/O may finish after the last scheduled frame.
+    // Let the real event loop progress until the requested reader state exists.
     final waiting = Stopwatch()..start();
     while (!loaded() && waiting.elapsed < const Duration(seconds: 10)) {
       await tester.runAsync(
@@ -293,7 +296,7 @@ void main() {
     final service = _Refreshing();
     await openReader(tester, service, prefetch: true);
     const expected = {18, 19, 20};
-    await waitForIdeas(
+    await waitForReaderState(
       tester,
       () => service.ideaChapters.containsAll(expected),
     );
@@ -330,7 +333,10 @@ void main() {
     await overflow(tester);
     await tester.tap(find.byKey(const ValueKey('reader-refresh-chapter')));
     const refreshedText = '正文乙。\n\n正文甲。';
-    await waitForIdeas(tester, () => service.ideaLoads.contains(refreshedText));
+    await waitForReaderState(
+      tester,
+      () => service.ideaLoads.contains(refreshedText),
+    );
     expect(service.ideaLoads, contains(refreshedText));
     expect(b, findsOneWidget);
     expect(
@@ -600,7 +606,11 @@ void main() {
     await pumpReaderAndSettle(tester);
 
     await tester.tap(find.byKey(const ValueKey('open-legado-resume')));
-    await pumpReaderAndSettle(tester);
+    // A quiet frame alone does not mean the saved chapter has been loaded.
+    await waitForReaderState(
+      tester,
+      () => find.byType(ReaderPage).evaluate().isNotEmpty,
+    );
 
     expect(find.byType(ReaderPage), findsOneWidget);
     expect(find.byType(LegadoBookDetailPage), findsNothing);

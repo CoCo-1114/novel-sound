@@ -441,12 +441,13 @@ class LegadoBookService {
     var raw = source.exploreUrl.trim();
     if (raw.isEmpty) return const [];
 
-    if (raw.startsWith('@js:') || raw.startsWith('<js>')) {
+    final prefix = raw.length >= 4 ? raw.substring(0, 4).toLowerCase() : '';
+    if (prefix == '@js:' || prefix == '<js>') {
       final ctx = LegadoJsContext(
         source: source,
         baseUrl: source.bookSourceUrl,
       );
-      final jsCode = raw.startsWith('@js:')
+      final jsCode = prefix == '@js:'
           ? raw.substring(4)
           : raw.replaceAll(RegExp(r'^<js>|</js>$', caseSensitive: false), '');
       final evaluated = await _js.eval(jsCode, ctx);
@@ -457,22 +458,32 @@ class LegadoBookService {
     if (raw.isEmpty) return const [];
 
     final out = <LegadoExploreChannel>[];
-    if (raw.startsWith('[')) {
+    if (raw.startsWith('[') && raw.endsWith(']')) {
+      Object? list;
       try {
-        final list = jsonDecode(raw);
-        if (list is List) {
-          for (final item in list) {
-            if (item is Map) {
-              final title = (item['title'] ?? '').toString().trim();
-              final url = (item['url'] ?? '').toString().trim();
-              if (title.isNotEmpty && url.isNotEmpty) {
-                out.add(LegadoExploreChannel(title: title, url: url));
-              }
-            }
-          }
-          return out;
+        list = jsonDecode(raw);
+      } on FormatException {
+        // Legacy lists may end with a comma. Skip quoted spans entirely so
+        // URL options, templates and titles retain their original punctuation.
+        final normalized = raw.replaceAllMapped(
+          RegExp(r'"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])'),
+          (m) => m[0]!.startsWith(',') ? '' : m[0]!,
+        );
+        try {
+          list = jsonDecode(normalized);
+        } on FormatException {
+          throw const FormatException('发现频道列表 JSON 格式错误');
         }
-      } catch (_) {}
+      }
+      if (list is! List) return const [];
+      for (final item in list.whereType<Map>()) {
+        final title = (item['title'] ?? '').toString().trim();
+        final url = (item['url'] ?? '').toString().trim();
+        if (title.isNotEmpty && url.isNotEmpty) {
+          out.add(LegadoExploreChannel(title: title, url: url));
+        }
+      }
+      return out;
     }
 
     for (final line in raw.split(RegExp(r'[\r\n]+|&&'))) {

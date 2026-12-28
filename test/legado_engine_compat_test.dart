@@ -77,6 +77,30 @@ void main() {
     LegadoWebViewClient.debugHandler = null;
   });
 
+  test('发现频道允许末尾逗号，保留网址和标题内的标点，跳过空分组', () async {
+    final service = _service((_) async => fail('解析频道不应发送请求'));
+    Future<List<LegadoExploreChannel>> parse(String raw) =>
+        service.parseExploreChannels(
+          LegadoBookSource(
+            bookSourceName: '频道',
+            bookSourceUrl: _base,
+            exploreUrl: raw,
+          ),
+        );
+    final channels = await parse(r'''[
+      {"title":"全部","url":"/books?page={{page}}","style":{"grow":1,}},
+      {"title":"分组","url":""},
+      {"title":"甲,]\"乙","url":"/q?a=,}&b=,]"},
+    ]''');
+    expect(channels.map((c) => c.title), ['全部', '甲,]"乙']);
+    expect(channels.map((c) => c.url), [
+      '/books?page={{page}}',
+      '/q?a=,}&b=,]',
+    ]);
+    expect((await parse("@JS:'推荐::/hot'")).single.url, '/hot');
+    await expectLater(parse('[{"title":bad}]'), throwsFormatException);
+  });
+
   test('请求头支持 JSON、@js、<js>，URL 选项按名称覆盖且不区分大小写', () async {
     final calls = <String>[];
     final service = _service((request) async {

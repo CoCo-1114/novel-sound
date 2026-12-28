@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
@@ -61,6 +62,67 @@ Future<Uint8List> _render(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('a replacement controller captures its own pages exactly once', (
+    tester,
+  ) async {
+    const style = ReaderPageTurnStyle.ink;
+    await tester.runAsync(() => ReaderPageRipple.preload(style));
+    final ready = <Animation<double>>[];
+    final first = AnimationController(vsync: tester);
+    final second = AnimationController(vsync: tester);
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+    final boundary = GlobalKey();
+
+    Future<void> show(Animation<double> progress, Color paper) async {
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: SizedBox(
+              width: _width.toDouble(),
+              height: _height.toDouble(),
+              child: RepaintBoundary(
+                key: boundary,
+                child: ReaderPageRipple(
+                  key: const ValueKey('same-chapter-turn'),
+                  style: style,
+                  progress: progress,
+                  forward: true,
+                  outgoing: ColoredBox(color: paper),
+                  incoming: const ColoredBox(color: Color(0xffeeeeee)),
+                  onReady: () => ready.add(progress),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      // Snapshot readback runs on the raster thread, outside the fake clock.
+      for (
+        var i = 0;
+        i < 100 && find.byType(CustomPaint).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(find.byType(CustomPaint), findsOneWidget);
+    }
+
+    await show(first, const Color(0xff000000));
+    await show(second, const Color(0xffffffff));
+    await show(second, const Color(0xffffffff));
+    expect(ready, [first, second]);
+    final expected = await tester.runAsync(
+      () => _surface(ui.Paint()..color = const Color(0xffffffff)),
+    );
+    addTearDown(expected!.dispose);
+    await expectLater(find.byKey(boundary), matchesReferenceImage(expected));
+  });
+
   test(
     'ink has the sharpest irregular edge, mist is softer and the wipe stays straight',
     () async {

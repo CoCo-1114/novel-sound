@@ -1574,7 +1574,9 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       progress: progress,
       accentColor:
           widget.autoReadAccentColor ?? Theme.of(context).colorScheme.primary,
-      current: RepaintBoundary(child: current),
+      // PageView's viewport already isolates the current page from the
+      // moving auto-read cover. Only the standalone preview needs a boundary.
+      current: current,
       next: next == null
           ? const SizedBox.shrink()
           : RepaintBoundary(child: next),

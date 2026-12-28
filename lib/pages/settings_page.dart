@@ -337,6 +337,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               _effectsItem(),
+              if (isAndroidPlatform)
+                SettingsItem(
+                  id: SettingsItemId.rendererCompatibility,
+                  icon: Icons.display_settings_outlined,
+                  title: '兼容渲染模式',
+                  subtitle: '遇到花屏或闪烁时可开启',
+                  keywords: const ['竖纹', '黑线', '图形', 'GPU', 'Impeller'],
+                  rowBuilder: (_) => const _RendererCompatibilityRow(),
+                ),
               _themeTransitionItem(),
               if (!AppStyleTokens.of(context).isArchive)
                 _shelfHeaderStyleItem(),
@@ -1868,6 +1877,82 @@ class _MediaSettingTrailing extends StatelessWidget {
         const SizedBox(width: 4),
         Icon(LucideIcons.chevron_right, size: 18, color: palette.muted),
       ],
+    );
+  }
+}
+
+class _RendererCompatibilityRow extends StatefulWidget {
+  const _RendererCompatibilityRow();
+
+  @override
+  State<_RendererCompatibilityRow> createState() =>
+      _RendererCompatibilityRowState();
+}
+
+class _RendererCompatibilityRowState extends State<_RendererCompatibilityRow> {
+  RendererCompatibility? _setting;
+  bool _readFailed = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (_readFailed) setState(() => _readFailed = false);
+    try {
+      final setting = await getRendererCompatibility();
+      if (mounted) setState(() => _setting = setting);
+    } catch (_) {
+      if (mounted) setState(() => _readFailed = true);
+    }
+  }
+
+  Future<void> _save(bool enabled) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await setRendererCompatibility(enabled);
+      if (!mounted) return;
+      setState(() => _setting = (enabled: enabled, automatic: false));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('完全退出应用再打开后，将${enabled ? '开启' : '关闭'}兼容渲染模式')),
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('未能保存兼容渲染设置，请重试')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final setting = _setting;
+    if (setting == null) {
+      return SettingsRow(
+        title: '兼容渲染模式',
+        icon: Icons.display_settings_outlined,
+        subtitle: _readFailed ? '未能读取设置，点按重试' : '正在读取设置…',
+        onTap: _readFailed ? _load : null,
+        showChevron: false,
+      );
+    }
+    return SettingsToggleRow(
+      key: const ValueKey('settings-renderer-compatibility'),
+      icon: Icons.display_settings_outlined,
+      title: '兼容渲染模式',
+      description: setting.automatic
+          ? '此设备已自动开启兼容渲染，无法关闭'
+          : '遇到花屏或闪烁时可开启，可能影响流畅度。更改后请完全退出应用再打开。',
+      value: setting.automatic || setting.enabled,
+      optimistic: false,
+      onChanged: setting.automatic || _saving ? null : _save,
     );
   }
 }

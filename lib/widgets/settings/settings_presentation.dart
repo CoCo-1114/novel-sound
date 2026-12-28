@@ -86,6 +86,7 @@ enum SettingsItemId {
   unreadCount(Icons.mark_unread_chat_alt_rounded),
   shelfHeader(Icons.view_agenda_rounded),
   effects(Icons.speed_rounded),
+  rendererCompatibility(Icons.display_settings_rounded),
   themeAnimation(Icons.water_drop_rounded),
   tablet(Icons.tablet_mac_rounded),
   drama(Icons.movie_rounded),

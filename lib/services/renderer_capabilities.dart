@@ -52,6 +52,31 @@ Future<void> probeMemoryClass() async {
 const Duration rendererProbeTimeout = Duration(seconds: 2);
 
 const MethodChannel _rendererChannel = MethodChannel('fqapp/renderer');
+
+/// Android reads this preference before starting Flutter. The device policy
+/// can require compatibility rendering independently of the user's choice.
+typedef RendererCompatibility = ({bool enabled, bool automatic});
+
+Future<RendererCompatibility> getRendererCompatibility() async {
+  final result = await _rendererChannel
+      .invokeMapMethod<String, bool>('getRendererCompatibility')
+      .timeout(rendererProbeTimeout);
+  if (result case {
+    'enabled': final bool enabled,
+    'automatic': final bool automatic,
+  }) {
+    return (enabled: enabled, automatic: automatic);
+  }
+  throw const FormatException('Missing renderer compatibility state');
+}
+
+Future<void> setRendererCompatibility(bool enabled) async {
+  final saved = await _rendererChannel
+      .invokeMethod<bool>('setRendererCompatibility', enabled)
+      .timeout(rendererProbeTimeout);
+  if (saved != true) throw StateError('Renderer preference not saved');
+}
+
 Future<void>? _probeInFlight;
 bool _probeCompleted = false;
 int _probeEpoch = 0;

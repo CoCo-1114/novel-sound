@@ -53,6 +53,7 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
   ui.Image? _incoming;
   ui.FragmentShader? _shader;
   bool _failed = false;
+  int _captureGeneration = 0;
 
   @override
   void initState() {
@@ -60,7 +61,22 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
     unawaited(_capture());
   }
 
+  @override
+  void didUpdateWidget(ReaderPageRipple oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Rebuilding a chapter pager can replace its animation controller while
+    // the full-page overlay retains its key. Only the new turn may signal ready.
+    if (oldWidget.style == widget.style &&
+        identical(oldWidget.progress, widget.progress)) {
+      return;
+    }
+    _releaseTextures();
+    _failed = false;
+    unawaited(_capture());
+  }
+
   Future<void> _capture() async {
+    final generation = ++_captureGeneration;
     ui.Image? outgoing;
     ui.Image? incoming;
     ui.FragmentShader? shader;
@@ -73,7 +89,7 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
       final program = await programFuture;
       // Both boundaries must paint, including the incoming page underneath.
       await firstPaint;
-      if (!mounted) return;
+      if (!mounted || generation != _captureGeneration) return;
       final oldBoundary =
           _outgoingKey.currentContext!.findRenderObject()!
               as RenderRepaintBoundary;
@@ -102,7 +118,7 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
       );
       outgoing = images[0];
       incoming = images[1];
-      if (!mounted) return;
+      if (!mounted || generation != _captureGeneration) return;
       shader = program.fragmentShader();
       shader.setImageSampler(0, outgoing);
       shader.setImageSampler(1, incoming);
@@ -115,25 +131,31 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
       outgoing = null;
       incoming = null;
       shader = null;
-      widget.onReady();
     } catch (error, stack) {
-      if (!mounted) return;
+      if (!mounted || generation != _captureGeneration) return;
       debugPrint('Reader ${widget.style.name} unavailable: $error\n$stack');
       setState(() => _failed = true);
-      // A failed capture must still settle/commit or cancel the turn.
-      widget.onReady();
     } finally {
       shader?.dispose();
       outgoing?.dispose();
       incoming?.dispose();
     }
+    // A failed capture must still settle/commit or cancel the turn.
+    widget.onReady();
+  }
+
+  void _releaseTextures() {
+    _shader?.dispose();
+    _shader = null;
+    _outgoing?.dispose();
+    _outgoing = null;
+    _incoming?.dispose();
+    _incoming = null;
   }
 
   @override
   void dispose() {
-    _shader?.dispose();
-    _outgoing?.dispose();
-    _incoming?.dispose();
+    _releaseTextures();
     super.dispose();
   }
 

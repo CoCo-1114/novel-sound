@@ -27,13 +27,21 @@ UI_FILES = {
     "lib/models/shelf_view_state.dart", "lib/services/shelf_view_store.dart",
     "lib/services/classic_shelf_layout.dart", "lib/services/shelf_projection.dart",
 }
+# These widgets also exercise the Windows-only HEIF decoder.
+WINDOWS_IMAGE_UI = {
+    "lib/widgets/reader/heif_illustration_provider.dart",
+    "lib/widgets/reader/reader_downloaded_illustration.dart",
+    "lib/widgets/reader/reader_ideas_sheet.dart",
+    "lib/widgets/reader/reader_illustration.dart",
+    "lib/widgets/shelf/shelf_cover_image.dart",
+}
 DOC_DIRS = ("docs/", ".github/ISSUE_TEMPLATE/", ".github/pr-assets/", ".github/screenshots/")
 
 
 def targets_for(path):
-    if path.startswith(DOC_DIRS) or path in {
-        "README.md", "CONTRIBUTING.md", "LICENSE", ".github/pull_request_template.md"
-    }:
+    if path.startswith(DOC_DIRS) or path in {"README.md", "CONTRIBUTING.md", "DEVELOPMENT.md"}:
+        return set()
+    if path.endswith(".md") and (path.startswith("lib/") or Path(path).parent == Path(".github")):
         return set()
     # Every code change retains analysis and the complete Flutter test suite.
     common = {"dart"}
@@ -61,6 +69,10 @@ def targets_for(path):
             return common | {"windows", "macos", "linux"}
         if path == "lib/widgets/reader/reader_epub_surface.dart":
             return FULL
+        if path in WINDOWS_IMAGE_UI:
+            return common | UI | {"windows"}
+        if path.endswith(("_bridge.dart", "_channel.dart", "_ffi.dart")):
+            return FULL
         if path in UI_FILES or path.startswith(UI_DIRS + (
             "lib/pages/library_shelf_", "lib/pages/library_classic_",
         )):
@@ -75,6 +87,7 @@ def plan(paths, labels=()):
     for path in paths:
         targets.update(targets_for(path))
     for label in labels:
+        label = label.casefold()
         if label == "ci:full":
             return FULL.copy()
         if label in {"ci:" + platform for platform in PLATFORMS}:

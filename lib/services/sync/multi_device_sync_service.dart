@@ -1167,14 +1167,20 @@ class MultiDeviceSyncService extends ChangeNotifier
     // deletion into a fresh local add on next startup.
     await _persist(pending: desired.values);
     _pendingRecovery = desired.values;
+    var shelfValidated = false;
     try {
-      final shelfApplied = await ShelfStore.instance.applySyncedRecords(
-        incoming: backup.shelf,
-        acceptsCurrent: (shelf) => SyncSnapshot.fromBackup(
+      await ShelfStore.instance.reconcileSyncedRecords((shelf) {
+        final current = SyncSnapshot.fromBackup(
           LibraryBackup.capture(shelf: shelf, history: [], watched: {}),
-        ).sameDomain(_baseline, 's|'),
-      );
-      if (shelfApplied) _baseline.replaceDomain(desired, 's|');
+        );
+        final rows = current.sameDomain(_baseline, 's|')
+            ? backup.shelf
+            : desired.reconcileShelf(_baseline, current).toBackup().shelf;
+        shelfValidated = true;
+        return rows;
+      });
+      // Capture the racing local edits against the remote projection below.
+      _baseline.replaceDomain(desired, 's|');
       final libraryApplied = await LibraryStore.instance.applySyncedRecords(
         history: backup.history,
         watched: backup.watched,
@@ -1299,7 +1305,9 @@ class MultiDeviceSyncService extends ChangeNotifier
       await _persist();
       await _capture(); // Capture user writes that raced the conditional apply.
     } catch (_) {
-      if (snapshot != null) {
+      // Validation can fail on an oversized union before any store write.
+      // Rolling back then would discard edits made after the backup.
+      if (shelfValidated && snapshot != null) {
         try {
           await BackupSnapshotStore.instance.rollback(snapshot.id);
         } catch (_) {}

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:path/path.dart' as path;
 
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
@@ -722,16 +723,23 @@ class ShelfStore {
   static bool _knownCreationStatus(Object? value) =>
       value == 0 || value == 1 || value == 4;
 
-  /// One in-memory Hive batch: a user toggle after this starts wins naturally.
-  /// Null placeholders hide removed entries without an await/delete race.
   Future<bool> applySyncedRecords({
     required List<ShelfRecord> incoming,
     required bool Function(List<ShelfRecord>) acceptsCurrent,
-  }) async {
+  }) => reconcileSyncedRecords(
+    (current) => acceptsCurrent(current) ? incoming : null,
+  );
+
+  /// Resolve against the live rows and start the Hive batch without yielding.
+  /// Null skips the batch. A user toggle after putAll starts wins naturally.
+  Future<bool> reconcileSyncedRecords(
+    List<ShelfRecord>? Function(List<ShelfRecord> current) resolve,
+  ) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
     final current = records();
-    if (!acceptsCurrent(current)) return false;
+    final incoming = resolve(current);
+    if (incoming == null) return false;
     final writes = <String, dynamic>{
       for (final record in incoming)
         if (record.item.source == ShelfIdentity.fanqie)
@@ -742,7 +750,18 @@ class ShelfStore {
           (record.item.seriesId ?? record.item.id).startsWith('local_')) {
         continue;
       }
-      writes.putIfAbsent(keyOf(record.item), () => null);
+      final key = keyOf(record.item);
+      final next = writes.putIfAbsent(key, () => null);
+      // Backups omit device paths. Keep a picked cover only on this device
+      // when both records still describe the same manual cover slot.
+      if (next is Map &&
+          next['addedAt'] == record.addedAt.millisecondsSinceEpoch &&
+          next['cover'] == '' &&
+          record.editedFields.contains('cover') &&
+          _editedFields(next).contains('cover') &&
+          path.isAbsolute(record.item.cover)) {
+        next['cover'] = record.item.cover;
+      }
     }
     await box.putAll(writes);
     await box.flush();

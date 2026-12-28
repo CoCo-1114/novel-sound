@@ -1203,6 +1203,126 @@ void main() {
     );
 
     test(
+      'compatible sync keeps peer edits when a shelf refresh races apply',
+      () async {
+        const actor = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        const key = 's|book|one';
+        const otherKey = 's|book|two';
+        final localCover = '${directory.path}/shelf_covers/other.jpg';
+        final shelf = ShelfStore.instance;
+        final book = item('one').copyWith(creationStatus: 1);
+        final other = item('two');
+        final service = MultiDeviceSyncService.instance..resetForTesting();
+        final server = await SelfSignedWebDavServer.start();
+        try {
+          await shelf.add(book);
+          await shelf.add(other);
+          await service.initialize();
+          await service.configure({
+            'provider': 'webdav-compat',
+            'endpoint': server.rootUrl,
+            'username': server.username,
+            'password': server.password,
+            'allowInsecureTls': 'true',
+            'enabled': 'false',
+            'unifiedSyncConfirmed': 'true',
+          });
+          await HttpOverrides.runWithHttpOverrides(() async {
+            await service.sync();
+            expect(service.status, '同步完成');
+            final peer = service.documentForTesting.copy();
+            final edited = {
+              ...peer.visible[key]!,
+              'note': '远端备注',
+              'pinnedAt': 180,
+              'editedFields': ['note'],
+            };
+            peer.change(key, edited, actor: actor, wall: 200);
+            peer.change(
+              otherKey,
+              {
+                ...peer.visible[otherKey]!,
+                'note': '另一条远端备注',
+                'editedFields': ['note'],
+              },
+              actor: actor,
+              wall: 201,
+            );
+            final slot = SyncSlot(actor, 1, peer);
+            server.files['/fqapp/${slot.filename}'] = (
+              bytes: slot.encode(),
+              etag: '"peer"',
+            );
+            server.requests.clear();
+
+            // The second capture has already read the shelf. A status probe
+            // must not erase peer edits, but a racing manual edit should win.
+            var captures = 0;
+            service.preferencesProviderForTest = () async {
+              if (++captures == 2) {
+                await shelf.backfillMetadataBatch([
+                  book.copyWith(creationStatus: 0),
+                ]);
+                final original = shelf.recordOf(other)!;
+                await shelf.updateRecord(
+                  original.copyWith(
+                    item: original.item.copyWith(cover: localCover),
+                    note: '本地备注',
+                    editedFields: {'note', 'cover'},
+                  ),
+                  original: original,
+                );
+              }
+              return SharedPreferences.getInstance();
+            };
+            final expected = {...edited, 'creationStatus': 0};
+            void checkShelf() {
+              final local = SyncSnapshot.fromBackup(
+                backup(shelf: shelf.records()),
+              );
+              expect(local.values[key], expected);
+              expect(local.values[otherKey]?['note'], '本地备注');
+              expect(shelf.recordOf(other)!.item.cover, localCover);
+            }
+
+            await service.sync();
+            expect(service.status, '同步完成');
+            final put = server.requests.singleWhere(
+              (r) => r.startsWith('PUT '),
+            );
+            final path = put.substring(4);
+            final uploaded = SyncSlot.decode(
+              server.files[path]!.bytes,
+              path.split('/').last,
+            );
+            expect(uploaded.document.visible[key], expected);
+            expect(uploaded.document.visible[otherKey]?['note'], '本地备注');
+            expect(uploaded.document.visible[otherKey]?['cover'], isEmpty);
+            expect(
+              syncJson(uploaded.document.toJson()),
+              isNot(contains(localCover)),
+            );
+            checkShelf();
+
+            service.preferencesProviderForTest = null;
+            await service.sync();
+            expect(service.status, '同步完成');
+            expect(service.documentForTesting.visible[key], expected);
+            expect(
+              service.documentForTesting.visible[otherKey]?['note'],
+              '本地备注',
+            );
+            checkShelf();
+          }, _RealDavHttp());
+        } finally {
+          await service.shutdown();
+          service.resetForTesting();
+          await server.close();
+        }
+      },
+    );
+
+    test(
       'shelf status refresh and manual edits converge through WebDAV and Hive',
       () async {
         const key = 's|book|one';

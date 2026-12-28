@@ -38,12 +38,12 @@ import 'services/linux_platform.dart';
 import 'services/ios_platform.dart';
 
 import 'pages/home_page.dart';
-import 'pages/legado_import_link.dart';
 import 'pages/api_service_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_library_page.dart';
 import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
+import 'pages/legado_import_link.dart';
 import 'pages/mine_page.dart';
 import 'pages/plugin_source_pages.dart';
 import 'pages/theme_page.dart';

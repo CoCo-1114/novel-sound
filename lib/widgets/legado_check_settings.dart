@@ -72,6 +72,7 @@ class _LegadoCheckSettingsState extends State<LegadoCheckSettings> {
             '未勾选入口时自动选择搜索或发现。校验正文会先获取目录。快速校验只搜索，限时 15 秒。',
             style: Theme.of(context).textTheme.bodySmall,
           ),
+          const SizedBox(height: 16),
           TextFormField(
             initialValue: _keyword,
             decoration: const InputDecoration(
@@ -80,6 +81,7 @@ class _LegadoCheckSettingsState extends State<LegadoCheckSettings> {
             ),
             onChanged: (v) => _keyword = v,
           ),
+          const SizedBox(height: 16),
           TextFormField(
             initialValue: _concurrency,
             decoration: const InputDecoration(
@@ -89,6 +91,7 @@ class _LegadoCheckSettingsState extends State<LegadoCheckSettings> {
             keyboardType: TextInputType.number,
             onChanged: (v) => _concurrency = v,
           ),
+          const SizedBox(height: 16),
           TextFormField(
             initialValue: _timeout,
             decoration: const InputDecoration(
@@ -98,6 +101,7 @@ class _LegadoCheckSettingsState extends State<LegadoCheckSettings> {
             keyboardType: TextInputType.number,
             onChanged: (v) => _timeout = v,
           ),
+          const SizedBox(height: 6),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('按失败阶段标记分组'),

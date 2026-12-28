@@ -293,6 +293,12 @@ void main() {
       of: find.byType(LegadoCheckSettings),
       matching: find.byType(TextFormField),
     );
+    // Floating labels must not overlap the preceding helper text.
+    for (var i = 1; i < 3; i++) {
+      final previous = tester.getRect(fields.at(i - 1));
+      final next = tester.getRect(fields.at(i));
+      expect(next.top - previous.bottom, greaterThanOrEqualTo(12));
+    }
     await tester.ensureVisible(fields.at(1));
     await tester.enterText(fields.at(1), '3');
     await tap(tester, find.text('保存'));

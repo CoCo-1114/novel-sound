@@ -11,16 +11,25 @@ WORKFLOW = (Path(__file__).resolve().parents[1] / "workflows/pr-ci.yml").read_te
 GATE = textwrap.dedent(WORKFLOW.split("python3 -I - <<'PY'\n")[1].split("\n          PY")[0])
 
 
+SHARDS = tuple(f"dart_{i}" for i in range(6))
+
+
 class GateTest(unittest.TestCase):
     def check_gate(self, targets, passing, *, children=None, overrides=None, plan="success", ok=True):
         results = {
             job: {"result": "success" if job in passing else "skipped"}
             for job in ("format", "android", "ios", "linux", "macos", "windows")
         }
-        for workflow, checks in (("android", ("dart", "apk", "runtime")), ("ios", ("simulator", "device"))):
-            results[workflow]["outputs"] = {
-                key: (children or {}).get(key, "success") for key in checks
-            }
+        for workflow, checks in (("android", (*SHARDS, "apk", "runtime")), ("ios", ("simulator", "device"))):
+            outputs = dict.fromkeys(checks, "success") if workflow in passing else {}
+            for key, result in (children or {}).items():
+                if key not in checks:
+                    continue
+                if result is None:
+                    outputs.pop(key, None)
+                else:
+                    outputs[key] = result
+            results[workflow]["outputs"] = outputs
         for name, result in (overrides or {}).items():
             results[name]["result"] = result
         results["plan"] = {"result": plan, "outputs": {"targets": json.dumps(targets)}}
@@ -55,10 +64,21 @@ class GateTest(unittest.TestCase):
     def test_required_child_jobs(self):
         self.check_gate(["format", "dart", "simulator"], ["format", "android", "ios"],
                         children={"apk": "skipped", "runtime": "skipped", "device": "skipped"})
-        for child in ("dart", "apk", "runtime", "simulator", "device"):
-            for result in ("skipped", "", "failure", "cancelled"):
+        for child in (*SHARDS, "apk", "runtime", "simulator", "device"):
+            for result in (None, "skipped", "", "failure", "cancelled"):
                 self.check_gate(["format", "dart", "android", "simulator", "ios"],
                                 ["format", "android", "ios"], children={child: result}, ok=False)
+
+    def test_shards_publish_distinct_success_outputs_after_testing(self):
+        android = (Path(__file__).resolve().parents[1] / "workflows/android-apk.yml").read_text()
+        self.assertIn("shard: [0, 1, 2, 3, 4, 5]", android)
+        for i, name in enumerate(SHARDS):
+            self.assertIn(f"{name}:\n        value: ${{{{ jobs.dart-gate.outputs.shard_{i} }}}}", android)
+            self.assertIn(f"shard_{i}: ${{{{ steps.tests.outputs.shard_{i} }}}}", android)
+        test_step = android.split("        id: tests\n")[1]
+        self.assertLess(test_step.index("flutter test --no-pub"), test_step.index("shard_%s=success"))
+        self.check_gate(["format", "dart"], ["format", "android"],
+                        children={"dart_4": None}, ok=False)
 
     def test_merge_source_and_metadata(self):
         self.assertIn("source_sha: ${{ github.sha }}", WORKFLOW)

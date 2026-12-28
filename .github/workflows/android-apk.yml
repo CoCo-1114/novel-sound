@@ -45,8 +45,18 @@ on:
       - '!test/**/*.md'
   workflow_call:
     outputs:
-      dart:
-        value: ${{ jobs.dart-gate.outputs.status }}
+      dart_0:
+        value: ${{ jobs.dart-gate.outputs.shard_0 }}
+      dart_1:
+        value: ${{ jobs.dart-gate.outputs.shard_1 }}
+      dart_2:
+        value: ${{ jobs.dart-gate.outputs.shard_2 }}
+      dart_3:
+        value: ${{ jobs.dart-gate.outputs.shard_3 }}
+      dart_4:
+        value: ${{ jobs.dart-gate.outputs.shard_4 }}
+      dart_5:
+        value: ${{ jobs.dart-gate.outputs.shard_5 }}
       apk:
         value: ${{ jobs.apk.outputs.status }}
       runtime:
@@ -750,8 +760,15 @@ jobs:
   # every test/**/*_test.dart file (guarded for exact union equality, no skips
   # or duplicates), covering the same full run as `scripts/test_quick.sh --all`.
   dart-gate:
+    # Matrix outputs are merged by name. Each runner writes only its own key
+    # after flutter test succeeds so a missing shard cannot be masked.
     outputs:
-      status: ${{ job.status }}
+      shard_0: ${{ steps.tests.outputs.shard_0 }}
+      shard_1: ${{ steps.tests.outputs.shard_1 }}
+      shard_2: ${{ steps.tests.outputs.shard_2 }}
+      shard_3: ${{ steps.tests.outputs.shard_3 }}
+      shard_4: ${{ steps.tests.outputs.shard_4 }}
+      shard_5: ${{ steps.tests.outputs.shard_5 }}
     name: dart-gate (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     strategy:
       fail-fast: false
@@ -879,6 +896,7 @@ jobs:
       # --concurrency defaults to half the cores; each shard owns its own
       # 4-vCPU runner, so 4 keeps every core busy.
       - name: Test
+        id: tests
         env:
           SHARD_INDEX: ${{ matrix.shard }}
         run: |
@@ -886,3 +904,4 @@ jobs:
           printf 'Running shard %s (%d test files)...\n' "$SHARD_INDEX" "${#shard_files[@]}"
           test "${#shard_files[@]}" -gt 0
           flutter test --no-pub --concurrency=4 --reporter compact "${shard_files[@]}"
+          printf 'shard_%s=success\n' "$SHARD_INDEX" >> "$GITHUB_OUTPUT"

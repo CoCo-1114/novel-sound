@@ -12,7 +12,7 @@ concurrency:
   # Metadata-only edits must not cancel a real validation.
   group: >-
     pr-validation-${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) ||
-    (github.event.label && !startsWith(github.event.label.name, 'ci:'))) &&
+    (github.event.label && !contains(fromJSON('["ci:full","ci:android","ci:ios","ci:windows","ci:macos","ci:linux"]'), github.event.label.name))) &&
     github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
@@ -20,7 +20,7 @@ jobs:
   plan:
     if: >-
       (github.event.action != 'edited' || github.event.changes.base.ref.from) &&
-      (github.event.label == null || startsWith(github.event.label.name, 'ci:'))
+      (github.event.label == null || contains(fromJSON('["ci:full","ci:android","ci:ios","ci:windows","ci:macos","ci:linux"]'), github.event.label.name))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -118,7 +118,7 @@ jobs:
           if expected - passed or failed:
               raise SystemExit(f"Missing or unsuccessful checks: {sorted((expected - passed) | failed)}")
           for target, workflow, checks in (
-              ("dart", "android", ("dart",)),
+              ("dart", "android", [f"dart_{i}" for i in range(6)]),
               ("android", "android", ("apk", "runtime")),
               ("simulator", "ios", ("simulator",)),
               ("ios", "ios", ("device",)),

@@ -49,6 +49,25 @@ jobs:
           node-version: '22'
           cache: npm
 
+      # These tests cover workflow and local tooling changes even when the
+      # planner correctly omits all application builds.
+      - name: Check PR helper scripts and workflow contracts
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: |
+          python3 -m unittest discover -s test -p pr_history_guard_test.py
+          node --test test/build_rust_backend_scripts_test.cjs
+          if [[ -f scripts/dump_ui.py ]]; then python3 -m py_compile scripts/dump_ui.py; fi
+          if [[ -f scripts/test_quick.sh ]]; then bash -n scripts/test_quick.sh; fi
+
+      - name: Parse the MuMu measurement script without running it
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && hashFiles('scripts/measure_mumu_listening.ps1') != ''
+        shell: pwsh
+        run: |
+          $parseErrors = $null
+          $path = (Resolve-Path scripts/measure_mumu_listening.ps1).Path
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
+
       # The formatter discovers files again below. Only omit the SDK when
       # the complete PR diff rules out Dart sources and package inputs.
       # On Git errors, pushes, or manual runs keep the existing full setup.

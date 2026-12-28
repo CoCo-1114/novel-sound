@@ -2232,14 +2232,17 @@ class _RenderSpacedLines extends RenderProxyBox {
         ? null
         : _ParagraphRecording.capture(child!, size);
     try {
-      for (var i = f.firstLine; i <= f.lastLine; i++) {
-        final line = f.block.lines[i];
+      for (var i = f.firstLine; i <= f.lastLine;) {
+        final top = f.block.lines[i].top;
         final shift = f.shiftForLine(i);
+        do {
+          i++;
+        } while (i <= f.lastLine && f.shiftForLine(i) == shift);
         final rect = Rect.fromLTWH(
           0,
-          line.top - f.sourceTop + shift,
+          top - f.sourceTop + shift,
           size.width,
-          line.height,
+          f.block.lines[i - 1].bottom - top,
         );
         context.pushClipRect(needsCompositing, offset, rect, (context, origin) {
           if (picture == null) {

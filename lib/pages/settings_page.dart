@@ -27,6 +27,7 @@ import '../services/desktop_volume_boost.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
+import '../services/quality_memory.dart';
 import '../services/book_open_preferences.dart';
 import '../services/classic_shelf_header_preferences.dart';
 import '../services/shelf_view_store.dart';
@@ -482,6 +483,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   _dramaFeatureItem(),
                   if (dramaVisible) ...[
                     if (!isMediaDesktop) _playerLayoutItem(),
+                    _dramaPlaybackQualityItem(),
                     _muteWhenColdStartItem(),
                     if (isMediaDesktop) _videoGainItem(),
                     if (isAndroidPlatform) ...[
@@ -1616,6 +1618,61 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   // ── 短剧 ──────────────────────────────────────────────────────────────
+
+  SettingsItem _dramaPlaybackQualityItem() {
+    const title = '默认清晰度';
+    const icon = LucideIcons.monitor_play;
+    return SettingsItem(
+      id: SettingsItemId.dramaPlaybackQuality,
+      icon: icon,
+      title: title,
+      subtitle: '短剧在线播放画质',
+      keywords: [
+        '默认播放清晰度',
+        '短剧全局清晰度',
+        '全局画质',
+        '短剧清晰度',
+        '默认画质',
+        '短剧画质',
+        '分辨率',
+        for (final choice in DramaPlaybackQuality.values) choice.label,
+      ],
+      rowBuilder: (context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ValueListenableBuilder<DramaPlaybackQuality>(
+            valueListenable: QualityMemory.preference,
+            builder: (context, value, _) =>
+                GlassSettingMenu<DramaPlaybackQuality>(
+                  key: const ValueKey('settings-drama-playback-quality'),
+                  icon: icon,
+                  label: title,
+                  value: value,
+                  options: {
+                    for (final choice in DramaPlaybackQuality.values)
+                      choice: choice.label,
+                  },
+                  reduceMotion: MediaQuery.disableAnimationsOf(context),
+                  onChanged: (choice) async {
+                    try {
+                      await QualityMemory.setPreference(choice);
+                    } catch (_) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('默认清晰度保存失败，已保留原设置')),
+                      );
+                    }
+                  },
+                ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: SettingsHint('下次播放生效，手动选择优先。下载设置不变。', fontSize: 12.5),
+          ),
+        ],
+      ),
+    );
+  }
 
   SettingsItem _dramaPreloadItem({bool wifiOnly = false}) {
     final prefs = DramaCachePreferences.instance;

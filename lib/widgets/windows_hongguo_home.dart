@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -299,27 +300,24 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                               ],
                             ),
                           ),
-                          const SizedBox(height: 12),
-                          Material(
-                            color: const Color(0xf01c1c24),
-                            borderRadius: BorderRadius.circular(20),
-                            child: Wrap(
-                              alignment: WrapAlignment.center,
-                              children: [
-                                for (var i = 0; i < widget.channels.length; i++)
-                                  TextButton(
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: Colors.white,
-                                      minimumSize: const Size(54, 36),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                      ),
-                                    ),
+                          const SizedBox(height: 14),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              for (
+                                var i = 0;
+                                i < widget.channels.length;
+                                i++
+                              ) ...[
+                                if (i > 0) const SizedBox(width: 6),
+                                Flexible(
+                                  child: _ChannelButton(
+                                    label: widget.channels[i],
                                     onPressed: () => widget.onChannel(i),
-                                    child: Text(widget.channels[i]),
                                   ),
+                                ),
                               ],
-                            ),
+                            ],
                           ),
                         ],
                       ),
@@ -414,60 +412,140 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
     return Semantics(
       button: true,
       label: '打开${item.title}',
-      child: Material(
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        elevation: 10,
-        shadowColor: const Color(0x44000000),
-        color: const Color(0xff24242c),
-        child: InkWell(
-          onTap: () => widget.onOpen(item),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              StoryCover(item: item, cacheWidth: 420),
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.center,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Color(0xee000000)],
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x1a100e20),
+              offset: Offset(0, 5),
+              blurRadius: 14,
+              spreadRadius: -3,
+            ),
+          ],
+        ),
+        child: Material(
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          color: const Color(0xff24242c),
+          child: InkWell(
+            onTap: () => widget.onOpen(item),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                StoryCover(item: item, cacheWidth: 420),
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.center,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.transparent, Color(0xee000000)],
+                    ),
                   ),
                 ),
-              ),
-              Positioned(
-                left: 12,
-                right: 10,
-                bottom: 12,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 14,
-                      ),
-                    ),
-                    if (item.ep.isNotEmpty)
+                Positioned(
+                  left: 12,
+                  right: 10,
+                  bottom: 12,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        '● ${item.ep}',
-                        style: TextStyle(
-                          color: wing == 0
-                              ? const Color(0xffff8d81)
-                              : const Color(0xffa58aff),
-                          fontSize: 12,
+                        item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
                         ),
                       ),
-                  ],
+                      if (item.ep.isNotEmpty)
+                        Text(
+                          '● ${item.ep}',
+                          style: TextStyle(
+                            color: wing == 0
+                                ? const Color(0xffff8d81)
+                                : const Color(0xffa58aff),
+                            fontSize: 12,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _ChannelButton extends StatelessWidget {
+  const _ChannelButton({required this.label, required this.onPressed});
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final (icon, accent) = switch (label) {
+      '小说' => (LucideIcons.book_open, const Color(0xffffa498)),
+      '听书' => (LucideIcons.headphones, const Color(0xffffca8e)),
+      '短剧' => (LucideIcons.clapperboard, const Color(0xffc4a7ff)),
+      '漫剧' => (LucideIcons.tv_minimal, const Color(0xff9dbeff)),
+      '漫画' => (LucideIcons.panels_top_left, const Color(0xff8ddaca)),
+      _ => (LucideIcons.layout_grid, Colors.white70),
+    };
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 84),
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final showIcon =
+              bounds.maxWidth >=
+              32 + MediaQuery.textScalerOf(context).scale(13) * label.length;
+          return TextButton(
+            onPressed: onPressed,
+            style:
+                TextButton.styleFrom(
+                  backgroundColor: const Color(0xff202028),
+                  foregroundColor: const Color(0xfff7f6fb),
+                  overlayColor: accent,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  minimumSize: const Size(0, 36),
+                  visualDensity: VisualDensity.standard,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ).copyWith(
+                  side: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.focused) ||
+                        states.contains(WidgetState.hovered)) {
+                      return BorderSide(color: accent);
+                    }
+                    return const BorderSide(color: Color(0xff3a3944));
+                  }),
+                ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (showIcon) ...[
+                  Icon(icon, size: 15, color: accent),
+                  const SizedBox(width: 6),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

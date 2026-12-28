@@ -13,7 +13,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   Future<Set<String>>? _tocCachedIdsFuture;
   Future<List<AiChapterCheckStatus>>? _tocAiStatusesFuture;
   final _tocWordCounts = <String, int>{};
-  final ScrollController _scrollController = ScrollController();
+  final _scrollController = ReaderScrollController();
   Timer? _saveTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数：dispose 时注销，避免 KILL
   // 到达时调用已 dispose 页面的保存。

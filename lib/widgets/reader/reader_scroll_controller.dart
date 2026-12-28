@@ -32,26 +32,29 @@ class _AutoScrollActivity extends ScrollActivity {
   _AutoScrollActivity(super.delegate);
 
   double remainder = 0;
-  double _previous = 0;
-  double _beforePrevious = 0;
+  double _typical = 0;
   double _deferred = 0;
+  double _recoveryStep = 0;
 
-  // The ticker reports elapsed time, including missed frames. Spread an
-  // isolated long frame over subsequent ticks instead of jumping ahead.
-  // Use the larger of the last two raw steps so a single short interval
-  // doesn't trigger smoothing and a sustained rate change takes effect.
+  // Estimate the cadence without letting one stall set the next frame's
+  // budget. Adapt to sustained changes in the display's refresh rate.
   double smoothStep(double delta) {
-    final typical = math.max(_previous, _beforePrevious);
-    final warmedUp = _beforePrevious > 0;
-    _beforePrevious = _previous;
-    _previous = delta;
-    if (!warmedUp) return delta;
-
-    final step = math.min(2 * typical, delta + math.min(_deferred, delta / 4));
-    // Limit recovery to four frames of travel. Never chase a long stall or
-    // carry deferred movement into a new gesture or reading session.
-    _deferred = (_deferred + (delta - step)).clamp(0, 4 * typical);
-    return step;
+    if (delta <= 0) return delta;
+    final typical = _typical == 0 ? delta : _typical;
+    final limit = 2 * typical;
+    // Let the estimate rise faster than the displayed step when slow
+    // frames recur, so the catch-up budget can track the actual cadence.
+    _typical = typical + (math.min(delta, 3 * typical) - typical) / 4;
+    if (delta > limit) {
+      // Cap only the excess from this stall. Capping the accumulated balance
+      // loses distance whenever dropped frames repeat before recovery ends.
+      _deferred += math.min(delta - limit, 4 * typical);
+      _recoveryStep = _deferred / 16;
+      return limit;
+    }
+    final extra = math.min(_deferred, math.min(_recoveryStep, limit - delta));
+    _deferred -= extra;
+    return delta + extra;
   }
 
   @override

@@ -4,11 +4,140 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_scroll_controller.dart';
 
 import 'support/fakes.dart';
 
 void main() {
+  testWidgets('周期性丢帧后自动阅读不持续变慢', (tester) async {
+    final controller = ReaderScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SingleChildScrollView(
+          controller: controller,
+          child: const SizedBox(height: 2000),
+        ),
+      ),
+    );
+    // 120 Hz, 750 dp per 10 seconds, with every fifth tick spanning four frames.
+    for (var i = 0; i < 150; i++) {
+      for (final ticks in [1, 1, 1, 1, 4]) {
+        controller.advance(ticks * .625);
+      }
+    }
+    for (var i = 0; i < 16; i++) {
+      controller.advance(.625);
+    }
+    expect(controller.offset, closeTo(760, 1 / tester.view.devicePixelRatio));
+    controller.stopAutoScroll();
+
+    // Adjacent long frames must not amplify the second jump. After
+    // recovery, a sustained switch to 60 Hz and back must not lose travel.
+    final before = controller.offset;
+    for (final ticks in [1, 1, 6, 6]) {
+      final previous = controller.offset;
+      controller.advance(ticks.toDouble());
+      expect(controller.offset - previous, lessThan(ticks == 6 ? 6 : 2));
+    }
+    for (final ticks in [1, 2, 1]) {
+      for (var i = 0; i < 20; i++) {
+        controller.advance(ticks.toDouble());
+      }
+    }
+    expect(
+      controller.offset - before,
+      closeTo(94, 1 / tester.view.devicePixelRatio),
+    );
+    controller.stopAutoScroll();
+  });
+
+  Future<ReaderScrollController> openTwoChapters(
+    WidgetTester tester, {
+    required bool joined,
+  }) async {
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(1200, 2400);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({
+      'reader_page_mode': 'scroll',
+      'reader_auto_read_page_mode': 'scroll',
+      'reader_auto_turn_seconds': 10,
+      'reader_scroll_chapter_mode': joined ? 'joined' : 'replace',
+    });
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: ReaderPage(
+          bookId: 'two-chapters',
+          title: '跨章测试',
+          chapters: [
+            Chapter(itemId: 'c1', title: '第一章', volumeName: '正文'),
+            Chapter(itemId: 'c2', title: '第二章', volumeName: '正文'),
+          ],
+          startIndex: 0,
+          readerStore: MemoryReaderStore(),
+          chapterCache: MemoryChapterCache(),
+          chapterLoader: (chapter) async => joined && chapter.itemId == 'c2'
+              ? '全书完。'
+              : '${chapter.title}，清晨的风从窗边吹来，带着山间草木的清香。\n\n' * 40,
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-page-surface')));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-classic-auto-entry')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final list = find.byKey(
+      ValueKey(
+        joined ? 'reader-joined-paragraph-list' : 'reader-paragraph-list',
+      ),
+    );
+    return tester.widget<ScrollView>(list).controller!
+        as ReaderScrollController;
+  }
+
+  testWidgets('连章末章不足一屏时抵达书尾停止自动滚动', (tester) async {
+    final controller = await openTwoChapters(tester, joined: true);
+    final joined = tester.state<ReaderJoinedScrollState>(
+      find.byType(ReaderJoinedScroll),
+    );
+    final end = controller.position.maxScrollExtent;
+    expect(joined.chapterAt(1), isNotNull);
+    expect(joined.chapterStart(1), greaterThan(end));
+    controller.jumpTo(end - 2);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(controller.offset, closeTo(end, .01));
+    expect(controller.position.isScrollingNotifier.value, isFalse);
+    expect(find.text('没有下一页'), findsOneWidget);
+  });
+
+  testWidgets('单章越界换章后手指仍按住时不重启自动滚动', (tester) async {
+    final controller = await openTwoChapters(tester, joined: false);
+    controller.jumpTo(controller.position.maxScrollExtent - 10);
+    final finger = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
+    );
+    await finger.moveBy(const Offset(0, -50));
+    await tester.pump();
+    await finger.moveBy(const Offset(0, -120));
+    for (var i = 0; i < 35; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(controller.offset, closeTo(0, .01));
+    await finger.up();
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(controller.offset, greaterThan(0));
+  });
+
   testWidgets('自动滚动分摊偶发长帧，手势接管后不补走旧位移', (tester) async {
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.resetDevicePixelRatio);

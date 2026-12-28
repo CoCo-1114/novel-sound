@@ -197,6 +197,14 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   bool get nextChapterLoadFailed =>
       _chapters.isNotEmpty && _errors.contains(_chapters.lastKey()! + 1);
 
+  // A short final chapter can fit below the top visible chapter. Wait for
+  // layout to extend the old scroll extent before deciding we are at the end.
+  bool get lastChapterLaidOut =>
+      !_adjusting &&
+      !_scheduled &&
+      _pendingCorrection == 0 &&
+      _chapters.containsKey(widget.chapterCount - 1);
+
   _ChapterRows _rows(JoinedReaderChapter chapter) {
     final layout = chapter.layout;
     final cached = _measuredRows[layout];

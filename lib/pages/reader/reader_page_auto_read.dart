@@ -96,7 +96,8 @@ extension _ReaderPageAutoRead on _ReaderPageState {
   }
 
   void _resumeAutoReadAfterMenu() {
-    if (_routeCurrent &&
+    if (_autoReadPointers.isEmpty &&
+        _routeCurrent &&
         _appActive &&
         !_controlsVisible &&
         !_readerPanelOpen &&
@@ -290,7 +291,8 @@ extension _ReaderPageAutoRead on _ReaderPageState {
       final position = _scrollController.position;
       final atEnd = position.pixels >= position.maxScrollExtent - .01;
       if (atEnd) {
-        if (_index >= _chapters.length - 1) {
+        if (_index >= _chapters.length - 1 ||
+            (_joined && _joinedKey.currentState?.lastChapterLaidOut == true)) {
           _stopAutoReadAtBookEnd();
           return false;
         }

@@ -1,0 +1,170 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/widgets/reader/reader_scroll_controller.dart';
+
+import 'support/fakes.dart';
+
+void main() {
+  testWidgets('非整数倍率下慢速滚动保留余量，拖动换向不漂移并能抵达小数边界', (tester) async {
+    const scale = 2.625;
+    tester.view.devicePixelRatio = scale;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = ReaderScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SingleChildScrollView(
+          controller: controller,
+          child: const SizedBox(height: 900.2, child: Text('正文')),
+        ),
+      ),
+    );
+    final text = find.text('正文');
+    final top = tester.getTopLeft(text).dy;
+    for (var i = 1; i <= 60; i++) {
+      controller.advance(0.05);
+      await tester.pump();
+      final moved = (top - tester.getTopLeft(text).dy) * scale;
+      expect(moved, closeTo((i * 0.05 * scale).round(), 1e-6));
+    }
+    controller.stopAutoScroll();
+    expect(controller.position.isScrollingNotifier.value, isFalse);
+
+    // A restored text anchor need not lie on a physical pixel. The first
+    // movement must translate every line by the same whole pixel count.
+    controller.jumpTo(10.15);
+    await tester.pump();
+    final restored = controller.offset;
+    controller.advance(1 / scale);
+    await tester.pump();
+    expect((controller.offset - restored) * scale, closeTo(1, 1e-6));
+    controller.stopAutoScroll();
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(Scrollable)),
+    );
+    await gesture.moveBy(const Offset(0, -40));
+    await tester.pump();
+    final start = controller.offset;
+    final shift = (start - restored) * scale;
+    expect(shift, closeTo(shift.round(), 1e-6));
+    for (final dy in [-0.1, 0.1]) {
+      for (var i = 1; i <= 20; i++) {
+        await gesture.moveBy(Offset(0, dy));
+        await tester.pump();
+        final expected = dy < 0 ? i * 0.1 : (20 - i) * 0.1;
+        expect(controller.offset - start, closeTo(expected, 0.5 / scale));
+      }
+    }
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    final end = controller.position.maxScrollExtent;
+    controller.jumpTo(end - 0.4);
+    for (var i = 0; i < 12; i++) {
+      controller.advance(0.05);
+    }
+    expect(controller.offset, end);
+    controller.stopAutoScroll();
+  });
+
+  for (final joined in [true, false]) {
+    testWidgets('${joined ? '连章' : '单章'}自动滚动在高刷屏上连续移动，拖动后恢复', (tester) async {
+      const scale = 3.0;
+      const seconds = 10;
+      tester.view.devicePixelRatio = scale;
+      tester.view.physicalSize = const Size(1200, 2400);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({
+        'reader_page_mode': 'scroll',
+        'reader_auto_read_page_mode': 'scroll',
+        'reader_auto_turn_seconds': seconds,
+        'reader_scroll_chapter_mode': joined ? 'joined' : 'replace',
+      });
+      var starts = 0;
+      var ends = 0;
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: NotificationListener<ScrollNotification>(
+            onNotification: (event) {
+              if (event is ScrollStartNotification) starts++;
+              if (event is ScrollEndNotification) ends++;
+              return false;
+            },
+            child: ReaderPage(
+              bookId: 'smooth-scroll',
+              title: '滚动测试',
+              chapters: [Chapter(itemId: 'c1', title: '第一章', volumeName: '正文')],
+              startIndex: 0,
+              readerStore: MemoryReaderStore(),
+              chapterCache: MemoryChapterCache(),
+              chapterLoader: (_) async => '清晨的风从窗边吹来，带着山间草木的清香。\n\n' * 60,
+            ),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      final surface = find.byKey(const ValueKey('reader-page-surface'));
+      await tester.tap(surface);
+      await pumpReaderAndSettle(tester);
+      starts = ends = 0;
+      await tester.tap(find.byKey(const ValueKey('reader-classic-auto-entry')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final list = find.byKey(
+        ValueKey(
+          joined ? 'reader-joined-paragraph-list' : 'reader-paragraph-list',
+        ),
+      );
+      final position = tester.widget<ScrollView>(list).controller!.position;
+      const frame = Duration(microseconds: 8333);
+      await tester.pump(frame);
+      final initial = position.pixels;
+      final step =
+          position.viewportDimension *
+          frame.inMicroseconds /
+          Duration.microsecondsPerSecond /
+          seconds;
+      // A 750 logical pixel viewport moves about 1.875 physical pixels per
+      // frame. Movement must stay aligned without losing the fractional part.
+      for (var i = 1; i <= 24; i++) {
+        final previous = position.pixels;
+        await tester.pump(frame);
+        expect(position.pixels - previous, greaterThan(0));
+        final physical = position.pixels * scale;
+        expect(physical, closeTo(physical.round(), 1e-6));
+        expect(position.pixels - initial, closeTo(i * step, 1 / scale));
+      }
+      expect(starts, 1);
+      expect(ends, 0);
+
+      final beforeDrag = position.pixels;
+      final gesture = await tester.startGesture(tester.getCenter(surface));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(position.pixels, beforeDrag);
+      expect(ends, 1);
+      await gesture.moveBy(const Offset(0, -40));
+      await tester.pump();
+      await gesture.moveBy(const Offset(0, -60.2));
+      await tester.pump();
+      final dragged = position.pixels;
+      expect(dragged, greaterThan(beforeDrag));
+      expect(dragged * scale, closeTo((dragged * scale).round(), 1e-6));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(position.pixels, dragged);
+      await gesture.up();
+      await tester.pump();
+      await tester.pump(frame);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        position.pixels - dragged,
+        closeTo(position.viewportDimension / seconds / 10, 1),
+      );
+    });
+  }
+}

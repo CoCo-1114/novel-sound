@@ -435,13 +435,16 @@ final _readerResumeCacheProvider = Provider<_ReaderResumeCache>((ref) {
 class _ReaderResumeCache with WidgetsBindingObserver {
   _ReaderResumeCache() {
     WidgetsBinding.instance.addObserver(this);
-    PaintingBinding.instance.systemFonts.addListener(_clear);
-    AppLocaleService.instance.preference.addListener(_clear);
+    PaintingBinding.instance.systemFonts.addListener(_textMetricsChanged);
+    AppLocaleService.instance.preference.addListener(_textMetricsChanged);
   }
 
   // A font change or memory warning during the visit must not resurrect the
   // invalidated measurements when the user leaves the reader.
   int generation = 0;
+  // Font and locale changes also invalidate lines already handed to a sliced
+  // layout. Memory pressure and backgrounding only evict the handoff cache.
+  int textMetricsRevision = 0;
   (String, String, String)? _key;
   ReaderResumeLines? _lines;
   Timer? _expiry;
@@ -473,18 +476,23 @@ class _ReaderResumeCache with WidgetsBindingObserver {
     _discard();
   }
 
+  void _textMetricsChanged() {
+    textMetricsRevision++;
+    _clear();
+  }
+
   void dispose() {
     _clear();
     WidgetsBinding.instance.removeObserver(this);
-    PaintingBinding.instance.systemFonts.removeListener(_clear);
-    AppLocaleService.instance.preference.removeListener(_clear);
+    PaintingBinding.instance.systemFonts.removeListener(_textMetricsChanged);
+    AppLocaleService.instance.preference.removeListener(_textMetricsChanged);
   }
 
   @override
   void didHaveMemoryPressure() => _clear();
 
   @override
-  void didChangeLocales(List<Locale>? locales) => _clear();
+  void didChangeLocales(List<Locale>? locales) => _textMetricsChanged();
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {

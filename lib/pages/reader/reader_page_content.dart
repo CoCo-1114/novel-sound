@@ -120,6 +120,7 @@ extension _ReaderPageContent on _ReaderPageState {
           }
           return Center(
             child: CircularProgressIndicator(
+              key: const ValueKey('reader-layout-progress'),
               color: preset.paletteOf(context).accentColor,
             ),
           );

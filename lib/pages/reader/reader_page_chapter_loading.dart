@@ -1976,7 +1976,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     ReaderLayoutSpec spec,
     bool bubblesVisible,
   ) =>
-      '${chapter.itemId}@${chapter.version}@${spec.hashCode}@$bubblesVisible@$_readerSceneRevision@${ReaderHighlightRuleStore.instance.revision}@${ReaderCharacterStore.instance.revision}';
+      '${chapter.itemId}@${chapter.version}@${spec.hashCode}@$bubblesVisible'
+      '@$_readerSceneRevision@${ReaderHighlightRuleStore.instance.revision}'
+      '@${ReaderCharacterStore.instance.revision}@${_resumeCache?.textMetricsRevision ?? 0}';
 
   bool _preparedJobStillValid(_PreparedLayoutJob job) {
     if (!mounted || _nativeEpub || _joined || _chapters.isEmpty) return false;

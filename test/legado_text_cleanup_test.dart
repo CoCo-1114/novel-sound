@@ -19,7 +19,7 @@ void main() {
     expect(cleanLegadoIntro('　$intro\r\n'), intro);
   });
 
-  test('只删除独占整行的书站水印，支持混合空白、全角字符与零宽空格', () {
+  test('独占整行的书站水印支持混合空白、全角字符与零宽空格', () {
     expect(
       cleanLegadoParagraphs(
         '　第一段。\r\n笔%趣%阁www.bi q u ge.info\r\n'
@@ -28,6 +28,16 @@ void main() {
         '　第二段。　',
       ),
       ['第一段。', '第二段。'],
+    );
+  });
+
+  test('飘然文学将混排水印直接拼在句末，保留整句和相邻段落', () {
+    expect(
+      cleanLegadoParagraphs(
+        '第一段。\n第二段。笔％趣％阁www.biｑｕge.info\n'
+        '下一句！　笔%趣%阁www.bi q u ge.info\n最后一句。',
+      ),
+      ['第一段。', '第二段。', '下一句！', '最后一句。'],
     );
   });
 
@@ -54,6 +64,10 @@ void main() {
       'www.example.org',
       '作者有话说：请收藏本站：https://example.org/',
       '“笔%趣%阁www.bi q u ge.info”是他留下的唯一线索。',
+      '他说。笔％趣％阁www.biｑｕge.info 是他留下的线索。',
+      '见作者主页。笔趣阁www.biquge.info',
+      '末尾没有地址。笔％趣％阁',
+      '测试笔％趣％阁www.biｑｕge.info',
       '笔趣阁www.biquge.info 上的文章是我写的。',
       '笔趣阁 https://example.org/author/123',
       '他在　书里写了 <p> 和 &lt;br&gt;。',

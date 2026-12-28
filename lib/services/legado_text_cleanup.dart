@@ -19,7 +19,20 @@ String cleanLegadoIntro(String raw) {
 /// angle brackets or character entities in novel text as HTML a second time.
 List<String> cleanLegadoParagraphs(String text) => splitChapterParagraphs(
   text,
-).where((line) => !_isSiteWatermark(line)).toList(growable: false);
+).map(_cleanParagraph).where((line) => line.isNotEmpty).toList(growable: false);
+
+// A site may append an obfuscated name and URL before the paragraph's <br>.
+// Only trim this suffix at a sentence boundary, leaving the punctuation intact.
+final _attachedMark = RegExp(r'[。！？!?…]\s*新?笔[%％·*＊]趣[%％·*＊]阁');
+
+String _cleanParagraph(String line) {
+  if (_isSiteWatermark(line)) return '';
+  if (!line.contains('趣')) return line;
+  final match = _attachedMark.firstMatch(line);
+  if (match == null) return line;
+  final end = match.start + 1;
+  return _isSiteWatermark(line.substring(end)) ? line.substring(0, end) : line;
+}
 
 final _spacing = RegExp(r'[\s\u200b\ufeff]+');
 final _fullWidthAscii = RegExp(r'[！-～]');
@@ -34,7 +47,7 @@ final _siteWatermark = RegExp(
 );
 
 bool _isSiteWatermark(String line) {
-  // Only compare a compact copy of short, standalone site notices. A URL by
+  // Only compare a compact copy of a short, complete site notice. A URL by
   // itself, an author's note and narrative mentioning a site all stay intact.
   if (line.length > 256 || (!line.contains('.') && !line.contains('．'))) {
     return false;

@@ -7,9 +7,14 @@ on:
         description: 也跑 libmpv 播放验证（需要桌面会话，托管 runner 上不稳定）
         type: boolean
         default: false
-  pull_request:
-    # 与 android-apk.yml 同理：路径列表只定义一次，push 引用同一份。
-    paths: &windows_paths
+  workflow_call:
+  push:
+    branches: [master, listen-follow, listen-follow-ex]
+    # 打 tag 也出包（与 android-apk.yml 同理）：发版时 Windows 绿色包随
+    # tag 一起构建并上传为 artifact，Release 直接取用，不必再靠 master
+    # 推送的产物。v1.0.133 预发布曾因缺这条而没有 Windows 版。
+    tags: ['v*']
+    paths:
       - 'lib/**'
       - 'test/**'
       - 'prebuilt/core/**'
@@ -26,13 +31,6 @@ on:
       - '!native/**/*.md'
       - '!windows/**/*.md'
       - '!third_party/**/*.md'
-  push:
-    branches: [master, listen-follow, listen-follow-ex]
-    # 打 tag 也出包（与 android-apk.yml 同理）：发版时 Windows 绿色包随
-    # tag 一起构建并上传为 artifact，Release 直接取用，不必再靠 master
-    # 推送的产物。v1.0.133 预发布曾因缺这条而没有 Windows 版。
-    tags: ['v*']
-    paths: *windows_paths
 
 permissions:
   contents: read

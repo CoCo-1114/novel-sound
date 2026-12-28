@@ -8,9 +8,7 @@ on:
     # 所以加 tags 后推 v* 就会触发一次完整构建，APK 在 Artifacts 里，
     # 不用建 Release 也能拿到安装包。
     tags: ['v*']
-    # 这个列表曾经在 push 和 pull_request 下各抄一份，加一条路径要改两处，
-    # 漏一处就会变成「PR 跑、master 不跑」。现在只有一个定义，PR 直接引用。
-    paths: &app_paths
+    paths:
       - 'lib/**'
       - 'android/**'
       - 'native/**'
@@ -45,11 +43,39 @@ on:
       - '!native/**/*.md'
       - '!third_party/**/*.md'
       - '!test/**/*.md'
-  pull_request:
-    # Fork PRs receive no signing secrets, so the signing step degrades to an
-    # unsigned build instead of failing; the same paths filter keeps
-    # unrelated PRs from running the full build.
-    paths: *app_paths
+  workflow_call:
+    outputs:
+      dart_0:
+        value: ${{ jobs.dart-gate.outputs.shard_0 }}
+      dart_1:
+        value: ${{ jobs.dart-gate.outputs.shard_1 }}
+      dart_2:
+        value: ${{ jobs.dart-gate.outputs.shard_2 }}
+      dart_3:
+        value: ${{ jobs.dart-gate.outputs.shard_3 }}
+      dart_4:
+        value: ${{ jobs.dart-gate.outputs.shard_4 }}
+      dart_5:
+        value: ${{ jobs.dart-gate.outputs.shard_5 }}
+      apk:
+        value: ${{ jobs.apk.outputs.status }}
+      runtime:
+        value: ${{ jobs.android-runtime.outputs.status }}
+    inputs:
+      dart_only:
+        type: boolean
+        default: false
+    secrets:
+      RELEASE_KEYSTORE_BASE64:
+        required: false
+      RELEASE_STORE_PASSWORD:
+        required: false
+      RELEASE_KEY_ALIAS:
+        required: false
+      RELEASE_KEY_PASSWORD:
+        required: false
+      FQAPP_VPS_HMAC_SECRET:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -90,6 +116,9 @@ env:
 
 jobs:
   apk:
+    outputs:
+      status: ${{ job.status }}
+    if: inputs.dart_only != true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults: &android_defaults
@@ -689,6 +718,9 @@ jobs:
   # checkout so test plugin registration cannot affect the release build.
   # The release resolver requires success of this entire workflow.
   android-runtime:
+    outputs:
+      status: ${{ job.status }}
+    if: inputs.dart_only != true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults: *android_defaults
@@ -728,6 +760,15 @@ jobs:
   # every test/**/*_test.dart file (guarded for exact union equality, no skips
   # or duplicates), covering the same full run as `scripts/test_quick.sh --all`.
   dart-gate:
+    # Matrix outputs are merged by name. Each runner writes only its own key
+    # after flutter test succeeds so a missing shard cannot be masked.
+    outputs:
+      shard_0: ${{ steps.tests.outputs.shard_0 }}
+      shard_1: ${{ steps.tests.outputs.shard_1 }}
+      shard_2: ${{ steps.tests.outputs.shard_2 }}
+      shard_3: ${{ steps.tests.outputs.shard_3 }}
+      shard_4: ${{ steps.tests.outputs.shard_4 }}
+      shard_5: ${{ steps.tests.outputs.shard_5 }}
     name: dart-gate (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     strategy:
       fail-fast: false
@@ -855,6 +896,7 @@ jobs:
       # --concurrency defaults to half the cores; each shard owns its own
       # 4-vCPU runner, so 4 keeps every core busy.
       - name: Test
+        id: tests
         env:
           SHARD_INDEX: ${{ matrix.shard }}
         run: |
@@ -862,3 +904,4 @@ jobs:
           printf 'Running shard %s (%d test files)...\n' "$SHARD_INDEX" "${#shard_files[@]}"
           test "${#shard_files[@]}" -gt 0
           flutter test --no-pub --concurrency=4 --reporter compact "${shard_files[@]}"
+          printf 'shard_%s=success\n' "$SHARD_INDEX" >> "$GITHUB_OUTPUT"

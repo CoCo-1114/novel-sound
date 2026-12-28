@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import re
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -16,9 +18,49 @@ class ScopeTest(unittest.TestCase):
         for path in ("LICENSE", "assets/config/config.json", "assets/licenses/wenku8/PORTING.md",
                      "assets/shaders/page.frag", "pubspec.lock", "lib/main.dart",
                      "lib/services/shelf_store.dart", "native/core.rs",
-                     ".github/workflows/ios.yml", "unknown"):
+                     ".github/workflows/pr-ci.yml", "scripts/ci_changes.py",
+                     ".github/workflows/unrecognized.yml", "scripts/build_plugin_host.cjs",
+                     "scripts/new_helper.ps1", "unknown"):
             self.assertEqual(ci.plan([path]), ci.FULL, path)
         self.assertEqual(ci.plan([]), ci.FULL)
+
+    def test_platform_workflows_and_tools(self):
+        for platform, inputs in ci.PLATFORM_INPUTS.items():
+            expected = {"format", "dart", platform}
+            if platform == "ios":
+                expected.add("simulator")
+            for path in inputs:
+                self.assertEqual(ci.plan([path]), expected, path)
+        self.assertEqual(ci.plan([".github/workflows/android-apk.yml", ".github/workflows/windows.yml",
+                                  ".github/workflows/release.yml", "scripts/verify_macos_bundle.py"]),
+                         {"format", "dart", "android", "windows", "macos"})
+        self.assertEqual(ci.plan(["scripts/ci_plugin_host.sh"]), {"format", "dart", "android", "macos"})
+        self.assertEqual(ci.plan(["scripts/test_quick.sh"]), {"format", "dart"})
+        self.assertEqual(ci.plan([".github/workflows/linux.yml", "pubspec.lock"]), ci.FULL)
+
+    def test_non_build_workflows_and_measurement(self):
+        for path in (".github/workflows/pr-history.yml", ".github/workflows/format.yml",
+                     ".github/workflows/release.yml", ".github/tests/test_release_ios.py",
+                     ".github/workflows/ios-plugin-verify.yml", "scripts/measure_mumu_listening.ps1",
+                     "scripts/dump_ui.py", "test/pr_history_guard_test.py"):
+            self.assertEqual(ci.plan([path]), {"format"}, path)
+            self.assertEqual(ci.plan([path], ["ci:full"]), ci.FULL)
+        self.assertEqual(ci.plan(["test/detail_page_test.dart", "test/library_backup_page_groups_test.dart"]),
+                         {"format", "dart"})
+        self.assertEqual(ci.plan(["test/comment_image_decode_test.dart"]), ci.FULL)
+
+    def test_cross_platform_ui(self):
+        mobile = {"format", "dart", "android", "simulator"}
+        for path, extra in (
+            ("lib/pages/settings_page.dart", {"windows", "linux"}),
+            ("lib/pages/library_shelf_chrome.dart", {"windows", "macos"}),
+            ("lib/pages/library_shelf_views.dart", {"windows"}),
+            ("lib/pages/library_classic_header.dart", {"windows", "linux"}),
+            ("lib/widgets/reader/reader_appearance_sheet.dart", {"linux"}),
+        ):
+            self.assertEqual(ci.plan([path]), mobile | extra, path)
+        self.assertEqual(ci.plan(["lib/pages/settings_page.dart", "lib/pages/library_shelf_chrome.dart"]),
+                         mobile | {"windows", "macos", "linux"})
 
     def test_unbundled_docs(self):
         for path in ("DEVELOPMENT.md", ".github/PR-CI.md", ".github/issue-521-validation.md",
@@ -40,6 +82,18 @@ class ScopeTest(unittest.TestCase):
         self.assertIn("github.event.action != 'edited' || github.event.changes.base.ref.from", workflow)
         self.assertIn("github.event.action == 'edited' && !github.event.changes.base.ref.from", workflow)
         self.assertIn("github.run_id || github.event.pull_request.number", workflow)
+
+    def test_only_supported_label_events_share_the_pr_concurrency_group(self):
+        workflow = (SCRIPT.parents[1] / ".github/workflows/pr-ci.yml").read_text()
+        labels = {"ci:full"} | {"ci:" + platform for platform in ci.PLATFORMS}
+        arrays = re.findall(r"contains\(fromJSON\('([^']+)'\), github.event.label.name\)", workflow)
+        self.assertEqual(len(arrays), 2)
+        for raw in arrays:
+            self.assertEqual(set(json.loads(raw)), labels)
+        self.assertIn("github.event.label && !contains(", workflow)
+        self.assertIn("github.event.label == null || contains(", workflow)
+        self.assertNotIn("startsWith(github.event.label.name", workflow)
+        self.assertEqual(ci.plan(["README.md"], ["ci:skip", "ci:ios-extra"]), {"format"})
 
     def test_ui_and_mixed_paths(self):
         ui = [

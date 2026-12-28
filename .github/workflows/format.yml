@@ -1,8 +1,10 @@
 name: Source formatting
 
 on:
-  pull_request:
-    paths-ignore: &format_paths_ignore
+  workflow_call:
+  push:
+    branches: [master]
+    paths-ignore:
       - '**/*.md'
       - 'docs/**'
       - 'website/**'
@@ -16,9 +18,6 @@ on:
       - '.github/*.png'
       - '.github/*.jpg'
       - 'LICENSE'
-  push:
-    branches: [master]
-    paths-ignore: *format_paths_ignore
   workflow_dispatch:
 
 permissions:
@@ -49,6 +48,25 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+
+      # These tests cover workflow and local tooling changes even when the
+      # planner correctly omits all application builds.
+      - name: Check PR helper scripts and workflow contracts
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: |
+          python3 -m unittest discover -s test -p pr_history_guard_test.py
+          node --test test/build_rust_backend_scripts_test.cjs
+          if [[ -f scripts/dump_ui.py ]]; then python3 -m py_compile scripts/dump_ui.py; fi
+          if [[ -f scripts/test_quick.sh ]]; then bash -n scripts/test_quick.sh; fi
+
+      - name: Parse the MuMu measurement script without running it
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && hashFiles('scripts/measure_mumu_listening.ps1') != ''
+        shell: pwsh
+        run: |
+          $parseErrors = $null
+          $path = (Resolve-Path scripts/measure_mumu_listening.ps1).Path
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$parseErrors)
+          if ($parseErrors.Count) { throw ($parseErrors -join [Environment]::NewLine) }
 
       # The formatter discovers files again below. Only omit the SDK when
       # the complete PR diff rules out Dart sources and package inputs.
@@ -87,11 +105,11 @@ jobs:
       - name: Check changed sources
         env:
           FORMAT_EVENT: ${{ github.event_name }}
-          FORMAT_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          FORMAT_PR_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           FORMAT_PUSH_BASE: ${{ github.event.before }}
         run: |
           case "$FORMAT_EVENT" in
-            pull_request) base="$FORMAT_PR_BASE" ;;
+            pull_request|merge_group) base="$FORMAT_PR_BASE" ;;
             push) base="$FORMAT_PUSH_BASE" ;;
             workflow_dispatch) base=HEAD ;;
           esac

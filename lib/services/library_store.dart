@@ -233,20 +233,38 @@ class LibraryStore implements ReaderStore {
     ReaderBookmarkStore.hiveReady = true;
     PendingLocalMarksStore.hiveReady = true;
     await _migrateFromSp();
+    await _serialize(_preserveStartupMedia);
+    // Upgrade path: bound records written before retention existed, and enforce
+    // the identity cap on an already oversized box.
+    await StartupFailure.run(StartupStage.readingStatistics, _sweepReadTime);
+  }
+
+  Future<void> _preserveStartupMedia() async {
+    // Index physical keys once, only when there is legacy media. Read their
+    // values in Hive order at assignment time: an earlier save can overwrite,
+    // prune or evict an allocation. The write queue keeps other saves out.
+    late final allocationKeys = _allocationKeysBySource();
+    final processed = <String>{};
     // Copy typed legacy media before a novel can reuse its original key.
     // The originals remain available if a write fails or migration is retried.
     for (final key in _histBox.keys.toList()) {
-      final record = _historyRecord(_histBox.get(key), id: key.toString());
-      if (record == null) continue;
+      final id = key.toString();
+      final record = _historyRecord(_histBox.get(key), id: id);
+      if (record == null || _legacyMediaKey(record) == null) continue;
       try {
-        await _preserveLegacyMedia(record);
+        // Integer and string Hive keys can name the same source. Only a
+        // repeated source can have gained an allocation since the index was
+        // built, so use the full live lookup for that case.
+        await _preserveLegacyMediaInWrite(
+          record,
+          allocationKeys: processed.add(id)
+              ? allocationKeys[id] ?? const []
+              : null,
+        );
       } catch (_) {
         // Saving that media or replacing its key retries the preservation.
       }
     }
-    // Upgrade path: bound records written before retention existed, and enforce
-    // the identity cap on an already oversized box.
-    await StartupFailure.run(StartupStage.readingStatistics, _sweepReadTime);
   }
 
   /// Prunes every over-limit read-time record at startup and enforces the
@@ -1151,12 +1169,21 @@ class LibraryStore implements ReaderStore {
     return '$kind:${id ?? record['id']}';
   }
 
-  Future<void> _preserveLegacyMedia(Map<String, dynamic> record) {
-    if (_legacyMediaKey(record) == null) return Future<void>.value();
-    return _serialize(() => _preserveLegacyMediaInWrite(record));
+  Map<String, List<dynamic>> _allocationKeysBySource() {
+    final keys = <String, List<dynamic>>{};
+    for (final key in _readTimeBox.keys) {
+      final allocation = _legacyTimeAllocation(_readTimeBox.get(key));
+      if (allocation != null) {
+        keys.putIfAbsent(allocation.$1, () => []).add(key);
+      }
+    }
+    return keys;
   }
 
-  Future<void> _preserveLegacyMediaInWrite(Map<String, dynamic> record) async {
+  Future<void> _preserveLegacyMediaInWrite(
+    Map<String, dynamic> record, {
+    List<dynamic>? allocationKeys,
+  }) async {
     final target = _legacyMediaKey(record);
     if (target == null) return;
     final id = record['id'] as String;
@@ -1171,7 +1198,8 @@ class LibraryStore implements ReaderStore {
     _subtractDays(days, _newReadTime(source));
     // A retry can find both an existing allocation and newly migrated days.
     // Add only old seconds that have not already been assigned to any media.
-    final live = _liveAllocationBaselines()[id] ?? <String, double>{};
+    final live =
+        _liveAllocationBaselines(allocationKeys)[id] ?? <String, double>{};
     final assigned = Map<String, double>.from(live);
     _mergeMaxDays(assigned, _allocatedReadTime(source));
     _subtractDays(days, assigned);
@@ -1252,9 +1280,14 @@ class LibraryStore implements ReaderStore {
   static Map<String, double> _allocatedReadTime(dynamic raw) =>
       raw is Map ? _readTimeRecord(raw[_allocatedTimeKey]) : {};
 
-  Map<String, Map<String, double>> _liveAllocationBaselines() {
+  Map<String, Map<String, double>> _liveAllocationBaselines([
+    List<dynamic>? keys,
+  ]) {
     final baselines = <String, Map<String, double>>{};
-    for (final raw in _readTimeBox.values) {
+    final rows = keys == null
+        ? _readTimeBox.values
+        : keys.map(_readTimeBox.get);
+    for (final raw in rows) {
       final allocation = _legacyTimeAllocation(raw);
       if (allocation != null) _addDays(baselines, allocation.$1, allocation.$2);
     }

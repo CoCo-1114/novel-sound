@@ -31,7 +31,8 @@ class ScopeTest(unittest.TestCase):
                      "shelf/shelf_cover_image"):
             self.assertEqual(ci.plan([f"lib/widgets/{name}.dart"]),
                              {"format", "dart", "android", "simulator", "windows"}, name)
-        self.assertEqual(ci.plan(["lib/widgets/reader/new_bridge.dart"]), ci.FULL)
+        for name in ("new_bridge", "desktop_new_bridge", "new_channel", "new_ffi"):
+            self.assertEqual(ci.plan([f"lib/widgets/reader/{name}.dart"]), ci.FULL)
 
     def test_base_edits_and_concurrency(self):
         workflow = (SCRIPT.parents[1] / ".github/workflows/pr-ci.yml").read_text()

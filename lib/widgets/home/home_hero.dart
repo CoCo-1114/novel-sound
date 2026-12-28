@@ -126,10 +126,15 @@ class _HomeHeroState extends State<HomeHero> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final expressive = palette.isExpressive && !palette.eink;
-    final barHeight = expressive ? 56.0 : HomeHero.searchBarHeight;
-    final barRadius = expressive ? 28.0 : HomeHero.searchBarRadius;
-    final barBorder = expressive
+    final largeExpressive =
+        palette.isExpressive &&
+        !palette.eink &&
+        (palette.dark ||
+            palette.custom != null ||
+            MediaQuery.highContrastOf(context));
+    final barHeight = largeExpressive ? 56.0 : HomeHero.searchBarHeight;
+    final barRadius = largeExpressive ? 28.0 : HomeHero.searchBarRadius;
+    final barBorder = largeExpressive
         ? null
         : Border.all(color: palette.line, width: 0.8);
     return Padding(
@@ -189,7 +194,8 @@ class _HomeHeroState extends State<HomeHero> {
                   ),
                   if (widget.onCategory != null) ...[
                     const SizedBox(width: 8),
-                    if (useExpressiveControls(context, palette))
+                    if (largeExpressive &&
+                        useExpressiveControls(context, palette))
                       Tooltip(
                         message: HomeHero.categoryLabel,
                         child: M3EFab(
@@ -214,7 +220,7 @@ class _HomeHeroState extends State<HomeHero> {
                             width: barHeight,
                             height: barHeight,
                             decoration: BoxDecoration(
-                              color: expressive
+                              color: largeExpressive
                                   ? palette.accentFill
                                   : palette.searchBar,
                               borderRadius: BorderRadius.circular(barRadius),
@@ -223,7 +229,7 @@ class _HomeHeroState extends State<HomeHero> {
                             child: Icon(
                               LucideIcons.layout_grid,
                               size: 18,
-                              color: expressive
+                              color: largeExpressive
                                   ? palette.onAccent
                                   : palette.ink,
                             ),

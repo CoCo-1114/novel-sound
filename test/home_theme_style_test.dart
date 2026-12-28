@@ -1,5 +1,5 @@
 import 'package:material_3_expressive/material_3_expressive.dart'
-    show M3ELoadingIndicator, M3ECarousel, M3EFab;
+    show M3ELoadingIndicator, M3ECarousel;
 import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
 import 'package:fqapp/widgets/home/classic_home_skeleton.dart';
@@ -201,8 +201,14 @@ void main() {
       );
       await mount();
       await t.pumpAndSettle();
-      expect(find.byType(M3EFab), findsOneWidget);
-      await t.tap(find.byKey(const Key('home_category_button')));
+      final search = t.getRect(find.byKey(const Key('home_search_button')));
+      final category = find.byKey(const Key('home_category_button'));
+      final tile = t.getRect(category);
+      expect(search.height, 44);
+      expect(tile.size, const Size.square(44));
+      expect(tile.top, search.top);
+      expect(tile.left - search.right, 8);
+      await t.tap(category);
       await t.pumpAndSettle();
       expect(categories, 1);
       final rail = find.byType(M3ECarousel);

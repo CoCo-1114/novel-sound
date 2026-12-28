@@ -731,6 +731,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
               children: [
                 if (palette.isExpressive)
                   ExpressiveButtonGroup(
+                    lightPills: true,
                     key: const Key('library-tabs'),
                     height: math.max(
                       48,

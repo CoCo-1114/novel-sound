@@ -32,11 +32,13 @@ class ExpressiveButtonGroup extends StatefulWidget {
     required this.segments,
     this.height = 48,
     this.background,
+    this.lightPills = false,
   });
 
   final List<ExpressiveSegment> segments;
   final double height;
   final Color? background;
+  final bool lightPills;
 
   @override
   State<ExpressiveButtonGroup> createState() => _ExpressiveButtonGroupState();
@@ -80,6 +82,10 @@ class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup> {
     final palette = HomePalette.of(context);
     final motion = expressiveMotionEnabled(context);
     final contrast = palette.eink || MediaQuery.highContrastOf(context);
+    final pills =
+        widget.lightPills && !contrast && !palette.dark && palette.custom == null;
+    // Inset only the paint, preserving the full tab hit area and scroll geometry.
+    final inset = pills ? 7.0 : 0.0;
     final items = widget.segments;
     // Each separator has exactly one displacement shared by its two sides.
     double displacement(int boundary) {
@@ -93,17 +99,18 @@ class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup> {
       final item = items[i];
       final pressed = _pressed == i && motion;
       final selected = item.selected;
-      final color = selected
-          ? (contrast ? palette.surface : palette.onAccent)
-          : palette.ink;
-      final fill = selected
-          ? (contrast ? palette.ink : palette.accentFill)
-          : widget.background ?? palette.surface;
-      final outer = Radius.circular(pressed ? 16 : 24);
+      final (color, fill) = switch ((pills, selected)) {
+        (true, true) => (const Color(0xFF2456CE), const Color(0xFFDBE2FF)),
+        (true, false) => (palette.ink, Colors.transparent),
+        (false, true) when contrast => (palette.surface, palette.ink),
+        (false, true) => (palette.onAccent, palette.accentFill),
+        (false, false) => (palette.ink, widget.background ?? palette.surface),
+      };
+      final outer = Radius.circular(pressed && !pills ? 16 : 24);
       final inner = Radius.circular(
-        pressed
+        pressed && !pills
             ? 9
-            : selected
+            : selected || pills
             ? 24
             : 6,
       );
@@ -124,8 +131,8 @@ class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup> {
               curve: const ExpressiveSpring(),
               start: displacement(i),
               end: -displacement(i + 1),
-              top: 0,
-              bottom: 0,
+              top: inset,
+              bottom: inset,
               child: AnimatedContainer(
                 duration: motion
                     ? const Duration(milliseconds: 160)

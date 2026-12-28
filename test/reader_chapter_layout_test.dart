@@ -9,9 +9,81 @@ import 'package:fqapp/services/reader_epub_projection.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_theme.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('height-only pagination matches measuring each line again', () {
+    List<Object> geometry(ReaderChapterLayout layout) => [
+      for (final page in layout.pages)
+        [
+          for (final f in page.fragments)
+            (f.block.index, f.start, f.end, f.column, f.top, f.height, f.text),
+        ],
+    ];
+    for (final width in [350.0, 940.0]) {
+      final before = _layout(size: Size(width, 600), scale: 1.4);
+      final fresh = _layout(size: Size(width, 380), scale: 1.4);
+      final anchor = before.pages[1].start;
+      final resized = before
+          .withPageStartAt(anchor)
+          .tryResizeHeight(fresh.spec)!;
+      expect(resized.blocks, same(before.blocks));
+      expect(resized.spec, same(fresh.spec));
+      expect(resized.pages.length, greaterThan(before.pages.length));
+      expect(geometry(resized), geometry(fresh));
+      expect(
+        geometry(resized.withPageStartAt(anchor)),
+        geometry(fresh.withPageStartAt(anchor)),
+      );
+      expect(
+        resized.sourceOffsetForDisplay(anchor),
+        fresh.sourceOffsetForDisplay(anchor),
+      );
+    }
+  });
+
+  test('height reuse refuses changes to measurement, paint or non-prose', () {
+    const size = Size(350, 460);
+    final layout = _layout();
+    final prefs = layout.spec.preferences;
+    for (final next in [
+      _layout(size: const Size(370, 460)),
+      _layout(size: size, scale: 1.2),
+      _layout(size: size, preferences: prefs.copyWith(fontSize: 26)),
+      _layout(
+        size: size,
+        preferences: prefs.withManualTextColor(const Color(0xff124589)),
+      ),
+    ]) {
+      expect(layout.tryResizeHeight(next.spec), isNull);
+    }
+    final landscape = _layout(size: const Size(900, 600));
+    final portrait = _layout(size: const Size(900, 1000));
+    expect(landscape.spec.columns, isNot(portrait.spec.columns));
+    expect(landscape.tryResizeHeight(portrait.spec), isNull);
+
+    final vertical = prefs.copyWith(
+      textLayoutMode: ReaderTextLayoutMode.vertical,
+    );
+    expect(
+      _layout(
+        preferences: vertical,
+      ).tryResizeHeight(_layout(preferences: vertical, size: size).spec),
+      isNull,
+    );
+    for (final block in [
+      const ChapterImage(url: 'image'),
+      const ChapterCodeBlock('first line'),
+      ChapterTableBlock([
+        ['a', 'b'],
+      ]),
+    ]) {
+      final mixed = _layout(content: ChapterContent(blocks: [block]));
+      expect(mixed.tryResizeHeight(_layout(size: size).spec), isNull);
+    }
+  });
 
   for (final markup in [
     '<p>第一章<br/>正文。</p>',

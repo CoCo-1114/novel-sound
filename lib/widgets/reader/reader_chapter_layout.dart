@@ -1585,10 +1585,27 @@ class ReaderChapterLayout {
         )];
     final start = block.start + line.start;
     if (pages[pageForOffset(start)].start == start) return this;
+    return _repaginate(spec, pageStart: start);
+  }
+
+  /// Horizontal prose wraps to the column width. A height-only resize needs
+  /// new page breaks, but the same lines, spans and source coordinates.
+  /// Vertical text, images and tables can depend on the available height.
+  ReaderChapterLayout? tryResizeHeight(ReaderLayoutSpec next) {
+    if (spec.isVertical ||
+        !spec.hasSameLayoutExceptHeight(next) ||
+        !spec.sameVisual(next) ||
+        blocks.any((block) => !block.isProse)) {
+      return null;
+    }
+    return _repaginate(next);
+  }
+
+  ReaderChapterLayout _repaginate(ReaderLayoutSpec next, {int? pageStart}) {
     return ReaderChapterLayout._(
-      spec,
+      next,
       blocks,
-      List.unmodifiable(_paginate(blocks, spec, pageStart: start)),
+      List.unmodifiable(_paginate(blocks, next, pageStart: pageStart)),
       textLength,
       contentHeight,
       legacyTextLength,

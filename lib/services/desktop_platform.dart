@@ -2562,7 +2562,7 @@ class _DesktopPlayer {
   late final WindowsAudioDiagnostics? audioDiagnostics = Platform.isWindows
       ? WindowsAudioDiagnostics(
           id: id,
-          boostDb: () => volumeBoost?.gainDb ?? 0,
+          boostDb: volumeBoost == null ? null : () => volumeBoost!.gainDb,
           readProperty: (key) =>
               (player.platform as NativePlayer).getProperty(key),
           log: (message) => AppLog.i('windows-audio', message),

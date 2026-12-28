@@ -41,7 +41,7 @@ class WindowsAudioDiagnostics {
   final Future<String> Function(String) readProperty;
   final void Function(String) log;
   final Future<String> Function() sample;
-  final int Function()? boostDb;
+  final int? Function()? boostDb;
   double? requestedVolume;
   Timer? _timer;
   int _generation = 0;
@@ -68,7 +68,7 @@ class WindowsAudioDiagnostics {
       'reason=$reason',
       if (slider != null) 'slider=${(slider * 100).toStringAsFixed(1)}',
       'requested=${requestedVolume?.toStringAsFixed(1) ?? "?"}',
-      if (boostDb != null) 'boostDb=${boostDb!()}',
+      if (boostDb != null) 'boostDb=${boostDb!() ?? '?'}',
     ];
     // Fixed mpv properties only. Never read filenames, stream URLs or titles.
     for (final key in const [

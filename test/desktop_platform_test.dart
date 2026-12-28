@@ -118,6 +118,7 @@ void main() {
     final logs = <String>[];
     final diagnostics = WindowsAudioDiagnostics(
       id: 7,
+      boostDb: () => null,
       readProperty: (_) async => throw StateError('private media path'),
       sample: () async {
         if (pending.isCompleted) throw StateError('private device path');
@@ -135,6 +136,7 @@ void main() {
     await tester.pump(Duration.zero);
     expect(logs.single, contains('reason=manual slider=100.0'));
     expect(logs.single, contains('volume=?'));
+    expect(logs.single, contains('boostDb=?'));
     expect(logs.single, contains('coreAudio=unavailable'));
     expect(logs.single, isNot(contains('private')));
   });

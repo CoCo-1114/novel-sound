@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/desktop_volume_boost.dart';
 import 'package:media_kit/media_kit.dart';
@@ -40,7 +39,7 @@ Future<void> _render(
     }
     await player.setVolume(volume);
     if (gainDb != 0) {
-      await boost.bind(ValueNotifier<int>(gainDb));
+      await boost.bind(DesktopVideoGain(initialDb: gainDb));
     }
     for (var i = 0; i < toggles; i++) {
       expect(await boost.toggle(), isTrue);

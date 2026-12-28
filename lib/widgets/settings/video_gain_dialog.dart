@@ -51,20 +51,35 @@ class _VideoGainDialogState extends State<_VideoGainDialog> {
       return;
     }
     setState(() => _saving = true);
-    final saved = await DesktopVideoGain.instance.save(db);
+    final route = ModalRoute.of(context);
+    final preference = DesktopVideoGain.instance;
+    final saved = await preference.save(db);
+    final applied =
+        saved &&
+        await preference.playersApplied.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () => false,
+        );
     if (!mounted) return;
-    if (saved) {
+    if (applied && route?.isCurrent == true) {
       Navigator.of(context).pop();
     } else {
       setState(() {
         _saving = false;
-        _error = '保存失败，请重试';
+        _error = !saved
+            ? '保存失败，请重试'
+            : applied
+            ? null
+            : '已保存，部分播放器未确认生效，请重试';
       });
     }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) =>
+      PopScope(canPop: !_saving, child: _dialog(context));
+
+  Widget _dialog(BuildContext context) => AlertDialog(
     title: const Text('音量增强'),
     scrollable: true,
     content: SizedBox(

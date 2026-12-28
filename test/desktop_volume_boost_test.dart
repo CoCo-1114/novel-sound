@@ -53,7 +53,7 @@ void main() {
     await boost.bind(preference);
     expect(calls, isEmpty);
     expect(await preference.save(8), isTrue);
-    await Future<void>.delayed(Duration.zero);
+    expect(await preference.playersApplied, isTrue);
     expect(boost.gainDb, 8);
     expect(await boost.toggle(), isTrue);
     expect(boost.enabled, isFalse);
@@ -69,10 +69,10 @@ void main() {
     await other.bind(preference);
     expect(other.gainDb, 8);
     expect(await preference.save(12), isTrue);
-    await Future<void>.delayed(Duration.zero);
+    expect(await preference.playersApplied, isTrue);
     expect([boost.gainDb, other.gainDb], [12, 12]);
     expect(await preference.save(0), isTrue);
-    await Future<void>.delayed(Duration.zero);
+    expect(await preference.playersApplied, isTrue);
     expect([boost.gainDb, other.gainDb], [0, 0]);
     expect(calls.every((c) => c.first == 'replaygain-fallback'), isTrue);
   });
@@ -128,7 +128,7 @@ void main() {
     addTearDown(unsupported.dispose);
     await unsupported.bind(prefs);
     await prefs.save(7);
-    await Future<void>.delayed(Duration.zero);
+    expect(await prefs.playersApplied, isFalse);
     expect(gain, '4');
     expect(unsupported.gainDb, 4);
   });
@@ -344,14 +344,15 @@ void main() {
   );
 
   testWidgets('音量浮层显示实际增强值，临时关闭后可按原值开启', (tester) async {
-    final setting = ValueNotifier<int>(8);
+    SharedPreferences.setMockInitialValues({});
+    final setting = DesktopVideoGain(initialDb: 8);
     addTearDown(setting.dispose);
     await boost.bind(setting);
     await tester.pumpWidget(controls(boost));
     await tester.longPress(speaker);
     await tester.pumpAndSettle();
     expect(find.text('+8 dB'), findsOneWidget);
-    setting.value = 12;
+    await setting.save(12);
     await tester.pumpAndSettle();
     expect(find.text('+12 dB'), findsOneWidget);
     await tester.tap(toggle);
@@ -361,10 +362,37 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(find.text('+12 dB'), findsOneWidget);
-    setting.value = 0;
+    await setting.save(0);
     await tester.pumpAndSettle();
     expect(find.text('增强'), findsOneWidget);
     expect(tester.widget<Slider>(slider).value, .37);
+  });
+
+  testWidgets('回读失败时浮层不再显示上一次增益，点击可重试关闭', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final pref = DesktopVideoGain(initialDb: 12);
+    var unreadable = false;
+    final player = DesktopVolumeBoost(
+      setProperty: (_, value) async => gain = value,
+      getProperty: (_) async => unreadable ? '' : gain,
+    );
+    addTearDown(player.dispose);
+    await player.bind(pref);
+    await tester.pumpWidget(controls(player));
+    await tester.longPress(speaker);
+    await tester.pumpAndSettle();
+    expect(find.text('+12 dB'), findsOneWidget);
+    unreadable = true;
+    await pref.save(0);
+    expect(await pref.playersApplied, isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('+12 dB'), findsNothing);
+    expect(find.text('未确认'), findsOneWidget);
+    unreadable = false;
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(gain, '0');
+    expect(find.text('增强'), findsOneWidget);
   });
 
   testWidgets('changing player while open shows only the current boost', (

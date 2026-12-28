@@ -1,7 +1,7 @@
 name: PR validation
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited, ready_for_review, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
 
@@ -9,13 +9,18 @@ permissions:
   contents: read
 
 concurrency:
-  # Non-CI label edits must not cancel an in-flight validation.
-  group: pr-validation-${{ github.event.label && !startsWith(github.event.label.name, 'ci:') && github.run_id || github.event.pull_request.number || github.ref }}
+  # Metadata-only edits must not cancel a real validation.
+  group: >-
+    pr-validation-${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) ||
+    (github.event.label && !startsWith(github.event.label.name, 'ci:'))) &&
+    github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   plan:
-    if: github.event.label == null || startsWith(github.event.label.name, 'ci:')
+    if: >-
+      (github.event.action != 'edited' || github.event.changes.base.ref.from) &&
+      (github.event.label == null || startsWith(github.event.label.name, 'ci:'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -55,7 +60,7 @@ jobs:
     if: contains(fromJSON(needs.plan.outputs.targets), 'simulator')
     uses: ./.github/workflows/ios.yml
     with:
-      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      source_sha: ${{ github.sha }}
       simulator_only: ${{ !contains(fromJSON(needs.plan.outputs.targets), 'ios') }}
 
   windows:
@@ -74,7 +79,7 @@ jobs:
     uses: ./.github/workflows/linux.yml
 
   gate:
-    name: ${{ github.event.label && !startsWith(github.event.label.name, 'ci:') && 'Unrelated label' || 'CI Gate' }}
+    name: ${{ needs.plan.result == 'skipped' && 'Metadata only' || 'CI Gate' }}
     needs: [plan, format, android, ios, windows, macos, linux]
     if: always() && needs.plan.result != 'skipped'
     runs-on: ubuntu-24.04
@@ -92,7 +97,15 @@ jobs:
           plan = results.pop("plan")
           if plan["result"] != "success":
               raise SystemExit("CI planning failed or was cancelled")
-          targets = set(json.loads(plan["outputs"]["targets"]))
+          raw = json.loads(plan["outputs"]["targets"])
+          allowed = {"format", "dart", "android", "simulator", "ios", "windows", "macos", "linux"}
+          if not isinstance(raw, list) or not all(isinstance(t, str) for t in raw):
+              raise SystemExit("Invalid target list")
+          targets = set(raw)
+          if (len(raw) != len(targets) or "format" not in targets or targets - allowed
+                  or (targets != {"format"} and "dart" not in targets)
+                  or ("ios" in targets and "simulator" not in targets)):
+              raise SystemExit("Invalid or incomplete CI plan")
           # Android hosts all Dart shards. iOS hosts simulator and optional device.
           expected = {"format"}
           if "dart" in targets:
@@ -104,5 +117,15 @@ jobs:
           failed = {job for job, data in results.items() if data["result"] not in ("success", "skipped")}
           if expected - passed or failed:
               raise SystemExit(f"Missing or unsuccessful checks: {sorted((expected - passed) | failed)}")
+          for target, workflow, checks in (
+              ("dart", "android", ("dart",)),
+              ("android", "android", ("apk", "runtime")),
+              ("simulator", "ios", ("simulator",)),
+              ("ios", "ios", ("device",)),
+          ):
+              if target in targets:
+                  for check in checks:
+                      if results[workflow]["outputs"].get(check) != "success":
+                          raise SystemExit(f"Missing or unsuccessful check: {workflow}/{check}")
           print("Passed:", ", ".join(sorted(passed)))
           PY

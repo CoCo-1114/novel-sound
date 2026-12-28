@@ -13,12 +13,32 @@ class ScopeTest(unittest.TestCase):
     def test_docs_and_bundled_files(self):
         self.assertEqual(ci.plan(["README.md", "docs/help.md"]), {"format"})
         self.assertIn("linux", ci.plan(["LINUX.md"]))
-        for path in ("assets/config/config.json", "assets/licenses/wenku8/PORTING.md",
+        for path in ("LICENSE", "assets/config/config.json", "assets/licenses/wenku8/PORTING.md",
                      "assets/shaders/page.frag", "pubspec.lock", "lib/main.dart",
                      "lib/services/shelf_store.dart", "native/core.rs",
                      ".github/workflows/ios.yml", "unknown"):
             self.assertEqual(ci.plan([path]), ci.FULL, path)
         self.assertEqual(ci.plan([]), ci.FULL)
+
+    def test_unbundled_docs(self):
+        for path in ("DEVELOPMENT.md", ".github/PR-CI.md", ".github/issue-521-validation.md",
+                     "lib/widgets/reader/PORTING.md"):
+            self.assertEqual(ci.plan([path]), {"format"}, path)
+
+    def test_windows_image_widgets(self):
+        for name in ("reader/heif_illustration_provider", "reader/reader_illustration",
+                     "reader/reader_downloaded_illustration", "reader/reader_ideas_sheet",
+                     "shelf/shelf_cover_image"):
+            self.assertEqual(ci.plan([f"lib/widgets/{name}.dart"]),
+                             {"format", "dart", "android", "simulator", "windows"}, name)
+        self.assertEqual(ci.plan(["lib/widgets/reader/new_bridge.dart"]), ci.FULL)
+
+    def test_base_edits_and_concurrency(self):
+        workflow = (SCRIPT.parents[1] / ".github/workflows/pr-ci.yml").read_text()
+        self.assertIn("edited", workflow.split("merge_group:")[0])
+        self.assertIn("github.event.action != 'edited' || github.event.changes.base.ref.from", workflow)
+        self.assertIn("github.event.action == 'edited' && !github.event.changes.base.ref.from", workflow)
+        self.assertIn("github.run_id || github.event.pull_request.number", workflow)
 
     def test_ui_and_mixed_paths(self):
         ui = [
@@ -51,6 +71,7 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual(ci.plan(["README.md"], ["ci:" + platform]), expected)
             self.assertEqual(ci.plan(paths, ["ci:skip", "ci:android"]), expected | {"android"})
         self.assertEqual(ci.plan(["README.md"], ["ci:full"]), ci.FULL)
+        self.assertEqual(ci.plan(["README.md"], ["CI:Full"]), ci.FULL)
 
     @patch.object(ci.subprocess, "check_output")
     def test_renames_both_sides_and_unverified_merge(self, run):

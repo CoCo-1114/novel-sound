@@ -101,35 +101,34 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
   ChapterDownloadState? get _state => WholeBookDownload.taskForBook(_id)?.value;
   bool get _enabled => LegadoReaderCatalogue.isEnabled(widget.source);
 
-  // WholeBookDownload.start cancels an unrelated active batch. Do not let
-  // a second sheet quietly discard a task that the user paused elsewhere.
-  bool get _otherTask {
-    final other = WholeBookDownload.active;
-    return other != null &&
-        other.book.id != _id &&
-        (other.value.running || other.value.paused);
-  }
+  ChapterDownloadState? _lastState;
 
   @override
   void initState() {
     super.initState();
+    _lastState = _state;
     WholeBookDownload.changes.addListener(_changed);
-    LegadoSourceStore.instance.addListener(_changed);
+    LegadoSourceStore.instance.addListener(_sourceChanged);
     unawaited(_refreshCount());
   }
 
   @override
   void dispose() {
     WholeBookDownload.changes.removeListener(_changed);
-    LegadoSourceStore.instance.removeListener(_changed);
+    LegadoSourceStore.instance.removeListener(_sourceChanged);
     _first.dispose();
     _last.dispose();
     super.dispose();
   }
 
+  void _sourceChanged() => setState(() {});
+
   void _changed() {
+    final state = _state;
+    if (identical(state, _lastState)) return;
+    _lastState = state;
     setState(() {});
-    if (_state?.running != true && !_otherTask) unawaited(_refreshCount());
+    if (state?.running != true) unawaited(_refreshCount());
   }
 
   Future<void> _refreshCount() async {
@@ -147,15 +146,13 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
   }
 
   void _start(int first, int last) {
-    if (!_enabled ||
-        _otherTask ||
-        _state?.running == true ||
-        _state?.paused == true) {
+    if (!_enabled || _state?.running == true || _state?.paused == true) {
       return;
     }
     FocusScope.of(context).unfocus();
     WholeBookDownload.start(
       cache: widget.cache,
+      sourceGate: LegadoReaderCatalogue.sessionGate(widget.source),
       book: widget.book,
       readingOrder: widget.ordered,
       loader: widget.loader,
@@ -200,7 +197,7 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
   Widget build(BuildContext context) {
     final total = widget.ordered.length;
     final state = _state;
-    final ready = _enabled && !_otherTask;
+    final ready = _enabled;
     final first = int.tryParse(_first.text) ?? 0;
     final last = int.tryParse(_last.text) ?? 0;
     final valid = first >= 1 && first <= last && last <= total;
@@ -214,10 +211,7 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
           TextButton(onPressed: _refreshCount, child: const Text('读取缓存失败，点击重试'))
         else if (state?.running != true)
           Text('已缓存 ${_cached ?? '…'} / $total 章'),
-        if (!_enabled)
-          const Text('原书源已禁用或删除，已保存的章节仍可离线阅读。')
-        else if (_otherTask)
-          const Text('另一本书正在缓存或已暂停，请先到下载管理处理该任务。'),
+        if (!ready) const Text('原书源已禁用或删除，已保存的章节仍可离线阅读。'),
         if (state != null) ...[
           const SizedBox(height: 12),
           LinearProgressIndicator(value: state.fraction),

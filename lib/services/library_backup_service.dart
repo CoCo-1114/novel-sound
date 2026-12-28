@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/backup_extras.dart';
 import '../models/library_backup.dart';
+import '../models/legado_source_backup.dart';
 import '../models/reader_marks_backup.dart';
 import 'ai_reading/ai_backup.dart';
 import 'ai_reading/ai_controller.dart';
@@ -47,6 +48,7 @@ class LibraryBackupService {
   ({int books, int marks})? lastPendingLocalMarksRestore;
   int? lastStatsRestore;
   int? lastReplacementsRestore;
+  ({int added, int updated})? lastLegadoRestore;
   int? lastThemesRestore;
   int? lastSettingsRestore;
   BackupSnapshotMeta? lastAutoSnapshot;
@@ -62,6 +64,7 @@ class LibraryBackupService {
     bool includeReadingMarks = false,
     bool includeStats = false,
     bool includeReplacements = false,
+    bool includeLegado = false,
     bool includeThemes = false,
     bool includeSettings = false,
   }) async {
@@ -72,6 +75,15 @@ class LibraryBackupService {
     }
     final snapshot = await library.backupSnapshot();
     final shelf = shelfStore.records();
+    final legado = includeLegado
+        ? await LegadoSourceBackup.capture(
+            bookIds: {
+              for (final record in shelf) record.item.id,
+              for (final record in snapshot.history)
+                (record['contentId'] ?? record['id']).toString(),
+            },
+          )
+        : null;
     lastReadingMarksExportNote = null;
     ReaderMarksBackup? marks;
     if (includeReadingMarks) {
@@ -255,6 +267,7 @@ class LibraryBackupService {
         readingMarks: readingMarks,
         readingStats: stats,
         textReplacements: replacements,
+        legado: legado,
         themes: themes,
         settings: settings,
       );
@@ -392,6 +405,7 @@ class LibraryBackupService {
     lastPendingLocalMarksRestore = null;
     lastStatsRestore = null;
     lastReplacementsRestore = null;
+    lastLegadoRestore = null;
     lastThemesRestore = null;
     lastSettingsRestore = null;
     lastAutoSnapshot = null;
@@ -488,6 +502,9 @@ class LibraryBackupService {
           );
         }
         await PortableSettingsStore.reloadAllInMemoryStores(sp);
+      }
+      if (backup.legado case final sources?) {
+        lastLegadoRestore = await sources.restore();
       }
       return (
         shelf: shelf,

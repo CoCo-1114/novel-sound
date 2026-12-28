@@ -102,6 +102,31 @@ class LegadoBookItem {
   );
 }
 
+/// Merge repeated listings without combining separate source variants.
+/// A later row can fill missing metadata but cannot rename the first result.
+List<LegadoBookItem> mergeLegadoSearchBooks(Iterable<LegadoBookItem> books) {
+  final merged = <(String, String), LegadoBookItem>{};
+  for (final book in books) {
+    final key = (book.sourceUrl.trim(), book.bookUrl.trim());
+    final first = merged[key];
+    if (first == null) {
+      merged[key] = book;
+      continue;
+    }
+    merged[key] = first.copyWith(
+      name: first.name.trim().isEmpty ? book.name : null,
+      author: first.author.trim().isEmpty ? book.author : null,
+      intro: first.intro.trim().isEmpty ? book.intro : null,
+      kind: first.kind.trim().isEmpty ? book.kind : null,
+      lastChapter: first.lastChapter.trim().isEmpty ? book.lastChapter : null,
+      coverUrl: first.coverUrl.trim().isEmpty ? book.coverUrl : null,
+      wordCount: first.wordCount.trim().isEmpty ? book.wordCount : null,
+      tocUrl: first.tocUrl.trim().isEmpty ? book.tocUrl : null,
+    );
+  }
+  return merged.values.toList(growable: false);
+}
+
 /// Chapter entry parsed from `ruleToc`.
 class LegadoChapterItem {
   const LegadoChapterItem({
@@ -156,6 +181,11 @@ class _PageQueue {
   bool get hasNext => _position < _pending.length;
   bool get firstPage => _position == 1;
   String get stage => '$label第 $_position 页';
+  int get page => _position;
+  // A first page that enumerates all remaining pages is a flat list. Its
+  // children often contain unrelated navigation links.
+  bool _explicitPages = false;
+  bool get discoverNext => !_explicitPages;
 
   String take() => _pending[_position++];
 
@@ -170,6 +200,7 @@ class _PageQueue {
       }
       _pending.add(url);
     }
+    if (firstPage && _pending.length > 2) _explicitPages = true;
   }
 
   bool accept(LegadoHttpResponse response) {
@@ -261,6 +292,7 @@ class LegadoBookService {
       if (variable.isNotEmpty) variable,
       source.jsLib,
       source.header,
+      if (source.loginCheckJs.isNotEmpty) source.loginCheckJs,
     ];
     return sha256.convert(utf8.encode(jsonEncode(inputs))).toString();
   }
@@ -418,7 +450,9 @@ class LegadoBookService {
           ? raw.substring(4)
           : raw.replaceAll(RegExp(r'^<js>|</js>$', caseSensitive: false), '');
       final evaluated = await _js.eval(jsCode, ctx);
-      raw = evaluated?.toString().trim() ?? '';
+      raw = evaluated is Map || evaluated is List
+          ? jsonEncode(evaluated)
+          : evaluated?.toString().trim() ?? '';
     }
     if (raw.isEmpty) return const [];
 
@@ -456,49 +490,43 @@ class LegadoBookService {
   }
 
   Future<LegadoRequestSpec> _prepareRequestSpec(
-    String rawTemplate, {
-    required LegadoBookSource source,
-    required LegadoJsContext ctx,
-    String key = '',
-    int page = 1,
-  }) async {
+    String rawTemplate,
+    LegadoJsContext ctx,
+  ) async {
+    final srcHeaders = await _js.resolveSourceHeaders(ctx);
     var template = rawTemplate.trim();
-    if (template.startsWith('@js:')) {
-      final res = await _js.eval(template.substring(4), ctx);
-      template = res?.toString().trim() ?? '';
-    } else if (RegExp(
-      r'<js>[\s\S]*?</js>',
+    // Keep quoted URL options (including webJs/bodyJs) outside the template
+    // interpreter. Script segments can reference the previous segment via
+    // result, and a following literal can substitute it with @result.
+    final (path, _) = LegadoHttpClient.splitUrlAndOptions(template);
+    final scripts = RegExp(
+      r'<js>([\s\S]*?)</js>|@js:([\s\S]*)',
       caseSensitive: false,
-    ).hasMatch(template)) {
-      // Support `<js>...</js>/search/?keyword={{key}}` prefix blocks
-      // (used by community sources such as hetushu for startBrowserAwait).
-      final matches = RegExp(
-        r'<js>([\s\S]*?)</js>',
-        caseSensitive: false,
-      ).allMatches(template).toList();
-      final sb = StringBuffer();
+    ).allMatches(path);
+    if (scripts.isNotEmpty) {
+      var current = path;
       var cursor = 0;
-      for (final m in matches) {
-        sb.write(template.substring(cursor, m.start));
-        final jsBody = (m.group(1) ?? '').trim();
-        if (jsBody.isNotEmpty) {
-          final res = await _js.eval(jsBody, ctx);
-          final trailing = template.substring(m.end).trim();
-          if (res != null &&
-              res.toString().trim().isNotEmpty &&
-              trailing.isEmpty) {
-            sb.write(res.toString().trim());
-          }
+      void literal(String text) {
+        if (text.trim().isNotEmpty) {
+          current = text.trim().replaceAll('@result', current);
         }
+      }
+
+      for (final m in scripts) {
+        literal(path.substring(cursor, m.start));
+        ctx.result = current;
+        final value = await _js.eval(m[1] ?? m[2] ?? '', ctx);
+        current = value?.toString().trim() ?? '';
         cursor = m.end;
       }
-      sb.write(template.substring(cursor));
-      template = sb.toString().trim();
-    } else if (template.contains('{{') && template.contains('}}')) {
+      literal(path.substring(cursor));
+      template = current + template.substring(path.length);
+    }
+    if (template.contains('{{') && template.contains('}}')) {
       // Evaluate JS expressions inside `{{...}}` while preserving `{{key}}` /
       // `{{page}}` so URL charset encoding works properly.
       final matches = RegExp(
-        r'\{\{([\s\S]*?)\}\}',
+        r'\{\{(@get:\{[^}]*\}|[\s\S]*?)\}\}',
       ).allMatches(template).toList();
       final sb = StringBuffer();
       var last = 0;
@@ -531,15 +559,32 @@ class LegadoBookService {
       template = sb.toString();
     }
 
-    final srcHeaders = LegadoHttpClient.parseHeaderString(source.header);
-    return LegadoHttpClient.buildRequestSpec(
+    final spec = LegadoHttpClient.buildRequestSpec(
       template,
       baseUrl: ctx.baseUrl,
-      key: key,
-      page: page,
+      key: ctx.key,
+      page: ctx.page,
       variables: ctx.variables,
       sourceHeaders: srcHeaders,
     );
+    return _js.applyUrlScript(spec, ctx);
+  }
+
+  Future<LegadoHttpResponse> _fetchPage(
+    LegadoRequestSpec spec,
+    LegadoJsContext ctx,
+    String stage,
+  ) async {
+    final raw = await _http.send(spec, source: ctx.source, bookStage: stage);
+    ctx.baseUrl = raw.url;
+    ctx.content = raw.body;
+    final transformed = await _js.applyBodyScript(spec, raw, ctx);
+    ctx.content = transformed.body;
+    final checked = await _js.checkLogin(transformed, ctx, stage);
+    LegadoBackgroundProbe.current?.check();
+    ctx.baseUrl = checked.url;
+    ctx.content = checked.body;
+    return checked;
   }
 
   /// Search books on a single Legado [source].
@@ -558,16 +603,8 @@ class LegadoBookService {
       key: keyword,
       page: page,
     );
-    final spec = await _prepareRequestSpec(
-      source.searchUrl,
-      source: source,
-      ctx: ctx,
-      key: keyword,
-      page: page,
-    );
-    final resp = await _http.send(spec, source: source, bookStage: '搜索');
-    ctx.baseUrl = resp.url;
-    ctx.content = resp.body;
+    final spec = await _prepareRequestSpec(source.searchUrl, ctx);
+    final resp = await _fetchPage(spec, ctx, '搜索');
 
     final pattern = source.bookUrlPattern.trim();
     var matchesDetail = false;
@@ -591,7 +628,6 @@ class LegadoBookService {
       ctx: ctx,
     );
     final items = <LegadoBookItem>[];
-    final seenUrls = <String>{};
     for (final el in elements) {
       final name = await _rules.evalString(rule.name, content: el, ctx: ctx);
       final bookUrl = await _rules.evalString(
@@ -600,7 +636,7 @@ class LegadoBookService {
         ctx: ctx,
         isUrl: true,
       );
-      if (name.isEmpty || bookUrl.isEmpty || !seenUrls.add(bookUrl)) continue;
+      if (name.isEmpty || bookUrl.isEmpty) continue;
       items.add(
         LegadoBookItem(
           sourceUrl: source.sourceId,
@@ -634,7 +670,7 @@ class LegadoBookService {
     if (items.isEmpty && resp.redirected && !matchesDetail) {
       return _searchDetail(source, resp);
     }
-    return items;
+    return mergeLegadoSearchBooks(items);
   }
 
   /// A search may have already delivered the detail document. Reuse it, so a
@@ -675,15 +711,8 @@ class LegadoBookService {
       baseUrl: source.bookSourceUrl,
       page: page,
     );
-    final spec = await _prepareRequestSpec(
-      channelUrl,
-      source: source,
-      ctx: ctx,
-      page: page,
-    );
-    final resp = await _http.send(spec, source: source, bookStage: '发现');
-    ctx.baseUrl = resp.url;
-    ctx.content = resp.body;
+    final spec = await _prepareRequestSpec(channelUrl, ctx);
+    final resp = await _fetchPage(spec, ctx, '发现');
 
     String pick(String? a, String? b) =>
         (a != null && a.isNotEmpty) ? a : (b ?? '');
@@ -749,24 +778,27 @@ class LegadoBookService {
         ),
       );
     }
-    return items;
+    return mergeLegadoSearchBooks(items);
   }
 
   /// Fetch and enrich book details (`ruleBookInfo`), including optional `tocUrl`.
   Future<LegadoBookItem> bookInfo(
     LegadoBookSource source,
     LegadoBookItem book,
-  ) async {
+  ) => bookInfoWithOptions(source, book);
+
+  /// A caller restoring existing metadata can suppress source-driven renames.
+  Future<LegadoBookItem> bookInfoWithOptions(
+    LegadoBookSource source,
+    LegadoBookItem book, {
+    bool canReName = true,
+  }) async {
     final rule = source.ruleBookInfo;
     if (rule == null) return book;
     final ctx = _detailContext(source, book);
-    final spec = await _prepareRequestSpec(
-      book.bookUrl,
-      source: source,
-      ctx: ctx,
-    );
-    final resp = await _http.send(spec, source: source, bookStage: '详情');
-    return _parseBookInfo(source, book, rule, ctx, resp);
+    final spec = await _prepareRequestSpec(book.bookUrl, ctx);
+    final resp = await _fetchPage(spec, ctx, '详情');
+    return _parseBookInfo(source, book, rule, ctx, resp, canReName: canReName);
   }
 
   LegadoJsContext _detailContext(LegadoBookSource source, LegadoBookItem book) {
@@ -790,8 +822,9 @@ class LegadoBookService {
     LegadoBookItem book,
     LegadoBookInfoRule rule,
     LegadoJsContext ctx,
-    LegadoHttpResponse resp,
-  ) async {
+    LegadoHttpResponse resp, {
+    bool canReName = true,
+  }) async {
     ctx.baseUrl = resp.url;
     ctx.content = resp.body;
 
@@ -819,9 +852,12 @@ class LegadoBookService {
       }
     }
 
+    final rename = canReName && rule.canReName.trim().isNotEmpty;
+    final name = await safeEval(rule.name);
+    final author = await safeEval(rule.author);
     final info = book.copyWith(
-      name: await safeEval(rule.name),
-      author: await safeEval(rule.author),
+      name: rename || book.name.isEmpty ? name : book.name,
+      author: rename || book.author.isEmpty ? author : book.author,
       intro: cleanLegadoIntro(await safeEval(rule.intro)),
       kind: await safeEval(rule.kind),
       lastChapter: await safeEval(rule.lastChapter),
@@ -853,7 +889,7 @@ class LegadoBookService {
     LegadoBookItem book,
   ) async {
     final cacheKey = await _tocCacheKey(source, book);
-    final chapters = await _fetchToc(source, book);
+    final chapters = await probeToc(source, book);
     LegadoBackgroundProbe.current?.check();
     if (chapters.any((chapter) => !chapter.isVolume)) {
       _rememberToc(cacheKey, chapters);
@@ -915,8 +951,9 @@ class LegadoBookService {
     }
   }
 
-  // Source validation must exercise today's endpoint even on a warm cache.
-  Future<List<LegadoChapterItem>> _fetchToc(
+  /// Validate or debug a live directory without reading or replacing the
+  /// user's cached catalogue.
+  Future<List<LegadoChapterItem>> probeToc(
     LegadoBookSource source,
     LegadoBookItem book,
   ) async {
@@ -928,11 +965,17 @@ class LegadoBookService {
     final startUrl = book.tocUrl.isNotEmpty ? book.tocUrl : book.bookUrl;
     final rawList = rule.chapterList.trim();
     final reverse = rawList.startsWith('-') && !rawList.startsWith('--');
-    final listRule = reverse ? rawList.substring(1).trim() : rawList;
+    final listRule = (reverse ? rawList.substring(1).trim() : rawList)
+        .replaceFirst(RegExp(r'^\+'), '');
     final rows = <_TocRow>[];
     final chapterUrls = <String>{};
     final pages = _PageQueue(startUrl, '目录');
     final wasEnabled = _enabledInStore(source);
+    final variables = <String, String>{};
+    final preUpdate = rule.preUpdateJs.trim();
+    // Older app rules used result to transform each fetched page. A regular
+    // preUpdateJs prepares variables before the first directory request.
+    final transformResponse = RegExp(r'\bresult\b').hasMatch(preUpdate);
 
     while (pages.hasNext) {
       final currentUrl = pages.take();
@@ -940,6 +983,8 @@ class LegadoBookService {
       final ctx = LegadoJsContext(
         source: source,
         baseUrl: currentUrl,
+        page: pages.page,
+        variables: variables,
         book: {
           'name': book.name,
           'author': book.author,
@@ -947,27 +992,22 @@ class LegadoBookService {
           'tocUrl': startUrl,
         },
       );
-      final spec = await _prepareRequestSpec(
-        currentUrl,
-        source: source,
-        ctx: ctx,
-      );
+      if (pages.firstPage && preUpdate.isNotEmpty && !transformResponse) {
+        await _js.eval(preUpdate, ctx);
+      }
+      final spec = await _prepareRequestSpec(currentUrl, ctx);
       _checkStillEnabled(source, wasEnabled);
-      final resp = await _http.send(
-        spec,
-        source: source,
-        bookStage: pages.stage,
-      );
+      final resp = await _fetchPage(spec, ctx, pages.stage);
       if (!pages.accept(resp)) continue;
-      ctx.baseUrl = resp.url;
-      ctx.content = resp.body;
 
       dynamic body = resp.body;
-      if (rule.preUpdateJs.trim().isNotEmpty) {
+      if (transformResponse) {
         ctx.result = body;
-        final updated = await _js.eval(rule.preUpdateJs, ctx);
+        final updated = await _js.eval(preUpdate, ctx);
         if (updated != null && updated.toString().isNotEmpty) {
-          body = updated.toString();
+          body = updated is List || updated is Map
+              ? jsonEncode(updated)
+              : updated.toString();
         }
       }
 
@@ -1014,7 +1054,7 @@ class LegadoBookService {
         ));
       }
 
-      if (rule.nextTocUrl.trim().isNotEmpty) {
+      if (pages.discoverNext && rule.nextTocUrl.trim().isNotEmpty) {
         final nextUrls = await _rules.evalStringList(
           rule.nextTocUrl,
           content: body,
@@ -1025,7 +1065,29 @@ class LegadoBookService {
       }
     }
 
-    return _orderedChapters(rows, reverse: reverse);
+    if (rule.formatJs.trim().isEmpty || rows.isEmpty) {
+      return _orderedChapters(rows, reverse: reverse);
+    }
+    final ordered = reverse ? rows.reversed.toList() : rows;
+    final titles = await _js.formatChapterTitles(rule.formatJs, [
+      for (var i = 0; i < ordered.length; i++)
+        {
+          'index': i,
+          'title': ordered[i].title,
+          'url': ordered[i].url,
+          'isVolume': ordered[i].isVolume,
+          'isVip': ordered[i].isVip,
+        },
+    ]);
+    return _orderedChapters([
+      for (var i = 0; i < ordered.length; i++)
+        (
+          title: titles[i],
+          url: ordered[i].url,
+          isVolume: ordered[i].isVolume,
+          isVip: ordered[i].isVip,
+        ),
+    ]);
   }
 
   /// Fetch chapter text (`ruleContent`), following `nextContentUrl` pagination
@@ -1065,12 +1127,16 @@ class LegadoBookService {
     );
     final parts = <String>[];
     var resolvedTitle = chapter.title;
+    final variables = <String, String>{};
+    LegadoJsContext? firstContext;
 
     while (pages.hasNext) {
       final nextUrl = pages.take();
       final ctx = LegadoJsContext(
         source: source,
         baseUrl: nextUrl,
+        page: pages.page,
+        variables: variables,
         book: {
           'name': book.name,
           'author': book.author,
@@ -1083,39 +1149,23 @@ class LegadoBookService {
           'nextChapterUrl': chapter.nextChapterUrl,
         },
       );
-      var spec = await _prepareRequestSpec(nextUrl, source: source, ctx: ctx);
-      if (!spec.useWebView &&
-          (rule.webJs.trim().isNotEmpty ||
-              rule.sourceRegex.trim().isNotEmpty)) {
-        spec = LegadoRequestSpec(
-          url: spec.url,
-          method: spec.method,
-          body: spec.body,
-          headers: spec.headers,
-          charsetName: spec.charsetName,
+      var spec = await _prepareRequestSpec(nextUrl, ctx);
+      if (spec.useWebView ||
+          rule.webJs.trim().isNotEmpty ||
+          rule.sourceRegex.trim().isNotEmpty) {
+        // Explicit URL options take precedence over content-rule defaults.
+        spec = spec.copyWith(
           useWebView: true,
-          webJs: rule.webJs.trim(),
-          sourceRegex: rule.sourceRegex.trim(),
+          webJs: spec.webJs.isEmpty ? rule.webJs.trim() : spec.webJs,
+          sourceRegex: spec.sourceRegex.isEmpty
+              ? rule.sourceRegex.trim()
+              : spec.sourceRegex,
         );
       }
       _checkStillEnabled(source, wasEnabled);
-      final resp = await _http.send(
-        spec,
-        source: source,
-        bookStage: pages.stage,
-      );
+      final resp = await _fetchPage(spec, ctx, pages.stage);
       if (!pages.accept(resp)) continue;
-      ctx.baseUrl = resp.url;
-      ctx.content = resp.body;
-
-      if (pages.firstPage && rule.title.trim().isNotEmpty) {
-        final t = await _rules.evalString(
-          rule.title,
-          content: resp.body,
-          ctx: ctx,
-        );
-        if (t.isNotEmpty) resolvedTitle = t;
-      }
+      if (pages.firstPage) firstContext = ctx;
 
       var chunk = await _rules.evalString(
         rule.content,
@@ -1127,7 +1177,7 @@ class LegadoBookService {
           : await compute(_htmlToPlainText, chunk);
       if (chunk.isNotEmpty) parts.add(chunk);
 
-      if (rule.nextContentUrl.trim().isNotEmpty) {
+      if (pages.discoverNext && rule.nextContentUrl.trim().isNotEmpty) {
         final nextList = await _rules.evalStringList(
           rule.nextContentUrl,
           content: resp.body,
@@ -1139,10 +1189,36 @@ class LegadoBookService {
     }
 
     if (contextChanged()) throw StateError('书源已切换书籍，请重新加载章节');
+    if (firstContext == null) throw StateError('正文地址已跳转到下一章，未找到当前章节');
     var fullText = parts.join('\n');
-    if (rule.replaceRegex.trim().isNotEmpty) {
-      fullText = _applyReplaceRegex(fullText, rule.replaceRegex);
+    final replacement = rule.replaceRegex.trim();
+    if (replacement.isNotEmpty && fullText.isNotEmpty) {
+      fullText = fullText.split('\n').map((line) => line.trim()).join('\n');
+      // Preserve legacy sources with one replacement per line. A multiline
+      // script or expression must be passed to the interpreter intact.
+      final lines = const LineSplitter()
+          .convert(replacement)
+          .where((line) => line.trim().isNotEmpty);
+      final rules = lines.every((line) => line.trimLeft().startsWith('##'))
+          ? lines
+          : [replacement];
+      for (final replace in rules) {
+        fullText = await _rules.evalString(
+          replace,
+          content: fullText,
+          ctx: firstContext,
+        );
+      }
     }
+    if (rule.title.trim().isNotEmpty) {
+      final title = await _rules.evalString(
+        rule.title,
+        content: firstContext.content,
+        ctx: firstContext,
+      );
+      if (title.isNotEmpty) resolvedTitle = title;
+    }
+    if (contextChanged()) throw StateError('书源已切换书籍，请重新加载章节');
 
     final paragraphs = cleanLegadoParagraphs(fullText);
 
@@ -1413,7 +1489,7 @@ class LegadoBookService {
       }
 
       final detail = await bookInfo(source, books.first);
-      final chapters = await _fetchToc(source, detail);
+      final chapters = await probeToc(source, detail);
       final firstReadable = chapters.where((c) => !c.isVolume).firstOrNull;
       if (firstReadable == null) {
         return LegadoSourceCheckResult(
@@ -1479,26 +1555,6 @@ class LegadoBookService {
         .replaceAll('&quot;', '"')
         .replaceAll('&#39;', "'")
         .replaceAll('\u3000', ' ');
-  }
-
-  static String _applyReplaceRegex(String text, String replaceRule) {
-    var out = text;
-    for (final line in replaceRule.split('\n')) {
-      final trimmed = line.trim();
-      if (trimmed.isEmpty) continue;
-      if (trimmed.startsWith('##')) {
-        final rest = trimmed.substring(2);
-        final sep = rest.indexOf('##');
-        final pat = sep < 0 ? rest : rest.substring(0, sep);
-        final rep = sep < 0 ? '' : rest.substring(sep + 2);
-        if (pat.isNotEmpty) {
-          try {
-            out = out.replaceAll(RegExp(pat, multiLine: true), rep);
-          } catch (_) {}
-        }
-      }
-    }
-    return out;
   }
 }
 

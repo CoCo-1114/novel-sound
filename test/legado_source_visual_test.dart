@@ -112,6 +112,21 @@ LegadoBookItem _novel(LegadoBookSource s) => book(s).copyWith(
   lastChapter: '第${386 - _sources.indexOf(s)}章 风入长安',
 );
 
+class _VisualCatalogue extends LegadoBookService {
+  @override
+  Future<List<LegadoChapterItem>> cachedToc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async {
+    final count =
+        386 - _sources.indexWhere((s) => s.sourceId == source.sourceId);
+    return [
+      for (var i = 1; i <= count; i++)
+        LegadoChapterItem(index: i - 1, title: '第$i章 风入长安', url: '/$i'),
+    ];
+  }
+}
+
 AggregatedNovelSearchService _search() => AggregatedNovelSearchService(
   pluginCatalogLoader: () async => [],
   legadoCatalogLoader: () async => _sources,
@@ -176,11 +191,11 @@ void main() {
         return {
           'text': jsonEncode([
             source('星河书社', 'https://xinghe.test').toJson(),
-            _sources.first.toJson(),
+            _sources.first.copyWith(lastUpdateTime: 20).toJson(),
             source('清音文库', 'https://qingyin.test').toJson(),
             source('微雨书房', 'https://weiyu.test').toJson(),
-            _sources.last.toJson(),
-            _sources.last.toJson(),
+            _sources.last.copyWith(lastUpdateTime: 21).toJson(),
+            _sources.last.copyWith(lastUpdateTime: 21).toJson(),
           ]),
         };
       });
@@ -225,6 +240,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('粘贴书源内容'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('星河书社'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('星河书社'));
       await _capture(tester, 'sources-import-$style');
       expect(find.text('导入 (4)').hitTestable(), findsOneWidget);
@@ -243,18 +260,22 @@ void main() {
       await _capture(tester, 'sources-search-$style');
       expect(find.text('山河录'), findsOneWidget);
       expect(find.textContaining('5 个书源'), findsOneWidget);
+      final catalogue = _VisualCatalogue();
+      addTearDown(catalogue.close);
       unawaited(
         showLegadoSwitchSheet(
           tester.element(find.byType(LegadoSearchPage)),
           source: _sources.first,
           book: _novel(_sources.first),
           search: _search(),
+          service: catalogue,
         ),
       );
       await _capture(tester, 'sources-switch-$style');
       expect(find.text('4 个候选来源'), findsOneWidget);
       expect(find.text('当前'), findsOneWidget);
       expect(find.text('青竹书屋').hitTestable(), findsOneWidget);
+      expect(find.textContaining('385 章 · 目录缓存'), findsOneWidget);
     });
   }
 }

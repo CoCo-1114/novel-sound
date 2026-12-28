@@ -19,7 +19,7 @@ void main() {
     expect(cleanLegadoIntro('　$intro\r\n'), intro);
   });
 
-  test('只删除独占整行的书站水印，支持混合空白、全角字符与零宽空格', () {
+  test('书源未声明净化时保留独立站名、混合空白、全角字符与零宽空格', () {
     expect(
       cleanLegadoParagraphs(
         '　第一段。\r\n笔%趣%阁www.bi q u ge.info\r\n'
@@ -27,20 +27,33 @@ void main() {
         '笔　趣　阁：HTTPS://WWW.BI\u200bQUGE.INFO/\n'
         '　第二段。　',
       ),
-      ['第一段。', '第二段。'],
+      [
+        '第一段。',
+        '笔%趣%阁www.bi q u ge.info',
+        '笔％趣％阁　ｗｗｗ．ｂｉ　ｑ　ｕ　ｇｅ．ｉｎｆｏ',
+        '笔　趣　阁：HTTPS://WWW.BI\u200bQUGE.INFO/',
+        '第二段。',
+      ],
     );
   });
 
-  test('明确的书站推广只在同一行内匹配，水印不能充当有效正文', () {
+  test('正文及简介中的独立推广文本由用户或源规则决定是否保留', () {
     expect(
       cleanLegadoParagraphs(
         '请记住本书首发域名：www.example.org。手机版阅读网址：m.example.org\n'
         '请收藏本站：https://example.org/\n'
         '本站最新网址：www.example.org',
       ),
-      isEmpty,
+      [
+        '请记住本书首发域名：www.example.org。手机版阅读网址：m.example.org',
+        '请收藏本站：https://example.org/',
+        '本站最新网址：www.example.org',
+      ],
     );
-    expect(cleanLegadoIntro('<p>飘然文学 www.example.org</p><p>简介。</p>'), '简介。');
+    expect(
+      cleanLegadoIntro('<p>飘然文学 www.example.org</p><p>简介。</p>'),
+      '飘然文学 www.example.org\n简介。',
+    );
   });
 
   test('保留网址、作者说明、站名对白和字面 HTML，不跨段猜测广告', () {

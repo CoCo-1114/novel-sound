@@ -115,7 +115,10 @@ class LegadoReaderBridge {
   static Future<LegadoBookItem?> loadRememberedBook(String scopedBookId) async {
     final prefs = await _getPrefs();
     final map = _decodeSavedMap(prefs.getString(_savedBooksKey));
-    final raw = map[scopedBookId];
+    return parseSavedBook(map[scopedBookId]);
+  }
+
+  static LegadoBookItem? parseSavedBook(Object? raw) {
     if (raw is! Map) return null;
     final j = raw.cast<String, dynamic>();
     final sourceUrl = (j['sourceUrl'] ?? '').toString();
@@ -135,6 +138,29 @@ class LegadoReaderBridge {
       wordCount: (j['wordCount'] ?? '').toString(),
       tocUrl: (j['tocUrl'] ?? '').toString(),
     );
+  }
+
+  static Future<Map<String, dynamic>> savedBooksForBackup() async {
+    final raw = (await _getPrefs()).getString(_savedBooksKey);
+    if (raw == null || raw.isEmpty) return {};
+    final map = jsonDecode(raw);
+    if (map is! Map<String, dynamic>) {
+      throw const FormatException('本地书源与书籍的关联记录无法读取');
+    }
+    return map;
+  }
+
+  static Future<void> restoreSavedBooks(
+    Map<String, dynamic> books, {
+    required bool replace,
+  }) async {
+    final next = replace ? books : {...books, ...await savedBooksForBackup()};
+    if (!await (await _getPrefs()).setString(
+      _savedBooksKey,
+      jsonEncode(next),
+    )) {
+      throw StateError('书源与书籍的关联记录保存失败');
+    }
   }
 
   static Map<String, dynamic> _decodeSavedMap(String? raw) {

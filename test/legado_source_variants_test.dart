@@ -92,7 +92,7 @@ void main() {
     expect(store.sources.single.sourceId, other.sourceId);
   });
 
-  test('同站同一本书有独立的阅读标识，请求仍使用原站点，正文清理只影响独立水印', () async {
+  test('同站同一本书有独立的阅读标识，请求仍使用原站点，正文保留独立水印', () async {
     await store.upsertAll([primary, sibling], matchByName: true);
     final requests = <Uri>[];
     final service = LegadoBookService(
@@ -134,6 +134,6 @@ void main() {
         url: 'https://books.test/chapter',
       ),
     );
-    expect(chapter.paragraphs, ['第一段', '第二段']);
+    expect(chapter.paragraphs, ['第一段', '笔%趣%阁www.bi q u ge.info', '第二段']);
   });
 }

@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/backup_extras.dart';
+import '../models/legado_source_backup.dart';
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
 import 'library_store.dart';
@@ -229,6 +230,14 @@ class BackupSnapshotStore {
     final omittedDomains = <String>[];
     final omittedLabels = <String>[];
 
+    LegadoSourceBackup? legado;
+    try {
+      legado = await LegadoSourceBackup.capture();
+    } catch (_) {
+      omittedDomains.add('legado');
+      omittedLabels.add('社区书源');
+    }
+
     Map<String, dynamic>? groups;
     if (ShelfGroupStore.instance.isReady) {
       groups = ShelfGroupStore.instance.exportOrganization();
@@ -331,6 +340,7 @@ class BackupSnapshotStore {
       if (selections != null)
         'selections': [for (final s in selections) s.toMap()],
       if (replacements != null) 'textReplacements': replacements.toJson(),
+      if (legado != null) 'legado': legado.toJson(),
       if (themes != null) 'themes': themes.toJson(),
       if (settings != null) 'settings': settings.toJson(),
       if (omittedDomains.isNotEmpty) 'omittedDomains': omittedDomains,
@@ -489,6 +499,9 @@ class BackupSnapshotStore {
           ]
         : const <ReaderRangeUnderline>[];
 
+    final legado = decoded['legado'] != null && !omitted.contains('legado')
+        ? LegadoSourceBackup.fromJson(decoded['legado'])
+        : null;
     final hasReplacements =
         decoded['textReplacements'] != null &&
         !omitted.contains('textReplacements');
@@ -552,6 +565,7 @@ class BackupSnapshotStore {
       }
       await PortableSettingsStore.reloadAllInMemoryStores(sp);
     }
+    await legado?.restore(replace: true);
   });
 
   Future<void> delete(String snapshotId) => _enqueue(() async {

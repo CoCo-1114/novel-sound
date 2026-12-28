@@ -227,7 +227,12 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
     unawaited(HomeContinuePreferences.instance.load());
     unawaited(PluginManager.instance.init());
-    unawaited(LegadoSourceStore.instance.init());
+    unawaited(
+      LegadoSourceStore.instance.init().catchError((Object error) {
+        // The manager can retry. Keep the built-in catalogue available.
+        AppLog.w('home', '社区书源加载失败，已保留本地记录（${error.runtimeType}）');
+      }),
+    );
     shellVisibleTab.addListener(_onShellVisibility);
     PluginManager.instance.addListener(_onSourceChanged);
     LegadoSourceStore.instance.addListener(_onSourceChanged);

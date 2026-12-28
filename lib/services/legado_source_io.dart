@@ -63,7 +63,7 @@ class LegadoSourceIo {
     String rawUrl, {
     http.Client? client,
   }) async {
-    final target = _unwrap(rawUrl.trim());
+    final target = unwrap(rawUrl.trim());
     if (_remoteUri(target) == null) {
       throw const FormatException('请输入有效的 http/https 书源订阅链接');
     }
@@ -75,12 +75,13 @@ class LegadoSourceIo {
     http.Client? client,
   }) async => (await preview(rawText, client: client)).requireSources();
 
-  static String _unwrap(String input) {
+  static String unwrap(String input) {
+    input = input.trim();
     if (!RegExp(r'^(legado|yuedu)://', caseSensitive: false).hasMatch(input)) {
       return input;
     }
     final match = RegExp(
-      r'^(?:legado|yuedu)://(?:import/booksource|booksource/importonline)/?\?([^#]*)',
+      r'^(?:legado|yuedu)://(?:import/booksource|booksource/importonline)/?\?(.*)$',
       caseSensitive: false,
     ).firstMatch(input);
     final query = match?.group(1) ?? '';
@@ -88,7 +89,7 @@ class LegadoSourceIo {
     if (RegExp(r'^src=https?://', caseSensitive: false).hasMatch(query)) {
       return query.substring(4);
     }
-    for (final field in query.split('&')) {
+    for (final field in query.split('#').first.split('&')) {
       if (field.startsWith('src=') && field.length > 4) {
         return Uri.decodeComponent(field.substring(4)).trim();
       }
@@ -101,7 +102,7 @@ class LegadoSourceIo {
       return null;
     }
     final uri = Uri.tryParse(value);
-    return uri != null && uri.host.isNotEmpty ? uri.removeFragment() : null;
+    return uri != null && uri.host.isNotEmpty ? uri : null;
   }
 
   static Future<LegadoSourcePreview> preview(
@@ -109,18 +110,21 @@ class LegadoSourceIo {
     http.Client? client,
     bool Function()? cancelled,
   }) async {
-    final sources = <(String, String), LegadoBookSource>{};
+    final sources = <String, LegadoBookSource>{};
     final reasons = <String, int>{};
     final seen = <Uri>{};
     final pending = Queue<Uri>();
     void skip(String reason) => reasons[reason] = (reasons[reason] ?? 0) + 1;
     void schedule(Uri uri) {
-      if (seen.contains(uri)) {
+      // Transport fragments belong to the catalogue request only. Never
+      // normalize bookSourceUrl, which is an opaque identity in Legado.
+      final address = uri.removeFragment();
+      if (seen.contains(address)) {
         skip('重复链接');
       } else if (seen.length >= maxImportLinks) {
         skip('超出合集链接上限');
       } else {
-        seen.add(uri);
+        seen.add(address);
         pending.add(uri);
       }
     }
@@ -152,15 +156,15 @@ class LegadoSourceIo {
           skip('缺少名称或地址');
           continue;
         }
-        final key = (source.bookSourceUrl, source.bookSourceName);
+        final key = source.bookSourceUrl;
         if (sources.containsKey(key)) {
-          skip('地址和名称重复，使用最后一条');
+          skip('地址重复，使用最后一条');
         }
         sources[key] = source;
       }
     }
 
-    final target = _unwrap(raw.trim().replaceFirst(RegExp(r'^\uFEFF'), ''));
+    final target = unwrap(raw.trim().replaceFirst(RegExp(r'^\uFEFF'), ''));
     if (target.isEmpty) throw const FormatException('内容为空');
     final root = _remoteUri(target);
     var remaining = maxImportBytes;
@@ -178,10 +182,11 @@ class LegadoSourceIo {
         while (pending.isNotEmpty && cancelled?.call() != true) {
           final uri = pending.removeFirst();
           try {
-            final request = http.Request('GET', uri);
-            request.headers.addAll(const {
-              'User-Agent':
-                  'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36',
+            final request = http.Request('GET', uri.removeFragment());
+            request.headers.addAll({
+              'User-Agent': uri.fragment == 'requestWithoutUA'
+                  ? 'null'
+                  : 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36',
               'Accept': 'application/json, text/plain, */*',
             });
             const timeout = Duration(seconds: 20);

@@ -20,6 +20,10 @@ class LegadoRequestSpec {
     this.useWebView = false,
     this.webJs = '',
     this.sourceRegex = '',
+    this.webViewDelayTime = 0,
+    this.js = '',
+    this.bodyJs = '',
+    this.retry = 0,
   });
 
   final String url;
@@ -30,6 +34,30 @@ class LegadoRequestSpec {
   final bool useWebView;
   final String webJs;
   final String sourceRegex;
+  final int webViewDelayTime;
+  final String js;
+  final String bodyJs;
+  final int retry;
+
+  LegadoRequestSpec copyWith({
+    String? url,
+    bool? useWebView,
+    String? webJs,
+    String? sourceRegex,
+  }) => LegadoRequestSpec(
+    url: url ?? this.url,
+    method: method,
+    body: body,
+    headers: headers,
+    charsetName: charsetName,
+    useWebView: useWebView ?? this.useWebView,
+    webJs: webJs ?? this.webJs,
+    sourceRegex: sourceRegex ?? this.sourceRegex,
+    webViewDelayTime: webViewDelayTime,
+    js: js,
+    bodyJs: bodyJs,
+    retry: retry,
+  );
 }
 
 /// Decoded HTTP response returned by [LegadoHttpClient].
@@ -49,6 +77,15 @@ class LegadoHttpResponse {
   final Uint8List bodyBytes;
   final Map<String, String> headers;
   final bool redirected;
+
+  LegadoHttpResponse withBody(String value) => LegadoHttpResponse(
+    url: url,
+    statusCode: statusCode,
+    body: value,
+    bodyBytes: utf8.encode(value),
+    headers: headers,
+    redirected: redirected,
+  );
 }
 
 /// One fixed request window per source, shared by search, reader and prefetch
@@ -136,7 +173,16 @@ class LegadoHttpClient {
       final scheme = Uri.tryParse(baseUrl)?.scheme ?? 'https';
       return '$scheme:$trimmed';
     }
-    final base = Uri.tryParse(baseUrl.trim());
+    // Uri.resolve would otherwise percent-encode options on relative links.
+    if (trimmed.contains(',')) {
+      final (path, options) = splitUrlAndOptions(trimmed);
+      if (path != trimmed) {
+        return '${resolveUrl(baseUrl, path)},${jsonEncode(options)}';
+      }
+    }
+    final base = Uri.tryParse(
+      baseUrl.contains(',') ? splitUrlAndOptions(baseUrl).$1 : baseUrl.trim(),
+    );
     if (base == null) return trimmed;
     try {
       return base.resolve(trimmed).toString();
@@ -251,10 +297,10 @@ class LegadoHttpClient {
       out = out.replaceAll('{{baseUrl}}', baseUrl);
       out = out.replaceAll('searchKey', encodeKey ? encodedKey : key);
       out = out.replaceAll('searchPage', '$page');
-      // Handle conditional page syntax `<,page_{{page}}>` -> empty on page 1,
-      // second branch on page > 1.
-      out = out.replaceAllMapped(RegExp(r'<([^<>]*),([^<>]*)>'), (m) {
-        return page <= 1 ? (m.group(1) ?? '') : (m.group(2) ?? '');
+      // Reuse the last alternative for later pages.
+      out = out.replaceAllMapped(RegExp(r'<([^<>]*,[^<>]*)>'), (m) {
+        final choices = m.group(1)!.split(',');
+        return choices[(page - 1).clamp(0, choices.length - 1)].trim();
       });
       // Replace `{{@get:{k}}}` and `{{k}}` from variables.
       out = out.replaceAllMapped(
@@ -272,29 +318,59 @@ class LegadoHttpClient {
       interpolate(rawUrlPart, encodeKey: true),
     );
     final method = (opts['method'] ?? 'GET').toString().trim().toUpperCase();
-    final rawBody = opts['body']?.toString();
-    final body = rawBody == null
-        ? null
-        : interpolate(rawBody, encodeKey: !rawBody.trimLeft().startsWith('{'));
-
-    final headers = <String, String>{
-      'User-Agent': defaultUserAgent,
-      ...sourceHeaders,
-    };
-    final optHeaders = opts['headers'];
-    if (optHeaders is Map) {
-      optHeaders.forEach((k, v) {
-        headers[k.toString()] = interpolate(v.toString(), encodeKey: false);
-      });
-    } else if (optHeaders is String && optHeaders.trim().isNotEmpty) {
-      headers.addAll(parseHeaderString(optHeaders));
+    final value = opts['body'];
+    // Expand JSON string values before encoding. Quotes and newlines in a
+    // search key must stay inside their original JSON string.
+    Object? interpolateJson(Object? item) {
+      if (item is String) return interpolate(item, encodeKey: false);
+      if (item is List) return item.map(interpolateJson).toList();
+      if (item is Map) {
+        return {
+          for (final entry in item.entries)
+            entry.key: interpolateJson(entry.value),
+        };
+      }
+      return item;
     }
 
-    final rawWebView = opts['webView'];
+    String? body;
+    if (value is Map || value is List) {
+      body = jsonEncode(interpolateJson(value));
+    } else if (value != null) {
+      final rawBody = value.toString();
+      final structured =
+          rawBody.trimLeft().startsWith('{') ||
+          rawBody.trimLeft().startsWith('[');
+      if (structured) {
+        try {
+          body = jsonEncode(interpolateJson(jsonDecode(rawBody)));
+        } on FormatException {
+          // Some templates contain raw numeric expressions such as {{page}}.
+          body = interpolate(rawBody, encodeKey: false);
+        }
+      } else {
+        body = interpolate(rawBody, encodeKey: true);
+      }
+    }
+
+    final headers = <String, String>{'User-Agent': defaultUserAgent};
+    mergeHeaders(headers, sourceHeaders);
+    final optHeaders = opts['headers'];
+    if (optHeaders is Map || optHeaders is String) {
+      final extra = optHeaders is Map
+          ? optHeaders
+          : parseHeaderString(optHeaders.toString());
+      mergeHeaders(headers, {
+        for (final entry in extra.entries)
+          entry.key.toString(): interpolate(
+            entry.value.toString(),
+            encodeKey: false,
+          ),
+      });
+    }
+    final webView = opts['webView']?.toString().trim().toLowerCase() ?? '';
     final useWebView =
-        rawWebView == true ||
-        rawWebView?.toString().trim().toLowerCase() == 'true' ||
-        rawWebView?.toString().trim() == '1';
+        webView.isNotEmpty && webView != 'false' && webView != '0';
     final webJs = (opts['webJs'] ?? '').toString().trim();
     final sourceRegex = (opts['sourceRegex'] ?? '').toString().trim();
 
@@ -307,7 +383,24 @@ class LegadoHttpClient {
       useWebView: useWebView,
       webJs: webJs,
       sourceRegex: sourceRegex,
+      webViewDelayTime: (int.tryParse('${opts['webViewDelayTime']}') ?? 0)
+          .clamp(0, 30000),
+      retry: (int.tryParse('${opts['retry']}') ?? 0).clamp(0, 3),
+      js: (opts['js'] ?? '').toString().trim(),
+      bodyJs: (opts['bodyJs'] ?? '').toString().trim(),
     );
+  }
+
+  static void mergeHeaders(
+    Map<String, String> target,
+    Map<String, String> extra,
+  ) {
+    for (final entry in extra.entries) {
+      final name = entry.key.trim();
+      if (name.isEmpty) continue;
+      target.removeWhere((key, _) => key.toLowerCase() == name.toLowerCase());
+      target[name] = entry.value;
+    }
   }
 
   /// Decode HTTP response bytes respecting explicit [charsetHint], response
@@ -385,7 +478,7 @@ class LegadoHttpClient {
         followRedirects: true,
       );
       if (bookStage != null) {
-        _checkStatus(response, bookStage, webView: webView);
+        checkStatus(response, bookStage, webView: webView);
       }
       return response;
     }
@@ -408,7 +501,7 @@ class LegadoHttpClient {
       );
       final status = response.statusCode;
       if (status < 300 || status >= 400) {
-        _checkStatus(response, bookStage);
+        checkStatus(response, bookStage);
         return response;
       }
       final prefix = '$bookStage失败（HTTP $status）';
@@ -449,11 +542,12 @@ class LegadoHttpClient {
         url: target.toString(),
         headers: spec.headers,
         charsetName: spec.charsetName,
+        retry: spec.retry,
       );
     }
   }
 
-  static void _checkStatus(
+  static void checkStatus(
     LegadoHttpResponse response,
     String stage, {
     bool webView = false,
@@ -484,6 +578,52 @@ class LegadoHttpClient {
     required bool followRedirects,
     bool redirected = false,
   }) async {
+    // A source may opt into bounded retries. Each attempt still passes the
+    // rate limiter and cancellation checks. Never replay a form or WebView.
+    final retries =
+        !spec.useWebView && (spec.method == 'GET' || spec.method == 'HEAD')
+        ? spec.retry.clamp(0, 3)
+        : 0;
+    final wasEnabled =
+        retries > 0 &&
+        source != null &&
+        _store.findByUrl(source.sourceId)?.enabled == true;
+    for (var attempt = 0; ; attempt++) {
+      if (attempt > 0) {
+        LegadoBackgroundProbe.current?.check();
+        if (wasEnabled && _store.findByUrl(source.sourceId)?.enabled != true) {
+          throw StateError('书源「${source.bookSourceName}」已禁用或移除');
+        }
+      }
+      try {
+        final response = await _attempt(
+          spec,
+          source,
+          timeout,
+          followRedirects: followRedirects,
+          redirected: redirected,
+        );
+        if (attempt >= retries ||
+            !const {408, 500, 502, 503, 504}.contains(response.statusCode)) {
+          return response;
+        }
+      } on http.ClientException catch (error) {
+        if (attempt >= retries || error is http.RequestAbortedException) {
+          rethrow;
+        }
+      } on TimeoutException {
+        if (attempt >= retries) rethrow;
+      }
+    }
+  }
+
+  Future<LegadoHttpResponse> _attempt(
+    LegadoRequestSpec spec,
+    LegadoBookSource? source,
+    Duration timeout, {
+    required bool followRedirects,
+    bool redirected = false,
+  }) async {
     final probe = LegadoBackgroundProbe.current;
     probe?.check();
     final uri = Uri.parse(spec.url);
@@ -501,7 +641,7 @@ class LegadoHttpClient {
       try {
         final loginHdr = await _store.getLoginHeader(source.sourceKey);
         if (loginHdr.isNotEmpty) {
-          headers.addAll(parseHeaderString(loginHdr));
+          mergeHeaders(headers, parseHeaderString(loginHdr));
         }
       } catch (_) {
         // Optional per-source login header storage failure must not fail requests.
@@ -528,10 +668,15 @@ class LegadoHttpClient {
         body: spec.body,
         js: spec.webJs.isEmpty ? null : spec.webJs,
         sourceRegex: spec.sourceRegex.isEmpty ? null : spec.sourceRegex,
+        webViewDelayTime: spec.webViewDelayTime,
         headers: headers,
         store: _store,
       );
-      final bodyText = wv.jsResult.isNotEmpty ? wv.jsResult : wv.html;
+      final bodyText = spec.sourceRegex.isNotEmpty && wv.overrideUrl.isNotEmpty
+          ? wv.overrideUrl
+          : wv.jsResult.isNotEmpty
+          ? wv.jsResult
+          : wv.html;
       return LegadoHttpResponse(
         url: wv.url.isNotEmpty ? wv.url : spec.url,
         redirected: wv.url.isNotEmpty && wv.url != spec.url,
@@ -570,14 +715,18 @@ class LegadoHttpClient {
         req.bodyBytes = utf8.encode(spec.body!);
       }
       if (!req.headers.keys.any((k) => k.toLowerCase() == 'content-type')) {
-        req.headers['Content-Type'] = spec.body!.trimLeft().startsWith('{')
+        req.headers['Content-Type'] =
+            spec.body!.trimLeft().startsWith('{') ||
+                spec.body!.trimLeft().startsWith('[')
             ? 'application/json; charset=utf-8'
             : 'application/x-www-form-urlencoded';
       }
     }
 
-    final streamed = await _client.send(req).timeout(timeout);
-    final bytes = await streamed.stream.toBytes().timeout(timeout);
+    Future<T> wait<T>(Future<T> task) =>
+        (probe?.untilCancelled(task) ?? task).timeout(timeout);
+    final streamed = await wait(_client.send(req));
+    final bytes = await wait(streamed.stream.toBytes());
     probe?.check();
     final respHeaders = <String, String>{...streamed.headers};
 

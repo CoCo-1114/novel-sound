@@ -38,10 +38,14 @@ Future<void> showLegadoSwitchSheet(
   required LegadoBookSource source,
   required LegadoBookItem book,
   Chapter? currentChapter,
+  List<LegadoChapterItem>? currentToc,
   bool fromReader = false,
   LegadoBookService? service,
   AggregatedNovelSearchService? search,
 }) async {
+  // A route rebuild (e.g. rotation) must keep the running probes cancellable.
+  final coordinator = LegadoSwitch(service: service);
+  final searchService = search ?? AggregatedNovelSearchService();
   final target = await showModalBottomSheet<LegadoSwitchTarget>(
     context: context,
     isScrollControlled: true,
@@ -50,8 +54,9 @@ Future<void> showLegadoSwitchSheet(
       source: source,
       book: book,
       chapter: currentChapter,
-      service: LegadoSwitch(service: service),
-      search: search ?? AggregatedNovelSearchService(),
+      currentToc: currentToc,
+      service: coordinator,
+      search: searchService,
     ),
   );
   if (target == null ||
@@ -84,12 +89,14 @@ class _SwitchSheet extends StatefulWidget {
     required this.source,
     required this.book,
     required this.chapter,
+    required this.currentToc,
     required this.service,
     required this.search,
   });
   final LegadoBookSource source;
   final LegadoBookItem book;
   final Chapter? chapter;
+  final List<LegadoChapterItem>? currentToc;
   final LegadoSwitch service;
   final AggregatedNovelSearchService search;
   @override
@@ -98,6 +105,11 @@ class _SwitchSheet extends StatefulWidget {
 
 class _SwitchSheetState extends State<_SwitchSheet> {
   final matches = <String, LegadoBookItem>{};
+  final _stats = <String, LegadoCandidateStats>{};
+  final _failed = <String>{};
+  Map<String, int> _scores = {};
+  LegadoSwitchSort _sort = LegadoSwitchSort.score;
+  bool _measuring = false;
   AggregatedNovelSearchCancellation? _cancel;
   bool _loading = true, _saving = false;
   String? _error;
@@ -112,21 +124,28 @@ class _SwitchSheetState extends State<_SwitchSheet> {
   @override
   void dispose() {
     _cancel?.cancel();
+    widget.service.cancelInspections();
     super.dispose();
   }
 
   Future<void> _load({bool refresh = false}) async {
     final current = widget.book;
+    _cancel?.cancel();
+    widget.service.cancelInspections();
     setState(() {
       _loading = true;
+      _measuring = false;
       _error = null;
       _completed = _total = 0;
     });
     final token = _cancel = AggregatedNovelSearchCancellation();
     try {
+      final scores = await LegadoCandidates.scores(current);
+      if (!mounted || token.isCancelled) return;
+      _scores = scores;
       if (!refresh) {
         final saved = await LegadoCandidates.load(current);
-        if (!mounted) return;
+        if (!mounted || token.isCancelled) return;
         for (final item in saved) {
           if (item.scopedBookId != current.scopedBookId) {
             matches[item.scopedBookId] = item;
@@ -170,9 +189,71 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         _error = '本次未找到匹配书源，已保留上次结果';
       }
     } catch (e) {
-      if (mounted) _error = '查找书源失败，$e';
+      if (mounted && !token.isCancelled) _error = '查找书源失败，$e';
     } finally {
-      if (mounted && !token.isCancelled) setState(() => _loading = false);
+      if (mounted && !token.isCancelled) {
+        setState(() => _loading = false);
+        unawaited(_measure(token, refresh: refresh));
+      }
+    }
+  }
+
+  Future<void> _measure(
+    AggregatedNovelSearchCancellation token, {
+    required bool refresh,
+  }) async {
+    bool current() => mounted && !token.isCancelled;
+    final pending = matches.values.toList().iterator;
+    setState(() {
+      _measuring = true;
+      _failed.clear();
+      _stats.clear();
+    });
+    Future<void> currentEdition() async {
+      try {
+        final stats = await widget.service.currentStats(
+          widget.source,
+          widget.book,
+          widget.currentToc,
+        );
+        if (!current() || stats == null) return;
+        setState(() {
+          _stats[widget.book.scopedBookId] = stats;
+        });
+      } catch (_) {
+        // No directory on disk. The saved edition may still have a latest title.
+        if (current()) setState(() => _failed.add(widget.book.scopedBookId));
+      }
+    }
+
+    Future<void> worker() async {
+      while (current() && pending.moveNext()) {
+        final item = pending.current;
+        final id = item.scopedBookId;
+        try {
+          final stats = await widget.service.inspect(
+            item,
+            isCurrent: current,
+            refresh: refresh,
+          );
+          if (current()) setState(() => _stats[id] = stats);
+        } catch (_) {
+          if (current()) setState(() => _failed.add(id));
+        }
+      }
+    }
+
+    await Future.wait([currentEdition(), worker(), worker(), worker()]);
+    if (current()) setState(() => _measuring = false);
+  }
+
+  Future<void> _rate(LegadoBookItem item, int score) async {
+    try {
+      await LegadoCandidates.rate(widget.book, item.sourceUrl, score);
+      if (!mounted) return;
+      setState(() => _scores[item.sourceUrl] = score);
+    } catch (error) {
+      if (mounted) setState(() => _error = '保存评分失败，$error');
     }
   }
 
@@ -230,9 +311,11 @@ class _SwitchSheetState extends State<_SwitchSheet> {
   Future<void> _select(LegadoBookItem candidate) async {
     if (_saving) return;
     _cancel?.cancel();
+    widget.service.cancelInspections();
     setState(() {
       _saving = true;
       _loading = false;
+      _measuring = false;
       _error = null;
     });
     try {
@@ -295,10 +378,13 @@ class _SwitchSheetState extends State<_SwitchSheet> {
   @override
   Widget build(BuildContext context) {
     final book = widget.book;
-    final choices = [
-      ...matches.values.where((item) => LegadoCandidates.sameWork(book, item)),
-      ...matches.values.where((item) => !LegadoCandidates.sameWork(book, item)),
-    ];
+    final choices = LegadoCandidates.ranked(
+      book,
+      matches.values,
+      order: _sort,
+      scores: _scores,
+      stats: _stats,
+    );
     return PopScope(
       canPop: !_saving,
       child: SafeArea(
@@ -331,6 +417,47 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                 LinearProgressIndicator(
                   value: _saving || _total == 0 ? null : _completed / _total,
                 ),
+              if (choices.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _measuring ? '正在检测目录…' : '目录响应耗时',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      PopupMenuButton<LegadoSwitchSort>(
+                        key: const ValueKey('legado-switch-sort'),
+                        tooltip: '换源排序',
+                        enabled: !_saving,
+                        initialValue: _sort,
+                        onSelected: (value) => setState(() => _sort = value),
+                        itemBuilder: (_) => [
+                          for (final mode in LegadoSwitchSort.values)
+                            CheckedPopupMenuItem(
+                              value: mode,
+                              checked: _sort == mode,
+                              child: Text(mode.label),
+                            ),
+                        ],
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(_sort.label),
+                              const Icon(Icons.arrow_drop_down),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.all(12),
@@ -350,22 +477,77 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                     final item = i == 0 ? book : choices[i - 1];
                     final uncertain =
                         i > 0 && !LegadoCandidates.sameWork(book, item);
+                    final stats = _stats[item.scopedBookId];
+                    final latest = stats != null && stats.latest.isNotEmpty
+                        ? stats.latest
+                        : item.lastChapter;
+                    final score = _scores[item.sourceUrl] ?? 0;
+                    final elapsed = stats?.elapsedMs;
                     return ListTile(
                       key: ValueKey('switch-${item.scopedBookId}'),
                       selected: i == 0,
-                      title: Text(item.sourceName),
-                      subtitle: Text(
-                        [
-                          if (uncertain) '作者未核实，请确认章节',
-                          if (item.author.isNotEmpty) item.author,
-                          if (item.lastChapter.isNotEmpty) item.lastChapter,
-                        ].join(' · '),
+                      title: Text(
+                        item.sourceName,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (uncertain) const Text('作者未核实，请确认章节'),
+                          Text(
+                            [
+                              if (item.author.isNotEmpty) item.author,
+                              if (score > 0) '已推荐',
+                              if (score < 0) '低优先级',
+                              if (stats != null) '${stats.chapters} 章',
+                              if (elapsed != null)
+                                elapsed == 0 ? '<1 ms' : '$elapsed ms'
+                              else if (stats != null && i > 0)
+                                '目录缓存'
+                              else if (_failed.contains(item.scopedBookId))
+                                '目录检测失败'
+                              else if (i > 0 && _measuring)
+                                '检测中…',
+                            ].join(' · '),
+                          ),
+                          if (latest.isNotEmpty)
+                            Text(
+                              '最新：$latest',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                        ],
+                      ),
                       trailing: i == 0
                           ? const Text('当前')
-                          : const Icon(Icons.chevron_right),
+                          : PopupMenuButton<int>(
+                              key: ValueKey(
+                                'switch-score-${item.scopedBookId}',
+                              ),
+                              tooltip: '为本书的${item.sourceName}评分',
+                              enabled: !_saving,
+                              icon: Icon(switch (score) {
+                                1 => Icons.thumb_up,
+                                -1 => Icons.thumb_down,
+                                _ => Icons.thumbs_up_down_outlined,
+                              }),
+                              initialValue: score,
+                              itemBuilder: (_) => [
+                                for (final (value, label) in const [
+                                  (1, '优先推荐'),
+                                  (0, '取消评分'),
+                                  (-1, '排在后面'),
+                                ])
+                                  CheckedPopupMenuItem(
+                                    value: value,
+                                    checked: score == value,
+                                    child: Text(label),
+                                  ),
+                              ],
+                              onSelected: (value) => _rate(item, value),
+                            ),
                       onTap: i == 0 || _saving ? null : () => _select(item),
                     );
                   },

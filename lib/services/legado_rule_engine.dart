@@ -29,7 +29,11 @@ class LegadoRuleEngine {
         isUrl: isUrl,
       ),
       queryElements: (rule, content, baseUrl) =>
-          _evalElementsNoJs(rule, content, baseUrl),
+          _evalElementsNoJs(rule, content, baseUrl)
+              .map(
+                (item) => item is List<String> ? item.first : item.toString(),
+              )
+              .toList(growable: false),
     );
   }
 
@@ -41,6 +45,10 @@ class LegadoRuleEngine {
     [r'\$(\d+)', _titleTemplate.pattern].join('|'),
   );
   static final _putRulePattern = RegExp(r'@put:\{([^}]*)\}');
+  static final _captureRef = RegExp(r'\$(\d{1,2})');
+  static final _mode = RegExp(r'^@(css|json|xpath):', caseSensitive: false);
+  static final _flags = RegExp(r'^\(\?([ims]+)\)');
+  static final _jsPrefix = RegExp('@js:', caseSensitive: false);
   static final _jsTagPattern = RegExp(
     r'<js>([\s\S]*?)</js>',
     caseSensitive: false,
@@ -69,9 +77,9 @@ class LegadoRuleEngine {
     return document;
   }
 
-  /// Evaluate a Legado rule returning a list of raw element/JSON item strings
-  /// (used for `bookList`, `chapterList`, etc.).
-  Future<List<String>> evalElements(
+  /// Regular-expression rows retain their numbered captures as a list.
+  /// Other rows are HTML or JSON strings.
+  Future<List<Object>> evalElements(
     String rawRule, {
     required dynamic content,
     required LegadoJsContext ctx,
@@ -105,10 +113,15 @@ class LegadoRuleEngine {
     }
 
     if (current is List) {
-      return current
-          .map((e) => e is Map || e is List ? jsonEncode(e) : e.toString())
-          .where((s) => s.isNotEmpty)
-          .toList(growable: false);
+      return <Object>[
+        for (final item in current)
+          if (item is List<String>)
+            item
+          else if (item is Map || item is List)
+            jsonEncode(item)
+          else if (item != null && item.toString().isNotEmpty)
+            item.toString(),
+      ];
     }
     if (current == null) return const [];
     final s = current.toString();
@@ -225,6 +238,14 @@ class LegadoRuleEngine {
       if (seg.isJs) {
         ctx.result = current;
         current = await _js.eval(seg.text, ctx);
+      } else if (seg.text.contains('{{') &&
+          seg.text.contains('}}') &&
+          !_hasTitleSuffix(seg.text)) {
+        current = await _resolveTemplateBraces(
+          seg.text,
+          content: current,
+          ctx: ctx,
+        );
       } else {
         final list = _evalStringListNoJs(
           seg.text,
@@ -384,7 +405,7 @@ class LegadoRuleEngine {
   static List<({bool isJs, String text})> _splitJsSegments(String rule) {
     final segments = <({bool isJs, String text})>[];
     var rest = rule.trim();
-    if (!rest.contains('@js:') &&
+    if (!_jsPrefix.hasMatch(rest) &&
         !(rest.contains('<') && rest.toLowerCase().contains('<js>'))) {
       return [(isJs: false, text: rest)];
     }
@@ -414,7 +435,7 @@ class LegadoRuleEngine {
   }
 
   static List<({bool isJs, String text})> _splitAtJs(String rule) {
-    final idx = rule.indexOf('@js:');
+    final idx = rule.indexOf(_jsPrefix);
     if (idx < 0) return [(isJs: false, text: rule)];
     final out = <({bool isJs, String text})>[];
     final before = rule.substring(0, idx).trim();
@@ -426,39 +447,95 @@ class LegadoRuleEngine {
 
   // ── Non-JS core rule evaluation (combinators, XPath, JSONPath, CSS, Regex) ─
 
-  List<String> _evalElementsNoJs(String rule, dynamic content, String baseUrl) {
+  static String _normalizeMode(String rule) {
+    if (rule.startsWith('@@')) return rule.substring(2).trimLeft();
+    if (!rule.startsWith('@')) return rule;
+    return rule.replaceFirstMapped(
+      _mode,
+      (m) => switch (m[1]!.toLowerCase()) {
+        'css' => '@css:',
+        'json' => '@Json:',
+        _ => '@XPath:',
+      },
+    );
+  }
+
+  static RegExp _compile(String pattern, {bool multiLine = false}) {
+    final flags = _flags.firstMatch(pattern);
+    final modes = flags?[1] ?? '';
+    return RegExp(
+      flags == null ? pattern : pattern.substring(flags.end),
+      caseSensitive: !modes.contains('i'),
+      multiLine: multiLine || modes.contains('m'),
+      dotAll: modes.contains('s'),
+    );
+  }
+
+  static List<List<String>> _regexRows(String pattern, dynamic content) {
+    var input = content is String ? content : jsonEncode(content);
+    // In an all-in-one regex, && narrows the input for the next expression.
+    final stages = _splitTopLevel(
+      pattern,
+      '&&',
+    ).where((s) => s.isNotEmpty).toList();
+    for (var i = 0; i < stages.length; i++) {
+      final matches = _compile(stages[i]).allMatches(input);
+      if (i == stages.length - 1) {
+        return [
+          for (final match in matches)
+            [
+              for (var group = 0; group <= match.groupCount; group++)
+                match[group] ?? '',
+            ],
+        ];
+      }
+      input = matches.map((match) => match[0]!).join();
+      if (input.isEmpty) break;
+    }
+    return const [];
+  }
+
+  static List<T> _combine<T extends Object>(
+    String expression,
+    List<T> Function(String) evaluate,
+  ) {
+    // A replacement-only rule can itself contain a literal &&, || or %%.
+    if (expression.startsWith('##')) return evaluate(expression);
+    for (final op in const ['||', '&&', '%%']) {
+      if (!expression.contains(op)) continue;
+      final branches = _splitTopLevel(expression, op);
+      if (branches.length < 2) continue;
+      if (op == '||') {
+        for (final branch in branches) {
+          final values = _combine(branch, evaluate);
+          if (values.any((v) => v is! String || v.trim().isNotEmpty)) {
+            return values;
+          }
+        }
+        return <T>[];
+      }
+      final groups = branches.map((b) => _combine(b, evaluate));
+      if (op == '&&') return groups.expand((items) => items).toList();
+      return _interleave(groups.toList());
+    }
+    return evaluate(expression);
+  }
+
+  List<Object> _evalElementsNoJs(String rule, dynamic content, String baseUrl) {
     final r = rule.trim();
     if (r.isEmpty) return const [];
-
-    // Reverse list prefix `-`
     final reverse = r.startsWith('-') && !r.startsWith('--');
-    final body = reverse ? r.substring(1).trim() : r;
-
-    List<String> result;
-    if (_containsTopLevel(body, '&&')) {
-      result = [];
-      for (final part in _splitTopLevel(body, '&&')) {
-        result.addAll(_evalElementsSingle(part, content, baseUrl));
-      }
-    } else if (_containsTopLevel(body, '||')) {
-      result = [];
-      for (final part in _splitTopLevel(body, '||')) {
-        final candidate = _evalElementsSingle(part, content, baseUrl);
-        if (candidate.isNotEmpty) {
-          result = candidate;
-          break;
-        }
-      }
-    } else if (_containsTopLevel(body, '%%')) {
-      final lists = _splitTopLevel(
-        body,
-        '%%',
-      ).map((p) => _evalElementsSingle(p, content, baseUrl)).toList();
-      result = _interleave(lists);
-    } else {
-      result = _evalElementsSingle(body, content, baseUrl);
-    }
-
+    final body = (reverse ? r.substring(1).trim() : r).replaceFirst(
+      RegExp(r'^\+'),
+      '',
+    );
+    final result = body.startsWith(':')
+        ? _regexRows(body.substring(1), content)
+        : _combine<Object>(
+            body,
+            (part) =>
+                _evalElementsSingle(_normalizeMode(part), content, baseUrl),
+          );
     return reverse ? result.reversed.toList(growable: false) : result;
   }
 
@@ -479,19 +556,12 @@ class LegadoRuleEngine {
     }
 
     // 2. XPath (`//` / `@XPath:`)
-    if (r.startsWith('//') || r.startsWith('@XPath:')) {
+    if (r.startsWith('/') || r.startsWith('@XPath:')) {
       final expr = r.startsWith('@XPath:') ? r.substring(7).trim() : r;
       return _evalXPath(rawStr, expr, asElements: true);
     }
 
-    // 3. AllInOne regex (`:pattern`)
-    if (r.startsWith(':')) {
-      final pattern = r.substring(1);
-      final matches = RegExp(pattern, dotAll: true).allMatches(rawStr);
-      return matches.map((m) => m.group(0) ?? '').toList(growable: false);
-    }
-
-    // 4. CSS (`@css:`) or Legado default shorthand
+    // 3. CSS (`@css:`) or Legado default shorthand
     final cssRule = r.startsWith('@css:') ? r.substring(5).trim() : r;
     final (selPart, regexOp) = _splitRegexSuffix(cssRule);
     final doc = _documentFor(rawStr);
@@ -517,43 +587,24 @@ class LegadoRuleEngine {
     final r = rule.trim();
     if (r.isEmpty) return const [];
 
-    if (r.startsWith('@get:')) {
-      final key = r.substring(5).trim().replaceAll('{', '').replaceAll('}', '');
-      final val = variables[key] ?? '';
-      return val.isEmpty ? const [] : [val];
-    }
-
-    List<String> evaluate(String part) => _evalStringListSingle(
-      part,
-      content,
-      baseUrl,
-      chapterTitle: chapterTitle,
-      isUrl: isUrl,
-    );
-
-    // Top-level combinators (`&&`, `||`, `%%`)
-    if (_containsTopLevel(r, '&&')) {
-      final out = <String>[];
-      for (final part in _splitTopLevel(r, '&&')) {
-        out.addAll(evaluate(part));
+    return _combine<String>(r, (part) {
+      if (part.startsWith('@get:')) {
+        final key = part
+            .substring(5)
+            .trim()
+            .replaceAll('{', '')
+            .replaceAll('}', '');
+        final val = variables[key] ?? '';
+        return val.isEmpty ? const [] : [val];
       }
-      return out;
-    }
-    if (_containsTopLevel(r, '||')) {
-      for (final part in _splitTopLevel(r, '||')) {
-        final candidate = evaluate(part);
-        if (candidate.any((e) => e.trim().isNotEmpty)) {
-          return candidate;
-        }
-      }
-      return const [];
-    }
-    if (_containsTopLevel(r, '%%')) {
-      final lists = _splitTopLevel(r, '%%').map(evaluate).toList();
-      return _interleave(lists);
-    }
-
-    return evaluate(r);
+      return _evalStringListSingle(
+        _normalizeMode(part),
+        content,
+        baseUrl,
+        chapterTitle: chapterTitle,
+        isUrl: isUrl,
+      );
+    });
   }
 
   List<String> _evalStringListSingle(
@@ -570,11 +621,23 @@ class LegadoRuleEngine {
       r,
       chapterTitle: chapterTitle,
     );
-    final rawStr = content is String ? content : jsonEncode(content);
+    final groups = content is List<String> ? content : null;
+    final rawStr =
+        groups?.firstOrNull ??
+        (content is String ? content : jsonEncode(content));
 
     List<String> rawValues;
     if (mainRule.isEmpty) {
       rawValues = [rawStr];
+    } else if (groups != null && _captureRef.hasMatch(mainRule)) {
+      // Only expand the selector here. Backreferences in a ## replacement
+      // belong to that replacement's own match.
+      rawValues = [
+        mainRule.replaceAllMapped(_captureRef, (match) {
+          final index = int.parse(match[1]!);
+          return index < groups.length ? groups[index] : '';
+        }),
+      ];
     } else if (mainRule.startsWith(r'$.') ||
         mainRule.startsWith(r'$[') ||
         mainRule.startsWith('@Json:')) {
@@ -585,7 +648,7 @@ class LegadoRuleEngine {
       // Pagination rules can point at the array itself (`$.pages`) as well
       // as its elements (`$.pages[*]`). Resolve every URL independently.
       rawValues = _evalJsonPath(rawStr, normalized, asElements: isUrl);
-    } else if (mainRule.startsWith('//') || mainRule.startsWith('@XPath:')) {
+    } else if (mainRule.startsWith('/') || mainRule.startsWith('@XPath:')) {
       final expr = mainRule.startsWith('@XPath:')
           ? mainRule.substring(7).trim()
           : mainRule;
@@ -1038,7 +1101,7 @@ class LegadoRuleEngine {
   static String _applyRegexOp(String input, _RegexOp op) {
     if (op.pattern.isEmpty) return input;
     try {
-      final re = RegExp(op.pattern, multiLine: true, dotAll: true);
+      final re = _compile(op.pattern, multiLine: true);
       if (op.firstOnly) {
         final m = re.firstMatch(input);
         if (m == null) return '';
@@ -1064,17 +1127,28 @@ class LegadoRuleEngine {
 
   // ── Top-level combinator splitting (ignores inside quotes/braces) ─────────
 
-  static bool _containsTopLevel(String s, String op) =>
-      s.contains(op) && _splitTopLevel(s, op).length > 1;
-
   static List<String> _splitTopLevel(String s, String op) {
     final out = <String>[];
     var depthBrace = 0;
     var depthBracket = 0;
     var depthParen = 0;
     var start = 0;
+    String? quote;
     for (var i = 0; i <= s.length - op.length; i++) {
       final ch = s[i];
+      if (ch == r'\') {
+        i++;
+        continue;
+      }
+      if (quote != null) {
+        if (ch == quote) quote = null;
+        continue;
+      }
+      if ((depthBracket > 0 || depthBrace > 0 || depthParen > 0) &&
+          (ch == '"' || ch == "'")) {
+        quote = ch;
+        continue;
+      }
       if (ch == '{') depthBrace++;
       if (ch == '}' && depthBrace > 0) depthBrace--;
       if (ch == '[') depthBracket++;
@@ -1094,9 +1168,9 @@ class LegadoRuleEngine {
     return out;
   }
 
-  static List<String> _interleave(List<List<String>> lists) {
+  static List<T> _interleave<T>(List<List<T>> lists) {
     final maxLen = lists.fold<int>(0, (m, l) => l.length > m ? l.length : m);
-    final out = <String>[];
+    final out = <T>[];
     for (var i = 0; i < maxLen; i++) {
       for (final l in lists) {
         if (i < l.length) out.add(l[i]);

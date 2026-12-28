@@ -38,6 +38,7 @@ import 'services/linux_platform.dart';
 import 'services/ios_platform.dart';
 
 import 'pages/home_page.dart';
+import 'pages/legado_import_link.dart';
 import 'pages/api_service_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_library_page.dart';
@@ -548,6 +549,10 @@ class _FqAppState extends State<FqApp> {
       ? DesktopPlatform.navigatorKey
       : GlobalKey<NavigatorState>();
   final _localDataReady = Completer<void>();
+  late final _sourceLinks = LegadoImportLinks(
+    _navigatorKey,
+    _localDataReady.future,
+  );
   bool _lastMaterialEink = einkModeNotifier.value;
   Color? _lastExpressiveSeed;
 
@@ -555,6 +560,7 @@ class _FqAppState extends State<FqApp> {
   void initState() {
     super.initState();
     AiRequestForeground.onOpen = _aiTaskRoutes.open;
+    _sourceLinks.attach();
     _appearanceLifecycle = AppLifecycleListener(onResume: _refreshAccent);
   }
 
@@ -580,6 +586,7 @@ class _FqAppState extends State<FqApp> {
 
   @override
   void dispose() {
+    _sourceLinks.dispose();
     if (AiRequestForeground.onOpen == _aiTaskRoutes.open) {
       AiRequestForeground.onOpen = null;
     }
@@ -774,21 +781,23 @@ class _FqAppState extends State<FqApp> {
                         AppLocalizations.delegate,
                         ...GlobalMaterialLocalizations.delegates,
                       ],
-                      home: AndroidBackGuard(
-                        controller: _androidBack,
-                        child: AppBootstrap(
-                          backendStarter:
-                              widget.backendStarter ??
-                              BackendService.instance.start,
-                          initializer: _initializeData,
-                          child: RootShell(
-                            backendStarter: widget.backendStarter,
-                            takeReturnedInstall: Platform.isAndroid
-                                ? AndroidUpdatePlatform.takeReturnedInstall
-                                : null,
-                          ),
-                        ),
-                      ),
+                      // A cold-start source link still opens the normal shell.
+                      // The observer offers the preview after the stores open.
+                      onGenerateInitialRoutes:
+                          LegadoImportLinks.handles(
+                            WidgetsBinding
+                                .instance
+                                .platformDispatcher
+                                .defaultRouteName,
+                          )
+                          ? (_) => [
+                              MaterialPageRoute<void>(
+                                settings: const RouteSettings(name: '/'),
+                                builder: _buildHome,
+                              ),
+                            ]
+                          : null,
+                      routes: {'/': _buildHome},
                     );
                   },
                 );
@@ -799,6 +808,20 @@ class _FqAppState extends State<FqApp> {
       },
     );
   }
+
+  Widget _buildHome(BuildContext context) => AndroidBackGuard(
+    controller: _androidBack,
+    child: AppBootstrap(
+      backendStarter: widget.backendStarter ?? BackendService.instance.start,
+      initializer: _initializeData,
+      child: RootShell(
+        backendStarter: widget.backendStarter,
+        takeReturnedInstall: Platform.isAndroid
+            ? AndroidUpdatePlatform.takeReturnedInstall
+            : null,
+      ),
+    ),
+  );
 
   ThemeData _theme(
     Brightness brightness, {

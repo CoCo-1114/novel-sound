@@ -12,6 +12,7 @@ import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/pages/legado_source_manager_page.dart';
 import 'package:fqapp/services/legado_source_io.dart';
 import 'package:fqapp/services/legado_source_store.dart';
+import 'package:fqapp/services/legado_source_probe.dart';
 
 const _alpha = LegadoBookSource(
   bookSourceName: '甲站',
@@ -86,10 +87,10 @@ void main() {
       final result = await LegadoSourceIo.preview(link, client: client);
       expect(requests.first, root);
       expect(requests, hasLength(4));
-      expect(result.sources.map((s) => s.bookSourceName), ['甲站', '甲站新版', '乙站']);
+      expect(result.sources.map((s) => s.bookSourceName), ['甲站', '乙站']);
       expect(result.sources.first.bookSourceComment, '第二份的规则');
-      expect(result.skippedReasons['地址和名称重复，使用最后一条'], 1);
-      expect(result.skipped, 5);
+      expect(result.skippedReasons['地址重复，使用最后一条'], 2);
+      expect(result.skipped, 6);
       expect(result.skippedReasons['链接读取失败'], 1);
       expect(store.sources, isEmpty);
     }
@@ -172,7 +173,22 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('同址异名在预览和列表中独立选择，再次导入精确更新', (tester) async {
+  testWidgets('读取失败显示可重试提示，不显示可覆盖数据的空书源界面', (tester) async {
+    await store.upsertAll([_alpha]);
+    store.resetForTest();
+    store.preferencesProviderForTest = () async => throw StateError('offline');
+    await open(tester);
+    expect(find.textContaining('读取本地书源失败'), findsOneWidget);
+    expect(find.text('还没有书源'), findsNothing);
+    expect(find.byTooltip('导入书源'), findsNothing);
+    expect(store.exportBackup, throwsStateError);
+    store.preferencesProviderForTest = null;
+    await tap(tester, find.text('重试'));
+    expect(find.text('甲站'), findsOneWidget);
+    expect(store.exportBackup(), hasLength(1));
+  });
+
+  testWidgets('同址异名按网址导入一条，重新导入同时间规则需手动确认', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     final other = _alpha.copyWith(bookSourceName: '甲站备用');
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
@@ -186,23 +202,64 @@ void main() {
     );
     await open(tester);
     await tap(tester, find.text('剪贴板导入'));
-    expect(find.text('新增 2 · 更新 0 · 跳过 0'), findsOneWidget);
-    await tap(tester, find.text('甲站'));
+    expect(find.text('新增 1 · 更新 0 · 跳过 1'), findsOneWidget);
+    expect(find.text('地址重复，使用最后一条 · 1'), findsOneWidget);
     await tap(tester, find.text('导入 (1)'));
     expect(store.sources.single.bookSourceName, '甲站备用');
     final savedId = store.sources.single.sourceId;
     await tap(tester, find.byTooltip('导入书源'));
     await tap(tester, find.text('粘贴书源内容'));
-    expect(find.text('新增 1 · 更新 1 · 跳过 0'), findsOneWidget);
-    await tap(tester, find.text('导入 (2)'));
-    expect(store.sources, hasLength(2));
+    expect(find.text('新增 0 · 更新 0 · 跳过 1'), findsOneWidget);
+    expect(find.text('同版本'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '导入 (0)'))
+          .onPressed,
+      isNull,
+    );
+    await tap(tester, find.text('全选'));
+    await tap(tester, find.text('导入 (1)'));
+    expect(store.sources.single.sourceId, savedId);
     expect(store.findByUrl(savedId)?.bookSourceName, '甲站备用');
-    expect(store.sources.map((s) => s.sourceId).toSet(), hasLength(2));
-    await tester.longPress(find.text('甲站'));
+  });
+
+  testWidgets('外部导入先预览，默认只预选新版和新增，可选择覆盖本地开关、名称和分组', (tester) async {
+    await store.upsertAll([
+      _alpha.copyWith(lastUpdateTime: 12),
+      _beta.copyWith(lastUpdateTime: 10),
+    ]);
+    final raw = jsonEncode([
+      _alpha.copyWith(lastUpdateTime: 11, bookSourceName: '旧名称').toJson(),
+      _beta
+          .copyWith(
+            lastUpdateTime: 11,
+            enabled: false,
+            enabledExplore: false,
+            bookSourceName: '新版',
+            bookSourceGroup: '新分组',
+          )
+          .toJson(),
+      _gamma.toJson(),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(home: LegadoSourceManagerPage(initialImport: raw)),
+    );
     await tester.pumpAndSettle();
-    expect(find.text('已选 1 个'), findsOneWidget);
-    await tap(tester, find.text('禁用'));
-    expect(store.enabledSources.single.bookSourceName, '甲站备用');
+    expect(find.text('新增 1 · 更新 1 · 跳过 0'), findsOneWidget);
+    expect(find.text('导入 (2)'), findsOneWidget);
+    expect(store.sources, hasLength(2));
+    await tap(tester, find.text('导入设置'));
+    for (final text in ['保留本地名称', '保留本地分组', '保留启用和发现开关']) {
+      await tap(tester, find.text(text));
+    }
+    await tap(tester, find.text('导入 (2)'));
+    expect(store.sources, hasLength(3));
+    expect(store.sources[0].lastUpdateTime, 12);
+    expect(store.sources[0].bookSourceName, '甲站');
+    expect(store.sources[1].bookSourceName, '新版');
+    expect(store.sources[1].enabled, isFalse);
+    expect(store.sources[1].enabledExplore, isFalse);
+    expect(store.sources[1].bookSourceGroup, '新分组');
   });
 
   testWidgets('剪贴板导入先预览，取消不落盘，按勾选结果写入', (tester) async {
@@ -246,6 +303,7 @@ void main() {
 
   testWidgets('停止校验保存已完成结果，忽略迟到响应和待处理书源', (tester) async {
     await store.upsertAll([_alpha, _beta, _gamma]);
+    await const LegadoCheckOptions(concurrency: 1).save();
     final second = Completer<LegadoSourceCheckResult>();
     final tested = <String>[];
     await open(

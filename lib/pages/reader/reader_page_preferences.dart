@@ -724,7 +724,11 @@ extension _ReaderPagePreferences on _ReaderPageState {
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
-          builder: (_) => TextReplacementPage(store: _replacementStore),
+          builder: (_) => TextReplacementPage(
+            store: _replacementStore,
+            bookContext: _replacementContext,
+            chapterResult: _loading || _chapters.isEmpty ? null : _replacement,
+          ),
         ),
       );
     } finally {

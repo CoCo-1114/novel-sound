@@ -96,7 +96,7 @@ class _BackupSnapshotsPageState extends State<BackupSnapshotsPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('确认回滚到此快照？'),
         content: Text(
-          '将把本机书架、阅读进度、统计、分组、书签划线、替换规则、主题与便携设置恢复到 ${_formatTime(meta.createdAt)} 的状态（${meta.summary}）。\n\n'
+          '将把本机书架、阅读进度、统计、分组、书签划线、替换规则、主题与便携设置恢复到 ${_formatTime(meta.createdAt)} 的状态（${meta.summary}）。若快照含社区书源，也会替换当前书源列表。\n\n'
           '不会修改任何账号凭据、API Key 或 WebDAV 密码。',
         ),
         actions: [

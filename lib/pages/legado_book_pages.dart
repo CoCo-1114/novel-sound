@@ -548,6 +548,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   }
 
   final _expanded = <String>{};
+  final _openedDuringSearch = <String, LegadoBookItem>{};
 
   @override
   void initState() {
@@ -600,6 +601,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       _searchedQuery = kw;
       _results = [];
       _expanded.clear();
+      _openedDuringSearch.clear();
       _total = _completed = _failed = 0;
       _degradedSources.clear();
     });
@@ -640,6 +642,12 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         _degradedSources.addAll(response.failures.map((failure) => '$failure'));
         _searching = false;
       });
+      // A reader can open a fast result while other sources are still
+      // returning. Keep those later editions available on the next switch.
+      for (final book in _openedDuringSearch.values) {
+        _rememberCandidates(book);
+      }
+      _openedDuringSearch.clear();
     } catch (error) {
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
@@ -656,6 +664,15 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     setState(() {
       _searching = false;
     });
+  }
+
+  void _rememberCandidates(LegadoBookItem book) {
+    unawaited(
+      LegadoCandidates.save(
+        book,
+        _results.map((e) => e.legadoBook).whereType<LegadoBookItem>(),
+      ).catchError((Object error) => debugPrint('候选书源保存失败，$error')),
+    );
   }
 
   void _openResult(BuildContext context, AggregatedNovelSearchEntry entry) {
@@ -691,12 +708,9 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         );
         break;
       case AggregatedNovelSourceKind.legado:
-        unawaited(
-          LegadoCandidates.save(
-            entry.legadoBook!,
-            _results.map((e) => e.legadoBook).whereType<LegadoBookItem>(),
-          ).catchError((Object error) => debugPrint('候选书源保存失败，$error')),
-        );
+        final book = entry.legadoBook!;
+        if (_searching) _openedDuringSearch[entry.identityKey] = book;
+        _rememberCandidates(book);
         Navigator.push(
           context,
           MaterialPageRoute<void>(
@@ -1031,7 +1045,14 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                         final compact =
                             group.candidates.length > 1 &&
                             group.candidates.every((e) => e.legadoBook != null);
-                        final expanded = _expanded.contains(first.identityKey);
+                        final groupKey = group.key;
+                        final expanded = _expanded.contains(groupKey);
+                        final cover = first.coverUrl.isEmpty
+                            ? group.coverUrl
+                            : first.coverUrl;
+                        final intro = first.intro.isEmpty
+                            ? group.intro
+                            : first.intro;
                         return Card(
                           margin: EdgeInsets.zero,
                           child: Column(
@@ -1048,9 +1069,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                                   ),
                                   child: Row(
                                     children: [
-                                      if (first.coverUrl.isNotEmpty) ...[
+                                      if (cover.isNotEmpty) ...[
                                         ShelfCoverImage(
-                                          item: _shelfItemFor(first),
+                                          item: _shelfItemFor(
+                                            first,
+                                          ).copyWith(cover: cover),
                                           width: 58,
                                           height: 80,
                                           radius: 6,
@@ -1081,9 +1104,9 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                                                 ).textTheme.bodySmall,
                                               ),
                                             ],
-                                            if (first.intro.isNotEmpty)
+                                            if (intro.isNotEmpty)
                                               Text(
-                                                first.intro,
+                                                intro,
                                                 maxLines: 2,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: Theme.of(
@@ -1112,8 +1135,8 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                                         : Icons.expand_more,
                                   ),
                                   onPressed: () => setState(() {
-                                    if (!_expanded.remove(first.identityKey)) {
-                                      _expanded.add(first.identityKey);
+                                    if (!_expanded.remove(groupKey)) {
+                                      _expanded.add(groupKey);
                                     }
                                   }),
                                   label: Text(
@@ -1492,6 +1515,7 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
               source: _source,
               book: _book,
               service: widget.service,
+              currentToc: _chapters.isEmpty ? null : _chapters,
               currentChapter: _resumeIndex == null
                   ? null
                   : Chapter(

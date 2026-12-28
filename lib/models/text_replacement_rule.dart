@@ -12,6 +12,8 @@ class TextReplacementContext {
     this.bookId = '',
     this.bookTitle = '',
     this.bookSource = '',
+    this.bookSourceName = '',
+    this.bookSourceUrl = '',
     this.bookAuthor = '',
   });
 
@@ -20,16 +22,20 @@ class TextReplacementContext {
   final String bookId;
   final String bookTitle;
   final String bookSource;
+  final String bookSourceName;
+  final String bookSourceUrl;
   final String bookAuthor;
 
   bool get isEmpty =>
       bookId.trim().isEmpty &&
       bookTitle.trim().isEmpty &&
       bookSource.trim().isEmpty &&
+      bookSourceName.trim().isEmpty &&
+      bookSourceUrl.trim().isEmpty &&
       bookAuthor.trim().isEmpty;
 
   String get cacheKey =>
-      '$bookId\u0000$bookTitle\u0000$bookSource\u0000$bookAuthor';
+      '$bookId\u0000$bookTitle\u0000$bookSource\u0000$bookAuthor\u0000$bookSourceName\u0000$bookSourceUrl';
 
   List<String> get _candidates {
     final values = <String>{};
@@ -45,6 +51,11 @@ class TextReplacementContext {
     }
     add(bookTitle);
     add(bookSource);
+    add(bookSourceName);
+    if (bookSourceUrl.isNotEmpty) {
+      add(bookSourceUrl);
+      add(Uri.tryParse(bookSourceUrl)?.host ?? '');
+    }
     add(bookAuthor);
     final src = bookSource.trim().toLowerCase();
     if (src == 'fanqie') {
@@ -66,10 +77,19 @@ class TextReplacementContext {
       other.bookId == bookId &&
       other.bookTitle == bookTitle &&
       other.bookSource == bookSource &&
+      other.bookSourceName == bookSourceName &&
+      other.bookSourceUrl == bookSourceUrl &&
       other.bookAuthor == bookAuthor;
 
   @override
-  int get hashCode => Object.hash(bookId, bookTitle, bookSource, bookAuthor);
+  int get hashCode => Object.hash(
+    bookId,
+    bookTitle,
+    bookSource,
+    bookAuthor,
+    bookSourceName,
+    bookSourceUrl,
+  );
 }
 
 @immutable
@@ -177,13 +197,12 @@ class TextReplacementRule {
 
   static bool _anyScopeMatches(List<String> tokens, List<String> candidates) {
     for (final token in tokens) {
-      final urlLike = token.contains('.') || token.contains('/');
-      for (final candidate in candidates) {
-        if (candidate == token) return true;
-        if (urlLike &&
-            (candidate.contains(token) || token.contains(candidate))) {
-          return true;
-        }
+      if (candidates.contains(token)) return true;
+      // Never treat incidental substrings of a URL (e.g. a short book ID)
+      // as a match. A bare domain is a separate candidate.
+      if (token.endsWith('/') &&
+          candidates.contains(token.substring(0, token.length - 1))) {
+        return true;
       }
     }
     return false;

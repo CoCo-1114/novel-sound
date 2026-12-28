@@ -148,6 +148,18 @@ void main() {
 
   testWidgets('自选范围补下载缺章，从当前和全本缓存复用已保存的正文', (tester) async {
     final memory = MemoryChapterCache();
+    final paused = WholeBookDownload.start(
+      cache: memory,
+      book: CachedBook(
+        id: 'shuqi:paused',
+        title: '另一本书',
+        chapters: LegadoReaderCatalogue(_toc).chapters,
+      ),
+      loader: (_) async => fail('正在操作其他书的缓存，不应启动已暂停任务'),
+      startIndex: 0,
+      count: 3,
+    );
+    WholeBookDownload.pause(paused.book.id);
     service.emptyOnce = true;
     await tester.binding.setSurfaceSize(const Size(412, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -195,6 +207,8 @@ void main() {
     expect(memory.pinned[id], hasLength(3));
     expect(service.requests, [3, 3, 4, 1]);
     expect(WholeBookDownload.taskForBook(id)!.value.isCompleted, isTrue);
+    expect(WholeBookDownload.taskForBook(paused.book.id), same(paused));
+    expect(paused.value.paused, isTrue);
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await tester.binding.setSurfaceSize(const Size(320, 640));

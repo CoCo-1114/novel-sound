@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
-import '../models/text_replacement_rule.dart';
 import 'api_client.dart';
 import 'backend_transport.dart';
 import 'book_epub_export.dart';
@@ -30,6 +29,7 @@ import 'reader_chapter_order.dart';
 import 'shelf_cover_store.dart';
 import 'txt_text_pipeline.dart';
 import 'shuqi_reader_source.dart';
+import 'book_replacement_context.dart';
 import 'text_replacement_engine.dart';
 import 'text_replacement_store.dart';
 import 'transient_retry.dart';
@@ -993,7 +993,7 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
           source: source,
           chapterTitle: chapter.title,
           snapshot: TextReplacementStore.instance.snapshot,
-          context: TextReplacementContext(
+          context: bookReplacementContext(
             bookId: catalog.readerId,
             bookTitle: catalog.title,
           ),

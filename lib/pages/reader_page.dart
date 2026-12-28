@@ -68,6 +68,7 @@ import '../services/ai_reading/ai_coordinator.dart';
 import '../services/ai_reading/ai_feedback.dart';
 import '../services/ai_reading/ai_models.dart';
 import '../services/chapter_text_formatter.dart';
+import '../services/book_replacement_context.dart';
 import '../services/text_replacement_engine.dart';
 import '../services/text_replacement_store.dart';
 import '../services/imported_book_store.dart';

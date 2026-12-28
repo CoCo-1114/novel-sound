@@ -9,6 +9,7 @@ import 'legado_candidates.dart';
 import 'legado_reader_bridge.dart';
 import 'legado_reader_catalogue.dart';
 import 'legado_source_store.dart';
+import 'legado_webview_client.dart';
 import 'library_store.dart';
 import 'reader_history.dart';
 import 'shelf_group_store.dart';
@@ -57,6 +58,23 @@ class LegadoSwitch {
   LegadoSwitch({LegadoBookService? service})
     : service = service ?? LegadoBookService.instance;
   final LegadoBookService service;
+  final _probes = <LegadoBackgroundProbe>{};
+
+  void cancelInspections() {
+    for (final probe in _probes) {
+      probe.cancel();
+    }
+  }
+
+  Future<LegadoCandidateStats?> currentStats(
+    LegadoBookSource source,
+    LegadoBookItem book,
+    List<LegadoChapterItem>? currentToc,
+  ) async {
+    final toc = currentToc ?? await service.cachedToc(source, book);
+    if (toc == null || toc.isEmpty) return null;
+    return LegadoCandidateStats.fromToc(toc);
+  }
 
   // The detail route below a replaced reader must follow the new edition.
   static final changed =
@@ -68,6 +86,62 @@ class LegadoSwitch {
         !LegadoCandidates.readable(live) ||
         !identical(live, source)) {
       throw StateError('书源已更新或停用，请刷新后重试');
+    }
+  }
+
+  Future<T> _withSession<T>(LegadoBookSource source, Future<T> Function() run) {
+    final gate = LegadoReaderCatalogue.sessionGate(source);
+    return gate?.run(source.sourceId, share: false, send: run) ?? run();
+  }
+
+  /// Only request metadata and the directory. Preview failures leave the
+  /// candidate selectable for foreground verification and the saved book intact.
+  Future<LegadoCandidateStats> inspect(
+    LegadoBookItem candidate, {
+    required bool Function() isCurrent,
+    bool refresh = false,
+  }) async {
+    final source = LegadoSourceStore.instance.findByUrl(candidate.sourceUrl);
+    if (source == null) throw StateError('书源已删除');
+    _validate(source);
+    final probe = LegadoBackgroundProbe(
+      () =>
+          isCurrent() &&
+          identical(
+            LegadoSourceStore.instance.findByUrl(source.sourceId),
+            source,
+          ),
+    );
+    _probes.add(probe);
+    try {
+      return await _withSession(
+        source,
+        () => probe.run(const Duration(seconds: 12), () async {
+          probe.check();
+          if (!refresh) {
+            final cached = await service.cachedToc(source, candidate);
+            probe.check();
+            if (cached != null && cached.any((entry) => !entry.isVolume)) {
+              return LegadoCandidateStats.fromToc(cached);
+            }
+          }
+          final timer = Stopwatch()..start();
+          final book = await service.bookInfo(source, candidate);
+          probe.check();
+          final chapters = refresh
+              ? await service.refreshToc(source, book)
+              : await service.toc(source, book);
+          probe.check();
+          final stats = LegadoCandidateStats.fromToc(
+            chapters,
+            elapsedMs: timer.elapsedMilliseconds,
+          );
+          if (stats.chapters == 0) throw StateError('目录为空');
+          return stats;
+        }),
+      );
+    } finally {
+      _probes.remove(probe);
     }
   }
 
@@ -114,9 +188,13 @@ class LegadoSwitch {
     }
     _validate(source);
     final token = ChapterCacheStore.instance.writeToken(candidate.scopedBookId);
-    final book = await service.bookInfo(source, candidate);
+    final (book, chapters) = await _withSession(source, () async {
+      _validate(source);
+      final book = await service.bookInfo(source, candidate);
+      _validate(source);
+      return (book, await service.toc(source, book));
+    });
     _validate(source);
-    final chapters = await service.toc(source, book);
     final first = chapters.indexWhere((e) => !e.isVolume);
     if (first < 0) throw StateError('该书源没有可读章节');
     final same = LegadoCandidates.sameWork(current, book);
@@ -135,7 +213,11 @@ class LegadoSwitch {
     );
     if (index == null) return null;
     _validate(source);
-    final text = await service.content(source, book, chapters[index]);
+    final selected = chapters[index];
+    final text = await _withSession(source, () {
+      _validate(source);
+      return service.content(source, book, selected);
+    });
     if (text.rawText.trim().isEmpty) throw StateError('目标章节正文为空');
     _validate(source);
     final cached = await LegadoReaderCatalogue.cacheVerifiedChapter(

@@ -110,7 +110,7 @@ class AggregatedNovelSearchEntry {
       return 'plugin:${plugin!.id}:${pluginBook!.bookId.trim()}';
     }
     if (legadoSource != null && legadoBook != null) {
-      return 'legado:${legadoSource!.sourceKey}:${legadoBook!.bookUrl.trim()}';
+      return 'legado:$sourceId:${legadoBook!.bookUrl.trim()}';
     }
     final item = mediaItem;
     if (item != null) return 'shuqi:${item.kind}:${item.id.trim()}';
@@ -163,14 +163,25 @@ typedef NovelSearchProgress =
       int failures,
     );
 
-String novelTitleKey(String value) =>
-    value.toLowerCase().replaceAll(RegExp(r'[\s《》【】()（）]'), '');
+final _fullWidth = RegExp(r'[！-～]');
+final _titleDecorations = RegExp(r'[\s《》【】()\[\]「」『』“”‘’·:]');
+final _authorLabel = RegExp(r'^(?:作者\s*:?|著\s*:)');
+final _spaces = RegExp(r'\s+');
 
-String novelAuthorKey(String value) => value
+String _normalizeWidth(String text) => text
+    .replaceAllMapped(
+      _fullWidth,
+      (m) => String.fromCharCode(m[0]!.codeUnitAt(0) - 0xfee0),
+    )
     .trim()
-    .toLowerCase()
-    .replaceFirst(RegExp(r'^(作者|著)\s*[：:]'), '')
-    .replaceAll(RegExp(r'\s+'), '');
+    .toLowerCase();
+
+String novelTitleKey(String value) =>
+    _normalizeWidth(value).replaceAll(_titleDecorations, '');
+
+String novelAuthorKey(String value) => _normalizeWidth(
+  value,
+).replaceFirst(_authorLabel, '').replaceAll(_spaces, '');
 
 class AggregatedNovelSearchResponse {
   const AggregatedNovelSearchResponse({
@@ -195,21 +206,37 @@ class AggregatedNovelSearchCandidateGroup {
   final String title;
   final String author;
   final List<AggregatedNovelSearchEntry> candidates;
+
+  String get key => _groupKey(candidates.first);
+
+  /// Fill display gaps without changing the chosen edition's provider,
+  /// catalogue URL or reader identity.
+  String get intro => candidates
+      .map((e) => e.intro)
+      .firstWhere((s) => s.trim().isNotEmpty, orElse: () => '');
+
+  String get coverUrl => candidates
+      .map((e) => e.coverUrl)
+      .firstWhere((s) => s.trim().isNotEmpty, orElse: () => '');
+}
+
+String _groupKey(AggregatedNovelSearchEntry entry) {
+  final title = novelTitleKey(entry.title);
+  final author = novelAuthorKey(entry.author);
+  // Unknown authors are not evidence of a match, even for identical titles.
+  return title.isEmpty || author.isEmpty
+      ? 'identity:${entry.identityKey}'
+      : 'title:${title.length}:$title|author:${author.length}:$author';
 }
 
 List<AggregatedNovelSearchCandidateGroup> groupNovelSearchCandidates(
   Iterable<AggregatedNovelSearchEntry> entries,
 ) {
   final groups = <String, List<AggregatedNovelSearchEntry>>{};
+  final seen = <String>{};
   for (final entry in entries) {
-    final title = novelTitleKey(entry.title);
-    final author = novelAuthorKey(entry.author);
-    // Missing authors are weak evidence: keep those books separate to avoid
-    // merging same-titled editions from unrelated works.
-    final key = title.isEmpty || author.isEmpty
-        ? 'identity:${entry.identityKey}'
-        : 'title:${title.length}:$title|author:${author.length}:$author';
-    groups.putIfAbsent(key, () => []).add(entry);
+    if (!seen.add(entry.identityKey)) continue;
+    groups.putIfAbsent(_groupKey(entry), () => []).add(entry);
   }
   return List.unmodifiable([
     for (final candidates in groups.values)
@@ -429,7 +456,9 @@ class AggregatedNovelSearchService {
     )) {
       tasks.add(
         _SourceTask(source.bookSourceName, () async {
-          final books = await _legadoSearchLoader(source, query);
+          final books = mergeLegadoSearchBooks(
+            await _legadoSearchLoader(source, query),
+          );
           return [
             for (final book in books)
               if (book.bookUrl.trim().isNotEmpty && book.name.trim().isNotEmpty)

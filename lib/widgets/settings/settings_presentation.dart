@@ -84,6 +84,7 @@ enum SettingsItemId {
   transfer(Icons.router_rounded),
   themeMode(Icons.contrast_rounded),
   unreadCount(Icons.mark_unread_chat_alt_rounded),
+  folderStyle(Icons.folder_outlined),
   shelfHeader(Icons.view_agenda_rounded),
   effects(Icons.speed_rounded),
   rendererCompatibility(Icons.display_settings_rounded),

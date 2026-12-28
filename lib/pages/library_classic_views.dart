@@ -486,7 +486,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           itemCount: entries.length,
           itemBuilder: (context, index) {
             final entry = entries[index];
-            if (entry is _ShelfFolder) return _folderTile(entry, grid: true);
+            if (entry is _ShelfFolder) {
+              return _folderTile(entry, _FolderLayout.grid);
+            }
             entry as _ShelfEntry;
             return BookshelfGridCard(
               key: ValueKey('shelf-grid-${entry.selectionKey}'),
@@ -541,7 +543,14 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         itemCount: entries.length,
         itemBuilder: (context, index) {
           final entry = entries[index];
-          if (entry is _ShelfFolder) return _folderTile(entry, grid: true);
+          if (entry is _ShelfFolder) {
+            return _folderTile(
+              entry,
+              layout.horizontal
+                  ? _FolderLayout.horizontal
+                  : _FolderLayout.doubleColumn,
+            );
+          }
           entry as _ShelfEntry;
           return BookshelfDoubleCard(
             horizontal: layout.horizontal,
@@ -579,7 +588,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           : Divider(height: .5, thickness: .5, color: palette.line),
       itemBuilder: (context, index) {
         final entry = entries[index];
-        if (entry is _ShelfFolder) return _folderTile(entry, grid: false);
+        if (entry is _ShelfFolder) {
+          return _folderTile(entry, _FolderLayout.list);
+        }
         entry as _ShelfEntry;
         final card = BookshelfListCard(
           key: ValueKey('shelf-list-${entry.selectionKey}'),

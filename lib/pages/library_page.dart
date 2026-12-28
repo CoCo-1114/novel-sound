@@ -28,8 +28,10 @@ import 'package:material_3_expressive/material_3_expressive.dart'
         M3EChip,
         M3EChipType;
 import 'package:material_ui/material_ui.dart';
+
 import '../widgets/expressive/expressive_slide.dart';
 import '../widgets/expressive/expressive_status.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -85,6 +87,7 @@ import '../widgets/shelf/book_collection_tiles.dart';
 import '../widgets/shelf/shelf_book_edit_sheet.dart';
 import '../widgets/shelf/shelf_collection_view.dart';
 import '../widgets/shelf/shelf_design.dart';
+import '../widgets/shelf/shelf_folder_preview.dart';
 import '../widgets/shelf/shelf_grid_controller.dart';
 import '../widgets/shelf/shelf_empty.dart';
 import '../widgets/shelf/shelf_group_strip.dart';

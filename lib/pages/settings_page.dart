@@ -31,6 +31,7 @@ import '../services/quality_memory.dart';
 import '../services/book_open_preferences.dart';
 import '../services/classic_shelf_header_preferences.dart';
 import '../services/shelf_view_store.dart';
+import '../widgets/shelf/shelf_folder_preview.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
@@ -340,6 +341,14 @@ class _SettingsPageState extends State<SettingsPage> {
               _themeTransitionItem(),
               if (!AppStyleTokens.of(context).isArchive)
                 _shelfHeaderStyleItem(),
+              SettingsItem(
+                id: SettingsItemId.folderStyle,
+                icon: Icons.folder_outlined,
+                title: '书架文件夹样式',
+                subtitle: '在书架分类中开启文件夹后，应用于宫格和双列',
+                keywords: const ['四宫格', '极简', '书籍堆叠', '分组'],
+                onTap: (context, _) => showShelfFolderStyles(context),
+              ),
               _shelfUnreadCountItem(
                 isMaterialSettings(HomePalette.of(context)),
               ),

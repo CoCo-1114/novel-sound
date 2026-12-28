@@ -1248,13 +1248,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           case 'interruptionPause':
             unawaited(_pauseForInterruption());
           case 'interruptionResume':
-            if (_resumeOnFocusGain) {
-              if (_allowed) {
-                unawaited(resume());
-              } else {
-                _pendingFocusResume = true;
-              }
-            }
+            _focusGained();
           case 'play':
             unawaited(resume());
           case 'pause':
@@ -1447,7 +1441,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _begin(int token) async {
+  Future<void> _begin(int token, {bool afterInterruption = false}) async {
     // A seek during audio handoff or engine initialization changes the
     // starting offset. Only this generation may start speech once ready.
     if (isAndroidPlatform && !isHttpTts) loading = true;
@@ -1528,7 +1522,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       _roles = script;
     }
     loading = false;
-    _resetQueue(_offset);
+    _resetQueue(_offset, preserveIdleRetry: afterInterruption);
     _schedulePump(token);
     await _pumps;
   }
@@ -1590,13 +1584,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Drops the engine side of the session and rewinds the enqueue cursor.
-  void _resetQueue(int offset) {
+  void _resetQueue(int offset, {bool preserveIdleRetry = false}) {
     _sampleId = null;
     _queued.clear();
     _speakingId = null;
     _cursor = offset;
     _flushing = true;
-    _retriedAfterIdle = false;
+    if (!preserveIdleRetry) _retriedAfterIdle = false;
   }
 
   /// Keeps the engine queue one sentence ahead of the voice.
@@ -1605,7 +1599,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// audible hole every few seconds, so the next utterance is appended while
   /// the current one plays. One ahead is enough to hide the start latency and
   /// still stops promptly.
-  Future<void> _pump(int token) async {
+  Future<void> _pump(int token, {required bool retryAfterIdle}) async {
     if (isHttpTts) {
       await _pumpHttp(token);
       return;
@@ -1675,7 +1669,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           text,
           id,
           queue: !flush,
-          retryAfterIdle: flush && _retriedAfterIdle,
+          retryAfterIdle: flush && retryAfterIdle,
           delivery: _delivery(text, cue.line),
         );
         if (_current(token)) _syncMix(playing: true);
@@ -1936,8 +1930,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// Serializes [_pump]. Two overlapping runs would append a sentence behind
   /// the one a pending flush is about to replace: the engine drops it and the
   /// reader waits for a `done` that never comes.
-  void _schedulePump(int token) {
-    _pumps = _pumps.then((_) => _pump(token)).catchError((Object e) async {
+  void _schedulePump(int token, {bool retryAfterIdle = false}) {
+    // Only the watchdog's immediate retry uses Android's retained focus.
+    // A later focus resume still counts that attempt but sends a normal speak.
+    final next = _pumps.then(
+      (_) => _pump(token, retryAfterIdle: retryAfterIdle),
+    );
+    _pumps = next.catchError((Object e) async {
       if (closed || token != _generation) return;
       if (e is PlatformException && e.code == 'tts_interrupted') {
         if (e.details == true) {
@@ -2029,14 +2028,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (value['type'] == 'focus_resume') {
-      if (!_resumeOnFocusGain) return;
-      if (_allowed) {
-        _resumeOnFocusGain = false;
-        unawaited(resume());
-      } else {
-        // 挂断那一下人还在通话界面或锁屏上：等回到前台再补。
-        _pendingFocusResume = true;
-      }
+      _focusGained();
       return;
     }
     if (id is! String) return;
@@ -2115,7 +2107,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
               : _offset;
           _resetQueue(restart);
           _retriedAfterIdle = true;
-          _schedulePump(++_generation);
+          _schedulePump(++_generation, retryAfterIdle: true);
           return;
         }
         final message = value['code'] == 'engine_timeout'
@@ -2127,7 +2119,21 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> toggle() => wantPlay ? pause() : resume();
 
-  Future<void> resume() async {
+  void _focusGained() {
+    if (!_resumeOnFocusGain) return;
+    if (!_allowed) {
+      // 挂断那一下人还在通话界面或锁屏上：等回到前台再补。
+      _pendingFocusResume = true;
+      return;
+    }
+    _pendingFocusResume = false;
+    _resumeOnFocusGain = false;
+    unawaited(_resume(afterInterruption: true));
+  }
+
+  Future<void> resume() => _resume(afterInterruption: false);
+
+  Future<void> _resume({required bool afterInterruption}) async {
     IosAudioSession.cancelInterruption(_mediaOwner);
     if (closed || wantPlay || !_allowed) return;
     _pendingFocusResume = false;
@@ -2151,7 +2157,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       completed = false;
     }
     try {
-      await _begin(token);
+      await _begin(token, afterInterruption: afterInterruption);
     } catch (e) {
       if (!closed && token == _generation) await _fail(e);
     }
@@ -2216,7 +2222,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       _httpRequest?.cancel();
       _httpRequest = null;
     }
-    _resetQueue(_offset);
+    _resetQueue(_offset, preserveIdleRetry: keepFocus);
     wantPlay = false;
     loading = false;
     _publish();
@@ -2574,11 +2580,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       // 处理，等回到前台时若有欠下的 focus_resume 就补上续播。
       unawaited(_pauseForInterruption());
     } else if (_pendingFocusResume) {
-      _pendingFocusResume = false;
-      if (_resumeOnFocusGain) {
-        _resumeOnFocusGain = false;
-        unawaited(resume());
-      }
+      _focusGained();
     }
   }
 

@@ -15,6 +15,7 @@ import 'package:fqapp/services/drama_cache_preferences.dart';
 import 'package:fqapp/services/drama_downloader.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
 import 'package:fqapp/services/quality_memory.dart';
+import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/controlled_player.dart';
 import 'support/fakes.dart';
@@ -369,41 +370,55 @@ void main() {
     expect(downloader.value.first.auto, isTrue);
   });
 
-  testWidgets('自动缓存的画质上限跟选中那一档，不是列表里第一条', (tester) async {
-    // 上游偶尔把两个画质名指向同一条流（同 url、不同高度）。按 url 反查
-    // 只会拿到第一条 1080，而实际在播的是选中的 720。
-    QualityMemory.remember('auto-cache-series', '720P');
-    mockConnectivity(['wifi']);
-    await mount(
-      tester,
-      loader: (chapter) async => {
-        'video_url': 'https://example.invalid/${chapter.itemId}-shared.mp4',
-        'key_hex': '',
-        'variants': [
-          {
-            'name': '1080P',
-            'url': 'https://example.invalid/${chapter.itemId}-shared.mp4',
-            'key_hex': '',
-            'height': 1080,
-            'quality_height': 1080,
-          },
-          {
-            'name': '720P',
-            'url': 'https://example.invalid/${chapter.itemId}-shared.mp4',
-            'key_hex': '',
-            'height': 720,
-            'quality_height': 720,
-          },
-        ],
-      },
-    );
-    await tester.pump(const Duration(seconds: 2));
-    await _flush(tester);
+  for (final manual in [false, true]) {
+    testWidgets('自动缓存的画质上限跟选中那一档，不是列表里第一条 (播放中手选=$manual)', (tester) async {
+      // 上游偶尔把两个画质名指向同一条流（同 url、不同高度）。按 url 反查
+      // 只会拿到第一条 1080，而实际在播的是选中的 720。
+      if (manual) {
+        await QualityMemory.setPreference(DramaPlaybackQuality.p1080);
+      } else {
+        QualityMemory.remember('auto-cache-series', '720P');
+      }
+      mockConnectivity(['wifi']);
+      await mount(
+        tester,
+        loader: (chapter) async => {
+          'video_url': 'https://example.invalid/${chapter.itemId}-shared.mp4',
+          'key_hex': '',
+          'variants': [
+            {
+              'name': '1080P',
+              'url': 'https://example.invalid/${chapter.itemId}-shared.mp4',
+              'key_hex': '',
+              'height': 1080,
+              'quality_height': 1080,
+            },
+            {
+              'name': '720P',
+              'url': 'https://example.invalid/${chapter.itemId}-shared.mp4',
+              'key_hex': '',
+              'height': 720,
+              'quality_height': 720,
+            },
+          ],
+        },
+      );
+      if (manual) {
+        final chrome = tester.widget<VideoPlayerChrome>(
+          find.byType(VideoPlayerChrome),
+        );
+        chrome.onQualitySelected!(chrome.qualityVariants.last);
+        await _flush(tester);
+        expect(QualityMemory.nameFor('auto-cache-series'), '720P');
+      }
+      await tester.pump(const Duration(seconds: 2));
+      await _flush(tester);
 
-    expect(players.single.calls.first, contains('-shared.mp4'));
-    expect(downloader.value, isNotEmpty);
-    expect(downloader.value.first.maxHeight, 720);
-  });
+      expect(players.single.calls.first, contains('-shared.mp4'));
+      expect(downloader.value, isNotEmpty);
+      expect(downloader.value.first.maxHeight, 720);
+    });
+  }
 
   testWidgets('播上游默认流时按解码高度封顶，而不是取最高档', (tester) async {
     // 没选过档时上游把 `video_url` 绑到哪一档客户端并不知道，靠 url 认不出

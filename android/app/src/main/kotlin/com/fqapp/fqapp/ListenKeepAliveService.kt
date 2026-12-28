@@ -70,14 +70,17 @@ class ListenKeepAliveService : Service() {
     private val coverCloser = Executors.newSingleThreadExecutor()
 
     private var currentEpisode: String = ""
-    private var owner: String = ""
+    private val mediaSession = ListenMediaSession(::createMediaSession) { session ->
+        session.setCallback(null)
+        session.isActive = false
+        session.release()
+    }
     private var chapterId: String = ""
     private var hasPrev = false
     private var hasNext = false
     private var seekSupported = false
     private val canSeek: Boolean
-        get() = seekSupported && owner.isNotBlank() && chapterId.isNotBlank() && progress.durationMs > 0
-    private var mediaSession: MediaSessionCompat? = null
+        get() = seekSupported && mediaSession.owner.isNotBlank() && chapterId.isNotBlank() && progress.durationMs > 0
     private var progress = ListenProgress(0, 0, 1f, false, 0)
     private var textPercent: Int? = null
     private data class NotificationContent(
@@ -157,8 +160,7 @@ class ListenKeepAliveService : Service() {
         }
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
             .cancel(NOTIFICATION_ID)
-        mediaSession?.release()
-        mediaSession = null
+        mediaSession.clear()
         ensureCover("", CoverNetwork.OFFLINE)
         coverLoader.shutdownNow()
         coverCloser.shutdown()
@@ -183,17 +185,19 @@ class ListenKeepAliveService : Service() {
         }
     }
 
-    private fun dispatchTransport(action: String) {
-        NativePlayerPlugin.dispatchNotificationAction(action, mapOf(EXTRA_OWNER to owner))
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action != null) {
             // A delayed button must not stop the replacement session's service.
-            if (owner.isBlank() || intent.data?.schemeSpecificPart != owner) {
-                if (owner.isBlank()) stopSelf(startId)
+            val id = intent.data?.schemeSpecificPart
+            if (!mediaSession.accepts(id)) {
+                if (mediaSession.owner.isBlank()) stopSelf(startId)
                 return START_NOT_STICKY
+            }
+            fun dispatchTransport(command: String) {
+                NativePlayerPlugin.dispatchNotificationAction(command, mapOf(EXTRA_OWNER to mediaSession.owner)) {
+                    mediaSession.accepts(id)
+                }
             }
             when (action) {
                 ACTION_PLAY, ACTION_PAUSE -> {
@@ -240,7 +244,7 @@ class ListenKeepAliveService : Service() {
 
         currentTitle = title
         currentEpisode = episode
-        owner = intent?.getStringExtra(EXTRA_OWNER).orEmpty()
+        val session = mediaSession.update(intent?.getStringExtra(EXTRA_OWNER).orEmpty())
         chapterId = intent?.getStringExtra(EXTRA_CHAPTER_ID).orEmpty()
         hasPrev = intent?.getBooleanExtra(EXTRA_HAS_PREV, true) == true
         hasNext = intent?.getBooleanExtra(EXTRA_HAS_NEXT, true) == true
@@ -256,12 +260,12 @@ class ListenKeepAliveService : Service() {
         // Position corrections still reach the system clock even when none
         // of the visible notification fields have changed.
         refreshNotification(now)
-        syncPlaybackState()
+        syncPlaybackState(session)
         scheduleProgress(now)
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(subtitle: String, percent: Int?): Notification {
+    private fun buildNotification(session: MediaSessionCompat, subtitle: String, percent: Int?): Notification {
         val showPause = progress.playWhenReady
 
         val contentPendingIntent = contentIntent()
@@ -273,7 +277,7 @@ class ListenKeepAliveService : Service() {
             request,
             Intent(this, ListenKeepAliveService::class.java)
                 .setAction(action)
-                .setData(Uri.fromParts("fqapp-listen", owner, null)),
+                .setData(Uri.fromParts("fqapp-listen", mediaSession.buttonId, null)),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -292,7 +296,7 @@ class ListenKeepAliveService : Service() {
             // 普通通知在 Android 12+ 会把动作按钮藏在展开态里，且不进媒体区。
             .setStyle(
                 MediaStyle()
-                    .setMediaSession(ensureMediaSession().sessionToken)
+                    .setMediaSession(session.sessionToken)
                     .setShowActionsInCompactView(*IntArray(compactActions) { it })
             )
 
@@ -375,7 +379,7 @@ class ListenKeepAliveService : Service() {
                 coverConnection.set(null)
             }
             mainHandler.post {
-                if (mediaSession == null || !coverCache.isCurrent(request)) return@post
+                if (mediaSession.current == null || !coverCache.isCurrent(request)) return@post
                 when (result) {
                     is CoverFetch.Loaded -> {
                         if (coverCache.accept(request, result.value)) refreshNotification()
@@ -397,17 +401,18 @@ class ListenKeepAliveService : Service() {
 
     /** 封面和文案刷新不应重置媒体会话的播放时钟。 */
     private fun refreshNotification(now: Long = SystemClock.elapsedRealtime()) {
+        val session = mediaSession.current ?: return
         // Cover callbacks may arrive between clock ticks. Publish one sample
         // for SystemUI's progress extras, subtitle and media metadata.
         val percent = textPercent ?: progress.percentAt(now)
         val subtitle = progressText(now, percent)
         val content = NotificationContent(
-            owner, chapterId, currentTitle, subtitle, coverCache.value,
+            mediaSession.owner, chapterId, currentTitle, subtitle, coverCache.value,
             progress.durationMs, progress.playWhenReady, hasPrev, hasNext
         )
         if (published == content) return
-        val notification = buildNotification(subtitle, percent)
-        syncMetadata(subtitle)
+        val notification = buildNotification(session, subtitle, percent)
+        syncMetadata(session, subtitle)
         if (published != null) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(NOTIFICATION_ID, notification)
@@ -467,10 +472,14 @@ class ListenKeepAliveService : Service() {
      * 回调与通知按钮共用 [NativePlayerPlugin.dispatchNotificationAction] 这一条通路，
      * 不另起一套控制逻辑。
      */
-    private fun ensureMediaSession(): MediaSessionCompat {
-        mediaSession?.let { return it }
+    private fun createMediaSession(owner: String, isCurrent: () -> Boolean): MediaSessionCompat {
         val session = MediaSessionCompat(this, MEDIA_SESSION_TAG)
         session.setCallback(object : MediaSessionCompat.Callback() {
+            private fun dispatchTransport(action: String) {
+                if (!isCurrent()) return
+                NativePlayerPlugin.dispatchNotificationAction(action, mapOf(EXTRA_OWNER to owner), isCurrent)
+            }
+
             override fun onPlay() = dispatchTransport(ACTION_NAME_PLAY)
 
             override fun onPause() = dispatchTransport(ACTION_NAME_PAUSE)
@@ -484,14 +493,15 @@ class ListenKeepAliveService : Service() {
             }
 
             override fun onSeekTo(pos: Long) {
-                if (!canSeek) return
+                if (!isCurrent() || !canSeek) return
                 NativePlayerPlugin.dispatchNotificationAction(
                     "seekTo",
                     mapOf(
                         EXTRA_OWNER to owner,
                         EXTRA_CHAPTER_ID to chapterId,
                         EXTRA_POSITION_MS to pos.coerceIn(0L, progress.durationMs)
-                    )
+                    ),
+                    isCurrent
                 )
             }
 
@@ -499,12 +509,10 @@ class ListenKeepAliveService : Service() {
         })
         session.setSessionActivity(contentIntent())
         session.isActive = true
-        mediaSession = session
         return session
     }
 
-    private fun syncMetadata(subtitle: String) {
-        val session = ensureMediaSession()
+    private fun syncMetadata(session: MediaSessionCompat, subtitle: String) {
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, currentTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, subtitle)
@@ -518,8 +526,7 @@ class ListenKeepAliveService : Service() {
         session.setMetadata(metadata.build())
     }
 
-    private fun syncPlaybackState() {
-        val session = ensureMediaSession()
+    private fun syncPlaybackState(session: MediaSessionCompat) {
         var actions = PlaybackStateCompat.ACTION_PLAY or
             PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or

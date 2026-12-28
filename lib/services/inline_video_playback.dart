@@ -345,10 +345,11 @@ class InlineVideoPlayback {
   Future<void> _activate(
     MediaItem series, {
     int? startEpisodeIndex,
+    String? startEpisodeId,
     Duration? startPosition,
     bool preservePlayIntent = false,
     DecoderRetry? decoderRetry,
-    ({String id, EpisodeSource source})? alternate,
+    _InlineSource? alternate,
   }) async {
     if (_disposed) return;
     if (!isVideoKind(series.kind)) {
@@ -439,12 +440,18 @@ class InlineVideoPlayback {
       final restored = parked.payload is _ParkedPlayback
           ? parked.payload as _ParkedPlayback
           : null;
-      if (!_current(generation) ||
-          !player.isCreated ||
-          (restored?.source?.needsReload() ?? false)) {
+      if (!_current(generation) || !player.isCreated) {
         // The entry went stale while the request was in flight.
         await player.dispose();
         if (!_current(generation)) return;
+      } else if (restored != null &&
+          (restored.source?.needsReload() ?? false)) {
+        // 新一集的首帧可能还没出现，这时历史仍指向上一集。
+        if (startEpisodeIndex == null && startEpisodeId == null) {
+          startEpisodeId = restored.episodes[restored.index].itemId;
+          startPosition ??= player.completed ? Duration.zero : player.position;
+        }
+        _retire(player);
       } else {
         _player = player;
         _reusedFromPool = true;
@@ -483,17 +490,21 @@ class InlineVideoPlayback {
 
     NativePlayer? candidate;
     try {
-      final history = _readResume(contentId);
+      final history = startEpisodeId == null ? _readResume(contentId) : null;
       final episodes = await _episodesFor(contentId, tab, series);
       if (!_current(generation)) return;
       if (episodes.isEmpty) throw const ApiException('剧集列表暂时无法加载');
       final saved = await history;
       if (!_current(generation)) return;
       final savedIndex = resumeEpisodeIndex(saved, episodes);
-      final index = (startEpisodeIndex ?? savedIndex ?? 0).clamp(
-        0,
-        episodes.length - 1,
-      );
+      // 单集兜底时第 N 集也位于索引 0。换档和重试必须先按集 ID 找回进度归属。
+      final index = startEpisodeId != null
+          ? episodes.indexWhere((e) => e.itemId == startEpisodeId)
+          : (startEpisodeIndex ?? savedIndex ?? 0).clamp(
+              0,
+              episodes.length - 1,
+            );
+      if (index < 0) throw const ApiException('当前剧集已不在目录中，请重新选集');
       final rawPosition = saved?['position'];
       final rawDuration = saved?['duration'];
       final savedDuration = savedIndex == index && rawDuration is num
@@ -520,18 +531,15 @@ class InlineVideoPlayback {
         position.value = Duration(milliseconds: startMs);
       }
       activeVid.value = episodes[index].itemId;
-      final backup = alternate?.id == episodes[index].itemId
-          ? alternate?.source
-          : null;
-      final original =
-          backup ??
-          await _sourceFor(episodes[index], decoderRetry: decoderRetry);
+      final playback =
+          alternate ??
+          _InlineSource(
+            contentId,
+            await _sourceFor(episodes[index], decoderRetry: decoderRetry),
+            recovering: decoderRetry != null,
+          );
       if (!_current(generation)) return;
-      final playback = _inlineSource = _InlineSource(
-        contentId,
-        original,
-        recovering: decoderRetry != null || backup != null,
-      );
+      _inlineSource = playback;
       final source = playback.selected;
       final uri = Uri.tryParse(source.url);
       if (uri == null ||
@@ -567,6 +575,11 @@ class InlineVideoPlayback {
           startMs >= player.duration.inMilliseconds) {
         await player.seek(Duration.zero);
         if (!_current(generation, player)) return;
+      }
+      // 原生打开期间可能已经切到设置改档再返回，不能先播放旧流。
+      if (_reloadQualityIfNeeded(player, initialPosition: position.value)
+          case final reload?) {
+        return await reload;
       }
       if (player.firstFrameRendered) _onFirstFrame(player, generation);
       if (_wantsPlay) {
@@ -628,7 +641,6 @@ class InlineVideoPlayback {
     if (variant.url == source.url && variant.keyHex == source.keyHex) return;
     final generation = ++_generation;
     final resume = position.value;
-    final resumeWantsPlay = _wantsPlay && _playbackRequested(player);
     _preloader?.stop();
     _detachSubscriptions();
     if (identical(_player, player)) _player = null;
@@ -666,7 +678,11 @@ class InlineVideoPlayback {
       await fresh.seek(resume);
       seeked.value = resume;
       if (!_current(generation, fresh)) return;
-      if (resumeWantsPlay || _wantsPlay) {
+      if (_reloadQualityIfNeeded(fresh, initialPosition: resume)
+          case final reload?) {
+        return await reload;
+      }
+      if (_wantsPlay) {
         _progressDirty = true;
         await fresh.play();
         if (!_current(generation, fresh)) return;
@@ -807,23 +823,7 @@ class InlineVideoPlayback {
   /// choices again and start it if the feed wants playback.
   Future<void> _resumeReused(NativePlayer player, int generation) async {
     await _applyPlaybackPrefs(player);
-    if (!_current(generation, player)) return;
-    if (!_wantsPlay) return;
-    try {
-      if (player.completed) {
-        await seek(Duration.zero);
-        if (!_current(generation, player) || !_wantsPlay) return;
-      }
-      _playIssued = true;
-      _progressDirty = true;
-      await player.play();
-    } catch (failure) {
-      if (_current(generation, player)) await _fail(failure);
-      return;
-    }
-    if (_current(generation, player)) {
-      playing.value = _playbackRequested(player);
-    }
+    if (_current(generation, player) && _wantsPlay) await resume();
   }
 
   /// Stop playback, keeping the current player so [resume] can restart it
@@ -853,23 +853,36 @@ class InlineVideoPlayback {
     await Future.wait([Future.sync(_persistProgress), pausePlayer()]);
   }
 
+  Future<void>? _reloadQualityIfNeeded(
+    NativePlayer player, {
+    Duration? initialPosition,
+  }) {
+    final series = _active;
+    final episode = activeEpisode;
+    if (!_wantsPlay ||
+        series == null ||
+        episode == null ||
+        _inlineSource?.needsReload() != true) {
+      return null;
+    }
+    _silentMediaRetriesLeft = 1;
+    return _activate(
+      series,
+      startEpisodeId: episode.itemId,
+      startPosition: player.completed
+          ? Duration.zero
+          : initialPosition ?? player.position,
+      preservePlayIntent: true,
+    );
+  }
+
   /// Restart the paused player. Does nothing after [release].
   Future<void> resume() async {
     if (_disposed) return;
     _wantsPlay = true;
     final player = _player;
     if (player == null || !player.isCreated || error.value != null) return;
-    final series = _active;
-    final index = _activeIndex;
-    if (series != null &&
-        index != null &&
-        (_inlineSource?.needsReload() ?? false)) {
-      return activate(
-        series,
-        startEpisodeIndex: index,
-        startPosition: player.completed ? Duration.zero : player.position,
-      );
-    }
+    if (_reloadQualityIfNeeded(player) case final reload?) return reload;
     final generation = _generation;
     try {
       if (player.completed) {
@@ -1341,14 +1354,15 @@ class InlineVideoPlayback {
     if (_disposed) return;
     _preloader?.stop();
     final issue = PlaybackIssue.fromError(failure);
+    final episode = activeEpisode;
     final retry =
         !_hasDisplayed &&
             _wantsPlay &&
             issue.retryable &&
             _silentMediaRetriesLeft > 0 &&
             _active != null &&
-            _activeIndex != null
-        ? (series: _active!, index: _activeIndex!)
+            episode != null
+        ? (series: _active!, episode: episode)
         : null;
     if (retry != null) _silentMediaRetriesLeft--;
     final decoderRetry =
@@ -1360,9 +1374,8 @@ class InlineVideoPlayback {
     // The address may have expired or failed during native preparation. Drop
     // this episode before teardown clears its identity: a retry must fetch a
     // fresh source, not re-open the same failed two-minute cache entry.
-    final episode = activeEpisode;
-    final backup = decoderRetry == null
-        ? _currentSource?.backupFor(failure)
+    final backup = retry != null && decoderRetry == null
+        ? _inlineSource?.backupFor(failure)
         : null;
     if (episode != null) _sources.invalidate(episode.itemId);
     _inlineSource = null;
@@ -1385,12 +1398,10 @@ class InlineVideoPlayback {
     }
     await _activate(
       retry.series,
-      startEpisodeIndex: retry.index,
+      startEpisodeId: retry.episode.itemId,
       startPosition: resume,
       preservePlayIntent: true,
-      alternate: backup == null || episode == null
-          ? null
-          : (id: episode.itemId, source: backup),
+      alternate: backup,
       decoderRetry: decoderRetry,
     );
   }
@@ -1538,6 +1549,16 @@ class _InlineSource {
   final EpisodeSource original;
   late EpisodeSource selected;
   DramaQualityChoice _choice;
+
+  _InlineSource._backup(this.key, this.original, this.selected, this._choice);
+
+  _InlineSource? backupFor(Object failure) {
+    final backup = selected.backupFor(failure);
+    // 备用线路只替换本次播放流，切回「自动」仍应与上游默认地址比较。
+    return backup == null
+        ? null
+        : _InlineSource._backup(key, original, backup, _choice);
+  }
 
   EpisodeSource _preferred() {
     if (original.url.startsWith('file:')) return original;

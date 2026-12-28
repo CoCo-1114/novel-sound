@@ -1196,8 +1196,11 @@ class _PlayerPageState extends State<_PlayerSession>
     );
     _preloader?.stop();
     _dropWarm();
-    // 显式点选当前档也要锁定后续集数，无需重建当前播放器。
-    if (variant.url == source.url) {
+    // 两档可能共用同一条流，自动缓存仍须跟随用户刚选中的档位。
+    _renditionQualityHeight = variant.qualityHeight > 0
+        ? variant.qualityHeight
+        : null;
+    if (variant.url == source.url && variant.keyHex == source.keyHex) {
       _updatePrefetch();
       return;
     }
@@ -1210,9 +1213,6 @@ class _PlayerPageState extends State<_PlayerSession>
     _decoderRetry = null;
     final switchedSource = source.withVariant(variant);
     _currentSource = switchedSource;
-    _renditionQualityHeight = variant.qualityHeight > 0
-        ? variant.qualityHeight
-        : null;
     _progressTimer?.cancel();
     late final Future<void> release;
     setState(() {

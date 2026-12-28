@@ -2,6 +2,23 @@ import 'package:material_ui/material_ui.dart';
 
 import 'wenku/src/app_text.dart';
 
+/// The top edge is reserved for pins, progress and unread counts.
+class ShelfCompletedBadge extends StatelessWidget {
+  const ShelfCompletedBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) => const Positioned(
+    bottom: 4,
+    left: 4,
+    right: 4,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.bottomLeft,
+      child: CoverTagChip(label: '完结'),
+    ),
+  );
+}
+
 /// 角标位于封面裁剪区域之外。空间不足时保留右上角的数字，置顶移到下一行。
 class ShelfGridBadges extends StatelessWidget {
   const ShelfGridBadges({super.key, this.pin, this.badge});

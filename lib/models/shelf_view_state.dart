@@ -44,7 +44,7 @@ enum ShelfSort {
       tryParse(value) ?? recentRead;
 }
 
-/// 阅读状态筛选。`unread` 只看 readTime 是否存在，`finished` 只看完结标记。
+/// 阅读状态筛选。`finished` 表示读者已读完当前内容，与作品是否完结无关。
 enum ShelfReadingFilter {
   all,
   unread,
@@ -63,6 +63,24 @@ enum ShelfReadingFilter {
 
   static ShelfReadingFilter parseOrDefault(Object? value) =>
       tryParse(value) ?? all;
+}
+
+/// 作品状态沿用 MediaItem.creationStatus，缺失或未知的值只匹配「全部」。
+enum ShelfCreationFilter {
+  all(null, '全部'),
+  ongoing(1, '连载中'),
+  completed(0, '已完结'),
+  paused(4, '已停更');
+
+  const ShelfCreationFilter(this.status, this.label);
+  final int? status;
+  final String label;
+
+  bool matches(int creationStatus) =>
+      status == null || creationStatus == status;
+
+  static ShelfCreationFilter parseOrDefault(Object? value) =>
+      values.firstWhere((item) => item.name == value, orElse: () => all);
 }
 
 /// 来源筛选。旧的 `history` 是死值（历史 tab 不筛来源），读取时视为非法。
@@ -294,6 +312,7 @@ class ShelfViewState {
     this.mode = BookCollectionMode.shelfList,
     this.sort = ShelfSort.recentRead,
     this.filter = ShelfReadingFilter.all,
+    this.creation = ShelfCreationFilter.all,
     this.source = ShelfSourceFilter.all,
     this.category = ShelfCategory.all,
     this.density = const BookGridDensity.auto(),
@@ -307,6 +326,7 @@ class ShelfViewState {
   final BookCollectionMode mode;
   final ShelfSort sort;
   final ShelfReadingFilter filter;
+  final ShelfCreationFilter creation;
   final ShelfSourceFilter source;
 
   /// 仅书架 tab 持久化；历史/收藏 tab 由 `ShelfViewStore` 在内存里各自记忆。
@@ -324,6 +344,7 @@ class ShelfViewState {
     BookCollectionMode? mode,
     ShelfSort? sort,
     ShelfReadingFilter? filter,
+    ShelfCreationFilter? creation,
     ShelfSourceFilter? source,
     String? category,
     BookGridDensity? density,
@@ -336,6 +357,7 @@ class ShelfViewState {
     mode: mode ?? this.mode,
     sort: sort ?? this.sort,
     filter: filter ?? this.filter,
+    creation: creation ?? this.creation,
     source: source ?? this.source,
     category: category ?? this.category,
     density: density ?? this.density,
@@ -352,6 +374,7 @@ class ShelfViewState {
       mode == other.mode &&
       sort == other.sort &&
       filter == other.filter &&
+      creation == other.creation &&
       source == other.source &&
       category == other.category &&
       density == other.density &&
@@ -366,6 +389,7 @@ class ShelfViewState {
     mode,
     sort,
     filter,
+    creation,
     source,
     category,
     density,

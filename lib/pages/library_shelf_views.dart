@@ -18,7 +18,15 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
     // 隐藏 tab 不重播（`LoadedContentSequence` 在 TickerMode 关闭时静态化）。
     return LoadedContentSequence(
       generation: ShelfViewStore.instance.isLoaded
-          ? (_tab, mode, view.sort, view.filter, view.source, _category)
+          ? (
+              _tab,
+              mode,
+              view.sort,
+              view.filter,
+              view.creation,
+              view.source,
+              _category,
+            )
           : null,
       child: ShelfCollectionView(
         key: ValueKey('shelf-view-${mode.storageValue}'),
@@ -148,6 +156,7 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
           !_hasShelfSearch &&
           _shelfKindFilter == null &&
           ShelfViewStore.instance.state.filter == ShelfReadingFilter.all &&
+          ShelfViewStore.instance.state.creation == ShelfCreationFilter.all &&
           ShelfViewStore.instance.state.source == ShelfSourceFilter.all) {
         return const ShelfEmptyHint(text: '文件夹暂无书籍');
       }

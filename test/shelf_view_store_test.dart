@@ -29,6 +29,22 @@ void main() {
   });
 
   group('load', () {
+    test('作品状态与阅读状态分别持久化，旧值和无效值回退到全部', () async {
+      SharedPreferences.setMockInitialValues({
+        ShelfViewStore.creationKey: 'bad',
+        ShelfViewStore.filterKey: 'unread',
+      });
+      await store.load();
+      expect(store.state.creation, ShelfCreationFilter.all);
+      for (final value in ShelfCreationFilter.values.reversed) {
+        await store.setCreation(value);
+        store.resetForTest();
+        await store.load();
+        expect(store.state.creation, value);
+        expect(store.state.filter, ShelfReadingFilter.unread);
+      }
+    });
+
     test(
       'unread count preference survives reload and ignores invalid values',
       () async {

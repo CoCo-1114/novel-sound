@@ -414,6 +414,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     if (_editing == editing) return;
     _backCoordinator?.resetExit();
     _editing = editing;
+    if (editing) _classicFilterExpanded = false;
     widget.onEditingChanged?.call(editing);
   }
 
@@ -539,11 +540,30 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   bool get _insideFolder => _insideFolderForTab(_tab);
 
-  bool _shelfBackBlocker() => _visible && (_editing || _insideFolder);
+  bool _classicFilterPanelOpen(int tab) =>
+      !_editing &&
+      _classicFilterExpanded &&
+      tab == _tab &&
+      tab != _cachedTabIndex &&
+      (tab == 0 ||
+          (tab == 2 &&
+              ClassicShelfHeaderPreferences.instance.value !=
+                  ClassicShelfHeaderStyle.minimal));
+
+  bool _shelfBackBlocker() =>
+      _visible && (_editing || _classicFilterPanelOpen(_tab) || _insideFolder);
+
+  void _onSearchFocusChanged() {
+    if (_shelfSearchFocusNode.hasFocus && _classicFilterExpanded) {
+      _backCoordinator?.resetExit();
+      setState(() => _classicFilterExpanded = false);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _shelfSearchFocusNode.addListener(_onSearchFocusChanged);
     DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     WidgetsBinding.instance.addObserver(this);
     shellVisibleTab.addListener(_onShellVisibility);
@@ -573,6 +593,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!AppStyleTokens.of(context).isClassic) _classicFilterExpanded = false;
     final coordinator = RootBackCoordinator.maybeOf(context);
     if (!identical(_backCoordinator, coordinator)) {
       _backCoordinator?.removeBlocker(_shelfBackBlocker);
@@ -993,11 +1014,10 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         continue;
       }
 
-      for (final item in batch) {
-        final snap = snapshots![item.id];
-        if (snap == null) continue;
-        changed |= await _applyUpdateSnapshot(item, snap);
-      }
+      changed |= await _applyUpdateSnapshots([
+        for (final item in batch)
+          if (snapshots![item.id] case final snap?) (item, snap),
+      ]);
       // 把解码与落库的 CPU 让回 UI 线程。
       await Future<void>.delayed(Duration.zero);
     }
@@ -1016,7 +1036,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
           try {
             final snap = await loader(item.id);
             if (!mounted) return;
-            changed |= await _applyUpdateSnapshot(item, snap);
+            changed |= await _applyUpdateSnapshots([(item, snap)]);
           } catch (error, stack) {
             AppLog.w(
               'shelf',
@@ -1031,28 +1051,42 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     return changed;
   }
 
-  Future<bool> _applyUpdateSnapshot(
-    MediaItem item,
-    BookUpdateSnapshot snap,
+  Future<bool> _applyUpdateSnapshots(
+    List<(MediaItem, BookUpdateSnapshot)> updates,
   ) async {
-    final countChanged = mounted && snap.chapterCount > 0
-        ? _applyChapterCount(item, snap.chapterCount)
-        : false;
-    final needsMetadata =
-        item.title.isEmpty ||
-        item.title == '未知作品' ||
-        item.author.isEmpty ||
-        shouldReplaceShelfCover(
-          item.cover,
-          snap.cover,
-          allowReplaceValid: true,
+    var countChanged = false;
+    final metadata = <MediaItem>[];
+    for (final (item, snap) in updates) {
+      if (snap.chapterCount > 0) {
+        countChanged |= _applyChapterCount(item, snap.chapterCount);
+      }
+      final needsMetadata =
+          (snap.creationStatus >= 0 &&
+              snap.creationStatus != item.creationStatus) ||
+          item.title.isEmpty ||
+          item.title == '未知作品' ||
+          item.author.isEmpty ||
+          shouldReplaceShelfCover(
+            item.cover,
+            snap.cover,
+            allowReplaceValid: true,
+          );
+      if (needsMetadata) {
+        metadata.add(
+          item.copyWith(
+            title: snap.title,
+            cover: snap.cover,
+            author: snap.author,
+            ep: '',
+            creationStatus: snap.creationStatus,
+          ),
         );
-    if (needsMetadata && ShelfStore.instance.isReady) {
-      await ShelfStore.instance.backfillMetadata(
-        item,
-        title: snap.title,
-        cover: snap.cover,
-        author: snap.author,
+      }
+    }
+    if (metadata.isNotEmpty) {
+      // 作品状态变化由书架存储通知刷新，即使总章数没变也会重新筛选。
+      await ShelfStore.instance.backfillMetadataBatch(
+        metadata,
         refreshCover: true,
       );
     }
@@ -1267,7 +1301,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _backCoordinator?.removeBlocker(_shelfBackBlocker);
     _backCoordinator = null;
     _shelfSearchController.dispose();
-    _shelfSearchFocusNode.dispose();
+    _shelfSearchFocusNode
+      ..removeListener(_onSearchFocusChanged)
+      ..dispose();
     super.dispose();
   }
 }
@@ -1334,7 +1370,7 @@ class _LibraryPageState extends State<LibraryPage>
       ),
     );
     return PopScope<Object?>(
-      // 系统返回 / 侧滑先退出编辑态，再从文件夹回到书架。
+      // 系统返回 / 侧滑先退出编辑或收起筛选面板，再从文件夹回到书架。
       // 书架页是 RootShell 保活容器（移动端 Stack+Offstage / 桌面
       // LazyIndexedStack）的一个 child、不是独立路由，
       // 不拦的话返回事件会一路冒泡到根路由 —— 表现就是「侧滑直接退出应用」。
@@ -1343,6 +1379,8 @@ class _LibraryPageState extends State<LibraryPage>
         if (didPop || !_visible) return;
         if (_editing) {
           _exitEdit();
+        } else if (classic && _classicFilterPanelOpen(_tab)) {
+          _toggleClassicFilterPanel();
         } else if (_insideFolder) {
           unawaited(_selectCategory(ShelfCategory.all));
         }

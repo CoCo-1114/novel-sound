@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
+import 'package:fqapp/models/book_detail.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
@@ -16,6 +17,7 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
+import 'package:fqapp/widgets/shelf/book_collection_tiles.dart';
 
 import 'support/fakes.dart';
 
@@ -777,6 +779,89 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('批量详情只返回完结变化时也刷新书架行，无须增加章节或逐本请求', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      final book = _book.copyWith(author: '作者', creationStatus: 1);
+      await tester.runAsync(() => ShelfStore.instance.add(book));
+      final response = Completer<Map<String, BookUpdateSnapshot>>();
+      var calls = 0;
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: MemoryChapterCache(),
+            connectivity: () async => (online: true, metered: false),
+            updateBatchLoader: (ids) {
+              calls++;
+              return response.future;
+            },
+            updateSnapshotLoader: (_) => fail('命中批量结果时不应逐本查询'),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      final row = find.byKey(ValueKey('shelf-book-book:${book.id}'));
+      int status() => tester.widget<ShelfNovelRow>(row).item.creationStatus;
+      expect(status(), 1);
+      response.complete({
+        book.id: BookUpdateSnapshot.fromDetail(
+          BookDetail.fromPayload({'book_id': book.id, 'creation_status': '0'}),
+        ),
+      });
+      final timer = Stopwatch()..start();
+      while (status() != 0 && timer.elapsed < const Duration(seconds: 5)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 25));
+      }
+      expect(calls, 1);
+      expect(status(), 0);
+      expect(ShelfStore.instance.recordOf(book)!.item.creationStatus, 0);
+    });
+
+    test('一次批量补全旧书的作品状态，重开书架保留编辑和排序，未知值不覆盖', () async {
+      final shelf = ShelfStore.instance;
+      final original = ShelfRecord(
+        item: _book.copyWith(cover: '本地封面'),
+        addedAt: DateTime.fromMillisecondsSinceEpoch(123),
+        pinnedAt: 456,
+        note: '备注',
+        editedFields: const {'title', 'cover'},
+      );
+      await shelf.updateRecord(original);
+      final other = _book.copyWith(id: 'other', creationStatus: 1);
+      await shelf.add(other);
+      final before = shelf.listenable.value;
+      final updates = [
+        _book.copyWith(creationStatus: 0, title: '远端标题', cover: '远端封面'),
+        other.copyWith(creationStatus: 4),
+        _book.copyWith(id: 'removed', creationStatus: 0),
+      ];
+      expect(await shelf.backfillMetadataBatch(updates), isTrue);
+      expect(shelf.listenable.value, before + 1);
+      expect(await shelf.backfillMetadataBatch(updates), isFalse);
+      for (final status in [-1, 99]) {
+        expect(
+          await shelf.backfillMetadata(_book, creationStatus: status),
+          isFalse,
+        );
+      }
+      expect(shelf.listenable.value, before + 1);
+      await Hive.box<dynamic>(ShelfStore.boxName).close();
+      await shelf.init();
+      expect(shelf.records(), hasLength(2));
+      final saved = shelf.recordOf(_book)!;
+      expect(saved.item.creationStatus, 0);
+      expect(saved.item.title, original.item.title);
+      expect(saved.item.cover, original.item.cover);
+      expect(saved.editedFields, original.editedFields);
+      expect(saved.note, original.note);
+      expect(saved.addedAt, original.addedAt);
+      expect(saved.pinnedAt, original.pinnedAt);
+      expect(shelf.recordOf(other)!.item.creationStatus, 4);
+    });
+
     testWidgets('批量更新探测失败时记日志并自动回退逐本探测，刷新过期封面且保护手动封面', (tester) async {
       addTearDown(() async {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -865,6 +950,7 @@ void main() {
               if (bookId == refreshedBook.id) {
                 return BookUpdateSnapshot(
                   chapterCount: 5,
+                  creationStatus: 0,
                   title: refreshedBook.title,
                   cover: freshCover,
                   author: refreshedBook.author,
@@ -904,6 +990,10 @@ void main() {
         freshCover,
       );
       expect(ShelfStore.instance.recordOf(editedBook)!.item.cover, customCover);
+      expect(
+        ShelfStore.instance.recordOf(refreshedBook)!.item.creationStatus,
+        0,
+      );
       expect(
         AppLog.instance.entries.any(
           (e) =>

@@ -208,7 +208,12 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
               showName: _classicHeaderStyle == ClassicShelfHeaderStyle.pills,
             ),
           ),
-        if (_classicHasFiltersForTab(tab)) _classicFilterStatus(palette, tab),
+        if (_showClassicFilterStatus(tab))
+          _classicFilterStatus(
+            palette,
+            tab,
+            onExpand: !_editing && tab == 0 ? _toggleClassicFilterPanel : null,
+          ),
         if (tab != 1 &&
             ShelfViewStore.instance.state.source == ShelfSourceFilter.cached)
           Padding(
@@ -256,12 +261,15 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     };
   }
 
+  bool _showClassicFilterStatus(int tab) =>
+      !_classicFilterPanelOpen(tab) && _classicHasFiltersForTab(tab);
+
   /// 空态锚点补偿用的动态头部总高：筛选状态栏定高（行内文字已钳制
   /// 1.3 倍内，定高恒成立）；缓存扫描行只在扫描未完成时占高（完成后
   /// 是 SizedBox.shrink），高度随 textScaler 与实际渲染同源计算。
   double _classicDynamicHeaderHeight(int tab) {
     var height = 0.0;
-    if (_classicHasFiltersForTab(tab)) height += ShelfTokens.filterStatusHeight;
+    if (_showClassicFilterStatus(tab)) height += ShelfTokens.filterStatusHeight;
     if (tab != 1 &&
         ShelfViewStore.instance.state.source == ShelfSourceFilter.cached &&
         !_cacheScanComplete) {
@@ -334,9 +342,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
                   2 => '没有符合筛选的收藏',
                   _ => '没有符合筛选的记录',
                 }),
-      actionLabel: filtered ? '清除筛选' : null,
-      actionKey: const Key('shelf-clear-filters'),
-      onAction: _clearFilters,
+      // Both the expanded panel and the summary have a reset control.
       headerHeight: headerHeight,
     );
   }

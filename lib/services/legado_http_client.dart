@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -39,6 +40,7 @@ class LegadoHttpResponse {
     required this.body,
     required this.bodyBytes,
     required this.headers,
+    this.redirected = false,
   });
 
   final String url;
@@ -46,6 +48,59 @@ class LegadoHttpResponse {
   final String body;
   final Uint8List bodyBytes;
   final Map<String, String> headers;
+  final bool redirected;
+}
+
+/// One fixed request window per source, shared by search, reader and prefetch
+/// clients. A timer releases waiters without blocking the UI isolate.
+class _SourceRequestWindow {
+  _SourceRequestWindow(this.limit, this.intervalMs);
+
+  final int limit;
+  final int intervalMs;
+  int used = 0;
+  final expired = Completer<void>();
+  late final Timer timer;
+
+  static final _active = <String, _SourceRequestWindow>{};
+
+  static Future<void> acquire(LegadoBookSource source) async {
+    final fields = source.concurrentRate.split('/');
+    if (fields.length > 2) return;
+    final limit = fields.length == 1 ? 1 : int.tryParse(fields.first.trim());
+    final intervalMs = int.tryParse(fields.last.trim());
+    if (limit == null || limit <= 0 || intervalMs == null || intervalMs <= 0) {
+      return;
+    }
+    final key = source.sourceKey;
+    while (true) {
+      LegadoBackgroundProbe.current?.check();
+      var window = _active[key];
+      if (window == null ||
+          window.limit != limit ||
+          window.intervalMs != intervalMs) {
+        if (window != null) {
+          window.timer.cancel();
+          window.expired.complete();
+        }
+        window = _SourceRequestWindow(limit, intervalMs);
+        _active[key] = window;
+        window.timer = Timer(Duration(milliseconds: intervalMs), () {
+          _active.remove(key)?.expired.complete();
+        });
+      }
+      if (window.used < limit) {
+        window.used++;
+        return;
+      }
+      final probe = LegadoBackgroundProbe.current;
+      if (probe == null) {
+        await window.expired.future;
+      } else {
+        await Future.any([window.expired.future, probe.abortTrigger]);
+      }
+    }
+  }
 }
 
 /// HTTP client implementing Legado URL templates, charset encoding/decoding
@@ -62,8 +117,10 @@ class LegadoHttpClient {
   final http.Client _client;
   final bool _ownsClient;
   final LegadoSourceStore _store;
+  bool _closed = false;
 
   void close() {
+    _closed = true;
     if (_ownsClient) _client.close();
   }
 
@@ -313,10 +370,22 @@ class LegadoHttpClient {
     LegadoBookSource? source,
     Duration timeout = const Duration(seconds: 15),
   }) async {
+    final probe = LegadoBackgroundProbe.current;
+    probe?.check();
     final uri = Uri.parse(spec.url);
     final headers = <String, String>{...spec.headers};
 
     if (source != null) {
+      if (source.concurrentRate.trim().isNotEmpty) {
+        final wasEnabled =
+            _store.findByUrl(source.bookSourceUrl)?.enabled == true;
+        await _SourceRequestWindow.acquire(source);
+        if (wasEnabled &&
+            _store.findByUrl(source.bookSourceUrl)?.enabled != true) {
+          throw StateError('书源「${source.bookSourceName}」已禁用或移除');
+        }
+      }
+      if (_closed) throw StateError('书源请求已关闭');
       try {
         final loginHdr = await _store.getLoginHeader(source.sourceKey);
         if (loginHdr.isNotEmpty) {
@@ -338,6 +407,7 @@ class LegadoHttpClient {
       }
     }
 
+    probe?.check();
     if (spec.useWebView && source != null) {
       final wv = await LegadoWebViewClient.fetch(
         source: source,
@@ -352,6 +422,7 @@ class LegadoHttpClient {
       final bodyText = wv.jsResult.isNotEmpty ? wv.jsResult : wv.html;
       return LegadoHttpResponse(
         url: wv.url.isNotEmpty ? wv.url : spec.url,
+        redirected: wv.url.isNotEmpty && wv.url != spec.url,
         statusCode: wv.statusCode,
         body: bodyText,
         bodyBytes: Uint8List.fromList(utf8.encode(bodyText)),
@@ -361,7 +432,14 @@ class LegadoHttpClient {
       );
     }
 
-    final req = http.Request(spec.method, uri)..headers.addAll(headers);
+    final req = probe == null
+        ? http.Request(spec.method, uri)
+        : http.AbortableRequest(
+            spec.method,
+            uri,
+            abortTrigger: probe.abortTrigger,
+          );
+    req.headers.addAll(headers);
     if (spec.body != null && spec.method != 'GET' && spec.method != 'HEAD') {
       final cs = spec.charsetName.toLowerCase();
       if (cs == 'gbk' || cs == 'gb2312' || cs == 'gb18030') {
@@ -378,6 +456,7 @@ class LegadoHttpClient {
 
     final streamed = await _client.send(req).timeout(timeout);
     final bytes = await streamed.stream.toBytes().timeout(timeout);
+    probe?.check();
     final respHeaders = <String, String>{...streamed.headers};
 
     if (source != null && source.enabledCookieJar) {
@@ -397,8 +476,13 @@ class LegadoHttpClient {
       contentType: respHeaders['content-type'] ?? '',
     );
 
+    final finalUri = switch (streamed) {
+      http.BaseResponseWithUrl(:final url) => url,
+      _ => streamed.request?.url ?? uri,
+    };
     return LegadoHttpResponse(
-      url: streamed.request?.url.toString() ?? spec.url,
+      url: finalUri.toString(),
+      redirected: streamed.isRedirect || finalUri != uri,
       statusCode: streamed.statusCode,
       body: body,
       bodyBytes: bytes,

@@ -46,6 +46,7 @@ import '../widgets/shell_dock_spacing.dart';
 import '../services/book_open_preferences.dart';
 import '../services/book_export_service.dart';
 import '../services/book_updates.dart';
+import '../widgets/legado_switch_sheet.dart';
 import '../services/cover_url_expiry.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/cached_library.dart';
@@ -60,6 +61,7 @@ import '../services/imported_book_store.dart';
 import '../services/last_read_launcher.dart';
 import '../services/legado_reader_bridge.dart';
 import '../services/legado_source_store.dart';
+import '../services/legado_updates.dart';
 import '../services/platform_capabilities.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
@@ -185,6 +187,7 @@ class LibraryPage extends StatefulWidget {
   final BookChapterCountLoader? chapterCountLoader;
   final BookUpdateBatchLoader? updateBatchLoader;
   final BookUpdateSnapshotLoader? updateSnapshotLoader;
+  final LegadoUpdates? legadoUpdates;
 
   /// 后台检查目录更新的最短间隔；下拉刷新总是强制检查。测试可传
   /// [Duration.zero]，让每次可见 / 回前台都真正重查。
@@ -225,6 +228,7 @@ class LibraryPage extends StatefulWidget {
     this.chapterCountLoader,
     this.updateBatchLoader,
     this.updateSnapshotLoader,
+    this.legadoUpdates,
     this.updateCheckInterval = const Duration(minutes: 10),
     this.shellIndex = 2,
     this.prepareLocalRecords = false,
@@ -446,6 +450,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   final Map<String, int> _latestChapterCounts = {};
   final _cachedPositions = <String, _ShelfChapterPosition>{};
   final _updateChecks = UpdateCheckGate();
+  final _legadoUpdateChecks = UpdateCheckGate();
 
   /// 离线缓存扫描结果（源限定键，如 `book:123`）。扫描完成前「已缓存」
   /// 来源筛选不匹配任何行，页面显示「正在检查离线缓存…」；扫描失败时
@@ -850,20 +855,81 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   }
 
   /// 可见 / 回前台的重查走最短间隔；下拉刷新用 `force: true` 绕过。
-  Future<void> _refreshUpdates({bool force = false}) => _updateChecks.run(
-    _checkUpdates,
-    interval: widget.updateCheckInterval,
-    force: force,
-  );
+  Future<void> _refreshUpdates({bool force = false}) async {
+    await _updateChecks.run(
+      _checkUpdates,
+      interval: widget.updateCheckInterval,
+      force: force,
+    );
+    // A pull during an existing background sweep still checks community
+    // sources. Never fetch all their catalogues on startup or tab switches.
+    if (!force || !mounted || !_visible || _tab != 0) return;
+    await _legadoUpdateChecks.run(
+      _checkLegadoUpdates,
+      interval: Duration.zero,
+      force: true,
+    );
+  }
+
+  Future<void> _checkLegadoUpdates() async {
+    if (widget.cacheStore != null && widget.legadoUpdates == null) return;
+    final books = [
+      for (final entry in _shelf)
+        if (entry.item.kind == 'book' &&
+            LegadoReaderBridge.isLegadoItem(entry.item))
+          entry.item,
+    ];
+    if (books.isEmpty) return;
+    var changed = false;
+    try {
+      final network = await (widget.connectivity ?? probeConnectivity)();
+      if (!mounted || network?.online != true) return;
+      await (widget.legadoUpdates ?? const LegadoUpdates()).check(
+        books,
+        cache: widget.cacheStore ?? ChapterCacheStore.instance,
+        isCurrent: (item) =>
+            mounted &&
+            _visible &&
+            _tab == 0 &&
+            ShelfStore.instance.containsItem(item),
+        onUpdated: (item, chapters) {
+          changed |= _applyChapterCount(item, chapters.length);
+          final key = ShelfIdentity.contentKeyOf(item);
+          final id = _historyByIdentity[key]?['chapterId']?.toString();
+          final index = chapters.indexWhere((c) => c.itemId == id);
+          final position = id != null && index >= 0
+              ? (id: id, sourceIndex: index, total: chapters.length)
+              : null;
+          if (_cachedPositions[key] != position) {
+            if (position == null) {
+              _cachedPositions.remove(key);
+            } else {
+              _cachedPositions[key] = position;
+            }
+            changed = true;
+          }
+        },
+      );
+    } catch (error, stack) {
+      AppLog.w('shelf', 'Legado 书架查更失败', error: error, stack: stack);
+    }
+    if (mounted && changed) {
+      _shelfDirty = true;
+      if (_visible) _load();
+    }
+  }
 
   Future<void> _checkUpdates() async {
     final cache = widget.cacheStore ?? ChapterCacheStore.instance;
-    // 更新检测只处理番茄小说：书旗走只读会话、本地导入没有上游目录。
+    // 番茄与 Legado 共用本地目录扫描，只有番茄书籍进入官方网络探测。
     // 把缺书名/封面的条目排在前面，让导入后尚未补全元数据的书优先补齐。
     final books = <MediaItem>[];
+    final communityBooks = <MediaItem>[];
     for (var index = 0; index < _shelf.length; index++) {
       final item = _shelf[index].item;
-      if (item.kind == 'book' &&
+      if (item.kind == 'book' && LegadoReaderBridge.isLegadoItem(item)) {
+        communityBooks.add(item);
+      } else if (item.kind == 'book' &&
           PluginManager.instance.usesCore(item.source) &&
           !ImportedBookStore.isLocalBookId(item.id)) {
         books.add(item);
@@ -887,10 +953,13 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       return aMissing ? -1 : 1;
     });
     var changed = false;
-    if (books.isNotEmpty) await ReaderChapterOrder.instance.load();
+    final localBooks = communityBooks.isEmpty
+        ? books
+        : [...books, ...communityBooks];
+    if (localBooks.isNotEmpty) await ReaderChapterOrder.instance.load();
     if (!mounted) return;
-    for (var index = 0; index < books.length; index++) {
-      final item = books[index];
+    for (var index = 0; index < localBooks.length; index++) {
+      final item = localBooks[index];
       final key = ShelfIdentity.contentKeyOf(item);
       try {
         final bookId = historyStorageKeyFor(
@@ -948,7 +1017,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         widget.chapterCountLoader != null ||
         widget.updateBatchLoader != null ||
         widget.updateSnapshotLoader != null;
-    if (widget.cacheStore == null || hasCustomNetworkLoader) {
+    if (books.isNotEmpty &&
+        (widget.cacheStore == null || hasCustomNetworkLoader)) {
       final network = await (widget.connectivity ?? probeConnectivity)();
       if (network?.online == true) {
         if (widget.chapterCountLoader != null) {
@@ -1310,7 +1380,11 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   bool _isCached(MediaItem item) =>
       _cacheScanComplete &&
       item.kind == 'book' &&
-      _cachedContentKeys.contains(ShelfIdentity.contentKeyOf(item));
+      (_cachedContentKeys.contains(ShelfIdentity.contentKeyOf(item)) ||
+          (LegadoReaderBridge.isLegadoBookId(item.id) &&
+              _cachedContentKeys.contains(
+                ShelfIdentity.contentKeyFor('book', item.id, source: 'legado'),
+              )));
 
   int _todayReadMinutes() {
     final now = DateTime.now();

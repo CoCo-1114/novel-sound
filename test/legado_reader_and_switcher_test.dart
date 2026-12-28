@@ -89,6 +89,36 @@ void main() {
     },
   );
 
+  testWidgets('聚合页进入内置搜索后能再选择首页正在用的书源', (tester) async {
+    final store = LegadoSourceStore.instance;
+    await store.upsertAll([searchOnlyLegado]);
+    await store.setActiveSource(searchOnlyLegado.bookSourceUrl);
+    var changed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: BookSourceSwitcherChip(
+              builtInSearchQuery: () => '山河',
+              onChanged: () => changed++,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('默认书源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('内置默认（番茄）'));
+    await tester.pumpAndSettle();
+    expect(store.activeSourceUrl, searchOnlyLegado.bookSourceUrl);
+    expect(changed, 0);
+    await tester.tap(find.text('默认书源'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('纯搜索社区源'));
+    await tester.pumpAndSettle();
+    expect(changed, 1);
+  });
+
   testWidgets('Legado 空频道下拉时保留刷新组件和空态，完成后展示新书', (tester) async {
     final gate = Completer<List<LegadoBookItem>>();
     var calls = 0;

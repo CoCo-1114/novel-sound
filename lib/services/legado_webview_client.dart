@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,36 @@ import 'package:flutter/services.dart';
 
 import '../models/legado_book_source.dart';
 import 'legado_source_store.dart';
+
+/// Restrict one background operation, including requests from nested JS.
+/// A foreground reader may use the same service and WebView concurrently.
+class LegadoBackgroundProbe {
+  LegadoBackgroundProbe(this.isCurrent);
+
+  final bool Function() isCurrent;
+  final _stop = Completer<void>();
+  bool _requiresInteraction = false;
+  static final _key = Object();
+  static LegadoBackgroundProbe? get current =>
+      Zone.current[_key] as LegadoBackgroundProbe?;
+
+  Future<void> get abortTrigger => _stop.future;
+
+  void check() {
+    if (_requiresInteraction) {
+      throw const LegadoWebViewUnavailableException('书架查更需要手动验证，请打开图书');
+    }
+    if (_stop.isCompleted || !isCurrent()) throw StateError('已停止书架查更');
+  }
+
+  Future<T> run<T>(Duration timeout, Future<T> Function() task) async {
+    try {
+      return await runZoned(task, zoneValues: {_key: this}).timeout(timeout);
+    } finally {
+      _stop.complete();
+    }
+  }
+}
 
 /// Explicit exception thrown when native WebView fetching is unavailable on the
 /// current platform (e.g. desktop without a WebView bridge or headless tests)
@@ -114,6 +145,13 @@ class LegadoWebViewClient {
     bool interactive = false,
     LegadoSourceStore? store,
   }) async {
+    final probe = LegadoBackgroundProbe.current;
+    if (probe != null) {
+      // Some optional JS rules catch platform errors. Keep this probe
+      // invalidated so its partial directory cannot be committed later.
+      probe._requiresInteraction = true;
+      probe.check();
+    }
     final activeStore = store ?? LegadoSourceStore.instance;
     final targetUrl = (url ?? '').trim();
     final initialCookie =

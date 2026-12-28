@@ -103,170 +103,211 @@ class LegadoSourceStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _saveSources() async {
+  // Serialize edits with check results so a late response cannot undo an
+  // import. A failed write reaches its caller without blocking future edits.
+  Future<void>? _writes;
+
+  Future<T> _write<T>(Future<T> Function() change) {
+    final previous = _writes;
+    Future<T> run() async {
+      if (previous != null) await previous;
+      await init();
+      return change();
+    }
+
+    final result = run();
+    final pending = result.then<void>((_) {}, onError: (Object _) {});
+    _writes = pending;
+    pending.whenComplete(() {
+      if (identical(_writes, pending)) _writes = null;
+    });
+    return result;
+  }
+
+  Future<void> _commit(
+    List<LegadoBookSource> next, {
+    Iterable<String> invalidate = const [],
+    Map<String, LegadoSourceCheckResult> checks = const {},
+  }) async {
     final prefs = await _getPrefs();
     final encoded = jsonEncode(
-      _sources.map((s) => s.toJson()).toList(growable: false),
+      next.map((s) => s.toJson()).toList(growable: false),
     );
-    await prefs.setString(_sourcesPrefsKey, encoded);
+    if (!await prefs.setString(_sourcesPrefsKey, encoded)) {
+      throw StateError('书源保存失败');
+    }
+    _sources
+      ..clear()
+      ..addAll(next);
+    for (final url in invalidate) {
+      _checkResults.remove(url);
+    }
+    _checkResults.addAll(checks);
+    if (_activeSourceUrl != null && activeSource == null) {
+      _activeSourceUrl = null;
+      try {
+        await prefs.remove(_activeSourcePrefsKey);
+      } finally {
+        notifyListeners();
+      }
+    } else {
+      notifyListeners();
+    }
   }
 
-  /// Insert or update sources keyed by [LegadoBookSource.bookSourceUrl].
-  /// Returns `(addedCount, updatedCount)`.
+  /// Import rules, retaining local switch and grouping choices on updates.
   Future<({int added, int updated})> upsertAll(
     List<LegadoBookSource> incoming,
-  ) async {
-    await init();
-    var added = 0;
+  ) => _write(() async {
+    final byUrl = {for (final s in _sources) s.bookSourceUrl: s};
+    final updates = {for (final s in incoming) s.bookSourceUrl: s};
     var updated = 0;
-    for (final src in incoming) {
-      final idx = _sources.indexWhere(
-        (e) => e.bookSourceUrl == src.bookSourceUrl,
-      );
-      if (idx >= 0) {
-        _checkResults.remove(src.bookSourceUrl);
-        _sources[idx] = src;
-        updated++;
-      } else {
-        _sources.add(src);
-        added++;
-      }
+    for (final entry in updates.entries) {
+      final previous = byUrl[entry.key];
+      if (previous != null) updated++;
+      byUrl[entry.key] = previous == null
+          ? entry.value
+          : entry.value.copyWith(
+              enabled: previous.enabled,
+              bookSourceGroup: previous.bookSourceGroup,
+            );
     }
-    await _saveSources();
-    notifyListeners();
-    return (added: added, updated: updated);
+    if (updates.isNotEmpty) {
+      await _commit(byUrl.values.toList(), invalidate: updates.keys);
+    }
+    return (added: updates.length - updated, updated: updated);
+  });
+
+  Future<void> _edit(
+    Iterable<String> urls,
+    LegadoBookSource Function(LegadoBookSource) change,
+  ) {
+    final selected = urls.toSet();
+    return _write(() async {
+      if (!_sources.any((s) => selected.contains(s.bookSourceUrl))) return;
+      await _commit([
+        for (final s in _sources)
+          selected.contains(s.bookSourceUrl) ? change(s) : s,
+      ]);
+    });
   }
 
-  Future<void> setEnabled(String sourceUrl, bool enabled) async {
-    await init();
-    final idx = _sources.indexWhere((e) => e.bookSourceUrl == sourceUrl);
-    if (idx < 0) return;
-    _sources[idx] = _sources[idx].copyWith(enabled: enabled);
-    if (!enabled && _activeSourceUrl == sourceUrl) {
-      _activeSourceUrl = null;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_activeSourcePrefsKey);
-    }
-    await _saveSources();
-    notifyListeners();
-  }
+  Future<void> setEnabled(String sourceUrl, bool enabled) =>
+      setAllEnabled([sourceUrl], enabled);
 
-  Future<void> setGroup(String sourceUrl, String group) async {
-    await init();
-    final idx = _sources.indexWhere((e) => e.bookSourceUrl == sourceUrl);
-    if (idx < 0) return;
-    _sources[idx] = _sources[idx].copyWith(bookSourceGroup: group.trim());
-    await _saveSources();
-    notifyListeners();
+  Future<void> setAllEnabled(Iterable<String> urls, bool enabled) =>
+      _edit(urls, (s) => s.copyWith(enabled: enabled));
+
+  Future<void> setGroup(String sourceUrl, String group) =>
+      setGroups([sourceUrl], group);
+
+  Future<void> setGroups(Iterable<String> urls, String group) =>
+      _edit(urls, (s) => s.copyWith(bookSourceGroup: group.trim()));
+
+  Future<void> setDetails(
+    String url, {
+    required String name,
+    required String group,
+    required String comment,
+  }) {
+    if (name.trim().isEmpty) throw const FormatException('书源名称不能为空');
+    return _edit(
+      [url],
+      (s) => s.copyWith(
+        bookSourceName: name.trim(),
+        bookSourceGroup: group.trim(),
+        bookSourceComment: comment.trim(),
+      ),
+    );
   }
 
   Future<void> remove(String sourceUrl) async {
-    await init();
-    final existing = findByUrl(sourceUrl);
-    _sources.removeWhere((e) => e.bookSourceUrl == sourceUrl);
-    _checkResults.remove(sourceUrl);
-    if (_activeSourceUrl == sourceUrl) {
-      _activeSourceUrl = null;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_activeSourcePrefsKey);
-    }
-    if (existing != null) {
-      await clearSourceSession(existing.sourceKey);
-    }
-    await _saveSources();
-    notifyListeners();
+    await removeAll([sourceUrl]);
   }
 
-  Future<int> removeAll(Iterable<String> sourceUrls) async {
-    await init();
-    final set = sourceUrls.toSet();
-    final targets = _sources
-        .where((s) => set.contains(s.bookSourceUrl))
-        .toList(growable: false);
-    if (targets.isEmpty) return 0;
-    _sources.removeWhere((s) => set.contains(s.bookSourceUrl));
-    for (final s in targets) {
-      _checkResults.remove(s.bookSourceUrl);
-      await clearSourceSession(s.sourceKey);
-    }
-    if (_activeSourceUrl != null && set.contains(_activeSourceUrl)) {
-      _activeSourceUrl = null;
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_activeSourcePrefsKey);
-    }
-    await _saveSources();
-    notifyListeners();
-    return targets.length;
+  Future<int> removeAll(Iterable<String> sourceUrls) {
+    final selected = sourceUrls.toSet();
+    return _write(() async {
+      final targets = _sources
+          .where((s) => selected.contains(s.bookSourceUrl))
+          .toList();
+      if (targets.isEmpty) return 0;
+      await _commit([
+        for (final s in _sources)
+          if (!selected.contains(s.bookSourceUrl)) s,
+      ], invalidate: selected);
+      for (final s in targets) {
+        await clearSourceSession(s.sourceKey);
+      }
+      return targets.length;
+    });
   }
 
-  Future<void> setActiveSource(String? sourceUrl) async {
-    await init();
+  Future<void> setActiveSource(String? sourceUrl) => _write(() async {
     final norm = (sourceUrl == null || sourceUrl.trim().isEmpty)
         ? null
         : sourceUrl.trim();
-    if (norm != null) {
-      final found = findByUrl(norm);
-      if (found == null || !found.enabled) {
-        throw StateError('该 Legado 书源未安装或未启用');
-      }
+    if (norm != null && findByUrl(norm)?.enabled != true) {
+      throw StateError('该 Legado 书源未安装或未启用');
     }
     if (_activeSourceUrl == norm) return;
+    final prefs = await _getPrefs();
+    final saved = norm == null
+        ? await prefs.remove(_activeSourcePrefsKey)
+        : await prefs.setString(_activeSourcePrefsKey, norm);
+    if (!saved) throw StateError('当前书源保存失败');
     _activeSourceUrl = norm;
-    final prefs = await SharedPreferences.getInstance();
-    if (norm == null) {
-      await prefs.remove(_activeSourcePrefsKey);
-    } else {
-      await prefs.setString(_activeSourcePrefsKey, norm);
-    }
     notifyListeners();
-  }
+  });
 
   Future<bool> recordCheckResult(
     LegadoSourceCheckResult result, {
     required LegadoBookSource checked,
-  }) async {
-    final idx = _sources.indexWhere((s) => s.bookSourceUrl == result.sourceUrl);
-    // An import or removal while validation was in flight invalidates its result.
-    if (idx < 0 || !identical(_sources[idx], checked)) return false;
-    _checkResults[result.sourceUrl] = result;
-    _sources[idx] = checked.copyWith(
-      respondTime: result.ok ? result.elapsedMs : 180000,
-    );
-    await _saveSources();
-    notifyListeners();
-    return identical(_checkResults[result.sourceUrl], result);
-  }
+  }) async => (await recordCheckResults({checked: result})).isNotEmpty;
 
-  /// Disable all sources whose latest check result failed, appending `失效`
-  /// group tag so the user can inspect or batch-remove them cleanly.
-  Future<int> disableFailedSources() async {
-    await init();
-    var count = 0;
-    for (var i = 0; i < _sources.length; i++) {
-      final src = _sources[i];
-      final res = _checkResults[src.bookSourceUrl];
-      if (res != null && !res.ok && src.enabled) {
-        final groups = src.groups.toList();
-        if (!groups.contains('失效')) groups.add('失效');
-        _sources[i] = src.copyWith(
-          enabled: false,
-          bookSourceGroup: groups.join(','),
-        );
-        if (_activeSourceUrl == src.bookSourceUrl) {
-          _activeSourceUrl = null;
+  /// Persist a batch once. Replaced or removed sources must not inherit a
+  /// previous rule's result, even when they have the same URL.
+  Future<List<LegadoSourceCheckResult>> recordCheckResults(
+    Map<LegadoBookSource, LegadoSourceCheckResult> results,
+  ) => _write(() async {
+    final applied = <String, LegadoSourceCheckResult>{};
+    final next = _sources.map((source) {
+      final result = results[source];
+      if (result == null || result.sourceUrl != source.bookSourceUrl) {
+        return source;
+      }
+      applied[result.sourceUrl] = result;
+      return source.copyWith(
+        respondTime: result.ok ? result.elapsedMs : 180000,
+      );
+    }).toList();
+    if (applied.isNotEmpty) await _commit(next, checks: applied);
+    return applied.values.toList();
+  });
+
+  /// A batch banner passes its own results. Re-check identity in case the
+  /// source was replaced or re-tested after that banner was displayed.
+  Future<int> disableFailedSources({Iterable<LegadoSourceCheckResult>? scope}) {
+    final selected = scope?.toSet();
+    return _write(() async {
+      var count = 0;
+      final next = _sources.map((source) {
+        final result = _checkResults[source.bookSourceUrl];
+        if (!source.enabled ||
+            result == null ||
+            result.ok ||
+            (selected != null && !selected.contains(result))) {
+          return source;
         }
         count++;
-      }
-    }
-    if (count > 0) {
-      final prefs = await SharedPreferences.getInstance();
-      if (_activeSourceUrl == null) {
-        await prefs.remove(_activeSourcePrefsKey);
-      }
-      await _saveSources();
-      notifyListeners();
-    }
-    return count;
+        return source.copyWith(
+          enabled: false,
+          bookSourceGroup: {...source.groups, '失效'}.join(','),
+        );
+      }).toList();
+      if (count > 0) await _commit(next);
+      return count;
+    });
   }
 
   // ── Per-source isolated cookie jar, login headers, and variables ───────────
@@ -441,6 +482,7 @@ class LegadoSourceStore extends ChangeNotifier {
 
   @visibleForTesting
   void resetForTest() {
+    _writes = null;
     _sources.clear();
     _checkResults.clear();
     _cookieCache.clear();

@@ -8,18 +8,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../widgets/app_popup_menu.dart';
-import '../widgets/expressive/expressive_motion.dart';
 import '../widgets/expressive/expressive_status.dart';
 import '../widgets/expressive/expressive_slide.dart';
+import '../widgets/legado_import_preview.dart';
 import '../models/legado_book_source.dart';
 import '../services/legado_book_service.dart';
 import '../services/legado_source_io.dart';
 import '../services/legado_source_store.dart';
 import '../services/platform_channel.dart';
 
-/// Optional custom validator callback so Stage 2's full rule/JS engine can plug
-/// directly into batch validation while Stage 1 provides real HTTP reachability
-/// & rule-structure verification out of the box.
+/// Optional validator override for full-chain checks.
 typedef LegadoSourceValidator =
     Future<LegadoSourceCheckResult> Function(LegadoBookSource source);
 
@@ -44,29 +42,66 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   final _searchCtrl = TextEditingController();
 
   String _selectedGroup = '全部';
-  bool _checking = false;
-  int _checkedCount = 0;
+  final Set<String> _selection = {};
+  bool _selecting = false;
+  bool _saving = false;
+  LegadoBookService? _checking;
+  final Map<LegadoBookSource, LegadoSourceCheckResult> _pendingChecks = {};
+  List<LegadoSourceCheckResult> _lastChecks = const [];
   int _checkTotal = 0;
-  int _failedCount = 0;
   String? _statusBanner;
+  bool get _busy => _checking != null || _saving;
 
   @override
   void initState() {
     super.initState();
     _store.addListener(_onChanged);
-    unawaited(_store.init());
+    unawaited(_store.init().catchError((Object e) => _snack('书源加载失败：$e')));
   }
 
   @override
   void dispose() {
+    _checking?.close();
+    _checking = null;
     _store.removeListener(_onChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {
+      if (!_groups.contains(_selectedGroup)) _selectedGroup = '全部';
+      if (_selecting) {
+        _selection.retainAll(_filteredSources.map((s) => s.bookSourceUrl));
+      }
+    });
   }
+
+  List<String> get _groups =>
+      {'全部', '已启用', '已禁用', ..._store.allGroups}.toList();
+
+  void _resetScope() {
+    _selecting = false;
+    _selection.clear();
+    _statusBanner = null;
+    _lastChecks = const [];
+  }
+
+  void _toggle([String? url]) {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      if (!_selecting) _resetScope();
+      _selecting = true;
+      if (url != null && !_selection.add(url)) _selection.remove(url);
+    });
+  }
+
+  List<LegadoBookSource> get _targets => _filteredSources
+      .where(
+        (source) => !_selecting || _selection.contains(source.bookSourceUrl),
+      )
+      .toList(growable: false);
 
   List<LegadoBookSource> get _filteredSources {
     final q = _searchCtrl.text.trim().toLowerCase();
@@ -83,7 +118,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           if (q.isEmpty) return true;
           return s.bookSourceName.toLowerCase().contains(q) ||
               s.bookSourceUrl.toLowerCase().contains(q) ||
-              s.bookSourceGroup.toLowerCase().contains(q);
+              s.bookSourceGroup.toLowerCase().contains(q) ||
+              s.bookSourceComment.toLowerCase().contains(q);
         })
         .toList(growable: false);
   }
@@ -93,61 +129,138 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  Future<void> _importList(
-    List<LegadoBookSource> sources,
-    String channel,
-  ) async {
-    final res = await _store.upsertAll(sources);
-    if (!mounted) return;
-    setState(() {
-      _statusBanner =
-          '通过$channel导入完成：新增 ${res.added} 个，更新 ${res.updated} 个（共 ${sources.length} 个书源）';
-    });
+  Future<void> _save(Future<void> Function() change) async {
+    if (_busy || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      await change();
+      if (mounted) setState(_resetScope);
+    } catch (e) {
+      _snack('保存失败：$e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
-  Future<void> _importFromFile() async {
+  Future<void> _previewImport(Future<String> Function() read) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
     try {
-      const group = XTypeGroup(
-        label: 'Legado 书源 JSON',
-        extensions: ['json', 'txt'],
-        uniformTypeIdentifiers: ['public.json', 'public.plain-text'],
-      );
+      await _store.init();
+      if (!mounted) return;
+      final selected = await showLegadoImportPreview(context, read: read);
+      if (selected == null || selected.isEmpty || !mounted) return;
+      await _save(() async {
+        final result = await _store.upsertAll(selected);
+        if (!mounted) return;
+        _searchCtrl.clear();
+        _selectedGroup = '全部';
+        _snack(
+          '已导入 ${selected.length} 个书源，新增 ${result.added} 个，更新 ${result.updated} 个',
+        );
+      });
+    } catch (e) {
+      _snack('导入失败：$e');
+    }
+  }
+
+  Future<void> _showImportMenu() async {
+    final option = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text('添加书源', style: Theme.of(ctx).textTheme.titleLarge),
+            ),
+            for (final (id, icon, label) in const [
+              ('file', LucideIcons.folder_open, '本地文件导入'),
+              ('url', LucideIcons.link, '网络 URL 导入'),
+              ('paste', LucideIcons.clipboard_paste, '粘贴书源内容'),
+              ('qr', LucideIcons.qr_code, '二维码图片导入'),
+            ])
+              ListTile(
+                leading: Icon(icon),
+                title: Text(label),
+                onTap: () => Navigator.pop(ctx, id),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (option == null || !mounted) return;
+    switch (option) {
+      case 'file':
+      case 'qr':
+        await _importFile(qr: option == 'qr');
+      case 'url':
+        await _importFromUrlDialog();
+      case 'paste':
+        await _importFromClipboard();
+    }
+  }
+
+  Future<void> _importFile({required bool qr}) async {
+    try {
+      final group = qr
+          ? const XTypeGroup(
+              label: '书源二维码图片',
+              extensions: ['png', 'jpg', 'jpeg', 'webp'],
+              uniformTypeIdentifiers: [
+                'public.png',
+                'public.jpeg',
+                'org.webmproject.webp',
+                'public.image',
+              ],
+            )
+          : const XTypeGroup(
+              label: 'Legado 书源 JSON',
+              extensions: ['json', 'txt'],
+              uniformTypeIdentifiers: ['public.json', 'public.plain-text'],
+            );
       final file = await openFile(acceptedTypeGroups: [group]);
       if (file == null || !mounted) return;
-      final list = await LegadoSourceIo.importFromFile(file.path);
-      await _importList(list, '本地文件');
+      await _previewImport(() async {
+        if (await file.length() > LegadoSourceIo.maxImportBytes) {
+          throw const FormatException('文件超过 32 MB');
+        }
+        final bytes = await file.readAsBytes();
+        return qr
+            ? LegadoSourceIo.decodeQrImageBytes(bytes)
+            : LegadoSourceIo.decodeBytes(bytes);
+      });
     } catch (e) {
       _snack('文件导入失败：$e');
     }
   }
 
-  Future<void> _importFromClipboard() async {
-    try {
-      final data = await Clipboard.getData(Clipboard.kTextPlain);
-      final text = data?.text ?? '';
-      if (text.trim().isEmpty) {
-        _snack('剪贴板为空');
-        return;
-      }
-      final list = await LegadoSourceIo.importFromTextOrUrl(text);
-      await _importList(list, '剪贴板');
-    } catch (e) {
-      _snack('剪贴板导入失败：$e');
-    }
-  }
+  Future<void> _importFromClipboard() => _previewImport(() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text ?? '';
+    if (text.trim().isEmpty) throw const FormatException('剪贴板为空');
+    return text;
+  });
 
   Future<void> _importFromUrlDialog() async {
     var input = '';
     final url = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('网络 URL 导入 Legado 书源'),
+        title: const Text('网络导入'),
+        scrollable: true,
         content: TextFormField(
-          initialValue: input,
           onChanged: (value) => input = value,
           autofocus: true,
+          keyboardType: TextInputType.url,
           decoration: const InputDecoration(
-            hintText: 'https://raw.githubusercontent.com/.../shuyuan',
+            hintText: '输入书源链接',
+            helperText: '支持 HTTP、HTTPS、legado 和 yuedu 链接',
+            helperMaxLines: 2,
             border: OutlineInputBorder(),
           ),
         ),
@@ -158,56 +271,28 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, input.trim()),
-            child: const Text('导入'),
+            child: const Text('预览'),
           ),
         ],
       ),
     );
     if (url == null || url.isEmpty || !mounted) return;
-    try {
-      setState(() => _statusBanner = '正在从网络拉取书源...');
-      final list = await LegadoSourceIo.importFromUrl(url);
-      await _importList(list, '网络 URL');
-    } catch (e) {
-      if (mounted) setState(() => _statusBanner = null);
-      _snack('URL 导入失败：$e');
-    }
+    await _previewImport(() async => url);
   }
 
-  Future<void> _importFromQrImage() async {
+  Future<void> _copy(List<LegadoBookSource> targets) async {
+    if (targets.isEmpty) return;
     try {
-      const group = XTypeGroup(
-        label: '书源二维码图片',
-        extensions: ['png', 'jpg', 'jpeg', 'webp'],
-        uniformTypeIdentifiers: [
-          'public.png',
-          'public.jpeg',
-          'org.webmproject.webp',
-          'public.image',
-        ],
-      );
-      final file = await openFile(acceptedTypeGroups: [group]);
-      if (file == null || !mounted) return;
-      final list = await LegadoSourceIo.importFromQrImageFile(file.path);
-      await _importList(list, '二维码图片');
+      final json = LegadoSourceIo.exportToJsonString(targets);
+      await Clipboard.setData(ClipboardData(text: json));
+      _snack('已复制 ${targets.length} 个书源 JSON 到剪贴板');
     } catch (e) {
-      _snack('二维码解析失败：$e');
+      _snack('复制失败：$e');
     }
-  }
-
-  Future<void> _exportAllToClipboard() async {
-    final targets = _filteredSources;
-    if (targets.isEmpty) {
-      _snack('当前列表没有可导出的书源');
-      return;
-    }
-    final json = LegadoSourceIo.exportToJsonString(targets);
-    await Clipboard.setData(ClipboardData(text: json));
-    _snack('已复制 ${targets.length} 个书源 JSON 到剪贴板');
   }
 
   Future<void> _exportAllToFile() async {
-    final targets = _filteredSources;
+    final targets = _targets;
     if (targets.isEmpty) {
       _snack('当前列表没有可导出的书源');
       return;
@@ -241,6 +326,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('${source.bookSourceName} · 二维码分享'),
+        scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -279,55 +365,125 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     );
   }
 
-  Future<void> _runBatchValidation() async {
-    final targets = _filteredSources;
+  Future<LegadoSourceCheckResult> _quickCheck(
+    LegadoBookService service,
+    LegadoBookSource source,
+  ) async {
+    final timer = Stopwatch()..start();
+    final keyword = source.ruleSearch?.checkKeyWord.trim() ?? '';
+    final found = await service
+        .search(source, keyword.isEmpty ? '我的' : keyword)
+        .timeout(const Duration(seconds: 15));
+    return LegadoSourceCheckResult(
+      sourceUrl: source.bookSourceUrl,
+      elapsedMs: timer.elapsedMilliseconds,
+      ok: found.isNotEmpty,
+      stage: '搜索校验',
+      message: found.isEmpty ? '未搜到结果' : '找到 ${found.length} 本',
+      checkedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  Future<void> _validate({bool quick = false, LegadoBookSource? single}) async {
+    if (_busy) return;
+    final targets = (single == null ? _targets : [single])
+        .where((s) => !quick || s.supportsSearch)
+        .toList(growable: false);
     if (targets.isEmpty) {
-      _snack('没有可校验的书源');
+      _snack(quick ? '选中范围内没有配置搜索的书源' : '没有可校验的书源');
       return;
     }
+    FocusScope.of(context).unfocus();
+    final service = LegadoBookService();
     setState(() {
-      _checking = true;
-      _checkedCount = 0;
+      _checking = service;
       _checkTotal = targets.length;
-      _failedCount = 0;
       _statusBanner = null;
+      _lastChecks = const [];
+      _pendingChecks.clear();
     });
-    final validator =
-        widget.validator ?? LegadoBookService.instance.validateSource;
-    for (final src in targets) {
-      if (!mounted) return;
-      final res = await validator(src);
-      final applied = await _store.recordCheckResult(res, checked: src);
-      if (!mounted) return;
-      setState(() {
-        if (!applied) {
-          _checkTotal--;
-          return;
-        }
-        _checkedCount++;
-        if (!res.ok) _failedCount++;
-      });
+    final full = widget.validator ?? service.validateSource;
+    for (final source in targets) {
+      if (!mounted || _checking != service) return;
+      final timer = Stopwatch()..start();
+      LegadoSourceCheckResult result;
+      try {
+        result = quick
+            ? await _quickCheck(service, source)
+            : await full(source);
+      } catch (e) {
+        result = LegadoSourceCheckResult(
+          sourceUrl: source.bookSourceUrl,
+          ok: false,
+          checkedAtMs: DateTime.now().millisecondsSinceEpoch,
+          elapsedMs: timer.elapsedMilliseconds,
+          stage: quick ? '搜索校验' : '全链校验',
+          message: e.toString(),
+        );
+      }
+      if (!mounted || _checking != service) return;
+      setState(() => _pendingChecks[source] = result);
     }
-    if (!mounted) return;
+    await _finishChecks(quick: quick);
+  }
+
+  Future<void> _finishChecks({bool stopped = false, bool quick = false}) async {
+    final service = _checking;
+    if (service == null) return;
+    _checking = null;
+    service.close();
+    final results = Map.of(_pendingChecks);
     setState(() {
-      _checking = false;
-      _statusBanner =
-          '批量校验完成：共 $_checkTotal 个，可用 ${_checkTotal - _failedCount} 个，失效 $_failedCount 个';
+      _saving = true;
+      _pendingChecks.clear();
+    });
+    try {
+      final applied = results.isEmpty
+          ? const <LegadoSourceCheckResult>[]
+          : await _store.recordCheckResults(results);
+      if (!mounted) return;
+      final passed = applied.where((result) => result.ok).length;
+      final failed = applied.length - passed;
+      setState(() {
+        _resetScope();
+        if (!stopped && !quick) _lastChecks = applied;
+        _statusBanner = stopped
+            ? '校验已停止，保留 ${applied.length} 个结果'
+            : quick
+            ? '搜索校验完成：找到结果 $passed 个，未命中或失败 $failed 个'
+            : '批量校验完成：共 ${applied.length} 个，可用 $passed 个，失效 $failed 个';
+      });
+    } catch (e) {
+      _snack('保存校验结果失败：$e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _disableFailed(Iterable<LegadoSourceCheckResult> scope) async {
+    final results = scope.toList();
+    await _save(() async {
+      final count = await _store.disableFailedSources(scope: results);
+      _snack(count == 0 ? '当前范围没有可禁用的失效书源' : '已禁用 $count 个失效书源并归入「失效」分组');
     });
   }
 
-  Future<void> _editGroupDialog(LegadoBookSource source) async {
-    var input = source.bookSourceGroup;
+  Future<void> _editGroup(List<LegadoBookSource> sources) async {
+    final single = sources.length == 1;
+    var group = single ? sources.first.bookSourceGroup : '';
     final updated = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('编辑分组 · ${source.bookSourceName}'),
+        scrollable: true,
+        title: Text(single ? '编辑分组' : '修改 ${sources.length} 个书源的分组'),
         content: TextFormField(
-          initialValue: input,
-          onChanged: (value) => input = value,
+          initialValue: group,
+          onChanged: (value) => group = value,
           autofocus: true,
           decoration: const InputDecoration(
-            hintText: '多个分组用逗号分隔，例如：精选,小说',
+            hintText: '多个分组用逗号分隔',
+            helperText: '替换已有分组，留空清除分组。',
+            helperMaxLines: 2,
             border: OutlineInputBorder(),
           ),
         ),
@@ -337,397 +493,784 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, input.trim()),
+            onPressed: () => Navigator.pop(ctx, group.trim()),
             child: const Text('保存'),
           ),
         ],
       ),
     );
-    if (updated == null) return;
-    await _store.setGroup(source.bookSourceUrl, updated);
+    if (updated == null || !mounted) return;
+    await _save(
+      () => _store.setGroups(sources.map((s) => s.bookSourceUrl), updated),
+    );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final expressive = expressiveControls(context);
-    final items = _filteredSources;
-    final groups = <String>['全部', '已启用', '已禁用', ..._store.allGroups];
-    if (!groups.contains(_selectedGroup)) {
-      _selectedGroup = '全部';
-    }
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Legado 书源（${_store.sources.length}）'),
-        actions: [
-          IconButton(
-            tooltip: '批量校验失效源',
-            onPressed: _checking ? null : _runBatchValidation,
-            icon: const Icon(Icons.fact_check_outlined),
-          ),
-          AppPopupMenuButton<String>(
-            tooltip: '导入书源',
-            icon: const Icon(Icons.add),
-            onSelected: (v) {
-              if (v == 'file') _importFromFile();
-              if (v == 'clipboard') _importFromClipboard();
-              if (v == 'url') _importFromUrlDialog();
-              if (v == 'qr') _importFromQrImage();
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'file',
-                child: AppMenuLabel(LucideIcons.folder_open, '本地文件导入 (.json)'),
+  Future<void> _editDetails(LegadoBookSource source) async {
+    final form = GlobalKey<FormState>();
+    var name = source.bookSourceName;
+    var group = source.bookSourceGroup;
+    var comment = source.bookSourceComment;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('书源详情'),
+        scrollable: true,
+        content: Form(
+          key: form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                decoration: const InputDecoration(labelText: '名称'),
+                initialValue: name,
+                validator: (value) =>
+                    value == null || value.trim().isEmpty ? '请输入书源名称' : null,
+                onChanged: (v) => name = v,
               ),
-              PopupMenuItem(
-                value: 'clipboard',
-                child: AppMenuLabel(
-                  LucideIcons.clipboard_paste,
-                  '剪贴板导入 (JSON / URL)',
+              TextFormField(
+                decoration: const InputDecoration(
+                  labelText: '分组',
+                  hintText: '多个分组用逗号分隔',
                 ),
+                initialValue: group,
+                onChanged: (v) => group = v,
               ),
-              PopupMenuItem(
-                value: 'url',
-                child: AppMenuLabel(LucideIcons.link, '网络 URL 导入'),
+              TextFormField(
+                decoration: const InputDecoration(labelText: '备注'),
+                initialValue: comment,
+                maxLines: 3,
+                minLines: 1,
+                onChanged: (v) => comment = v,
               ),
-              PopupMenuItem(
-                value: 'qr',
-                child: AppMenuLabel(LucideIcons.qr_code, '二维码图片导入'),
-              ),
+              const SizedBox(height: 16),
+              Text('书源地址', style: Theme.of(ctx).textTheme.labelMedium),
+              SelectableText(source.bookSourceUrl),
             ],
           ),
-          AppPopupMenuButton<String>(
-            tooltip: '更多操作',
-            onSelected: (v) async {
-              if (v == 'export_clipboard') {
-                await _exportAllToClipboard();
-              } else if (v == 'export_file') {
-                await _exportAllToFile();
-              } else if (v == 'disable_failed') {
-                final n = await _store.disableFailedSources();
-                _snack(n > 0 ? '已禁用 $n 个失效书源并归入「失效」分组' : '暂无已校验的失效书源');
-              }
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) Navigator.pop(ctx, true);
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'export_clipboard',
-                child: AppMenuLabel(LucideIcons.clipboard_copy, '导出当前列表到剪贴板'),
-              ),
-              PopupMenuItem(
-                value: 'export_file',
-                child: AppMenuLabel(LucideIcons.file_down, '导出当前列表为 JSON 文件'),
-              ),
-              PopupMenuItem(
-                value: 'disable_failed',
-                child: AppMenuLabel(LucideIcons.ban, '一键禁用失效源'),
-              ),
-            ],
+            child: const Text('保存'),
           ),
         ],
       ),
-      body: Column(
+    );
+    if (confirmed != true || !mounted) return;
+    await _save(
+      () => _store.setDetails(
+        source.bookSourceUrl,
+        name: name,
+        group: group,
+        comment: comment,
+      ),
+    );
+  }
+
+  Future<void> _delete(List<LegadoBookSource> sources) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('删除 ${sources.length} 个书源？'),
+        scrollable: true,
+        content: Text(
+          [
+            for (final source in sources.take(5)) source.bookSourceName,
+            if (sources.length > 5) '…',
+            '\n将同时清除这些书源的独立登录态。书架记录会保留，联网阅读需重新导入。',
+          ].join('\n'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _save(() async {
+      final count = await _store.removeAll(sources.map((s) => s.bookSourceUrl));
+      _snack('已删除 $count 个书源');
+    });
+  }
+
+  Widget _topMenu() => AppPopupMenuButton<String>(
+    tooltip: '更多操作',
+    enabled: !_busy,
+    onSelected: (action) {
+      switch (action) {
+        case 'quick':
+          _validate(quick: true);
+        case 'export_clipboard':
+          _copy(_targets);
+        case 'export_file':
+          _exportAllToFile();
+        case 'disable_failed':
+          _disableFailed(
+            _targets
+                .map((s) => _store.checkResultOf(s.bookSourceUrl))
+                .whereType<LegadoSourceCheckResult>(),
+          );
+      }
+    },
+    itemBuilder: (_) => const [
+      PopupMenuItem(
+        value: 'quick',
+        child: AppMenuLabel(LucideIcons.search, '快速校验搜索'),
+      ),
+      PopupMenuItem(
+        value: 'export_clipboard',
+        child: AppMenuLabel(LucideIcons.clipboard_copy, '导出当前列表到剪贴板'),
+      ),
+      PopupMenuItem(
+        value: 'export_file',
+        child: AppMenuLabel(LucideIcons.file_down, '导出当前列表为 JSON 文件'),
+      ),
+      PopupMenuItem(
+        value: 'disable_failed',
+        child: AppMenuLabel(LucideIcons.ban, '禁用当前列表的失效源'),
+      ),
+    ],
+  );
+
+  Widget _sourceMenu(LegadoBookSource source) => AppPopupMenuButton<String>(
+    tooltip: '书源操作',
+    enabled: !_busy,
+    onSelected: (action) async {
+      switch (action) {
+        case 'details':
+          await _editDetails(source);
+        case 'quick':
+          await _validate(single: source, quick: true);
+        case 'validate':
+          await _validate(single: source);
+        case 'qr':
+          _showQrExportDialog(source);
+        case 'copy':
+          await _copy([source]);
+        case 'clear_session':
+          await _save(() async {
+            await _store.clearSourceSession(source.sourceKey);
+            _snack('已清除「${source.bookSourceName}」的独立 Cookie 与登录态');
+          });
+        case 'delete':
+          await _delete([source]);
+      }
+    },
+    itemBuilder: (_) => [
+      const PopupMenuItem(
+        value: 'details',
+        child: AppMenuLabel(LucideIcons.info, '书源详情'),
+      ),
+      if (source.supportsSearch)
+        const PopupMenuItem(
+          value: 'quick',
+          child: AppMenuLabel(LucideIcons.search, '快速校验搜索'),
+        ),
+      const PopupMenuItem(
+        value: 'validate',
+        child: AppMenuLabel(LucideIcons.check, '全链校验'),
+      ),
+      const PopupMenuItem(
+        value: 'qr',
+        child: AppMenuLabel(LucideIcons.qr_code, '二维码分享'),
+      ),
+      const PopupMenuItem(
+        value: 'copy',
+        child: AppMenuLabel(LucideIcons.copy, '复制 JSON'),
+      ),
+      const PopupMenuItem(
+        value: 'clear_session',
+        child: AppMenuLabel(
+          LucideIcons.eraser,
+          '清除独立登录态与 Cookie',
+          destructive: true,
+        ),
+      ),
+      const PopupMenuItem(
+        value: 'delete',
+        child: AppMenuLabel(LucideIcons.trash, '删除书源', destructive: true),
+      ),
+    ],
+  );
+
+  Widget _batchBar(List<LegadoBookSource> items) {
+    final chosen = items
+        .where((s) => _selection.contains(s.bookSourceUrl))
+        .toList();
+    final urls = chosen.map((s) => s.bookSourceUrl);
+    final active = chosen.isNotEmpty && !_busy;
+    Widget menuLabel(IconData icon, String label) {
+      final theme = Theme.of(context);
+      final color = active ? theme.colorScheme.primary : theme.disabledColor;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 20, color: color),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: theme.textTheme.labelLarge?.copyWith(color: color),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget action(
+      IconData icon,
+      String label,
+      VoidCallback? onTap, {
+      bool destructive = false,
+    }) => TextButton(
+      style: TextButton.styleFrom(
+        foregroundColor: destructive
+            ? Theme.of(context).colorScheme.error
+            : null,
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        minimumSize: const Size(48, 48),
+      ),
+      onPressed: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (_checking)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  LinearProgressIndicator(
-                    value: _checkTotal > 0 ? _checkedCount / _checkTotal : null,
+          Icon(icon, size: 20),
+          const SizedBox(height: 4),
+          Text(label),
+        ],
+      ),
+    );
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      child: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (ctx, constraints) {
+            final columns =
+                constraints.maxWidth >=
+                    MediaQuery.textScalerOf(ctx).scale(50) * 6
+                ? 6
+                : 3;
+            return Wrap(
+              children: [
+                for (final child in [
+                  action(
+                    LucideIcons.power,
+                    '启用',
+                    active && chosen.any((s) => !s.enabled)
+                        ? () => _save(() => _store.setAllEnabled(urls, true))
+                        : null,
                   ),
-                  const SizedBox(height: 4),
+                  action(
+                    LucideIcons.ban,
+                    '禁用',
+                    active && chosen.any((s) => s.enabled)
+                        ? () => _save(() => _store.setAllEnabled(urls, false))
+                        : null,
+                  ),
+                  action(
+                    LucideIcons.folder,
+                    '分组',
+                    active ? () => _editGroup(chosen) : null,
+                  ),
+                  AppPopupMenuButton<String>(
+                    tooltip: '选择校验方式',
+                    enabled: active,
+                    onSelected: (v) => _validate(quick: v == 'quick'),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'full',
+                        child: AppMenuLabel(LucideIcons.check, '全链校验'),
+                      ),
+                      PopupMenuItem(
+                        value: 'quick',
+                        child: AppMenuLabel(LucideIcons.search, '快速校验搜索'),
+                      ),
+                    ],
+                    child: menuLabel(LucideIcons.check, '校验'),
+                  ),
+                  AppPopupMenuButton<String>(
+                    tooltip: '选择导出方式',
+                    enabled: active,
+                    onSelected: (v) =>
+                        v == 'copy' ? _copy(chosen) : _exportAllToFile(),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'copy',
+                        child: AppMenuLabel(
+                          LucideIcons.clipboard_copy,
+                          '复制所选 JSON',
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'file',
+                        child: AppMenuLabel(
+                          LucideIcons.file_down,
+                          '导出所选为 JSON 文件',
+                        ),
+                      ),
+                    ],
+                    child: menuLabel(LucideIcons.file_down, '导出'),
+                  ),
+                  action(
+                    LucideIcons.trash,
+                    '删除',
+                    active ? () => _delete(chosen) : null,
+                    destructive: true,
+                  ),
+                ])
+                  SizedBox(width: constraints.maxWidth / columns, child: child),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  bool get _compactHeader =>
+      MediaQuery.sizeOf(context).width <
+      220 + MediaQuery.textScalerOf(context).scale(18) * 7;
+
+  Widget _header(List<LegadoBookSource> items) {
+    final groupList = _groups;
+    final theme = Theme.of(context);
+    final count = _store.sources.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _searchCtrl,
+            enabled: !_busy,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search, size: 20),
+              hintText: _compactHeader ? '搜索书源' : '搜索书源、域名、分组或备注',
+              isDense: true,
+              filled: true,
+              fillColor: theme.colorScheme.surfaceContainer,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: BorderSide.none,
+              ),
+              suffixIcon: _searchCtrl.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: '清空搜索',
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(_resetScope);
+                      },
+                    ),
+            ),
+            onChanged: (_) => setState(_resetScope),
+          ),
+          if (count > 0) ...[
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final group in groupList)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(group),
+                        selected: _selectedGroup == group,
+                        onSelected: _busy
+                            ? null
+                            : (checked) => setState(() {
+                                _resetScope();
+                                _selectedGroup = checked ? group : '全部';
+                              }),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '已启用 ${_store.enabledSources.length} / $count${count == items.length ? '' : ' · 筛选 ${items.length}'}',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                if (!_selecting && _checking == null)
+                  TextButton.icon(
+                    onPressed: items.isEmpty || _saving ? null : _toggle,
+                    icon: const Icon(Icons.checklist, size: 18),
+                    label: const Text('多选'),
+                  ),
+              ],
+            ),
+          ],
+          if (_statusBanner != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.fromLTRB(14, 12, 6, 2),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   Text(
-                    '正在批量校验书源：$_checkedCount / $_checkTotal（失效 $_failedCount）',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    _statusBanner!,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    children: [
+                      if (_lastChecks.any((r) => !r.ok))
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _disableFailed(_lastChecks),
+                          child: const Text('禁用失效源'),
+                        ),
+                      TextButton(
+                        onPressed: () => setState(() => _statusBanner = null),
+                        child: const Text('关闭'),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
-          if (_statusBanner != null)
-            MaterialBanner(
-              content: Text(_statusBanner!),
-              actions: [
-                if (_failedCount > 0)
-                  TextButton(
-                    onPressed: () async {
-                      final n = await _store.disableFailedSources();
-                      _snack('已禁用 $n 个失效书源');
-                    },
-                    child: const Text('禁用失效源'),
+        ],
+      ),
+    );
+  }
+
+  Widget _sourceRow(LegadoBookSource source, int index, int total) {
+    final url = source.bookSourceUrl;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final check = _pendingChecks[source] ?? _store.checkResultOf(url);
+    final selected = _selection.contains(url);
+    final host = Uri.tryParse(url)?.host;
+    final subtitle = [
+      if (source.bookSourceGroup.isNotEmpty) source.bookSourceGroup,
+      if (source.bookSourceType != 0) source.typeLabel,
+      host == null || host.isEmpty ? url : host,
+    ].join(' · ');
+    final shape = groupedRowShape(index, total);
+    return ExpressiveSlide(
+      key: ValueKey(url),
+      enabled: !_busy && !_selecting,
+      commands: [
+        (
+          label: '分组',
+          icon: LucideIcons.folder,
+          run: () => _editGroup([source]),
+        ),
+        (
+          label: source.enabled ? '禁用' : '启用',
+          icon: LucideIcons.power,
+          run: () => _save(() => _store.setEnabled(url, !source.enabled)),
+        ),
+      ],
+      child: Material(
+        color: selected
+            ? colors.secondaryContainer
+            : colors.surfaceContainerLow,
+        shape: shape,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _busy
+              ? null
+              : () {
+                  if (_selecting) {
+                    _toggle(url);
+                  } else {
+                    _editDetails(source);
+                  }
+                },
+          onLongPress: _busy ? null : () => _toggle(url),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(_selecting ? 4 : 16, 10, 4, 10),
+            child: Row(
+              children: [
+                if (_selecting)
+                  Checkbox(
+                    value: selected,
+                    onChanged: _busy ? null : (_) => _toggle(url),
                   ),
-                TextButton(
-                  onPressed: () => setState(() => _statusBanner = null),
-                  child: const Text('关闭'),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        source.bookSourceName,
+                        style: theme.textTheme.titleMedium,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      if (source.bookSourceComment.trim().isNotEmpty)
+                        Text(
+                          source.bookSourceComment,
+                          style: theme.textTheme.bodySmall,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      if (source.bookSourceGroup.isEmpty && !_selecting)
+                        TextButton.icon(
+                          onPressed: _busy ? null : () => _editGroup([source]),
+                          style: TextButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(Icons.label_outline, size: 16),
+                          label: const Text('分组'),
+                        ),
+                      if (check != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            check.ok
+                                ? '${check.stage} · ${check.elapsedMs}ms${check.stage == '搜索校验' ? ' · ${check.message}' : ''}'
+                                : '校验失败（${check.stage}）：${check.message}',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: !check.ok
+                                  ? colors.error
+                                  : theme.brightness == Brightness.dark
+                                  ? Colors.teal.shade200
+                                  : Colors.teal.shade800,
+                            ),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (!_selecting) ...[
+                  Switch(
+                    value: source.enabled,
+                    onChanged: _busy
+                        ? null
+                        : (v) => _save(() => _store.setEnabled(url, v)),
+                  ),
+                  _sourceMenu(source),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _empty() {
+    final empty = _store.sources.isEmpty;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            empty ? Icons.library_books_outlined : Icons.search_off,
+            size: 46,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            empty ? '还没有书源' : '没有匹配的书源',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          if (empty) ...[
+            const SizedBox(height: 6),
+            const Text(
+              '点击右上角「+」从文件、剪贴板、网络或二维码图片导入 Legado 书源。',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: _busy ? null : _importFromUrlDialog,
+                  icon: const Icon(Icons.link),
+                  label: const Text('网络 URL 导入'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _importFromClipboard,
+                  icon: const Icon(Icons.content_paste),
+                  label: const Text('剪贴板导入'),
                 ),
               ],
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-            child: TextField(
-              controller: _searchCtrl,
-              decoration: InputDecoration(
-                prefixIcon: const Icon(Icons.search, size: 20),
-                hintText: '筛选书源名称、域名或分组',
-                isDense: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                suffixIcon: _searchCtrl.text.isEmpty
+          ] else
+            TextButton(
+              onPressed: () => setState(() {
+                _searchCtrl.clear();
+                _selectedGroup = '全部';
+                _resetScope();
+              }),
+              child: const Text('清除筛选'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = _filteredSources;
+    final checking = _checking != null;
+    final all = _selection.length == items.length;
+    void cancel() {
+      if (checking) {
+        _finishChecks(stopped: true);
+      } else {
+        setState(_resetScope);
+      }
+    }
+
+    return PopScope<Object?>(
+      canPop: !_selecting && !checking,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && !_saving) cancel();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: checking || _selecting
+              ? IconButton(
+                  tooltip: checking ? '停止校验' : '取消多选',
+                  onPressed: _saving ? null : cancel,
+                  icon: const Icon(Icons.close),
+                )
+              : null,
+          title: Text(
+            checking
+                ? '校验 ${_pendingChecks.length}/$_checkTotal'
+                : _selecting
+                ? '已选 ${_selection.length} 个'
+                : _compactHeader
+                ? '书源'
+                : 'Legado 书源',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          actions: [
+            if (checking)
+              TextButton(onPressed: cancel, child: const Text('停止'))
+            else if (_selecting) ...[
+              TextButton(
+                onPressed: _saving
                     ? null
-                    : IconButton(
-                        icon: const Icon(Icons.clear, size: 18),
-                        onPressed: () {
-                          _searchCtrl.clear();
-                          setState(() {});
-                        },
-                      ),
+                    : () => setState(() {
+                        if (all) {
+                          _selection.clear();
+                        } else {
+                          _selection.addAll(items.map((s) => s.bookSourceUrl));
+                        }
+                      }),
+                child: Text(all ? '清空' : '全选'),
               ),
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-          SizedBox(
-            height: 44,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              scrollDirection: Axis.horizontal,
-              itemCount: groups.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, i) {
-                final g = groups[i];
-                return ChoiceChip(
-                  label: Text(g),
-                  selected: _selectedGroup == g,
-                  onSelected: (_) => setState(() => _selectedGroup = g),
-                );
-              },
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: items.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.library_books_outlined,
-                            size: 48,
-                            color: cs.onSurfaceVariant,
-                          ),
-                          const SizedBox(height: 12),
-                          const Text(
-                            '尚未导入 Legado JSON 书源\n点击右上角「+」通过文件、剪贴板、URL 或二维码图片导入',
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 16),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.center,
-                            children: [
-                              FilledButton.tonalIcon(
-                                onPressed: _importFromUrlDialog,
-                                icon: const Icon(Icons.link),
-                                label: const Text('网络 URL 导入'),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: _importFromClipboard,
-                                icon: const Icon(Icons.content_paste),
-                                label: const Text('剪贴板导入'),
-                              ),
-                            ],
-                          ),
-                        ],
+              TextButton(
+                onPressed: _saving
+                    ? null
+                    : () => setState(() {
+                        for (final s in items) {
+                          if (!_selection.add(s.bookSourceUrl)) {
+                            _selection.remove(s.bookSourceUrl);
+                          }
+                        }
+                      }),
+                child: const Text('反选'),
+              ),
+            ] else ...[
+              if (items.isNotEmpty)
+                IconButton(
+                  tooltip: '批量校验失效源',
+                  onPressed: _saving ? null : () => _validate(),
+                  icon: const Icon(Icons.fact_check_outlined),
+                ),
+              IconButton(
+                tooltip: '导入书源',
+                onPressed: _saving ? null : _showImportMenu,
+                icon: const Icon(Icons.add),
+              ),
+              _topMenu(),
+            ],
+          ],
+          bottom: checking || _saving
+              ? PreferredSize(
+                  preferredSize: const Size.fromHeight(4),
+                  child: LinearProgressIndicator(
+                    value: checking
+                        ? _pendingChecks.length / _checkTotal
+                        : null,
+                  ),
+                )
+              : null,
+        ),
+        body: SafeArea(
+          top: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 840),
+              child: CustomScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverToBoxAdapter(child: _header(items)),
+                  if (items.isEmpty)
+                    SliverToBoxAdapter(child: _empty())
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                      sliver: SliverList.separated(
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 2),
+                        itemBuilder: (_, index) =>
+                            _sourceRow(items[index], index, items.length),
                       ),
                     ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: items.length,
-                    separatorBuilder: (_, _) =>
-                        SizedBox(height: expressive ? 2 : 8),
-                    itemBuilder: (ctx, idx) {
-                      final src = items[idx];
-                      final check = _store.checkResultOf(src.bookSourceUrl);
-                      return ExpressiveSlide(
-                        key: ValueKey(src.bookSourceUrl),
-                        commands: [
-                          (
-                            label: '分组',
-                            icon: LucideIcons.folder,
-                            run: () => _editGroupDialog(src),
-                          ),
-                          (
-                            label: src.enabled ? '禁用' : '启用',
-                            icon: LucideIcons.power,
-                            run: () => _store.setEnabled(
-                              src.bookSourceUrl,
-                              !src.enabled,
-                            ),
-                          ),
-                        ],
-                        child: Card(
-                          shape: expressive
-                              ? groupedRowShape(idx, items.length)
-                              : null,
-                          margin: EdgeInsets.zero,
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        src.bookSourceName,
-                                        style: Theme.of(
-                                          ctx,
-                                        ).textTheme.titleMedium,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    if (check != null)
-                                      Padding(
-                                        padding: const EdgeInsets.only(
-                                          right: 6,
-                                        ),
-                                        child: Chip(
-                                          visualDensity: VisualDensity.compact,
-                                          backgroundColor: check.ok
-                                              ? Colors.green.withValues(
-                                                  alpha: 0.15,
-                                                )
-                                              : Colors.red.withValues(
-                                                  alpha: 0.15,
-                                                ),
-                                          label: Text(
-                                            check.ok
-                                                ? '可用 ${check.elapsedMs}ms'
-                                                : '失效',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              color: check.ok
-                                                  ? Colors.green.shade800
-                                                  : Colors.red.shade800,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    Switch(
-                                      value: src.enabled,
-                                      onChanged: (v) => _store.setEnabled(
-                                        src.bookSourceUrl,
-                                        v,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                Text(
-                                  '${src.bookSourceUrl} · ${src.typeLabel}'
-                                  '${src.bookSourceGroup.isEmpty ? '' : ' · ${src.bookSourceGroup}'}',
-                                  style: Theme.of(ctx).textTheme.bodySmall,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                if (check != null && !check.ok)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 4),
-                                    child: Text(
-                                      '校验失败（${check.stage}）：${check.message}',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: Colors.red.shade700,
-                                      ),
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: [
-                                    TextButton.icon(
-                                      onPressed: () => _editGroupDialog(src),
-                                      icon: const Icon(
-                                        Icons.label_outline,
-                                        size: 16,
-                                      ),
-                                      label: const Text('分组'),
-                                    ),
-                                    TextButton.icon(
-                                      onPressed: () => _showQrExportDialog(src),
-                                      icon: const Icon(Icons.qr_code, size: 16),
-                                      label: const Text('二维码'),
-                                    ),
-                                    AppPopupMenuButton<String>(
-                                      tooltip: '书源操作',
-                                      onSelected: (act) async {
-                                        if (act == 'copy') {
-                                          final j =
-                                              LegadoSourceIo.exportToJsonString(
-                                                [src],
-                                              );
-                                          await Clipboard.setData(
-                                            ClipboardData(text: j),
-                                          );
-                                          _snack(
-                                            '已复制「${src.bookSourceName}」JSON',
-                                          );
-                                        } else if (act == 'clear_session') {
-                                          await _store.clearSourceSession(
-                                            src.sourceKey,
-                                          );
-                                          _snack(
-                                            '已清除「${src.bookSourceName}」的独立 Cookie 与登录态',
-                                          );
-                                        } else if (act == 'delete') {
-                                          await _store.remove(
-                                            src.bookSourceUrl,
-                                          );
-                                        }
-                                      },
-                                      itemBuilder: (_) => const [
-                                        PopupMenuItem(
-                                          value: 'copy',
-                                          child: AppMenuLabel(
-                                            LucideIcons.copy,
-                                            '复制 JSON',
-                                          ),
-                                        ),
-                                        PopupMenuItem(
-                                          value: 'clear_session',
-                                          child: AppMenuLabel(
-                                            LucideIcons.eraser,
-                                            '清除独立登录态与 Cookie',
-                                            destructive: true,
-                                          ),
-                                        ),
-                                        PopupMenuItem(
-                                          value: 'delete',
-                                          child: AppMenuLabel(
-                                            LucideIcons.trash,
-                                            '删除书源',
-                                            destructive: true,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+                ],
+              ),
+            ),
           ),
-        ],
+        ),
+        bottomNavigationBar: _selecting && !checking ? _batchBar(items) : null,
       ),
     );
   }

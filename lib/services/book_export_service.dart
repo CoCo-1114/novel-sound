@@ -20,6 +20,7 @@ import 'export_directory_preferences.dart';
 import 'imported_book_store.dart';
 import 'legado_book_service.dart';
 import 'legado_reader_bridge.dart';
+import 'legado_reader_catalogue.dart';
 import 'legado_source_store.dart';
 import 'library_store.dart';
 import 'platform_channel.dart';
@@ -403,7 +404,7 @@ class BookExportSourceResolver {
     // Load Legado source metadata if needed so both directory and chapters share it.
     LegadoBookItem? legadoBook;
     LegadoBookSource? legadoSource;
-    Map<String, LegadoChapterItem>? legadoChapterMap;
+    LegadoReaderCatalogue? legadoCatalogue;
 
     List<Chapter>? chapters =
         (!refreshDirectory &&
@@ -421,24 +422,23 @@ class BookExportSourceResolver {
             LegadoSourceStore.instance.findByUrl(legadoBook.sourceUrl) ??
             LegadoSourceStore.instance.findByKey(item.source);
       }
-      if (legadoBook != null && legadoSource != null) {
+      if (legadoBook != null && legadoSource != null && legadoSource.enabled) {
         try {
           final service = LegadoBookService.instance;
           if (legadoSource.needsBookInitialization) {
             legadoBook = await service.bookInfo(legadoSource, legadoBook);
           }
+          LegadoReaderCatalogue.requireEnabled(legadoSource);
           final toc = refreshDirectory
               ? await service.refreshToc(legadoSource, legadoBook)
               : await service.toc(legadoSource, legadoBook);
-          legadoChapterMap = {for (final c in toc) c.chapterId: c};
-          chapters ??= [
-            for (final c in toc)
-              Chapter(itemId: c.chapterId, title: c.title, volumeName: ''),
-          ];
+          legadoCatalogue = LegadoReaderCatalogue(toc);
+          chapters ??= legadoCatalogue.chapters;
         } catch (_) {
           // Fall back to cached catalog below if offline.
         }
       }
+      offlineFallback = legadoCatalogue == null;
     } else if (chapters == null) {
       try {
         if (directoryLoader != null) {
@@ -491,11 +491,13 @@ class BookExportSourceResolver {
       if (LegadoReaderBridge.isLegadoItem(item)) {
         final src = legadoSource;
         final book = legadoBook;
-        final map = legadoChapterMap;
-        if (src == null || book == null || map == null) {
+        final catalogue = legadoCatalogue;
+        if (src == null || book == null) {
           throw StateError('书源信息不可用');
         }
-        final entry = map[chapter.itemId];
+        LegadoReaderCatalogue.requireEnabled(src);
+        if (catalogue == null) throw StateError('无法读取书源目录');
+        final entry = catalogue.chapterFor(chapter.itemId);
         if (entry == null) throw StateError('未找到章节地址');
         final content = await LegadoBookService.instance.content(
           src,

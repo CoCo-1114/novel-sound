@@ -1,0 +1,288 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:fqapp/models/legado_book_source.dart';
+import 'package:fqapp/pages/legado_source_manager_page.dart';
+import 'package:fqapp/services/legado_source_io.dart';
+import 'package:fqapp/services/legado_source_store.dart';
+
+const _alpha = LegadoBookSource(
+  bookSourceName: '甲站',
+  bookSourceUrl: 'https://alpha.test',
+  bookSourceGroup: '常用',
+);
+const _beta = LegadoBookSource(
+  bookSourceName: '乙站',
+  bookSourceUrl: 'https://beta.test',
+  bookSourceGroup: '常用',
+);
+const _gamma = LegadoBookSource(
+  bookSourceName: '丙站',
+  bookSourceUrl: 'https://gamma.test',
+  bookSourceGroup: '备用',
+);
+
+LegadoSourceCheckResult _failed(LegadoBookSource source) =>
+    LegadoSourceCheckResult(
+      sourceUrl: source.bookSourceUrl,
+      ok: false,
+      elapsedMs: 20,
+      stage: '目录解析',
+      message: '目录为空',
+    );
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final store = LegadoSourceStore.instance;
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    store.resetForTest();
+  });
+
+  test('源合集解析保留查询参数，过滤循环、无效与重复来源，独立链接失败不影响其他条目', () async {
+    const root = 'https://catalogue.test/list?category=a+b&page=2';
+    final requests = <String>[];
+    final client = MockClient((req) async {
+      requests.add(req.url.toString());
+      final data = switch (req.url.path) {
+        '/list' => {
+          'sourceUrls': [
+            root,
+            'https://catalogue.test/a',
+            'https://catalogue.test/b',
+            'https://catalogue.test/c',
+            'invalid',
+          ],
+        },
+        '/a' => [
+          _alpha.toJson(),
+          {'bookSourceName': '缺失网址'},
+        ],
+        '/b' => [
+          _alpha.copyWith(bookSourceName: '甲站新版').toJson(),
+          _beta.toJson(),
+        ],
+        _ => null,
+      };
+      return http.Response.bytes(
+        utf8.encode(jsonEncode(data)),
+        data == null ? 404 : 200,
+      );
+    });
+    addTearDown(client.close);
+    for (final link in [
+      'legado://import/bookSource?src=$root',
+      'yuedu://bookSource/importOnline?src=${Uri.encodeComponent(root)}',
+    ]) {
+      requests.clear();
+      final result = await LegadoSourceIo.preview(link, client: client);
+      expect(requests.first, root);
+      expect(requests, hasLength(4));
+      expect(result.sources.map((s) => s.bookSourceName), ['甲站新版', '乙站']);
+      expect(result.skipped, 5);
+      expect(result.skippedReasons['链接读取失败'], 1);
+      expect(store.sources, isEmpty);
+    }
+  });
+
+  test('嵌套书源合集共享请求上限', () async {
+    var requests = 0;
+    final client = MockClient((request) async {
+      final n = ++requests;
+      return http.Response(
+        jsonEncode({
+          'sourceUrls': ['https://list.test/$n'],
+        }),
+        200,
+      );
+    });
+    addTearDown(client.close);
+    final result = await LegadoSourceIo.preview(
+      'https://list.test/0',
+      client: client,
+    );
+    expect(requests, LegadoSourceIo.maxImportLinks);
+    expect(result.skippedReasons['超出合集链接上限'], 1);
+  });
+
+  test('更新保留开关与本地分组，批量禁用清除活动源，冷启动可读', () async {
+    await store.upsertAll([_alpha, _beta, _gamma]);
+    await store.setActiveSource(_alpha.bookSourceUrl);
+    final urls = [_alpha.bookSourceUrl, _beta.bookSourceUrl];
+    await Future.wait([
+      store.setAllEnabled(urls, false),
+      store.setGroups(urls, '本地'),
+    ]);
+    final updated = await store.upsertAll([
+      _alpha.copyWith(bookSourceName: '新版本', bookSourceGroup: '服务端'),
+    ]);
+    expect(updated, (added: 0, updated: 1));
+    store.resetForTest();
+    await store.init();
+    expect(store.activeSourceUrl, isNull);
+    expect(store.enabledSources.single.bookSourceUrl, _gamma.bookSourceUrl);
+    expect(store.sources.first.bookSourceName, '新版本');
+    expect(store.sources.first.bookSourceGroup, '本地');
+    expect(store.sources[1].bookSourceGroup, '本地');
+  });
+
+  test('只接受本次校验结果，已替换或再次校验的记录不能被旧结果禁用', () async {
+    await store.upsertAll([_alpha, _beta, _gamma]);
+    final applied = await store.recordCheckResults({
+      _alpha: _failed(_alpha),
+      _beta: _failed(_beta),
+      _gamma: _failed(_gamma),
+    });
+    expect(applied, hasLength(3));
+    await store.upsertAll([_alpha.copyWith(bookSourceName: '新版本')]);
+    await store.recordCheckResult(
+      _failed(_beta),
+      checked: store.findByUrl(_beta.bookSourceUrl)!,
+    );
+    expect(await store.disableFailedSources(scope: applied), 1);
+    expect(store.enabledSources.map((s) => s.bookSourceUrl), [
+      _alpha.bookSourceUrl,
+      _beta.bookSourceUrl,
+    ]);
+  });
+
+  Future<void> open(
+    WidgetTester tester, {
+    LegadoSourceValidator? validator,
+  }) async {
+    await tester.pumpWidget(
+      MaterialApp(home: LegadoSourceManagerPage(validator: validator)),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder target) async {
+    await tester.ensureVisible(target);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('剪贴板导入先预览，取消不落盘，按勾选结果写入', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') {
+        return {
+          'text': jsonEncode([_alpha.toJson(), _beta.toJson(), null]),
+        };
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await open(tester);
+    await tap(tester, find.text('剪贴板导入'));
+    expect(find.text('新增 2 · 更新 0 · 跳过 1'), findsOneWidget);
+    await tap(tester, find.text('取消'));
+    store.resetForTest();
+    await store.init();
+    expect(store.sources, isEmpty);
+    await tap(tester, find.text('剪贴板导入'));
+    await tap(tester, find.text('乙站'));
+    await tap(tester, find.text('导入 (1)'));
+    expect(store.sources.single.bookSourceUrl, _alpha.bookSourceUrl);
+  });
+
+  testWidgets('组内校验后禁用只影响本次失败项', (tester) async {
+    await store.upsertAll([_alpha, _gamma]);
+    await open(tester, validator: (s) async => _failed(s));
+    for (final group in ['常用', '备用']) {
+      await tap(tester, find.widgetWithText(ChoiceChip, group));
+      await tap(tester, find.byTooltip('批量校验失效源'));
+      expect(find.textContaining('共 1 个，可用 0 个，失效 1 个'), findsOneWidget);
+    }
+    await tap(tester, find.text('禁用失效源'));
+    expect(store.enabledSources.single.bookSourceUrl, _alpha.bookSourceUrl);
+    expect(store.findByUrl(_gamma.bookSourceUrl)?.groups, contains('失效'));
+  });
+
+  testWidgets('停止校验保存已完成结果，忽略迟到响应和待处理书源', (tester) async {
+    await store.upsertAll([_alpha, _beta, _gamma]);
+    final second = Completer<LegadoSourceCheckResult>();
+    final tested = <String>[];
+    await open(
+      tester,
+      validator: (s) async {
+        tested.add(s.bookSourceUrl);
+        if (s.bookSourceUrl == _beta.bookSourceUrl) return second.future;
+        return _failed(s);
+      },
+    );
+    await tester.tap(find.byTooltip('批量校验失效源'));
+    await tester.pump();
+    await tap(tester, find.text('停止'));
+    second.complete(_failed(_beta));
+    await tester.pumpAndSettle();
+    expect(tested, [_alpha.bookSourceUrl, _beta.bookSourceUrl]);
+    expect(store.checkResultOf(_alpha.bookSourceUrl), isNotNull);
+    expect(store.checkResultOf(_beta.bookSourceUrl), isNull);
+    expect(find.textContaining('校验已停止'), findsOneWidget);
+  });
+
+  testWidgets('窄屏大字下长按、反选和筛选全选不改变其他分组', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await store.upsertAll([_alpha, _beta, _gamma]);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 740),
+            textScaler: TextScaler.linear(1.5),
+          ),
+          child: const LegadoSourceManagerPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tester.longPress(find.text('甲站'));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('反选'));
+    await tap(tester, find.text('禁用'));
+    expect(store.findByUrl(_beta.bookSourceUrl)?.enabled, isFalse);
+    expect(store.findByUrl(_alpha.bookSourceUrl)?.enabled, isTrue);
+    await tap(tester, find.text('多选'));
+    await tap(tester, find.text('全选'));
+    await tap(tester, find.text('禁用'));
+    expect(store.enabledSources.single.bookSourceUrl, _gamma.bookSourceUrl);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('编辑名称分组和备注后可按备注搜索，删除需要确认', (tester) async {
+    await store.upsertAll([_alpha, _beta]);
+    await open(tester);
+    await tap(tester, find.text('甲站'));
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(0), '测试书源');
+    await tester.enterText(fields.at(1), '推荐');
+    await tester.enterText(fields.at(2), '我的备注');
+    await tap(tester, find.text('保存'));
+    expect(store.sources.first.bookSourceGroup, '推荐');
+    await tester.enterText(find.byType(TextField), '我的备注');
+    await tester.pumpAndSettle();
+    expect(find.text('测试书源'), findsOneWidget);
+    expect(find.text('乙站'), findsNothing);
+    await tap(tester, find.text('多选'));
+    await tap(tester, find.text('全选'));
+    await tap(tester, find.text('删除'));
+    await tap(tester, find.text('取消'));
+    expect(store.sources, hasLength(2));
+    await tap(tester, find.text('删除'));
+    await tap(tester, find.widgetWithText(FilledButton, '删除'));
+    expect(store.sources.single.bookSourceUrl, _beta.bookSourceUrl);
+  });
+}

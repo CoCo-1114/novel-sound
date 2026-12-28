@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/models/media_item.dart';
@@ -13,12 +14,82 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
+import 'package:fqapp/services/legado_source_store.dart';
+import 'package:fqapp/services/search_history_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/models/shuqi_book.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('搜索保留输入，按分组及指定书源查询，不改变首页选源', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = LegadoSourceStore.instance..resetForTest();
+    addTearDown(store.resetForTest);
+    final a = _legado(
+      'https://a.example.test',
+      '青山书库',
+    ).copyWith(bookSourceGroup: '常用');
+    final b = _legado('https://b.example.test', '白水书屋');
+    await store.upsertAll([a, b]);
+    await store.setActiveSource(b.bookSourceUrl);
+    final calls = <String>[];
+    final service = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [],
+      shuqiSearchLoader: (_) async => {'data': []},
+      legadoSearchLoader: (src, query) async {
+        calls.add('${src.bookSourceName}-$query');
+        return [_legadoBook(src, '1', '山河有信')];
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(initialQuery: '山河', searchService: service),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, hasLength(2));
+    for (final (label, result) in [
+      ('分组 · 常用', '青山书库-山河'),
+      ('白水书屋', '白水书屋-山河'),
+    ]) {
+      calls.clear();
+      await tester.tap(find.byTooltip('选择搜索范围'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+      expect(calls, [result]);
+      expect(store.activeSourceUrl, b.bookSourceUrl);
+    }
+    expect(await SearchHistoryStore.instance.load(), ['山河']);
+    await tester.tap(find.byTooltip('清空'));
+    await tester.pumpAndSettle();
+    expect(find.text('最近搜索'), findsOneWidget);
+    await tester.tap(find.text('山河'));
+    await tester.pumpAndSettle();
+    expect(find.text('山河有信'), findsOneWidget);
+  });
+
+  test('按搜索选择并发数，并受已有来源上限约束', () async {
+    int active = 0, peak = 0;
+    final service = AggregatedNovelSearchService(
+      maxConcurrentSources: 2,
+      legadoCatalogLoader: () async => [
+        for (int i = 0; i < 3; i++) _legado('https://$i.test', '源 $i'),
+      ],
+      legadoSearchLoader: (src, q) async {
+        if (++active > peak) peak = active;
+        await Future<void>.delayed(Duration.zero);
+        active--;
+        return [];
+      },
+    );
+    await service.search('云', legadoOnly: true, parallelism: 1);
+    expect(peak, 1);
+    await service.search('水', legadoOnly: true, parallelism: 6);
+    expect(peak, 2);
+  });
 
   test(
     'searches all enabled novel providers concurrently with a bound',

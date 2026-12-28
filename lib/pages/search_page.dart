@@ -177,6 +177,7 @@ class SearchRoute<T> extends PageRouteBuilder<T> {
 
 class SearchPage extends StatefulWidget {
   final String? initialQuery;
+  final bool initialShuqi;
 
   /// 分类入口带进来的分类词(如「都市」)。设置后结果按作品的分类标签过滤,
   /// 而不是把分类词当关键词只匹配书名。
@@ -202,6 +203,7 @@ class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
     this.initialQuery,
+    this.initialShuqi = false,
     this.initialTag,
     this.searchLoader,
     this.idSearchLoader,
@@ -274,7 +276,7 @@ class _SearchPageState extends State<SearchPage> {
   ///
   /// 书旗没有番茄那套综合/小说/短剧分类，切到书旗时结果落在第一个 feed 里，
   /// 分类页签置灰并停止响应点击；退出书旗只能点「番茄」。
-  bool _shuqiSource = false;
+  late bool _shuqiSource = widget.initialShuqi;
 
   /// The 书旗 source is the segmented control's last value.
   static const _shuqiSegment = -1;
@@ -1992,6 +1994,7 @@ class _SearchPageState extends State<SearchPage> {
               constraints: const BoxConstraints(maxWidth: 100),
               child: BookSourceSwitcherChip(
                 embedded: true,
+                builtInSearchQuery: () => _ctrl.text.trim(),
                 onChanged: _handleBookSourceChanged,
               ),
             ),
@@ -2041,6 +2044,7 @@ class _SearchPageState extends State<SearchPage> {
                 child: BookSourceSwitcherChip(
                   embedded: true,
                   inline: true,
+                  builtInSearchQuery: () => _ctrl.text.trim(),
                   onChanged: _handleBookSourceChanged,
                 ),
               ),

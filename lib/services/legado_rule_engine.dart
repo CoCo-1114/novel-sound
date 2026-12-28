@@ -584,7 +584,9 @@ class LegadoRuleEngine {
           ? mainRule.substring(6).trim()
           : mainRule;
       final normalized = expr.startsWith(r'$') ? expr : '\$.$expr';
-      rawValues = _evalJsonPath(rawStr, normalized, asElements: false);
+      // Pagination rules can point at the array itself (`$.pages`) as well
+      // as its elements (`$.pages[*]`). Resolve every URL independently.
+      rawValues = _evalJsonPath(rawStr, normalized, asElements: isUrl);
     } else if (mainRule.startsWith('//') || mainRule.startsWith('@XPath:')) {
       final expr = mainRule.startsWith('@XPath:')
           ? mainRule.substring(7).trim()

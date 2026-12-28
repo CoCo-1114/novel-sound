@@ -441,6 +441,44 @@ class ShelfStore {
     _revision.value++;
   }
 
+  /// Re-key one edition without toggling or overwriting another shelf book.
+  /// The original remains readable until its replacement has been persisted.
+  Future<void> replaceBookSource(ShelfRecord expected, MediaItem target) async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    final from = keyOf(expected.item);
+    final to = keyOf(target);
+    final old = recordOfKey(from);
+    if (old == null || old.addedAt != expected.addedAt || box.containsKey(to)) {
+      throw StateError('书架已变化，请重新打开后换源');
+    }
+    final keep = old.editedFields.contains;
+    final updated = old.copyWith(
+      item: target.copyWith(
+        title: keep('title') ? old.item.title : null,
+        author: keep('author') ? old.item.author : null,
+        cover: keep('cover') ? old.item.cover : null,
+        intro: keep('intro') ? old.item.intro : null,
+        categories: keep('categories') ? old.item.categories : null,
+      ),
+    );
+    final original = box.get(from);
+    final next = _recordOfRecord(updated);
+    await box.put(to, next);
+    try {
+      if (!identical(box.get(from), original) ||
+          !identical(box.get(to), next)) {
+        throw StateError('书架已变化，请重新打开后换源');
+      }
+      await box.delete(from);
+    } catch (_) {
+      if (identical(box.get(to), next)) await box.delete(to);
+      rethrow;
+    } finally {
+      _revision.value++;
+    }
+  }
+
   /// Adds the item, or removes it when it is already on the shelf.
   /// Returns true when the item is on the shelf afterwards.
   Future<bool> toggle(MediaItem item) async {

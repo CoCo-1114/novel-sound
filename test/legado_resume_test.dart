@@ -274,23 +274,29 @@ void main() {
     );
   }
 
-  testWidgets('Adjacent Legado comments share pending chapter loads', (
-    tester,
-  ) async {
-    final service = _Refreshing();
-    await openReader(tester, service, prefetch: true);
-    // The next neighbour starts only after the previous one's real Hive I/O.
-    // An idle frame (or three callbacks for fewer chapters) is insufficient.
-    const expected = {18, 19, 20};
+  Future<void> waitForIdeas(WidgetTester tester, bool Function() loaded) async {
+    // Hive writes can finish after the last frame, before the reader asks
+    // for comments on the refreshed chapter or its next neighbour.
     final waiting = Stopwatch()..start();
-    while (!service.ideaChapters.containsAll(expected) &&
-        waiting.elapsed < const Duration(seconds: 10)) {
+    while (!loaded() && waiting.elapsed < const Duration(seconds: 10)) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
       await tester.pump(const Duration(milliseconds: 10));
     }
     await pumpReaderAndSettle(tester);
+  }
+
+  testWidgets('Adjacent Legado comments share pending chapter loads', (
+    tester,
+  ) async {
+    final service = _Refreshing();
+    await openReader(tester, service, prefetch: true);
+    const expected = {18, 19, 20};
+    await waitForIdeas(
+      tester,
+      () => service.ideaChapters.containsAll(expected),
+    );
     expect(service.ideaChapters, containsAll(expected));
     for (final index in expected) {
       expect(service.calls[index], 1, reason: 'chapter $index');
@@ -323,7 +329,9 @@ void main() {
     expect(find.text('评论归属甲'), findsNothing);
     await overflow(tester);
     await tester.tap(find.byKey(const ValueKey('reader-refresh-chapter')));
-    await pumpReaderAndSettle(tester);
+    const refreshedText = '正文乙。\n\n正文甲。';
+    await waitForIdeas(tester, () => service.ideaLoads.contains(refreshedText));
+    expect(service.ideaLoads, contains(refreshedText));
     expect(b, findsOneWidget);
     expect(
       tester.getCenter(find.text('17')).dy,

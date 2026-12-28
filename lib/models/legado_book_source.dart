@@ -116,14 +116,15 @@ class LegadoBookSource {
 
   bool get supportsSearch =>
       searchUrl.trim().isNotEmpty &&
-      (ruleSearch?.bookList.trim().isNotEmpty ?? false);
+      ((ruleSearch?.bookList.trim().isNotEmpty ?? false) ||
+          // Some sources redirect an exact title straight to its detail page.
+          (ruleBookInfo?.name.trim().isNotEmpty ?? false));
 
   bool get supportsExplore =>
       enabledExplore &&
       exploreUrl.trim().isNotEmpty &&
-      (ruleExplore?.bookList.trim().isNotEmpty ??
-          ruleSearch?.bookList.trim().isNotEmpty ??
-          false);
+      ((ruleExplore?.bookList.trim().isNotEmpty ?? false) ||
+          (ruleSearch?.bookList.trim().isNotEmpty ?? false));
 
   String get typeLabel => switch (bookSourceType) {
     1 => '音频',

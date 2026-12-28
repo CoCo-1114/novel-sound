@@ -249,6 +249,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         await _togglePinSingle(entry);
       case ShelfQuickAction.editInfo:
         await _editBookInfo(entry);
+      case ShelfQuickAction.switchSource:
+        await switchLegadoShelfBook(context, entry.item);
       case ShelfQuickAction.linkOriginalFile:
         await _linkOriginalFile(entry.item);
       case ShelfQuickAction.moveCategory:

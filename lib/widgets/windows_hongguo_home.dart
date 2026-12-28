@@ -16,12 +16,35 @@ final windowsDramaWing = NotifierProvider.autoDispose<HomeNotifier, HomeState>(
     keepManjuInVideoFeed: true,
   ),
 );
-final windowsComicWing = NotifierProvider.autoDispose<HomeNotifier, HomeState>(
+final windowsNovelWing = NotifierProvider.autoDispose<HomeNotifier, HomeState>(
   () => HomeNotifier(
-    initialTabIndex: HomeNotifier.tabs.indexOf('漫剧'),
+    initialTabIndex: HomeNotifier.tabs.indexOf('小说'),
     usesLocalTabs: true,
   ),
 );
+
+final windowsMangaWing = NotifierProvider.autoDispose<HomeNotifier, HomeState>(
+  () => HomeNotifier(
+    initialTabIndex: HomeNotifier.tabs.indexOf('漫画'),
+    usesLocalTabs: true,
+  ),
+);
+
+// Prefer familiar authors, preserving feed order inside each group.
+// History remains on this device and never becomes a search query.
+List<MediaItem> immersivePicks(
+  List<MediaItem> items,
+  List<Map<String, dynamic>> history,
+) {
+  final authors = history
+      .take(30)
+      .map((e) => e['author']?.toString().trim())
+      .whereType<String>()
+      .where((a) => a.isNotEmpty)
+      .toSet();
+  bool matches(MediaItem item) => authors.contains(item.author.trim());
+  return [...items.where(matches), ...items.where((item) => !matches(item))];
+}
 
 class WindowsHongguoHome extends ConsumerStatefulWidget {
   const WindowsHongguoHome({
@@ -33,7 +56,17 @@ class WindowsHongguoHome extends ConsumerStatefulWidget {
     required this.onRank,
     required this.onCategory,
     required this.onOpen,
+    this.showDrama = true,
+    this.history = const [],
+    this.browseLabel = '浏览综合首页',
+    this.recent = const [],
+    this.onResume,
   });
+  final bool showDrama;
+  final List<Map<String, dynamic>> history;
+  final String browseLabel;
+  final List<(String, MediaItem)> recent;
+  final ValueChanged<MediaItem>? onResume;
   final List<String> channels;
   final ValueChanged<int> onChannel;
   final VoidCallback onBrowseAll;
@@ -55,8 +88,8 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
       if (!mounted) return;
       try {
         await Future.wait([
-          _loadDramaWingWithTopUp(),
-          ref.read(windowsComicWing.notifier).load(),
+          _loadRight(),
+          ref.read(windowsNovelWing.notifier).load(),
         ]);
       } finally {
         if (mounted) setState(() => _initialLoading = false);
@@ -64,7 +97,13 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
     });
   }
 
-  Future<void> _loadDramaWingWithTopUp({bool manualRefresh = false}) async {
+  Future<void> _loadRight({bool manualRefresh = false}) async {
+    if (!widget.showDrama) {
+      await ref
+          .read(windowsMangaWing.notifier)
+          .load(manualRefresh: manualRefresh);
+      return;
+    }
     final notifier = ref.read(windowsDramaWing.notifier);
     await notifier.load(manualRefresh: manualRefresh);
     for (var step = 0; step < 3; step++) {
@@ -79,14 +118,38 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
   }
 
   void _reload() {
-    unawaited(_loadDramaWingWithTopUp(manualRefresh: true));
-    unawaited(ref.read(windowsComicWing.notifier).load(manualRefresh: true));
+    unawaited(_loadRight(manualRefresh: true));
+    unawaited(ref.read(windowsNovelWing.notifier).load(manualRefresh: true));
   }
 
   @override
   Widget build(BuildContext context) {
-    final drama = ref.watch(windowsDramaWing);
-    final comic = ref.watch(windowsComicWing);
+    final right = ref.watch(
+      widget.showDrama ? windowsDramaWing : windowsMangaWing,
+    );
+    final novels = ref.watch(windowsNovelWing);
+    // Some bookstore responses put every book under nested cells.
+    final books = <String, MediaItem>{};
+    for (final item in novels.items.followedBy(
+      novels.cells.expand((cell) => cell.flatten()),
+    )) {
+      if (item.kind == 'book' && !item.fromDramaCell) {
+        books.putIfAbsent(item.id, () => item);
+      }
+    }
+    final picks = [
+      immersivePicks(books.values.toList(), widget.history),
+      immersivePicks(
+        right.items
+            .where(
+              (item) => widget.showDrama
+                  ? item.isLiveActionDrama
+                  : item.kind == 'manga',
+            )
+            .toList(),
+        widget.history,
+      ),
+    ];
     return Theme(
       data: ThemeData.dark(useMaterial3: true),
       child: Material(
@@ -94,11 +157,18 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final width = constraints.maxWidth;
-            final height = math.max(720.0, constraints.maxHeight);
-            final cardWidth = (width * .155).clamp(90.0, 210.0);
+            final height = math.max(580.0, constraints.maxHeight);
+            final cardWidth = math.min(
+              width * .155,
+              math.min(height * .185, 210.0),
+            );
+            final inset = math.min(
+              width * .29,
+              math.max(width * .23, (width - 404) / 2),
+            );
             final cardHeight = cardWidth * 1.38;
             final lowerCardTop = math
-                .min(.635, (height - cardHeight - 16) / height)
+                .min(.635, (height - cardHeight - 68) / height)
                 .toDouble();
             return SingleChildScrollView(
               child: SizedBox(
@@ -111,8 +181,15 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                     for (var wing = 0; wing < 2; wing++) ...[
                       Positioned(
                         left: width * (wing == 0 ? .055 : .765),
-                        top: height * .19,
-                        child: _WingLabel(comic: wing == 1),
+                        top: height * .235 - 34,
+                        child: _WingLabel(
+                          dark: wing == 1,
+                          label: wing == 0
+                              ? '小说'
+                              : widget.showDrama
+                              ? '短剧'
+                              : '漫画',
+                        ),
                       ),
                       for (var i = 0; i < 4; i++)
                         Positioned(
@@ -134,7 +211,8 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                           width: cardWidth,
                           height: cardHeight,
                           child: _wingCard(
-                            wing == 0 ? drama : comic,
+                            wing == 0 ? novels : right,
+                            picks[wing],
                             wing,
                             i,
                             initialLoading: _initialLoading,
@@ -142,9 +220,9 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                         ),
                     ],
                     Positioned(
-                      top: height * .425,
-                      left: width * .31,
-                      right: width * .31,
+                      top: height / 2 - 58,
+                      left: inset,
+                      right: inset,
                       child: Column(
                         children: [
                           Container(
@@ -179,7 +257,7 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                                           SizedBox(width: 10),
                                           Expanded(
                                             child: Text(
-                                              '搜索短剧、漫剧、演员…',
+                                              '搜索作品、作者或作品 ID…',
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 color: Colors.white70,
@@ -192,7 +270,7 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                                   ),
                                 ),
                                 IconButton(
-                                  tooltip: '刷新双星',
+                                  tooltip: '换一批',
                                   onPressed: _reload,
                                   icon: const Icon(
                                     Icons.refresh,
@@ -222,41 +300,61 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                             ),
                           ),
                           const SizedBox(height: 12),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            spacing: 2,
-                            runSpacing: 4,
-                            children: [
-                              const Chip(
-                                label: Text('双星'),
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              for (var i = 0; i < widget.channels.length; i++)
-                                TextButton(
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: const Color(0xffa9a0b3),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
+                          Material(
+                            color: const Color(0xf01c1c24),
+                            borderRadius: BorderRadius.circular(20),
+                            child: Wrap(
+                              alignment: WrapAlignment.center,
+                              children: [
+                                for (var i = 0; i < widget.channels.length; i++)
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.white,
+                                      minimumSize: const Size(54, 36),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
                                     ),
+                                    onPressed: () => widget.onChannel(i),
+                                    child: Text(widget.channels[i]),
                                   ),
-                                  onPressed: () => widget.onChannel(i),
-                                  child: Text(widget.channels[i]),
-                                ),
-                            ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
                     ),
                     Positioned(
-                      bottom: 12,
-                      left: 0,
-                      right: 0,
+                      bottom: 8,
+                      left: 12,
+                      right: 12,
                       child: Center(
-                        child: TextButton(
-                          onPressed: widget.onBrowseAll,
-                          child: const Text(
-                            '浏览全部短剧与漫剧',
-                            style: TextStyle(color: Color(0xff99909f)),
+                        child: Material(
+                          color: const Color(0xf01c1c24),
+                          borderRadius: BorderRadius.circular(24),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final (verb, item) in widget.recent)
+                                Flexible(
+                                  child: Tooltip(
+                                    message: item.title,
+                                    child: TextButton(
+                                      onPressed: () =>
+                                          widget.onResume?.call(item),
+                                      child: Text(
+                                        '$verb · ${item.title}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              TextButton(
+                                onPressed: widget.onBrowseAll,
+                                child: Text(widget.browseLabel),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -273,13 +371,11 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
 
   Widget _wingCard(
     HomeState state,
+    List<MediaItem> items,
     int wing,
     int index, {
     required bool initialLoading,
   }) {
-    final items = state.items
-        .where((item) => wing == 0 ? item.isLiveActionDrama : item.isManjuOrAi)
-        .toList();
     if (index >= items.length) {
       return Container(
         decoration: BoxDecoration(
@@ -297,10 +393,10 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                 )
               : TextButton(
                   onPressed: () => unawaited(
-                    wing == 0
-                        ? _loadDramaWingWithTopUp(manualRefresh: true)
+                    wing == 1
+                        ? _loadRight(manualRefresh: true)
                         : ref
-                              .read(windowsComicWing.notifier)
+                              .read(windowsNovelWing.notifier)
                               .load(manualRefresh: true),
                   ),
                   child: Text(
@@ -378,22 +474,23 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
 }
 
 class _WingLabel extends StatelessWidget {
-  const _WingLabel({required this.comic});
-  final bool comic;
+  const _WingLabel({required this.dark, required this.label});
+  final bool dark;
+  final String label;
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
     decoration: BoxDecoration(
-      color: comic ? const Color(0xff181521) : Colors.white,
+      color: dark ? const Color(0xff181521) : Colors.white,
       borderRadius: BorderRadius.circular(20),
       border: Border.all(
-        color: comic ? const Color(0xff3c3158) : const Color(0xfff3d9d6),
+        color: dark ? const Color(0xff3c3158) : const Color(0xfff3d9d6),
       ),
     ),
     child: Text(
-      comic ? '● 漫剧翼' : '● 真人剧翼',
+      '● $label',
       style: TextStyle(
-        color: comic ? const Color(0xffbda3ff) : const Color(0xffd55d50),
+        color: dark ? const Color(0xffbda3ff) : const Color(0xffd55d50),
         fontSize: 12,
       ),
     ),

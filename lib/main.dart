@@ -38,6 +38,7 @@ import 'services/linux_platform.dart';
 import 'services/ios_platform.dart';
 
 import 'pages/home_page.dart';
+import 'pages/windows_immersive_page.dart';
 import 'pages/api_service_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_library_page.dart';
@@ -1616,7 +1617,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
             tabs.contains(ShellTab.home.id)
         ? ShellTab.home.id
         : ShellTab.shelf.id;
-    if (isWindowsDesktop && !tabs.contains(desktopTab.value)) {
+    if (isWindowsDesktop &&
+        desktopTab.value != StartupPage.immersive.tabIndex &&
+        !tabs.contains(desktopTab.value)) {
       desktopTab.value = fallback(desktopTab.value);
     }
     setState(() {
@@ -1768,6 +1771,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                     : null,
               ),
               const MinePage(),
+              const WindowsImmersivePage(),
             ],
           );
         },

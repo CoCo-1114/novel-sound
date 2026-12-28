@@ -103,6 +103,7 @@ enum SettingsItemId {
   dramaPreload(Icons.fast_forward_rounded),
   dramaPreloadWifiOnly(Icons.wifi_rounded),
   muteOnStart(Icons.volume_off_rounded),
+  videoVolumeBoost(Icons.volume_up_rounded),
   videoDecoder(Icons.video_settings_rounded),
   clearHistory(Icons.delete_rounded),
   playbackToggle(Icons.play_circle_rounded),

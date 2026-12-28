@@ -228,7 +228,8 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
         toggled: boost.enabled,
         label: '音量增强',
         child: Tooltip(
-          message: '音量增强 +6 dB（聚焦喇叭后按 B）\n仅用于声音偏小的视频，出现破音时请关闭',
+          message:
+              '音量增强 +${boost.quickDb} dB（聚焦喇叭后按 B 临时切换）\n在设置 → 听书与短剧中调整默认增益',
           child: TextButton(
             key: const ValueKey('desktop-volume-boost'),
             style: TextButton.styleFrom(
@@ -249,7 +250,7 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
-                boost.enabled ? '+6 dB' : '增强',
+                boost.enabled ? '+${boost.gainDb} dB' : '增强',
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,

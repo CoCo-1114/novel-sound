@@ -9,6 +9,50 @@ import 'package:fqapp/widgets/reader/reader_scroll_controller.dart';
 import 'support/fakes.dart';
 
 void main() {
+  testWidgets('自动滚动分摊偶发长帧，手势接管后不补走旧位移', (tester) async {
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = ReaderScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SingleChildScrollView(
+          controller: controller,
+          child: const SizedBox(height: 1000),
+        ),
+      ),
+    );
+    double advance(double delta) {
+      final before = controller.offset;
+      controller.advance(delta);
+      return controller.offset - before;
+    }
+
+    // A six-frame gap should not move all six steps at once. Subsequent
+    // frames catch up gradually, with no drift in the total distance.
+    expect(advance(1), 1);
+    expect(advance(1), 1);
+    expect(advance(6), 2);
+    for (var i = 0; i < 16; i++) {
+      expect(advance(1), inInclusiveRange(0.99, 1.34));
+    }
+    expect(controller.offset, closeTo(24, 1e-6));
+    expect(advance(1), closeTo(1, 1e-6));
+
+    expect(advance(100), closeTo(2, 1e-6));
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(Scrollable)),
+    );
+    await tester.pump();
+    expect(advance(1), 0);
+    await gesture.cancel();
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 5; i++) {
+      expect(advance(1), closeTo(1, 1e-6));
+    }
+    controller.stopAutoScroll();
+  });
+
   testWidgets('非整数倍率下慢速滚动保留余量，拖动换向不漂移并能抵达小数边界', (tester) async {
     const scale = 2.625;
     tester.view.devicePixelRatio = scale;
@@ -140,6 +184,16 @@ void main() {
         expect(physical, closeTo(physical.round(), 1e-6));
         expect(position.pixels - initial, closeTo(i * step, 1 / scale));
       }
+
+      // Simulate a missed run of vsyncs at 120 Hz through the actual reader
+      // ticker. It should recover within the same scroll activity.
+      final beforeGap = position.pixels;
+      await tester.pump(frame * 6);
+      expect(position.pixels - beforeGap, closeTo(2 * step, 1 / scale));
+      for (var i = 0; i < 16; i++) {
+        await tester.pump(frame);
+      }
+      expect(position.pixels - beforeGap, closeTo(22 * step, 1 / scale));
       expect(starts, 1);
       expect(ends, 0);
 

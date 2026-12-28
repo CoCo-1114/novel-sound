@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
@@ -30,6 +32,27 @@ class _AutoScrollActivity extends ScrollActivity {
   _AutoScrollActivity(super.delegate);
 
   double remainder = 0;
+  double _previous = 0;
+  double _beforePrevious = 0;
+  double _deferred = 0;
+
+  // The ticker reports elapsed time, including missed frames. Spread an
+  // isolated long frame over subsequent ticks instead of jumping ahead.
+  // Use the larger of the last two raw steps so a single short interval
+  // doesn't trigger smoothing and a sustained rate change takes effect.
+  double smoothStep(double delta) {
+    final typical = math.max(_previous, _beforePrevious);
+    final warmedUp = _beforePrevious > 0;
+    _beforePrevious = _previous;
+    _previous = delta;
+    if (!warmedUp) return delta;
+
+    final step = math.min(2 * typical, delta + math.min(_deferred, delta / 4));
+    // Limit recovery to four frames of travel. Never chase a long stall or
+    // carry deferred movement into a new gesture or reading session.
+    _deferred = (_deferred + (delta - step)).clamp(0, 4 * typical);
+    return step;
+  }
 
   @override
   bool get shouldIgnorePointer => false;
@@ -66,6 +89,10 @@ class _ReaderScrollPosition extends ScrollPositionWithSingleContext {
     }
     final current = activity;
     if (current is! _AutoScrollActivity) return;
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        axis == Axis.vertical) {
+      delta = current.smoothStep(delta);
+    }
     // Integrate from the actual offset so a prepended chapter's layout
     // correction is retained. Only the display position is quantized.
     final target = (pixels + current.remainder + delta).clamp(

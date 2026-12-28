@@ -152,7 +152,8 @@ class ReaderLayoutSpec {
   bool get isVertical =>
       preferences.textLayoutMode == ReaderTextLayoutMode.vertical;
   double get pageFlowExtent => isVertical ? pageWidth : pageHeight;
-  double get verticalCellExtent => math.max(
+  double get verticalCellExtent => scaledLineHeight;
+  double get scaledLineHeight => math.max(
     1,
     textScaler.scale(bodyStyle.fontSize ?? 18) * (bodyStyle.height ?? 1),
   );
@@ -611,13 +612,56 @@ class ReaderPageFragment {
   final double top;
   final int column;
 
+  /// Added space between *visible* lines. Source metrics stay unchanged for
+  /// scroll layout, text offsets, hit testing and reusing the block painter.
+  final double lineGap;
+
   const ReaderPageFragment({
     required this.block,
     required this.firstLine,
     required this.lastLine,
     required this.top,
     this.column = 0,
+    this.lineGap = 0,
   });
+
+  double get displayHeight => height + (lastLine - firstLine) * lineGap;
+
+  double shiftForLine(int index) => (index - firstLine) * lineGap;
+
+  // Map a point in the expanded window back to the original paragraph.
+  // Split added whitespace at the midpoint between the two adjacent lines.
+  double sourceY(double y) {
+    if (lineGap == 0) return y;
+    int low = firstLine, high = lastLine;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (y < block.lines[mid].bottom + shiftForLine(mid) + lineGap / 2) {
+        high = mid;
+      } else {
+        low = mid + 1;
+      }
+    }
+    final line = block.lines[low];
+    return (y - shiftForLine(low)).clamp(
+      line.top,
+      math.max(line.top, line.bottom - .001),
+    );
+  }
+
+  double displayY(double y) {
+    if (lineGap == 0) return y;
+    int low = firstLine, high = lastLine;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (y < block.lines[mid].bottom) {
+        high = mid;
+      } else {
+        low = mid + 1;
+      }
+    }
+    return y + shiftForLine(low);
+  }
 
   double get sourceTop => block.lines[firstLine].top;
   double get height => block.lines[lastLine].bottom - sourceTop;
@@ -638,7 +682,7 @@ class ReaderTextPage {
   double get height {
     var maxBottom = 0.0;
     for (final fragment in fragments) {
-      final bottom = fragment.top + fragment.height;
+      final bottom = fragment.top + fragment.displayHeight;
       if (bottom > maxBottom) maxBottom = bottom;
     }
     return maxBottom;
@@ -686,6 +730,47 @@ class ReaderSourceProjectionBlock {
   int get displayEnd => displayStart + displayText.length;
 }
 
+/// A previous visit can supply line breaks, never an old page, span or
+/// callback. The new builder still constructs the source map and paginates
+/// using the new reading anchor.
+class ReaderResumeLines {
+  ReaderResumeLines._(this._spec, this._paragraphs);
+
+  final ReaderLayoutSpec _spec;
+  final List<(String, List<ReaderTextLine>)> _paragraphs;
+
+  static ReaderResumeLines? capture(ReaderChapterLayout layout) {
+    final spec = layout.spec;
+    // Bound all three independent costs: UTF-16 text, paragraphs and lines.
+    if (!spec.paged ||
+        spec.isVertical ||
+        layout.textLength > 1 << 20 ||
+        layout.blocks.length > 16384) {
+      return null;
+    }
+    var lineCount = 0;
+    final paragraphs = <(String, List<ReaderTextLine>)>[];
+    for (final block in layout.blocks.skip(1)) {
+      lineCount += block.lines.length;
+      if (lineCount > 49152 ||
+          !block.isProse ||
+          block.hasBubble ||
+          block.underlined ||
+          block.ruleMatches.isNotEmpty) {
+        return null;
+      }
+      paragraphs.add((block.text, block.lines));
+    }
+    return ReaderResumeLines._(spec, paragraphs);
+  }
+
+  List<ReaderTextLine>? _lookup(int index, String text) {
+    if (index <= 0 || index > _paragraphs.length) return null;
+    final (previous, lines) = _paragraphs[index - 1];
+    return text == previous ? lines : null;
+  }
+}
+
 /// Resumable counterpart of the [ReaderChapterLayout] factory.
 ///
 /// The synchronous factory measures every paragraph in one go, which is where
@@ -709,7 +794,13 @@ class ReaderChapterLayoutBuilder {
     this.inlineImageHeight = .65,
     this.bubbleBuilder,
     this.ordinalParagraphIdeas = false,
+    ReaderResumeLines? resumeLines,
   }) {
+    if (resumeLines != null &&
+        !resumeLines._spec.differsForRender(spec) &&
+        inlineImages.isEmpty) {
+      _resumeLines = resumeLines;
+    }
     final source = replacement?.source ?? content;
     // Never give an image an explicit text id or a duplicate cache id.
     if (allowImageBubbles &&
@@ -821,6 +912,7 @@ class ReaderChapterLayoutBuilder {
   late final int characterRuleRevision;
 
   final List<ReaderContentBlock> _blocks = <ReaderContentBlock>[];
+  ReaderResumeLines? _resumeLines;
   int _elementIndex = 0;
   int _sourceOffset = 0;
   int _offset = 0;
@@ -1015,6 +1107,7 @@ class ReaderChapterLayoutBuilder {
               underlineColor: underlineColor,
               underlineUsesThemeColor: underlineUsesThemeColor,
               ruleResolver: _ruleResolver,
+              resumeLines: _resumeLines,
             );
       _blocks.add(block);
       // An absent title contributes neither text nor a leading newline.
@@ -1655,6 +1748,7 @@ class ReaderChapterLayout {
                 lastLine: fragment.lastLine,
                 top: fragment.top,
                 column: fragment.column,
+                lineGap: fragment.lineGap,
               ),
           ]),
         ),
@@ -1711,6 +1805,7 @@ class ReaderChapterLayout {
                 lastLine: fragment.lastLine,
                 top: fragment.top,
                 column: fragment.column,
+                lineGap: fragment.lineGap,
               ),
           ]),
         ),
@@ -2052,6 +2147,7 @@ class ReaderChapterLayout {
     Color? underlineColor,
     bool underlineUsesThemeColor = false,
     ReaderRuleResolver? ruleResolver,
+    ReaderResumeLines? resumeLines,
   }) {
     final title = index == 0;
     if (title) {
@@ -2188,7 +2284,13 @@ class ReaderChapterLayout {
         ruleMatches: ruleMatches,
       );
     }
-    if (text.isEmpty) {
+    // The title, decorated text and placeholders require a fresh painter.
+    // Only line geometry is reused. Even identical text can now have a new
+    // source offset, paragraph ID, timeline or surrounding rule context.
+    final cached = !underlined && bubbleCount == null && ruleMatches.isEmpty
+        ? resumeLines?._lookup(index, text)
+        : null;
+    if (text.isEmpty || cached != null) {
       return ReaderContentBlock(
         documentText: documentText,
         ruleContextStart: ruleContextStart,
@@ -2197,10 +2299,10 @@ class ReaderChapterLayout {
         start: start,
         legacyStart: legacyStart,
         top: top,
-        height: 0,
+        height: cached?.lastOrNull?.bottom ?? 0,
         span: span,
         align: align,
-        lines: const [],
+        lines: cached ?? const [],
         paraIndex: paraIndex,
         bubbleParaIndex: bubbleParaIndex,
         textId: textId,
@@ -2376,6 +2478,49 @@ class ReaderChapterLayout {
     );
   }
 
+  /// Only natural overflow closes a full column. A forced anchor, chapter
+  /// ending or table break must never pull a short page down to the footer.
+  static void _justifyColumn(
+    List<ReaderPageFragment> fragments,
+    int start,
+    ReaderLayoutSpec spec,
+  ) {
+    if (start >= fragments.length) return;
+    final last = fragments.last;
+    final slack = spec.pageHeight - last.top - last.height;
+    if (slack <= .001) return;
+    // Keep headings intact. Their fixed spacing precedes the first body line.
+    if (fragments[start].block.isTitle) start++;
+    var count = 0;
+    for (var i = start; i < fragments.length; i++) {
+      final f = fragments[i];
+      if (!f.block.isProse || f.block.isTitle) return;
+      count += f.lastLine - f.firstLine + 1;
+    }
+    if (count < 2) return;
+    final gap = slack / (count - 1);
+    final lineHeight = spec.scaledLineHeight;
+    // A tall embed or a huge font in a shallow window can leave an
+    // unusually large remainder. Avoid opening conspicuous gaps.
+    if (slack > lineHeight + spec.paragraphSpacing + 1 ||
+        gap > lineHeight * .2) {
+      return;
+    }
+    var preceding = 0;
+    for (var i = start; i < fragments.length; i++) {
+      final f = fragments[i];
+      fragments[i] = ReaderPageFragment(
+        block: f.block,
+        firstLine: f.firstLine,
+        lastLine: f.lastLine,
+        top: f.top + gap * preceding,
+        column: f.column,
+        lineGap: f.firstLine == f.lastLine ? 0 : gap,
+      );
+      preceding += f.lastLine - f.firstLine + 1;
+    }
+  }
+
   static List<ReaderTextPage> _paginate(
     List<ReaderContentBlock> blocks,
     ReaderLayoutSpec spec, {
@@ -2384,12 +2529,17 @@ class ReaderChapterLayout {
   }) {
     final pages = <ReaderTextPage>[];
     var fragments = <ReaderPageFragment>[];
+    final justify =
+        spec.preferences.supportsBottomJustify &&
+        spec.preferences.bottomJustify;
+    var columnStart = 0;
     var column = 0;
     var used = 0.0;
     bool finishPage() {
       if (fragments.isEmpty) return false;
       pages.add(ReaderTextPage(List.unmodifiable(fragments)));
       fragments = [];
+      columnStart = 0;
       column = 0;
       used = 0;
       return firstCompletePageOnly;
@@ -2410,7 +2560,11 @@ class ReaderChapterLayout {
         if (block.start + line.start == pageStart && finishPage()) return pages;
         if (fragments.isNotEmpty &&
             used + line.height > spec.pageFlowExtent + .001) {
+          if (justify && block.isProse && !block.isTitle) {
+            _justifyColumn(fragments, columnStart, spec);
+          }
           if (column + 1 < spec.columns) {
+            columnStart = fragments.length;
             column++;
             used = 0;
           } else {

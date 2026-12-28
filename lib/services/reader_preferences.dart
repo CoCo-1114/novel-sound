@@ -400,6 +400,20 @@ class ReaderPreferences {
   final bool videoChapterSync;
   final bool desktopSidebarOpen;
 
+  // Keep this in the layout style so independent books, presets and backup
+  // snapshots all use the same setting, including pre-existing profiles.
+  bool get bottomJustify => style.flag('textBottomJustify', true);
+
+  ReaderPreferences withBottomJustify(bool enabled) =>
+      copyWith(style: style.update({'textBottomJustify': enabled}));
+
+  // Negative leading can place glyphs across line boundaries, so keep
+  // those paragraphs intact until the reader restores normal spacing.
+  bool get supportsBottomJustify =>
+      lineHeight >= 1 &&
+      pageMode == ReaderPageMode.paged &&
+      textLayoutMode == ReaderTextLayoutMode.horizontal;
+
   double get paddingLeft => style.number('paddingLeft', horizontalPadding);
   double get paddingRight => style.number('paddingRight', horizontalPadding);
   double get paddingTop => style.number('paddingTop', verticalPadding);

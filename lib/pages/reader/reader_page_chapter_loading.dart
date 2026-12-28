@@ -1602,6 +1602,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     required Set<int> underlines,
     required Map<int, int> underlineColors,
     required bool bubblesVisible,
+    ReaderResumeLines? resumeLines,
     required Widget Function(
       int paraIndex,
       int count,
@@ -1613,6 +1614,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     content: content,
     replacement: replacement,
     spec: spec,
+    resumeLines: resumeLines,
     inlineImages: _readerSceneImages(chapter.itemId),
     inlineImageHeight: _readerSceneHeight,
     illustrationScope: _illustrationScopeFor(chapter),
@@ -1695,10 +1697,12 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       job = null;
     }
     if (job == null) {
+      final resume = _resumeCache?.take(widget.bookId, chapter);
       final builder = _createChapterLayoutBuilder(
         chapter: chapter,
         content: _chapterContent,
         replacement: _replacement,
+        resumeLines: _needsRestore && _savedPosition != null ? resume : null,
         spec: spec,
         ideas: ideas,
         underlines: _underlines,
@@ -1972,7 +1976,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     ReaderLayoutSpec spec,
     bool bubblesVisible,
   ) =>
-      '${chapter.itemId}@${chapter.version}@${spec.hashCode}@$bubblesVisible@$_readerSceneRevision@${ReaderHighlightRuleStore.instance.revision}@${ReaderCharacterStore.instance.revision}';
+      '${chapter.itemId}@${chapter.version}@${spec.hashCode}@$bubblesVisible'
+      '@$_readerSceneRevision@${ReaderHighlightRuleStore.instance.revision}'
+      '@${ReaderCharacterStore.instance.revision}@${_resumeCache?.textMetricsRevision ?? 0}';
 
   bool _preparedJobStillValid(_PreparedLayoutJob job) {
     if (!mounted || _nativeEpub || _joined || _chapters.isEmpty) return false;

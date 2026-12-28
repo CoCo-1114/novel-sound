@@ -741,6 +741,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     // Navigation to a different page still releases that ownership.
     try {
       await showReaderSettingsSheet(
+        nativeEpub: _nativeEpub,
         context: context,
         initialValue: _preferences,
         onChanged: _previewPreferences,

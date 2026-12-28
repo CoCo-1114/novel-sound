@@ -8,9 +8,12 @@ import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/models/book_detail.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/shelf_view_state.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_log.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/book_updates.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
@@ -348,6 +351,7 @@ void main() {
       // The Hive queue runs outside the widget clock. Wait for the local
       // scan to reach the connectivity check before inspecting the badge.
       final checked = Completer<void>();
+      var networkCalls = 0;
       await pumpReaderWidget(
         tester,
         MaterialApp(
@@ -357,12 +361,13 @@ void main() {
               if (!checked.isCompleted) checked.complete();
               return (online: false, metered: false);
             },
-            chapterCountLoader: (_) async => fail('offline shelf'),
+            chapterCountLoader: (_) async => ++networkCalls,
           ),
         ),
       );
       await completeReaderIo(tester, () => checked.future);
       await pumpReaderAndSettle(tester);
+      expect(networkCalls, 0);
       expect(
         find.text('1'),
         findsOneWidget,
@@ -785,6 +790,7 @@ void main() {
       await tester.runAsync(() => ShelfStore.instance.add(book));
       final response = Completer<Map<String, BookUpdateSnapshot>>();
       var calls = 0;
+      final singleIds = <String>[];
       await pumpReaderWidget(
         tester,
         MaterialApp(
@@ -795,7 +801,10 @@ void main() {
               calls++;
               return response.future;
             },
-            updateSnapshotLoader: (_) => fail('命中批量结果时不应逐本查询'),
+            updateSnapshotLoader: (id) async {
+              singleIds.add(id);
+              return const BookUpdateSnapshot();
+            },
           ),
         ),
       );
@@ -808,16 +817,189 @@ void main() {
           BookDetail.fromPayload({'book_id': book.id, 'creation_status': '0'}),
         ),
       });
-      final timer = Stopwatch()..start();
-      while (status() != 0 && timer.elapsed < const Duration(seconds: 5)) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 25));
-      }
+      await _pumpUntil(tester, () => status() == 0);
       expect(calls, 1);
+      expect(singleIds, isEmpty, reason: '命中批量结果时不应逐本查询');
       expect(status(), 0);
       expect(ShelfStore.instance.recordOf(book)!.item.creationStatus, 0);
+    });
+
+    for (final waitForNetwork in [false, true]) {
+      final scenario = waitForNetwork ? '关闭后立即重试未发起的请求' : '保留已返回的批量结果';
+      testWidgets('档案书架打开作品筛选时$scenario', (tester) async {
+        await tester.binding.setSurfaceSize(const Size(400, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+        final shelf = ShelfStore.instance;
+        await tester.runAsync(() => shelf.add(_book));
+        final resume = Completer<void>();
+        var networkChecks = 0;
+        var batchCalls = 0;
+        await pumpReaderWidget(
+          tester,
+          MaterialApp(
+            theme: AppTheme.createTheme(
+              Brightness.light,
+              style: AppThemeStyle.archive,
+            ),
+            home: LibraryPage(
+              cacheStore: MemoryChapterCache(),
+              connectivity: () async {
+                networkChecks++;
+                if (waitForNetwork) await resume.future;
+                return (online: true, metered: false);
+              },
+              updateBatchLoader: (_) async {
+                batchCalls++;
+                if (!waitForNetwork) await resume.future;
+                return {_book.id: const BookUpdateSnapshot(creationStatus: 0)};
+              },
+            ),
+          ),
+        );
+        await pumpReaderAndSettle(tester);
+        expect(networkChecks, 1);
+        expect(batchCalls, waitForNetwork ? 0 : 1);
+        await tester.tap(find.byKey(const Key('shelf-filter')));
+        await tester.pumpAndSettle();
+        final option = find.byKey(const Key('shelf-filter-creation-completed'));
+        await tester.ensureVisible(option);
+        await tester.pumpAndSettle();
+        await tester.tap(option);
+        await tester.pumpAndSettle();
+        expect(
+          ShelfViewStore.instance.state.creation,
+          ShelfCreationFilter.completed,
+        );
+        resume.complete();
+        await pumpReaderAndSettle(tester);
+        if (waitForNetwork) {
+          expect(batchCalls, 0);
+        } else {
+          await _pumpUntil(
+            tester,
+            () => shelf.recordOf(_book)!.item.creationStatus == 0,
+          );
+        }
+        await tester.binding.handlePopRoute();
+        await pumpReaderAndSettle(tester);
+        final row = find.byKey(ValueKey('shelf-book-book:${_book.id}'));
+        await _pumpUntil(tester, () => row.evaluate().isNotEmpty);
+        expect(tester.widget<ShelfNovelRow>(row).item.creationStatus, 0);
+        expect(batchCalls, 1);
+      });
+    }
+
+    testWidgets('逐本回退晚于详情返回时保留详情的作品状态，仍可补齐作者', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      final shelf = ShelfStore.instance;
+      await tester.runAsync(() => shelf.add(_book));
+      final response = Completer<BookUpdateSnapshot>();
+      final requested = <String>[];
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: MemoryChapterCache(),
+            connectivity: () async => (online: true, metered: false),
+            updateBatchLoader: (_) async => const {},
+            updateSnapshotLoader: (id) {
+              requested.add(id);
+              return response.future;
+            },
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(requested, [_book.id]);
+      await tester.runAsync(
+        () => shelf.backfillMetadata(_book, creationStatus: 0),
+      );
+      response.complete(
+        const BookUpdateSnapshot(creationStatus: 1, author: '回填作者'),
+      );
+      await _pumpUntil(
+        tester,
+        () => shelf.recordOf(_book)!.item.author == '回填作者',
+      );
+      expect(shelf.recordOf(_book)!.item.creationStatus, 0);
+    });
+
+    testWidgets('编辑备注期间作品完结，保存时保留新状态和回填的作者', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      final shelf = ShelfStore.instance;
+      final book = _book.copyWith(creationStatus: 1);
+      await tester.runAsync(() => shelf.add(book));
+      final response = Completer<BookUpdateSnapshot>();
+      var calls = 0;
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.classic,
+          ),
+          home: LibraryPage(
+            cacheStore: MemoryChapterCache(),
+            connectivity: () async => (online: true, metered: false),
+            updateBatchLoader: (_) async => const {},
+            updateSnapshotLoader: (_) {
+              calls++;
+              return response.future;
+            },
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(calls, 1);
+      await tester.longPress(
+        find.byKey(ValueKey('shelf-grid-book:${book.id}')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('shelf-edit-info-action')));
+      await tester.pumpAndSettle();
+      final note = find.byKey(const Key('book-edit-note-input'));
+      await tester.ensureVisible(note);
+      await tester.enterText(note, '我的备注');
+      await tester.pumpAndSettle();
+      response.complete(
+        const BookUpdateSnapshot(creationStatus: 0, author: '回填作者'),
+      );
+      await _pumpUntil(
+        tester,
+        () => shelf.recordOf(book)!.item.creationStatus == 0,
+      );
+      final save = find.byKey(const Key('book-edit-save'));
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await _pumpUntil(tester, () => shelf.recordOf(book)!.note == '我的备注');
+      final saved = shelf.recordOf(book)!;
+      expect(saved.item.creationStatus, 0);
+      expect(saved.item.author, '回填作者');
+      expect(saved.editedFields, {'note'});
+    });
+
+    test('书籍已移除或重新加入时，旧编辑不能恢复或覆盖记录', () async {
+      final shelf = ShelfStore.instance;
+      await shelf.add(_book);
+      final original = shelf.recordOf(_book)!;
+      Future<void> save() => shelf.updateRecord(
+        original.copyWith(note: '过期编辑', editedFields: const {'note'}),
+        original: original,
+      );
+      await shelf.removeKeys([ShelfStore.keyOf(_book)]);
+      await expectLater(save(), throwsFormatException);
+      expect(shelf.recordOf(_book), isNull);
+      await shelf.restoreAll([
+        original.copyWith(
+          addedAt: original.addedAt.add(const Duration(seconds: 1)),
+        ),
+      ]);
+      await expectLater(save(), throwsFormatException);
+      expect(shelf.recordOf(_book)!.note, isEmpty);
     });
 
     test('一次批量补全旧书的作品状态，重开书架保留编辑和排序，未知值不覆盖', () async {
@@ -1109,6 +1291,17 @@ void main() {
       );
     });
   });
+}
+
+Future<void> _pumpUntil(WidgetTester tester, bool Function() ready) async {
+  final timer = Stopwatch()..start();
+  while (!ready() && timer.elapsed < const Duration(seconds: 10)) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 25));
+  }
+  expect(ready(), isTrue);
 }
 
 Future<void> _seedShelf(WidgetTester tester) => tester.runAsync(() async {

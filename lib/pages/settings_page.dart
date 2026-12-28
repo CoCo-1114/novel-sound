@@ -23,9 +23,11 @@ import '../services/platform_capabilities.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/startup_preferences.dart';
 import '../services/desktop_platform.dart';
+import '../services/desktop_volume_boost.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
+import '../services/quality_memory.dart';
 import '../services/book_open_preferences.dart';
 import '../services/classic_shelf_header_preferences.dart';
 import '../services/shelf_view_store.dart';
@@ -46,6 +48,7 @@ import '../widgets/settings/settings_archive_rows.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/settings/settings_home_list.dart';
 import '../widgets/settings/settings_presentation.dart';
+import '../widgets/settings/video_gain_dialog.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'about_page.dart';
 import 'app_lock_settings_page.dart';
@@ -480,7 +483,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   _dramaFeatureItem(),
                   if (dramaVisible) ...[
                     if (!isMediaDesktop) _playerLayoutItem(),
+                    _dramaPlaybackQualityItem(),
                     _muteWhenColdStartItem(),
+                    if (isMediaDesktop) _videoGainItem(),
                     if (isAndroidPlatform) ...[
                       _dramaPreloadItem(),
                       _dramaPreloadItem(wifiOnly: true),
@@ -1270,7 +1275,7 @@ class _SettingsPageState extends State<SettingsPage> {
     keywords: const ['听书', '朗读', '声音', '人声', '语音'],
     trailingBuilder: (context) => ListenableBuilder(
       listenable: AudioPreferences.instance.defaultVoice,
-      builder: (context, _) => _DefaultVoiceTrailing(
+      builder: (context, _) => _MediaSettingTrailing(
         label: AudioPreferences.instance.defaultVoice.value.label,
       ),
     ),
@@ -1614,6 +1619,61 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ── 短剧 ──────────────────────────────────────────────────────────────
 
+  SettingsItem _dramaPlaybackQualityItem() {
+    const title = '默认清晰度';
+    const icon = LucideIcons.monitor_play;
+    return SettingsItem(
+      id: SettingsItemId.dramaPlaybackQuality,
+      icon: icon,
+      title: title,
+      subtitle: '短剧在线播放画质',
+      keywords: [
+        '默认播放清晰度',
+        '短剧全局清晰度',
+        '全局画质',
+        '短剧清晰度',
+        '默认画质',
+        '短剧画质',
+        '分辨率',
+        for (final choice in DramaPlaybackQuality.values) choice.label,
+      ],
+      rowBuilder: (context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ValueListenableBuilder<DramaPlaybackQuality>(
+            valueListenable: QualityMemory.preference,
+            builder: (context, value, _) =>
+                GlassSettingMenu<DramaPlaybackQuality>(
+                  key: const ValueKey('settings-drama-playback-quality'),
+                  icon: icon,
+                  label: title,
+                  value: value,
+                  options: {
+                    for (final choice in DramaPlaybackQuality.values)
+                      choice: choice.label,
+                  },
+                  reduceMotion: MediaQuery.disableAnimationsOf(context),
+                  onChanged: (choice) async {
+                    try {
+                      await QualityMemory.setPreference(choice);
+                    } catch (_) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('默认清晰度保存失败，已保留原设置')),
+                      );
+                    }
+                  },
+                ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: SettingsHint('下次播放生效，手动选择优先。下载设置不变。', fontSize: 12.5),
+          ),
+        ],
+      ),
+    );
+  }
+
   SettingsItem _dramaPreloadItem({bool wifiOnly = false}) {
     final prefs = DramaCachePreferences.instance;
     final flag = wifiOnly ? prefs.preloadWifiOnly : prefs.preload;
@@ -1677,6 +1737,20 @@ class _SettingsPageState extends State<SettingsPage> {
         onChanged: DramaMutePreferences.instance.set,
       ),
     ),
+  );
+
+  SettingsItem _videoGainItem() => SettingsItem(
+    id: SettingsItemId.videoVolumeBoost,
+    icon: CupertinoIcons.volume_up,
+    title: '音量增强',
+    subtitle: '调整视频播放音量，不影响听书和朗读',
+    keywords: const ['短剧', '声音', '增益', '分贝', 'dB'],
+    trailingBuilder: (_) => ValueListenableBuilder<int>(
+      valueListenable: DesktopVideoGain.instance,
+      builder: (context, db, _) =>
+          _MediaSettingTrailing(label: db == 0 ? '关闭' : '+$db dB'),
+    ),
+    onTap: (context, _) => showVideoGainDialog(context),
   );
 
   /// 视频解码器（issue #92）：硬解异常的机型可以手动切软解。
@@ -1764,10 +1838,10 @@ class _BackendRouteTrailing extends StatelessWidget {
   }
 }
 
-class _DefaultVoiceTrailing extends StatelessWidget {
+class _MediaSettingTrailing extends StatelessWidget {
   final String label;
 
-  const _DefaultVoiceTrailing({required this.label});
+  const _MediaSettingTrailing({required this.label});
 
   @override
   Widget build(BuildContext context) {

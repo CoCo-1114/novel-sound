@@ -409,7 +409,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         entry.value as Map,
       );
     }
-    final snapshot = SyncSnapshot(values);
+    final snapshot = SyncSnapshot(values)..discardPreviewNavigationValue();
     for (final entry in snapshot.values.entries) {
       SyncSnapshot.validateKey(entry.key, entry.value);
     }
@@ -465,6 +465,7 @@ class MultiDeviceSyncService extends ChangeNotifier
     final parsedDocument = SyncDocument.fromJson(
       Map<String, dynamic>.from(document),
     );
+    SyncSnapshot.discardPreviewNavigation(parsedDocument);
     final documentSnapshot = SyncSnapshot.fromDocument(parsedDocument);
     if (syncJson(documentSnapshot.values) != syncJson(parsedDocument.visible)) {
       throw const FormatException('同步记录来源或内容无效');
@@ -1354,6 +1355,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         await _capture();
         final merged = _document.copy();
         for (final slot in slots.values) {
+          SyncSnapshot.discardPreviewNavigation(slot.document);
           merged.merge(slot.document);
         }
         final desired = SyncSnapshot.fromDocument(merged);

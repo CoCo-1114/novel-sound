@@ -64,6 +64,16 @@ class GateTest(unittest.TestCase):
         self.assertIn("source_sha: ${{ github.sha }}", WORKFLOW)
         self.assertIn("needs.plan.result == 'skipped' && 'Metadata only'", WORKFLOW)
 
+    def test_ios_device_uses_only_idroid(self):
+        ios = (Path(__file__).resolve().parents[1] / "workflows/ios.yml").read_text()
+        self.assertNotIn("ipa_builder", ios)
+        self.assertNotIn("build-device-macos", ios)
+        self.assertNotIn("build_ios.sh device", ios)
+        self.assertIn("if: inputs.simulator_only != true", ios)
+        self.assertIn("uses: ./.github/workflows/ios-idroid.yml", ios)
+        self.assertIn("inputs.build_simulator == true", ios)
+        self.assertIn("build_ios.sh simulator", ios)
+
     def test_gate_dependencies(self):
         self.assertIn("needs: [plan, format, android, ios, windows, macos, linux]", WORKFLOW)
         self.assertIn("if: always()", WORKFLOW)

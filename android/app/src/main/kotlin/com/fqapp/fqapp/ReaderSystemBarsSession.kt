@@ -64,3 +64,19 @@ class ReaderSystemBarsSession {
         original = null
     }
 }
+
+// Only change the two bars the reader owns, on entry and on restore.
+// systemBars() also includes the caption and, on newer versions, overlays.
+internal fun updateReaderBars(
+    status: Int,
+    navigation: Int,
+    visible: Int,
+    hide: (Int) -> Unit,
+    show: (Int) -> Unit,
+) {
+    val managed = status or navigation
+    val hidden = managed and visible.inv()
+    val shown = managed and visible
+    if (hidden != 0) hide(hidden)
+    if (shown != 0) show(shown)
+}

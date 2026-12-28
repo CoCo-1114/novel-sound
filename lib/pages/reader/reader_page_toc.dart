@@ -476,12 +476,13 @@ extension _ReaderToc on _ReaderPageState {
   }
 
   Future<void> _showDirectory() async {
-    final fromControls = _controlsVisible;
+    final request = ++_panelRequestGeneration;
     _pauseAutoTurn();
     Set<String> cachedIds = {};
     try {
       cachedIds = await _diskCache.cachedChapterIds(widget.bookId);
     } catch (_) {}
+    if (!mounted || !_canOpenPendingPanel(request)) return;
     cachedIds = ImportedBookStore.isLocalBookId(widget.bookId)
         ? {for (final chapter in _chapters) chapter.itemId}
         : {...cachedIds, ..._chapterCache.keys};
@@ -493,14 +494,7 @@ extension _ReaderToc on _ReaderPageState {
         );
       }
     } catch (_) {}
-    // The user may have dismissed the menu or opened another route while
-    // the cache was loading. Direct tap-zone shortcuts start without a menu.
-    if (!mounted ||
-        _poppingRoute ||
-        (fromControls && !_controlsVisible) ||
-        ModalRoute.of(context)?.isCurrent == false) {
-      return;
-    }
+    if (!mounted || !_canOpenPendingPanel(request)) return;
     // Hand navigation directly from the toolbar to the directory. Hiding
     // controls before the cache lookup would hide then re-show the bar.
     _readerPanelOpen = true;

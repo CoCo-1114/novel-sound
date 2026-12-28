@@ -120,16 +120,13 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         }, focused = binding.activity.hasWindowFocus())
         val decor = window.decorView
         val controller = WindowCompat.getInsetsController(window, decor)
-        val types = WindowInsetsCompat.Type.systemBars()
+        val status = WindowInsetsCompat.Type.statusBars()
+        val navigation = WindowInsetsCompat.Type.navigationBars()
         systemBars.attach(object : ReaderSystemBarsSession.Window {
             override fun snapshot(): ReaderSystemBarsSession.State {
                 val insets = ViewCompat.getRootWindowInsets(decor)
                 var visible = 0
-                for (type in listOf(
-                    WindowInsetsCompat.Type.statusBars(),
-                    WindowInsetsCompat.Type.navigationBars(),
-                    WindowInsetsCompat.Type.captionBar(),
-                )) {
+                for (type in listOf(status, navigation)) {
                     if (insets == null || insets.isVisible(type)) visible = visible or type
                 }
                 return ReaderSystemBarsSession.State(
@@ -160,21 +157,20 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                 } else {
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 }
-                val visibleTypes =
-                    (if (policy.showStatusBar) WindowInsetsCompat.Type.statusBars() else 0) or
-                        (if (policy.showNavigationBar) WindowInsetsCompat.Type.navigationBars() else 0)
-                // Leave the system caption bar alone in windowed mode.
-                val managed = WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars()
-                val hidden = managed and visibleTypes.inv()
-                if (hidden != 0) controller.hide(hidden)
-                if (visibleTypes != 0) controller.show(visibleTypes)
+                updateBars(
+                    (if (policy.showStatusBar) status else 0) or
+                        (if (policy.showNavigationBar) navigation else 0)
+                )
             }
 
             override fun restore(state: ReaderSystemBarsSession.State) {
                 setCutoutMode(state.cutoutMode)
                 controller.systemBarsBehavior = state.behavior
-                controller.show(state.visibleTypes)
-                controller.hide(types and state.visibleTypes.inv())
+                updateBars(state.visibleTypes)
+            }
+
+            private fun updateBars(visible: Int) {
+                updateReaderBars(status, navigation, visible, controller::hide, controller::show)
             }
 
             private fun setCutoutMode(mode: Int?) {

@@ -599,7 +599,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
             ]),
             const SizedBox(height: 14),
             _card([
-              _heading('本机显示', '只保存在这台设备上', icon: LucideIcons.smartphone),
+              _heading('阅读显示', '亮度、屏幕常亮和系统栏', icon: LucideIcons.smartphone),
               ValueListenableBuilder<ReaderDeviceStatus?>(
                 valueListenable: _brightnessListenable,
                 builder: (context, status, _) => Column(

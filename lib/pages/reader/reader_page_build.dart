@@ -1145,6 +1145,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     // theme tokens. Archive keeps the Wenku8/glass chrome untouched.
     final classic = AppUiScope.isClassic(context);
     final windowPadding = MediaQuery.paddingOf(context);
+    final barColor = _effectiveBackgroundColor;
     final overlayStyle = preset.isDark
         ? SystemUiOverlayStyle.light
         : SystemUiOverlayStyle.dark;
@@ -1170,8 +1171,11 @@ extension _ReaderPageBuild on _ReaderPageState {
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlayStyle.copyWith(
-          statusBarColor: _effectiveBackgroundColor,
-          systemNavigationBarColor: _effectiveBackgroundColor,
+          statusBarColor: barColor,
+          systemNavigationBarColor: barColor,
+          systemNavigationBarIconBrightness: barColor.computeLuminance() > 0.179
+              ? Brightness.dark
+              : Brightness.light,
         ),
         child: Theme(
           data: preset.theme(Theme.of(context)),

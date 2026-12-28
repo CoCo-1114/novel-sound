@@ -141,26 +141,132 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('目录加载期间收起菜单，缓存返回后不再弹出目录或唤起导航栏', (tester) async {
+  for (final (name, preferences, icons) in [
+    ('日间', const ReaderPreferences(), Brightness.dark),
+    (
+      '夜间',
+      const ReaderPreferences(themePreset: ReaderThemePreset.dark),
+      Brightness.light,
+    ),
+    (
+      '自定义深色纸张',
+      const ReaderPreferences(customBackgroundColor: 0xff121212),
+      Brightness.light,
+    ),
+  ]) {
+    testWidgets('三键导航图标与$name背景保持对比', (tester) async {
+      await preferences.save();
+      await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+      await pumpReaderAndSettle(tester);
+      final region = tester.widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+        find
+            .ancestor(
+              of: _surface,
+              matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
+            )
+            .first,
+      );
+      final color = region.value.systemNavigationBarColor!;
+      expect(color.computeLuminance() > 0.179, icons == Brightness.dark);
+      expect(region.value.systemNavigationBarIconBrightness, icons);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('沉浸模式直接打开全书搜索时导航栏保持可见，退出后恢复', (tester) async {
     await const ReaderPreferences(showSystemNavigationBar: false).save();
-    final cache = _DelayedDirectoryCache();
-    await pumpReaderWidget(tester, MaterialApp(home: _reader(cache: cache)));
+    await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+    await pumpReaderAndSettle(tester);
+    await tester.tapAt(tester.getRect(_surface).center);
+    await pumpReaderAndSettle(tester);
+    calls.clear();
+    await tester.tap(find.byKey(const ValueKey('reader-full-search-entry')));
+    await pumpReaderAndSettle(tester);
+    expect(
+      find.byKey(const ValueKey('reader-full-search-field')),
+      findsOneWidget,
+    );
+    expect(immersiveRequests(), isEmpty);
+    await tester.binding.handlePopRoute();
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true]);
+    expect(
+      calls
+          .singleWhere((e) => e.method == 'setImmersive')
+          .arguments['showNavigationBar'],
+      isFalse,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  for (final action in ['收起菜单', '重开菜单', '退出阅读页']) {
+    testWidgets('目录加载期间$action，缓存返回后不再弹出目录或唤起导航栏', (tester) async {
+      await const ReaderPreferences(showSystemNavigationBar: false).save();
+      final cache = _DelayedDirectoryCache();
+      await pumpReaderWidget(tester, MaterialApp(home: _reader(cache: cache)));
+      await pumpReaderAndSettle(tester);
+      final center = tester.getRect(_surface).center;
+      await tester.tapAt(center);
+      await pumpReaderAndSettle(tester);
+      calls.clear();
+      await tester.tap(find.byKey(const ValueKey('reader-catalogue-entry')));
+      await tester.pump();
+      expect(cache.requested, isTrue);
+      expect(immersiveRequests(), isEmpty);
+      await tester.tapAt(center);
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), [true]);
+      if (action == '重开菜单') {
+        await tester.tapAt(center);
+        await pumpReaderAndSettle(tester);
+      } else if (action == '退出阅读页') {
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+      calls.clear();
+      cache.result.complete({});
+      await pumpReaderAndSettle(tester);
+      expect(
+        find.byKey(const ValueKey('reader-directory-scroll')),
+        findsNothing,
+      );
+      if (action == '重开菜单') {
+        expect(
+          find.byKey(const ValueKey('reader-full-search-entry')).hitTestable(),
+          findsOneWidget,
+        );
+      }
+      expect(immersiveRequests(), isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('全书搜索等待读取时关闭菜单，迟到的结果不再打开搜索', (tester) async {
+    await const ReaderPreferences(showSystemNavigationBar: false).save();
+    final store = _FailingReplacementStore();
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(home: _reader(replacementStore: store)),
+    );
     await pumpReaderAndSettle(tester);
     final center = tester.getRect(_surface).center;
     await tester.tapAt(center);
     await pumpReaderAndSettle(tester);
+    store.pending = Completer<void>();
     calls.clear();
-    await tester.tap(find.byKey(const ValueKey('reader-catalogue-entry')));
+    await tester.tap(find.byKey(const ValueKey('reader-full-search-entry')));
     await tester.pump();
-    expect(cache.requested, isTrue);
     expect(immersiveRequests(), isEmpty);
     await tester.tapAt(center);
     await pumpReaderAndSettle(tester);
     expect(immersiveRequests(), [true]);
     calls.clear();
-    cache.result.complete({});
+    store.pending!.complete();
     await pumpReaderAndSettle(tester);
-    expect(find.byKey(const ValueKey('reader-directory-scroll')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('reader-full-search-field')),
+      findsNothing,
+    );
     expect(immersiveRequests(), isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
@@ -1238,9 +1344,11 @@ ReaderPage _reader({
 
 class _FailingReplacementStore extends TextReplacementStore {
   bool failLoad = false;
+  Completer<void>? pending;
 
   @override
   Future<void> load() async {
     if (failLoad) throw StateError('load failed');
+    await pending?.future;
   }
 }

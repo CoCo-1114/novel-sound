@@ -197,6 +197,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
     );
   }
 
+  // A menu can close and reopen before an async lookup finishes. Only the
+  // latest request from the same menu (or direct shortcut) may open a panel.
+  bool _canOpenPendingPanel(int generation) =>
+      !_poppingRoute &&
+      !_leavingForChildRoute &&
+      generation == _panelRequestGeneration &&
+      ModalRoute.of(context)?.isCurrent != false;
+
   void _releaseReaderPanelIfCurrent() {
     if (!mounted || !_readerPanelOpen) return;
     if (_routeCurrent) {
@@ -206,9 +214,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
   }
 
-  void _releaseSystemBarsForChildRoute() {
+  void _releaseSystemBarsForChildRoute({bool closeControls = false}) {
     _readerPanelOpen = false;
     _leavingForChildRoute = true;
+    if (closeControls) _setControlsVisible(false);
     _syncDesktopShell();
     _syncSystemBars();
   }
@@ -533,7 +542,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
 
   void _setControlsVisible(bool visible) {
     if (visible) _pauseAutoTurn();
-    if (visible != _controlsVisible) _dismissReaderNotice();
+    if (visible != _controlsVisible) {
+      ++_panelRequestGeneration;
+      _dismissReaderNotice();
+    }
     if (!visible) {
       _cancelVideoOpen();
       _finishChapterPreview();

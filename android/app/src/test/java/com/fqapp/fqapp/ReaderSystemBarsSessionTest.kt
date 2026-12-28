@@ -20,6 +20,19 @@ class ReaderSystemBarsSessionTest {
         }
     }
 
+    @Test fun applyAndRestoreNeverChangeTheCaptionOrSystemOverlays() {
+        val status = 1
+        val navigation = 2
+        val otherTypes = 4 or 0x200
+        for (visible in 0..3) {
+            val hidden = mutableListOf<Int>()
+            val shown = mutableListOf<Int>()
+            updateReaderBars(status, navigation, visible or otherTypes, { hidden.add(it) }, { shown.add(it) })
+            assertEquals(if (visible == 3) emptyList() else listOf(3 xor visible), hidden)
+            assertEquals(if (visible == 0) emptyList() else listOf(visible), shown)
+        }
+    }
+
     @Test fun repeatedEntryAndFocusRestoreTheOriginalBarsAndCutoutMode() {
         val session = ReaderSystemBarsSession()
         val window = Window()

@@ -643,6 +643,7 @@ class _ReaderPageState extends State<ReaderPage>
       _routeCurrent = current;
       _epubDocument?.pauseVerification(!current || !_appActive);
       if (!current) {
+        ++_panelRequestGeneration;
         ++_chapterPrefetchGeneration;
         _pauseAutoTurn();
         _cancelVideoOpen();

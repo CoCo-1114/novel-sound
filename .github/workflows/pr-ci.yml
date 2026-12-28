@@ -9,11 +9,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-validation-${{ github.event.pull_request.number || github.ref }}
+  # Non-CI label edits must not cancel an in-flight validation.
+  group: pr-validation-${{ github.event.label && !startsWith(github.event.label.name, 'ci:') && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   plan:
+    if: github.event.label == null || startsWith(github.event.label.name, 'ci:')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -27,5 +29,80 @@ jobs:
           persist-credentials: false
       - id: scope
         env:
-          SCOPE_MODE: 仅报告计划，现有工作流仍按原规则运行。
+          SCOPE_MODE: 按下表执行。ci:full 可追加全部平台检查。
         run: python3 -I scripts/ci_changes.py
+
+  format:
+    needs: plan
+    uses: ./.github/workflows/format.yml
+
+  android:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'dart')
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      dart_only: ${{ !contains(fromJSON(needs.plan.outputs.targets), 'android') }}
+    # Only the existing same-repository PR signing inputs, never merge queue secrets.
+    secrets:
+      RELEASE_KEYSTORE_BASE64: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.RELEASE_KEYSTORE_BASE64 || '' }}
+      RELEASE_STORE_PASSWORD: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.RELEASE_STORE_PASSWORD || '' }}
+      RELEASE_KEY_ALIAS: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.RELEASE_KEY_ALIAS || '' }}
+      RELEASE_KEY_PASSWORD: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.RELEASE_KEY_PASSWORD || '' }}
+      FQAPP_VPS_HMAC_SECRET: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
+
+  ios:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'simulator')
+    uses: ./.github/workflows/ios.yml
+    with:
+      source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      simulator_only: ${{ !contains(fromJSON(needs.plan.outputs.targets), 'ios') }}
+
+  windows:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'windows')
+    uses: ./.github/workflows/windows.yml
+
+  macos:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'macos')
+    uses: ./.github/workflows/macos.yml
+
+  linux:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.targets), 'linux')
+    uses: ./.github/workflows/linux.yml
+
+  gate:
+    name: ${{ github.event.label && !startsWith(github.event.label.name, 'ci:') && 'Unrelated label' || 'CI Gate' }}
+    needs: [plan, format, android, ios, windows, macos, linux]
+    if: always() && needs.plan.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Require every selected workflow to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+
+          results = json.loads(os.environ["RESULTS"])
+          plan = results.pop("plan")
+          if plan["result"] != "success":
+              raise SystemExit("CI planning failed or was cancelled")
+          targets = set(json.loads(plan["outputs"]["targets"]))
+          # Android hosts all Dart shards. iOS hosts simulator and optional device.
+          expected = {"format"}
+          if "dart" in targets:
+              expected.add("android")
+          if "simulator" in targets:
+              expected.add("ios")
+          expected.update(targets & {"windows", "macos", "linux"})
+          passed = {job for job, data in results.items() if data["result"] == "success"}
+          failed = {job for job, data in results.items() if data["result"] not in ("success", "skipped")}
+          if expected - passed or failed:
+              raise SystemExit(f"Missing or unsuccessful checks: {sorted((expected - passed) | failed)}")
+          print("Passed:", ", ".join(sorted(passed)))
+          PY

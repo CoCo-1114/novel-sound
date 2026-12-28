@@ -9,7 +9,7 @@ on:
         default: master
   push:
     branches: [master, macos]
-    paths: &macos_paths
+    paths:
       - 'lib/**'
       - 'macos/**'
       - 'prebuilt/core/**'
@@ -23,8 +23,7 @@ on:
       - '!lib/**/*.md'
       - '!macos/**/*.md'
       - '!native/**/*.md'
-  pull_request:
-    paths: *macos_paths
+  workflow_call:
 permissions:
   contents: read
 concurrency:

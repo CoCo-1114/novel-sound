@@ -8,9 +8,7 @@ on:
     # 所以加 tags 后推 v* 就会触发一次完整构建，APK 在 Artifacts 里，
     # 不用建 Release 也能拿到安装包。
     tags: ['v*']
-    # 这个列表曾经在 push 和 pull_request 下各抄一份，加一条路径要改两处，
-    # 漏一处就会变成「PR 跑、master 不跑」。现在只有一个定义，PR 直接引用。
-    paths: &app_paths
+    paths:
       - 'lib/**'
       - 'android/**'
       - 'native/**'
@@ -45,11 +43,22 @@ on:
       - '!native/**/*.md'
       - '!third_party/**/*.md'
       - '!test/**/*.md'
-  pull_request:
-    # Fork PRs receive no signing secrets, so the signing step degrades to an
-    # unsigned build instead of failing; the same paths filter keeps
-    # unrelated PRs from running the full build.
-    paths: *app_paths
+  workflow_call:
+    inputs:
+      dart_only:
+        type: boolean
+        default: false
+    secrets:
+      RELEASE_KEYSTORE_BASE64:
+        required: false
+      RELEASE_STORE_PASSWORD:
+        required: false
+      RELEASE_KEY_ALIAS:
+        required: false
+      RELEASE_KEY_PASSWORD:
+        required: false
+      FQAPP_VPS_HMAC_SECRET:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -90,6 +99,7 @@ env:
 
 jobs:
   apk:
+    if: inputs.dart_only != true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults: &android_defaults
@@ -689,6 +699,7 @@ jobs:
   # checkout so test plugin registration cannot affect the release build.
   # The release resolver requires success of this entire workflow.
   android-runtime:
+    if: inputs.dart_only != true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults: *android_defaults

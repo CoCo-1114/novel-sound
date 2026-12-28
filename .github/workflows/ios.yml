@@ -2,6 +2,9 @@ name: iOS unsigned IPA
 on:
   workflow_call:
     inputs:
+      simulator_only:
+        type: boolean
+        default: false
       source_sha:
         description: 'Exact release commit selected by release.yml'
         required: true
@@ -24,7 +27,7 @@ on:
         default: false
   push:
     branches: [master]
-    paths: &ios_paths
+    paths:
       - 'lib/**'
       - 'ios/**'
       - 'assets/**'
@@ -40,8 +43,6 @@ on:
       - '!lib/**/*.md'
       - '!ios/**/*.md'
       - '!third_party/**/*.md'
-  pull_request:
-    paths: *ios_paths
 permissions:
   contents: read
 concurrency:
@@ -51,7 +52,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build-device:
-    if: inputs.ipa_builder != 'macos'
+    if: inputs.ipa_builder != 'macos' && inputs.simulator_only != true
     uses: ./.github/workflows/ios-idroid.yml
     with:
       source_sha: &ios_ref ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
@@ -120,7 +121,7 @@ jobs:
   build-simulator:
     name: Build iOS simulator App
     # Keep PR coverage without making preview or release IPA assembly wait for a Mac.
-    if: github.event_name == 'pull_request' || inputs.build_simulator == true
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.build_simulator == true
     runs-on: macos-15
     timeout-minutes: 60
     env:

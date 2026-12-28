@@ -29,6 +29,7 @@ class _ShelfCover extends StatelessWidget {
   final double height;
   final double radius;
   final Widget? badge;
+  final bool editing;
   final bool selected;
   final bool pinned;
 
@@ -38,6 +39,7 @@ class _ShelfCover extends StatelessWidget {
     required this.height,
     required this.radius,
     this.badge,
+    required this.editing,
     this.selected = false,
     this.pinned = false,
   });
@@ -97,6 +99,7 @@ class _ShelfCover extends StatelessWidget {
               pin: pinned ? const _PinBadge() : null,
               badge: badge,
             ),
+          if (!editing && item.creationStatus == 0) const ShelfCompletedBadge(),
         ],
       ),
     );
@@ -686,6 +689,7 @@ class BookshelfGridCard extends StatelessWidget {
                       children: [
                         _ShelfCover(
                           item: item,
+                          editing: editing,
                           width: width,
                           height: width * ShelfTokens.gridCoverRatio,
                           radius: palette.isExpressive
@@ -832,6 +836,7 @@ class BookshelfDoubleCard extends StatelessWidget {
                 children: [
                   _ShelfCover(
                     item: item,
+                    editing: editing,
                     width: coverWidth,
                     height: coverHeight,
                     radius: palette.isExpressive
@@ -1029,6 +1034,7 @@ class BookshelfListCard extends StatelessWidget {
                   ],
                   _ShelfCover(
                     item: item,
+                    editing: editing,
                     width: ShelfTokens.listCoverWidth,
                     height: ShelfTokens.listCoverHeight,
                     radius: palette.isExpressive

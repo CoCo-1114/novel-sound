@@ -642,6 +642,7 @@ class _DetailPageState extends State<DetailPage> {
           title: nextBook?.title,
           cover: nextBook?.cover,
           author: nextBook?.author.name,
+          creationStatus: keepDetail ? null : nextBook?.creationStatus,
           ep: completeVideoEp,
           refreshCover: true,
         ),

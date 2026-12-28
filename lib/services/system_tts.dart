@@ -24,6 +24,7 @@ import 'backend_transport.dart';
 import 'book_cover_preferences.dart';
 import 'chapter_cache_store.dart';
 import 'chapter_text_formatter.dart';
+import 'imported_book_store.dart';
 import 'listening_session.dart';
 import 'narration_sentence.dart';
 import 'narration_roles.dart';
@@ -170,11 +171,13 @@ class SystemTts {
     String text,
     String id, {
     bool queue = false,
+    bool retryAfterIdle = false,
     Map<String, Object>? delivery,
   }) => _call<void>('speak', {
     'text': text,
     'id': id,
     'queue': queue,
+    if (retryAfterIdle) 'retryAfterIdle': true,
     ...?delivery,
   });
   static Future<void> setVolume(double value) =>
@@ -434,9 +437,11 @@ class SystemTtsBook {
     if (edited != null) return ChapterContent.fromCacheText(edited);
     if (chapter.itemId == initialChapterId) return initialContent;
     final loader = textLoader;
-    // Imported files use the loader directly. Shuqi can also have pinned
-    // chapters on disk, including chapters beyond the initial TTS page.
-    if (localOnly && shuqiBookIdFromReaderId(bookId) == null) {
+    // The offline reader injects its chapter cache and a loader that reports
+    // missing downloads. Imported TXT/EPUB files own their text instead.
+    if (localOnly &&
+        (ImportedBookStore.isLocalBookId(bookId) ||
+            (cache == null && shuqiBookIdFromReaderId(bookId) == null))) {
       if (loader == null) throw StateError('本地书籍正文不可用');
       return ChapterContent.fromCacheText(await loader(chapter));
     }
@@ -964,6 +969,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The next `speak` must replace the engine queue instead of appending.
   bool _flushing = true;
+  // Only a completed sentence or an explicit restart earns another attempt.
+  bool _retriedAfterIdle = false;
   bool _ready = false;
   bool _started = false;
 
@@ -1001,10 +1008,17 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   // A completed range often ends just before a separator. A new engine
   // must start at the next readable entry, not wait for a nonexistent cue.
   ({int index, int offset, int? sourceOffset}) get enginePosition {
-    if (completed && _logical != null) {
+    if (completed) {
       final target = directoryIndex + 1 < directory.length
           ? directoryIndex + 1
           : directoryIndex;
+      if (_logical == null) {
+        final canonical = ReaderChapterOrder.instance.indexOfChapter(
+          book.chapters,
+          directory[target].itemId,
+        );
+        return (index: canonical, offset: 0, sourceOffset: null);
+      }
       final entry = _outline!.readable[target];
       return (index: entry.sectionIndex!, offset: 0, sourceOffset: entry.start);
     }
@@ -1582,6 +1596,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _speakingId = null;
     _cursor = offset;
     _flushing = true;
+    _retriedAfterIdle = false;
   }
 
   /// Keeps the engine queue one sentence ahead of the voice.
@@ -1609,12 +1624,14 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       final id = '${identityHashCode(this)}-${++_serial}';
       _queued[id] = range;
       final flush = _flushing || isMacOSDesktop;
-      if (flush) {
-        _flushing = false;
-        // The first utterance of a position is the one that will speak, so it
-        // owns the reader from here on: some engines never fire `onStart`, and
-        // their range callbacks would otherwise have no owner to attach to.
+      _flushing = false;
+      // A drained queue can be refilled without a flush (e.g. a role change).
+      // Engines that skip onStart still need a current sentence for ranges
+      // and for recovery if the new utterance never completes.
+      if (flush || (isAndroidPlatform && _queued.length == 1)) {
         _show(id, range);
+      }
+      if (flush) {
         // Android 15+ requires foreground eligibility before requesting audio
         // focus.
         await _notificationQueue;
@@ -1658,6 +1675,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           text,
           id,
           queue: !flush,
+          retryAfterIdle: flush && _retriedAfterIdle,
           delivery: _delivery(text, cue.line),
         );
         if (_current(token)) _syncMix(playing: true);
@@ -1920,7 +1938,16 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// reader waits for a `done` that never comes.
   void _schedulePump(int token) {
     _pumps = _pumps.then((_) => _pump(token)).catchError((Object e) async {
-      if (!closed && token == _generation) await _fail(e);
+      if (closed || token != _generation) return;
+      if (e is PlatformException && e.code == 'tts_interrupted') {
+        if (e.details == true) {
+          await _pauseForInterruption();
+        } else {
+          await _stopForFocusLoss();
+        }
+        return;
+      }
+      await _fail(e);
     });
   }
 
@@ -1988,7 +2015,16 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       return;
     }
+    final id = value['id'];
     if (value['type'] == 'engine_stopped') {
+      // Linux can report a disconnected engine without an utterance ID.
+      // Android's onStop belongs only to the utterance that was stopped.
+      if (id is String &&
+          id.isNotEmpty &&
+          id != _sampleId &&
+          !_queued.containsKey(id)) {
+        return;
+      }
       unawaited(_fail(StateError('朗读引擎已停止，请重试')));
       return;
     }
@@ -2003,7 +2039,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       return;
     }
-    final id = value['id'];
     if (id is! String) return;
     if (id == _sampleId) {
       if (value['type'] == 'done' || value['type'] == 'error') {
@@ -2015,6 +2050,19 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     // A queued utterance that has not started yet, or a callback from the
     // piece that is already behind us: neither may move the reader.
     if (range == null && id != _speakingId) return;
+    // Android plays the queue in order but some engines omit or delay onDone.
+    // A later start/done proves playback has passed the preceding sentence.
+    // Synthesis and range events can arrive early and must not retire it.
+    if (isAndroidPlatform &&
+        range != null &&
+        (value['type'] == 'start' || value['type'] == 'done')) {
+      final count = _queued.length;
+      _queued.removeWhere((_, earlier) => earlier.end <= range.start);
+      if (_queued.length != count) {
+        _retriedAfterIdle = false;
+        _speakingId = null;
+      }
+    }
     switch (value['type']) {
       case 'start':
         if (range != null) _show(id, range);
@@ -2032,6 +2080,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         _offset = _safeOffset(range.start + start);
         _publish(notification: false);
       case 'done':
+        _retriedAfterIdle = false;
         _queued.remove(id);
         if (_speakingId == id) _speakingId = null;
         if (range != null) _offset = range.end;
@@ -2049,7 +2098,30 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         }
         _schedulePump(_generation);
       case 'error':
-        unawaited(_fail(StateError('引擎朗读失败，请检查音色或网络后重试')));
+        // The Android watchdog has already flushed the idle engine. Reissue
+        // only the active sentence, once, without acquiring audio focus.
+        if (value['code'] == 'engine_timeout' &&
+            value['canRetry'] == true &&
+            isAndroidPlatform &&
+            !_retriedAfterIdle &&
+            _current(_generation) &&
+            !loading &&
+            id == _speakingId &&
+            range != null &&
+            NativePlayer.ownsRemoteOwner(_mediaOwner)) {
+          _syncMix(playing: false);
+          final restart = _text.substring(_offset, range.end).trim().isEmpty
+              ? range.start
+              : _offset;
+          _resetQueue(restart);
+          _retriedAfterIdle = true;
+          _schedulePump(++_generation);
+          return;
+        }
+        final message = value['code'] == 'engine_timeout'
+            ? '朗读引擎响应超时，点「重试」从当前位置继续'
+            : '引擎朗读失败，请检查音色或网络后重试';
+        unawaited(_fail(StateError(message)));
     }
   }
 

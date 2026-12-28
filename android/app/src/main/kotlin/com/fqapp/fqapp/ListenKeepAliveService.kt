@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -182,29 +183,38 @@ class ListenKeepAliveService : Service() {
         }
     }
 
+    private fun dispatchTransport(action: String) {
+        NativePlayerPlugin.dispatchNotificationAction(action, mapOf(EXTRA_OWNER to owner))
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action != null) {
+            // A delayed button must not stop the replacement session's service.
+            if (owner.isBlank() || intent.data?.schemeSpecificPart != owner) {
+                if (owner.isBlank()) stopSelf(startId)
+                return START_NOT_STICKY
+            }
             when (action) {
                 ACTION_PLAY, ACTION_PAUSE -> {
-                    NativePlayerPlugin.dispatchNotificationAction(
+                    dispatchTransport(
                         if (action == ACTION_PLAY) ACTION_NAME_PLAY else ACTION_NAME_PAUSE
                     )
                     return START_NOT_STICKY
                 }
 
                 ACTION_PREV -> {
-                    if (hasPrev) NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PREV)
+                    if (hasPrev) dispatchTransport(ACTION_NAME_PREV)
                     return START_NOT_STICKY
                 }
 
                 ACTION_NEXT -> {
-                    if (hasNext) NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_NEXT)
+                    if (hasNext) dispatchTransport(ACTION_NAME_NEXT)
                     return START_NOT_STICKY
                 }
 
                 ACTION_STOP -> {
-                    NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_STOP)
+                    dispatchTransport(ACTION_NAME_STOP)
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -256,7 +266,16 @@ class ListenKeepAliveService : Service() {
 
         val contentPendingIntent = contentIntent()
 
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        // Extras alone do not distinguish PendingIntents. Keep button identities
+        // stable within a session and separate across owners.
+        fun button(request: Int, action: String) = PendingIntent.getService(
+            this,
+            request,
+            Intent(this, ListenKeepAliveService::class.java)
+                .setAction(action)
+                .setData(Uri.fromParts("fqapp-listen", owner, null)),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val compactActions = 1 + (if (hasPrev) 1 else 0) + (if (hasNext) 1 else 0)
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -288,12 +307,7 @@ class ListenKeepAliveService : Service() {
         coverCache.value?.let { builder.setLargeIcon(it) }
 
         // 上一章 / 上一集
-        val prevIntent = PendingIntent.getService(
-            this,
-            REQUEST_PREV,
-            Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_PREV },
-            flags
-        )
+        val prevIntent = button(REQUEST_PREV, ACTION_PREV)
         if (hasPrev) builder.addAction(
             NotificationCompat.Action.Builder(
                 android.R.drawable.ic_media_previous,
@@ -305,14 +319,7 @@ class ListenKeepAliveService : Service() {
         // 播放 / 暂停
         val playPauseIcon = if (showPause) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseText = if (showPause) getString(R.string.listen_pause) else getString(R.string.listen_play)
-        val playPauseIntent = PendingIntent.getService(
-            this,
-            REQUEST_PLAY_PAUSE,
-            Intent(this, ListenKeepAliveService::class.java).apply {
-                action = if (showPause) ACTION_PAUSE else ACTION_PLAY
-            },
-            flags
-        )
+        val playPauseIntent = button(REQUEST_PLAY_PAUSE, if (showPause) ACTION_PAUSE else ACTION_PLAY)
         builder.addAction(
             NotificationCompat.Action.Builder(
                 playPauseIcon,
@@ -322,12 +329,7 @@ class ListenKeepAliveService : Service() {
         )
 
         // 下一章 / 下一集
-        val nextIntent = PendingIntent.getService(
-            this,
-            REQUEST_NEXT,
-            Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_NEXT },
-            flags
-        )
+        val nextIntent = button(REQUEST_NEXT, ACTION_NEXT)
         if (hasNext) builder.addAction(
             NotificationCompat.Action.Builder(
                 android.R.drawable.ic_media_next,
@@ -337,12 +339,7 @@ class ListenKeepAliveService : Service() {
         )
 
         // 关闭：暂停并撤掉常驻通知。播放中通知是 ongoing，没有这个按钮用户划不掉它。
-        val stopIntent = PendingIntent.getService(
-            this,
-            REQUEST_STOP,
-            Intent(this, ListenKeepAliveService::class.java).apply { action = ACTION_STOP },
-            flags
-        )
+        val stopIntent = button(REQUEST_STOP, ACTION_STOP)
         builder.addAction(
             NotificationCompat.Action.Builder(
                 android.R.drawable.ic_menu_close_clear_cancel,
@@ -474,16 +471,16 @@ class ListenKeepAliveService : Service() {
         mediaSession?.let { return it }
         val session = MediaSessionCompat(this, MEDIA_SESSION_TAG)
         session.setCallback(object : MediaSessionCompat.Callback() {
-            override fun onPlay() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PLAY)
+            override fun onPlay() = dispatchTransport(ACTION_NAME_PLAY)
 
-            override fun onPause() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PAUSE)
+            override fun onPause() = dispatchTransport(ACTION_NAME_PAUSE)
 
             override fun onSkipToPrevious() {
-                if (hasPrev) NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_PREV)
+                if (hasPrev) dispatchTransport(ACTION_NAME_PREV)
             }
 
             override fun onSkipToNext() {
-                if (hasNext) NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_NEXT)
+                if (hasNext) dispatchTransport(ACTION_NAME_NEXT)
             }
 
             override fun onSeekTo(pos: Long) {
@@ -498,7 +495,7 @@ class ListenKeepAliveService : Service() {
                 )
             }
 
-            override fun onStop() = NativePlayerPlugin.dispatchNotificationAction(ACTION_NAME_STOP)
+            override fun onStop() = dispatchTransport(ACTION_NAME_STOP)
         })
         session.setSessionActivity(contentIntent())
         session.isActive = true

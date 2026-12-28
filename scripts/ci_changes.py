@@ -17,6 +17,11 @@ UI_DIRS = (
     "lib/widgets/category/", "lib/widgets/search/", "lib/widgets/reader/",
 )
 UI_FILES = {
+    "lib/widgets/audio/audio_subtitle_scroller.dart",
+    "lib/widgets/audio/audio_subtitle_lines.dart",
+    "lib/pages/reader/reader_page_selection_overlay.dart",
+    "lib/pages/reader/reader_page_content.dart",
+    "lib/pages/reader/reader_page_toc.dart",
     "lib/widgets/bookshelf_card.dart", "lib/pages/library_page.dart",
     "lib/pages/settings_page.dart", "lib/widgets/settings/settings_presentation.dart",
     "lib/models/shelf_view_state.dart", "lib/services/shelf_view_store.dart",
@@ -40,13 +45,22 @@ def targets_for(path):
     if path.startswith("test/") and path.endswith(".dart"):
         # Real platform regressions (including Windows portable mode) need
         # their original runners. Only trim well-known widget/unit tests.
-        if name == "settings_player_layout_test.dart" or name.startswith(
+        if name in {
+            "settings_player_layout_test.dart", "audio_inline_subtitle_test.dart",
+            "reader_chapter_layout_test.dart", "reader_first_page_preview_test.dart",
+            "reader_selection_overlay_test.dart", "reader_toc_test.dart",
+        } or name.startswith(
             ("library_shelf_", "shelf_", "bookshelf_", "home_")
         ):
             return common
     if path.endswith(".dart"):
-        if path.startswith(("lib/widgets/desktop_", "lib/pages/desktop_")):
+        if path.startswith((
+            "lib/widgets/desktop_", "lib/pages/desktop_", "lib/widgets/reader/desktop_",
+            "lib/pages/reader/reader_page_desktop",
+        )):
             return common | {"windows", "macos", "linux"}
+        if path == "lib/widgets/reader/reader_epub_surface.dart":
+            return FULL
         if path in UI_FILES or path.startswith(UI_DIRS + (
             "lib/pages/library_shelf_", "lib/pages/library_classic_",
         )):

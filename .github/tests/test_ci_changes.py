@@ -33,6 +33,14 @@ class ScopeTest(unittest.TestCase):
                          {"format", "dart", "windows", "linux", "macos"})
         self.assertEqual(ci.plan(["test/shelf_grid_test.dart"]), {"format", "dart"})
 
+    def test_nested_widget_exceptions(self):
+        self.assertEqual(ci.plan(["lib/widgets/reader/desktop_reader_top_bar.dart"]),
+                         {"format", "dart", "windows", "linux", "macos"})
+        self.assertEqual(ci.plan(["lib/widgets/reader/reader_epub_surface.dart"]), ci.FULL)
+        self.assertEqual(ci.plan(["lib/widgets/audio/audio_subtitle_scroller.dart",
+                                  "test/audio_inline_subtitle_test.dart"]),
+                         {"format", "dart", "android", "simulator"})
+
     def test_platform_labels_are_additive(self):
         for platform in ci.PLATFORMS:
             paths = [platform + "/src/file"]

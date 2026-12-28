@@ -14,6 +14,84 @@ import 'package:fqapp/widgets/reader/reader_theme.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+    'resuming plain lines rebuilds offsets, IDs and modified paragraphs',
+    () {
+      final content = ChapterContent(
+        blocks: const [
+          ChapterParagraph('初稿'),
+          ChapterParagraph('正文有连续空格  和多码位字符 👨‍👩‍👧‍👦。', paraIndex: 1),
+        ],
+      );
+      final before = _layout(content: content);
+      final lines = ReaderResumeLines.capture(before)!;
+      final updated = ChapterContent(
+        blocks: const [
+          ChapterParagraph('调整版式前已经修改的首段。'),
+          ChapterParagraph(
+            '正文有连续空格  和多码位字符 👨‍👩‍👧‍👦。',
+            paraIndex: 22,
+            startMs: 96,
+          ),
+        ],
+      );
+      ReaderChapterLayout measure({
+        ReaderLayoutSpec? spec,
+        bool underline = false,
+        bool bubble = false,
+      }) {
+        final builder = ReaderChapterLayoutBuilder(
+          title: '第一章 山间来信',
+          content: updated,
+          spec: spec ?? before.spec,
+          resumeLines: lines,
+          underlinedParagraphs: underline ? const {22} : const {},
+          paragraphBubbles: bubble ? const {22: 2} : const {},
+          bubbleBuilder: (_, _, _) => const SizedBox.shrink(),
+        )..measureAll();
+        return builder.result!;
+      }
+
+      final resumed = measure();
+      final clean = _layout(content: updated);
+      final paragraph = resumed.blocks[2];
+      final oldLines = before.blocks[2].lines;
+      expect(paragraph.lines, same(oldLines));
+      expect(paragraph.paraIndex, 22);
+      expect(paragraph.startMs, 96);
+      expect(paragraph.start, clean.blocks[2].start);
+      expect(paragraph.legacyStart, clean.blocks[2].legacyStart);
+      expect(resumed.blocks[1].text, updated.blocks.first.readerText);
+      expect(resumed.blocks[1].lines, isNot(same(before.blocks[1].lines)));
+      expect(resumed.textLength, clean.textLength);
+      expect(resumed.contentHeight, clean.contentHeight);
+      expect(resumed.sourceOffsetForDisplay(paragraph.start), paragraph.start);
+      for (final changed in [
+        measure(underline: true),
+        measure(bubble: true),
+        measure(spec: _layout(scale: 1.5).spec),
+        measure(spec: _layout(size: const Size(280, 640)).spec),
+        measure(
+          spec: _layout(
+            preferences: before.spec.preferences.copyWith(fontSize: 36),
+          ).spec,
+        ),
+      ]) {
+        expect(changed.blocks[2].lines, isNot(same(oldLines)));
+      }
+      expect(ReaderResumeLines.capture(measure(underline: true)), isNull);
+      expect(ReaderResumeLines.capture(measure(bubble: true)), isNull);
+      expect(
+        ReaderResumeLines.capture(
+          _layout(
+            content: ChapterContent(blocks: const [ChapterCodeBlock('code')]),
+          ),
+        ),
+        isNull,
+      );
+    },
+  );
+
   test('height-only pagination matches measuring each line again', () {
     List<Object> geometry(ReaderChapterLayout layout) => [
       for (final page in layout.pages)

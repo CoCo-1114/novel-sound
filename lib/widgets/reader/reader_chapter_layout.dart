@@ -686,6 +686,47 @@ class ReaderSourceProjectionBlock {
   int get displayEnd => displayStart + displayText.length;
 }
 
+/// A previous visit can supply line breaks, never an old page, span or
+/// callback. The new builder still constructs the source map and paginates
+/// using the new reading anchor.
+class ReaderResumeLines {
+  ReaderResumeLines._(this._spec, this._paragraphs);
+
+  final ReaderLayoutSpec _spec;
+  final List<(String, List<ReaderTextLine>)> _paragraphs;
+
+  static ReaderResumeLines? capture(ReaderChapterLayout layout) {
+    final spec = layout.spec;
+    // Bound all three independent costs: UTF-16 text, paragraphs and lines.
+    if (!spec.paged ||
+        spec.isVertical ||
+        layout.textLength > 1 << 20 ||
+        layout.blocks.length > 16384) {
+      return null;
+    }
+    var lineCount = 0;
+    final paragraphs = <(String, List<ReaderTextLine>)>[];
+    for (final block in layout.blocks.skip(1)) {
+      lineCount += block.lines.length;
+      if (lineCount > 49152 ||
+          !block.isProse ||
+          block.hasBubble ||
+          block.underlined ||
+          block.ruleMatches.isNotEmpty) {
+        return null;
+      }
+      paragraphs.add((block.text, block.lines));
+    }
+    return ReaderResumeLines._(spec, paragraphs);
+  }
+
+  List<ReaderTextLine>? _lookup(int index, String text) {
+    if (index <= 0 || index > _paragraphs.length) return null;
+    final (previous, lines) = _paragraphs[index - 1];
+    return text == previous ? lines : null;
+  }
+}
+
 /// Resumable counterpart of the [ReaderChapterLayout] factory.
 ///
 /// The synchronous factory measures every paragraph in one go, which is where
@@ -709,7 +750,13 @@ class ReaderChapterLayoutBuilder {
     this.inlineImageHeight = .65,
     this.bubbleBuilder,
     this.ordinalParagraphIdeas = false,
+    ReaderResumeLines? resumeLines,
   }) {
+    if (resumeLines != null &&
+        !resumeLines._spec.differsForRender(spec) &&
+        inlineImages.isEmpty) {
+      _resumeLines = resumeLines;
+    }
     final source = replacement?.source ?? content;
     // Never give an image an explicit text id or a duplicate cache id.
     if (allowImageBubbles &&
@@ -821,6 +868,7 @@ class ReaderChapterLayoutBuilder {
   late final int characterRuleRevision;
 
   final List<ReaderContentBlock> _blocks = <ReaderContentBlock>[];
+  ReaderResumeLines? _resumeLines;
   int _elementIndex = 0;
   int _sourceOffset = 0;
   int _offset = 0;
@@ -1015,6 +1063,7 @@ class ReaderChapterLayoutBuilder {
               underlineColor: underlineColor,
               underlineUsesThemeColor: underlineUsesThemeColor,
               ruleResolver: _ruleResolver,
+              resumeLines: _resumeLines,
             );
       _blocks.add(block);
       // An absent title contributes neither text nor a leading newline.
@@ -2052,6 +2101,7 @@ class ReaderChapterLayout {
     Color? underlineColor,
     bool underlineUsesThemeColor = false,
     ReaderRuleResolver? ruleResolver,
+    ReaderResumeLines? resumeLines,
   }) {
     final title = index == 0;
     if (title) {
@@ -2188,7 +2238,13 @@ class ReaderChapterLayout {
         ruleMatches: ruleMatches,
       );
     }
-    if (text.isEmpty) {
+    // The title, decorated text and placeholders require a fresh painter.
+    // Only line geometry is reused. Even identical text can now have a new
+    // source offset, paragraph ID, timeline or surrounding rule context.
+    final cached = !underlined && bubbleCount == null && ruleMatches.isEmpty
+        ? resumeLines?._lookup(index, text)
+        : null;
+    if (text.isEmpty || cached != null) {
       return ReaderContentBlock(
         documentText: documentText,
         ruleContextStart: ruleContextStart,
@@ -2197,10 +2253,10 @@ class ReaderChapterLayout {
         start: start,
         legacyStart: legacyStart,
         top: top,
-        height: 0,
+        height: cached?.lastOrNull?.bottom ?? 0,
         span: span,
         align: align,
-        lines: const [],
+        lines: cached ?? const [],
         paraIndex: paraIndex,
         bubbleParaIndex: bubbleParaIndex,
         textId: textId,

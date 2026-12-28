@@ -7,6 +7,9 @@ import 'package:flutter/widgets.dart';
 
 import '../../services/reader_preferences.dart';
 
+Future<ui.Image> _capturePage(RenderRepaintBoundary boundary, double ratio) =>
+    boundary.toImage(pixelRatio: ratio);
+
 /// A stationary pair of page surfaces, with a separately compiled effect.
 /// The two textures are captured once per turn, never on animation ticks.
 class ReaderPageRipple extends StatefulWidget {
@@ -18,6 +21,7 @@ class ReaderPageRipple extends StatefulWidget {
     required this.forward,
     required this.onReady,
     required this.style,
+    @visibleForTesting this.capturePage = _capturePage,
     this.originY = 0.5,
     this.backgroundColor = const Color(0xFFFFFFFF),
   });
@@ -32,6 +36,7 @@ class ReaderPageRipple extends StatefulWidget {
   /// Touch height in page coordinates. Edge touches bow the advancing rim.
   final double originY;
   final VoidCallback onReady;
+  final Future<ui.Image> Function(RenderRepaintBoundary, double) capturePage;
 
   static final _programs = <ReaderPageTurnStyle, Future<ui.FragmentProgram>>{};
 
@@ -110,8 +115,8 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
       // release a successful snapshot if the other one fails.
       final images = await Future.wait<ui.Image>(
         [
-          Future<ui.Image>.sync(() => oldBoundary.toImage(pixelRatio: ratio)),
-          Future<ui.Image>.sync(() => newBoundary.toImage(pixelRatio: ratio)),
+          Future<ui.Image>.sync(() => widget.capturePage(oldBoundary, ratio)),
+          Future<ui.Image>.sync(() => widget.capturePage(newBoundary, ratio)),
         ],
         eagerError: false,
         cleanUp: (image) => image.dispose(),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -8,6 +9,17 @@ import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
 
 const _width = 120;
 const _height = 216;
+
+Widget _turnFrame(Key boundary, ReaderPageRipple turn) => Directionality(
+  textDirection: TextDirection.ltr,
+  child: Center(
+    child: SizedBox(
+      width: _width.toDouble(),
+      height: _height.toDouble(),
+      child: RepaintBoundary(key: boundary, child: turn),
+    ),
+  ),
+);
 
 Future<ui.Image> _surface(ui.Paint paint) async {
   final recorder = ui.PictureRecorder();
@@ -76,25 +88,16 @@ void main() {
 
     Future<void> show(Animation<double> progress, Color paper) async {
       await tester.pumpWidget(
-        Directionality(
-          textDirection: TextDirection.ltr,
-          child: Center(
-            child: SizedBox(
-              width: _width.toDouble(),
-              height: _height.toDouble(),
-              child: RepaintBoundary(
-                key: boundary,
-                child: ReaderPageRipple(
-                  key: const ValueKey('same-chapter-turn'),
-                  style: style,
-                  progress: progress,
-                  forward: true,
-                  outgoing: ColoredBox(color: paper),
-                  incoming: const ColoredBox(color: Color(0xffeeeeee)),
-                  onReady: () => ready.add(progress),
-                ),
-              ),
-            ),
+        _turnFrame(
+          boundary,
+          ReaderPageRipple(
+            key: const ValueKey('same-chapter-turn'),
+            style: style,
+            progress: progress,
+            forward: true,
+            outgoing: ColoredBox(color: paper),
+            incoming: const ColoredBox(color: Color(0xffeeeeee)),
+            onReady: () => ready.add(progress),
           ),
         ),
       );
@@ -122,6 +125,76 @@ void main() {
     addTearDown(expected!.dispose);
     await expectLater(find.byKey(boundary), matchesReferenceImage(expected));
   });
+
+  for (final failOldCapture in [false, true]) {
+    testWidgets(
+      'a late ${failOldCapture ? 'failed' : 'successful'} capture cannot replace a newer turn',
+      (tester) async {
+        const style = ReaderPageTurnStyle.ink;
+        await tester.runAsync(() => ReaderPageRipple.preload(style));
+        final first = AnimationController(vsync: tester);
+        final second = AnimationController(vsync: tester);
+        addTearDown(first.dispose);
+        addTearDown(second.dispose);
+        final ready = <Animation<double>>[];
+        final pending = <Completer<ui.Image>>[];
+        final boundary = GlobalKey();
+        Future<void> show(Animation<double> progress) async {
+          await tester.pumpWidget(
+            _turnFrame(
+              boundary,
+              ReaderPageRipple(
+                key: const ValueKey('same-chapter-turn'),
+                style: style,
+                progress: progress,
+                forward: true,
+                outgoing: const SizedBox.expand(),
+                incoming: const SizedBox.expand(),
+                onReady: () => ready.add(progress),
+                capturePage: (_, _) {
+                  final result = Completer<ui.Image>();
+                  pending.add(result);
+                  return result.future;
+                },
+              ),
+            ),
+          );
+          // The shared shader Future was created outside the fake clock.
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+
+        final white = await tester.runAsync(
+          () => _surface(ui.Paint()..color = const Color(0xffffffff)),
+        );
+        final black = await tester.runAsync(
+          () => _surface(ui.Paint()..color = const Color(0xff000000)),
+        );
+        addTearDown(white!.dispose);
+        addTearDown(black!.dispose);
+        await show(first);
+        expect(pending, hasLength(2));
+        await show(second);
+        expect(pending, hasLength(4));
+        pending[2].complete(white.clone());
+        pending[3].complete(white.clone());
+        await tester.pump();
+        expect(ready, [second]);
+
+        final stale = black.clone();
+        pending[0].complete(stale);
+        if (failOldCapture) {
+          pending[1].completeError(StateError('stale capture failed'));
+        } else {
+          pending[1].complete(black.clone());
+        }
+        await tester.pump();
+        expect(stale.debugDisposed, isTrue);
+        expect(ready, [second]);
+        await expectLater(find.byKey(boundary), matchesReferenceImage(white));
+      },
+    );
+  }
 
   test(
     'ink has the sharpest irregular edge, mist is softer and the wipe stays straight',

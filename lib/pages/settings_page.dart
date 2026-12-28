@@ -337,15 +337,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               _effectsItem(),
-              if (isAndroidPlatform)
-                SettingsItem(
-                  id: SettingsItemId.rendererCompatibility,
-                  icon: Icons.display_settings_outlined,
-                  title: '兼容渲染模式',
-                  subtitle: '遇到花屏或闪烁时可开启',
-                  keywords: const ['竖纹', '黑线', '图形', 'GPU', 'Impeller'],
-                  rowBuilder: (_) => const _RendererCompatibilityRow(),
-                ),
               _themeTransitionItem(),
               if (!AppStyleTokens.of(context).isArchive)
                 _shelfHeaderStyleItem(),
@@ -357,6 +348,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 systemBrightness: MediaQuery.platformBrightnessOf(context),
               ))
                 _oledModeItem(),
+              if (isAndroidPlatform)
+                SettingsItem(
+                  id: SettingsItemId.rendererCompatibility,
+                  icon: Icons.display_settings_outlined,
+                  title: '兼容渲染模式',
+                  subtitle: '遇到花屏或闪烁时可开启',
+                  keywords: const ['竖纹', '黑线', '图形', 'GPU', 'Impeller'],
+                  rowBuilder: (_) => const _RendererCompatibilityRow(),
+                ),
             ],
           ),
         ],
@@ -1891,6 +1891,7 @@ class _RendererCompatibilityRow extends StatefulWidget {
 
 class _RendererCompatibilityRowState extends State<_RendererCompatibilityRow> {
   RendererCompatibility? _setting;
+  Timer? _readTimeout;
   bool _readFailed = false;
   bool _saving = false;
 
@@ -1900,14 +1901,34 @@ class _RendererCompatibilityRowState extends State<_RendererCompatibilityRow> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _readTimeout?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (_readTimeout?.isActive ?? false) return;
     if (_readFailed) setState(() => _readFailed = false);
+    // Each attempt owns its timer. Ignore replies after a timeout or disposal,
+    // even if a retry has already started.
+    final timeout = _readTimeout = Timer(rendererProbeTimeout, () {
+      setState(() => _readFailed = true);
+    });
     try {
       final setting = await getRendererCompatibility();
-      if (mounted) setState(() => _setting = setting);
+      if (timeout.isActive) setState(() => _setting = setting);
     } catch (_) {
-      if (mounted) setState(() => _readFailed = true);
+      if (timeout.isActive) setState(() => _readFailed = true);
+    } finally {
+      timeout.cancel();
     }
+  }
+
+  void _notify(String message) {
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _save(bool enabled) async {
@@ -1917,15 +1938,9 @@ class _RendererCompatibilityRowState extends State<_RendererCompatibilityRow> {
       await setRendererCompatibility(enabled);
       if (!mounted) return;
       setState(() => _setting = (enabled: enabled, automatic: false));
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('完全退出应用再打开后，将${enabled ? '开启' : '关闭'}兼容渲染模式')),
-      );
+      _notify('完全退出应用再打开后，将${enabled ? '开启' : '关闭'}兼容渲染模式');
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('未能保存兼容渲染设置，请重试')));
-      }
+      if (mounted) _notify('未能保存兼容渲染设置，请重试');
     } finally {
       if (mounted) setState(() => _saving = false);
     }

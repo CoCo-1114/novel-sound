@@ -58,9 +58,9 @@ const MethodChannel _rendererChannel = MethodChannel('fqapp/renderer');
 typedef RendererCompatibility = ({bool enabled, bool automatic});
 
 Future<RendererCompatibility> getRendererCompatibility() async {
-  final result = await _rendererChannel
-      .invokeMapMethod<String, bool>('getRendererCompatibility')
-      .timeout(rendererProbeTimeout);
+  final result = await _rendererChannel.invokeMapMethod<String, bool>(
+    'getRendererCompatibility',
+  );
   if (result case {
     'enabled': final bool enabled,
     'automatic': final bool automatic,
@@ -71,9 +71,12 @@ Future<RendererCompatibility> getRendererCompatibility() async {
 }
 
 Future<void> setRendererCompatibility(bool enabled) async {
-  final saved = await _rendererChannel
-      .invokeMethod<bool>('setRendererCompatibility', enabled)
-      .timeout(rendererProbeTimeout);
+  // A Dart timeout cannot cancel a queued Android commit. Wait for the
+  // result so a slow, successful write is never reported as a failure.
+  final saved = await _rendererChannel.invokeMethod<bool>(
+    'setRendererCompatibility',
+    enabled,
+  );
   if (saved != true) throw StateError('Renderer preference not saved');
 }
 

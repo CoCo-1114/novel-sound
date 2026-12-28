@@ -23,6 +23,7 @@ import '../services/platform_capabilities.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/startup_preferences.dart';
 import '../services/desktop_platform.dart';
+import '../services/desktop_volume_boost.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
@@ -46,6 +47,7 @@ import '../widgets/settings/settings_archive_rows.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/settings/settings_home_list.dart';
 import '../widgets/settings/settings_presentation.dart';
+import '../widgets/settings/video_gain_dialog.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'about_page.dart';
 import 'app_lock_settings_page.dart';
@@ -481,6 +483,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   if (dramaVisible) ...[
                     if (!isMediaDesktop) _playerLayoutItem(),
                     _muteWhenColdStartItem(),
+                    if (isMediaDesktop) _videoGainItem(),
                     if (isAndroidPlatform) ...[
                       _dramaPreloadItem(),
                       _dramaPreloadItem(wifiOnly: true),
@@ -1270,7 +1273,7 @@ class _SettingsPageState extends State<SettingsPage> {
     keywords: const ['听书', '朗读', '声音', '人声', '语音'],
     trailingBuilder: (context) => ListenableBuilder(
       listenable: AudioPreferences.instance.defaultVoice,
-      builder: (context, _) => _DefaultVoiceTrailing(
+      builder: (context, _) => _MediaSettingTrailing(
         label: AudioPreferences.instance.defaultVoice.value.label,
       ),
     ),
@@ -1679,6 +1682,20 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
+  SettingsItem _videoGainItem() => SettingsItem(
+    id: SettingsItemId.videoVolumeBoost,
+    icon: CupertinoIcons.volume_up,
+    title: '音量增强',
+    subtitle: '调整视频播放音量，不影响听书和朗读',
+    keywords: const ['短剧', '声音', '增益', '分贝', 'dB'],
+    trailingBuilder: (_) => ValueListenableBuilder<int>(
+      valueListenable: DesktopVideoGain.instance,
+      builder: (context, db, _) =>
+          _MediaSettingTrailing(label: db == 0 ? '关闭' : '+$db dB'),
+    ),
+    onTap: (context, _) => showVideoGainDialog(context),
+  );
+
   /// 视频解码器（issue #92）：硬解异常的机型可以手动切软解。
   ///
   /// 只有**新起的播放器**会采用新设置——ExoPlayer 的 renderer 在 build 时
@@ -1764,10 +1781,10 @@ class _BackendRouteTrailing extends StatelessWidget {
   }
 }
 
-class _DefaultVoiceTrailing extends StatelessWidget {
+class _MediaSettingTrailing extends StatelessWidget {
   final String label;
 
-  const _DefaultVoiceTrailing({required this.label});
+  const _MediaSettingTrailing({required this.label});
 
   @override
   Widget build(BuildContext context) {

@@ -17,6 +17,7 @@ import 'widgets/desktop_shell_scope.dart';
 import 'services/native_player.dart';
 import 'services/desktop_platform.dart';
 import 'services/desktop_listening_volume.dart';
+import 'services/desktop_volume_boost.dart';
 import 'services/platform_capabilities.dart';
 import 'services/platform_channel.dart';
 
@@ -444,6 +445,7 @@ Future<void> _loadLocalData() async {
     // Apply the saved visibility before any shell pages mount.
     DramaFeaturePreferences.instance.load(sp);
     DramaMutePreferences.instance.loadFrom(sp);
+    if (isMediaDesktop) DesktopVideoGain.instance.loadFrom(sp);
     DramaOrientation.load(sp);
     // Load startup default page & auto-resume after drama visibility so hidden
     // entry fallback resolves cleanly on the very first shell frame.

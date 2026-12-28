@@ -80,6 +80,8 @@ jobs:
             test/desktop_platform_test.dart
             test/desktop_detail_layout_test.dart
             test/desktop_video_layout_test.dart
+            test/desktop_volume_boost_test.dart
+            test/desktop_video_gain_test.dart
           )
           flutter test --no-pub "${tests[@]}"
       - name: Build universal app, check architectures and package

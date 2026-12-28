@@ -10,6 +10,7 @@ import 'package:fqapp/pages/system_tts_settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/desktop_volume_boost.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/drama_mute_preferences.dart';
 import 'package:fqapp/services/player_layout_preferences.dart';
@@ -149,6 +150,7 @@ void main() {
       );
 
       expect(find.text('开启应用时默认静音'), findsOneWidget);
+      expect(find.text('音量增强'), findsNothing);
       final muteRow = tester
           .widgetList<SettingsToggleRow>(find.byType(SettingsToggleRow))
           .singleWhere((row) => row.title == '开启应用时默认静音');
@@ -403,6 +405,59 @@ void main() {
       }
     });
   }
+
+  testWidgets('桌面短剧设置支持手输增益、取消、预设、范围校验和关闭', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final prefs = await SharedPreferences.getInstance();
+    DesktopVideoGain.instance.loadFrom(prefs);
+    final enabled = DramaFeaturePreferences.instance.enabled;
+    final previous = enabled.value;
+    enabled.value = true;
+    addTearDown(() => enabled.value = previous);
+    try {
+      await mountSettings(tester, window: const Size(1280, 800));
+      await tester.tap(find.byKey(const ValueKey('settings-entry-听书与短剧')));
+      await tester.pumpAndSettle();
+      final row = find.text('音量增强');
+      final input = find.byKey(const ValueKey('video-gain-input'));
+      Future<void> edit() async {
+        await tester.ensureVisible(row);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(input, findsOneWidget);
+      }
+
+      await edit();
+      for (final value in ['', '-1', '5.5', '13', '0xA']) {
+        await tester.enterText(input, value);
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(find.text('请输入 0～12 的整数'), findsOneWidget);
+        expect(prefs.containsKey(DesktopVideoGain.key), isFalse);
+      }
+      await tester.enterText(input, '8');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.text('+8 dB'), findsOneWidget);
+      expect(prefs.getInt(DesktopVideoGain.key), 8);
+      await edit();
+      await tester.tap(find.text('+6'));
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(prefs.getInt(DesktopVideoGain.key), 8);
+      await edit();
+      await tester.tap(find.text('关闭').last);
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(prefs.getInt(DesktopVideoGain.key), 0);
+      expect(find.text('+8 dB'), findsNothing);
+      enabled.value = false;
+      await tester.pumpAndSettle();
+      expect(row, findsNothing);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 
   testWidgets('桌面端不提供播放页布局入口', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;

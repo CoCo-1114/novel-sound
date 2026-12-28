@@ -421,6 +421,8 @@ class _ExpressiveRankCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final meta = _rankMeta(item);
+    final light = HomePalette.of(context).useLightExpressive(context);
+    final inset = light ? 12.0 : 19.0;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -428,18 +430,30 @@ class _ExpressiveRankCover extends StatelessWidget {
           _rankPlaceholder(scheme)
         else
           StoryCover(item: item, cacheWidth: 360),
-        const DecoratedBox(
+        DecoratedBox(
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.transparent,
-                Color(0x26000000),
-                Color(0xED000000),
-              ],
-              stops: [0, .36, 1],
-            ),
+            gradient: light
+                ? const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Color(0x8C000000),
+                      Color(0xBF000000),
+                      Color(0xD9000000),
+                    ],
+                    stops: [.40, .64, .84, 1],
+                  )
+                : const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Color(0x26000000),
+                      Color(0xED000000),
+                    ],
+                    stops: [0, .36, 1],
+                  ),
           ),
         ),
         PositionedDirectional(
@@ -466,8 +480,8 @@ class _ExpressiveRankCover extends StatelessWidget {
           ),
         ),
         PositionedDirectional(
-          start: 19,
-          end: 19,
+          start: inset,
+          end: inset,
           bottom: 14,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -476,11 +490,11 @@ class _ExpressiveRankCover extends StatelessWidget {
                 item.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   color: Colors.white,
-                  fontSize: 15,
-                  height: 1.3,
-                  fontWeight: FontWeight.w700,
+                  fontSize: light ? 14 : 15,
+                  height: light ? 1.22 : 1.3,
+                  fontWeight: light ? FontWeight.w600 : FontWeight.w700,
                 ),
               ),
               if (meta.isNotEmpty) ...[
@@ -489,9 +503,11 @@ class _ExpressiveRankCover extends StatelessWidget {
                   meta,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFFECECEC),
-                    fontSize: 12,
+                  style: TextStyle(
+                    color: light
+                        ? const Color(0xFFDADADA)
+                        : const Color(0xFFECECEC),
+                    fontSize: light ? 11 : 12,
                     height: 1.2,
                   ),
                 ),

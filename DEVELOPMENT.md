@@ -580,7 +580,7 @@ MuMu 实例 `0` / Android 12 / `127.0.0.1:16385` 已在公共修复包 `a9e68a0d
 <details>
 <summary>用 Python 3 复算表格</summary>
 
-[逐轮计时 CSV](.github/pr-assets/10wh-mumu-samples.csv) 每行记录一次进程内一项操作的计时。`run` 为各套件的运行顺序，`us_1` 至 `us_9` 按采样顺序记录去掉预热后的微秒数，空字段无样本。在仓库根目录运行以下代码可复核已有统计。
+[逐轮计时 CSV](docs/benchmarks/10wh-mumu-samples.csv) 每行记录一次进程内一项操作的计时。`run` 为各套件的运行顺序，`us_1` 至 `us_9` 按采样顺序记录去掉预热后的微秒数，空字段无样本。在仓库根目录运行以下代码可复核已有统计。
 
 ```python
 import csv
@@ -588,7 +588,7 @@ from collections import defaultdict
 from statistics import median
 
 data = defaultdict(list)
-with open(".github/pr-assets/10wh-mumu-samples.csv", encoding="utf-8", newline="") as f:
+with open("docs/benchmarks/10wh-mumu-samples.csv", encoding="utf-8", newline="") as f:
     for row in csv.DictReader(f):
         key = row["suite"], row["operation"], row["variant"]
         data[key].extend(int(v) for k, v in row.items() if k.startswith("us_") and v)

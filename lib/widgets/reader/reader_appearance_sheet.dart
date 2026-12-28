@@ -14,7 +14,6 @@ import '../../services/reader_device.dart';
 import '../../services/reader_background_library.dart';
 import 'settings/reader_background_gallery.dart';
 import '../../services/reader_preferences.dart';
-import '../../services/reader_config_values.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../system_insets_scope.dart';
 import '../wenku/wenku_ui.dart';
@@ -311,21 +310,6 @@ class _ReaderAppearanceSheetState
     );
   }
 
-  ReaderConfigValues _themeStyle(ReaderThemePreset theme) {
-    final suffix = theme.isEink
-        ? 'EInk'
-        : theme.isDark
-        ? 'Night'
-        : '';
-    return value.style.remove(['textColor$suffix']).update({
-      'bgType$suffix': 0,
-      'bgStr$suffix':
-          '#${theme.backgroundColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
-      'textAccentColor$suffix':
-          '#${theme.accentColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
-    });
-  }
-
   Future<void> _openGallery({String? modeSuffix, VoidCallback? refresh}) async {
     if (_backgroundLocked) return;
     _flushAll();
@@ -372,13 +356,7 @@ class _ReaderAppearanceSheetState
   }
 
   void _disableBackgroundImage() {
-    _apply(
-      value.copyWith(
-        useCustomImage: false,
-        clearCustomImagePath: true,
-        style: _themeStyle(value.themePreset),
-      ),
-    );
+    _apply(value.selectPaperPreset(value.themePreset));
     flushPreferences();
   }
 
@@ -751,14 +729,7 @@ class _ReaderAppearanceSheetState
         key: ValueKey('reader-theme-${choice.name}'),
         onTap: _backgroundLocked
             ? null
-            : () => _apply(
-                value.copyWith(
-                  themePreset: choice,
-                  clearCustomBackground: true,
-                  useCustomImage: false,
-                  style: _themeStyle(choice),
-                ),
-              ),
+            : () => _apply(value.selectPaperPreset(choice)),
         borderRadius: BorderRadius.circular(diameter / 2),
         child: Container(
           width: diameter,
@@ -1660,14 +1631,7 @@ class _ReaderAppearanceSheetState
                           value.customBackgroundColor == null)),
               onPressed: _backgroundLocked
                   ? null
-                  : () => _apply(
-                      value.copyWith(
-                        themePreset: choice,
-                        clearCustomBackground: true,
-                        useCustomImage: false,
-                        style: _themeStyle(choice),
-                      ),
-                    ),
+                  : () => _apply(value.selectPaperPreset(choice)),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

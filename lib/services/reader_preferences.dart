@@ -110,6 +110,10 @@ enum ReaderColumnMode {
   };
 }
 
+/// The first four indices are the portable doubleHorizontalPage values.
+/// The other layouts retain the desktop width thresholds on older profiles.
+enum ReaderPageSpread { single, dual, landscape, tablet, auto, wide }
+
 @immutable
 class ReaderPreferences {
   Iterable<String> get backgroundPaths sync* {
@@ -401,17 +405,49 @@ class ReaderPreferences {
       ? 2
       : 0;
 
+  ReaderPageSpread get pageSpread {
+    final mode = style.values['doubleHorizontalPage'];
+    if (mode is num && mode.isFinite) {
+      final index = mode.toInt();
+      return index >= 0 && index <= 3
+          ? ReaderPageSpread.values[index]
+          : ReaderPageSpread.single;
+    }
+    return switch (columnMode) {
+      ReaderColumnMode.single => ReaderPageSpread.single,
+      ReaderColumnMode.dual => ReaderPageSpread.wide,
+      ReaderColumnMode.auto => ReaderPageSpread.auto,
+    };
+  }
+
+  ReaderColumnMode get effectiveColumnMode => switch (pageSpread) {
+    ReaderPageSpread.single => ReaderColumnMode.single,
+    ReaderPageSpread.dual || ReaderPageSpread.wide => ReaderColumnMode.dual,
+    _ => ReaderColumnMode.auto,
+  };
+
+  ReaderPreferences withPageSpread(ReaderPageSpread spread) => switch (spread) {
+    ReaderPageSpread.auto || ReaderPageSpread.wide => copyWith(
+      columnMode: spread == ReaderPageSpread.auto
+          ? ReaderColumnMode.auto
+          : ReaderColumnMode.dual,
+      style: style.remove(['doubleHorizontalPage']),
+    ),
+    _ => copyWith(style: style.update({'doubleHorizontalPage': spread.index})),
+  };
+
   int columnsFor(Size viewport) {
     if (textLayoutMode == ReaderTextLayoutMode.vertical) return 1;
     if (pageMode == ReaderPageMode.scroll) return 1;
-    final mode = style.values['doubleHorizontalPage'];
-    if (mode is! num) return columnMode.resolveColumns(viewport);
     final landscape = viewport.width > viewport.height;
-    return switch (mode.toInt()) {
-      1 => 2,
-      2 => landscape ? 2 : 1,
-      3 => viewport.shortestSide >= 600 || landscape ? 2 : 1,
-      _ => 1,
+    return switch (pageSpread) {
+      ReaderPageSpread.auto ||
+      ReaderPageSpread.wide => columnMode.resolveColumns(viewport),
+      ReaderPageSpread.dual => 2,
+      ReaderPageSpread.landscape => landscape ? 2 : 1,
+      ReaderPageSpread.tablet =>
+        viewport.shortestSide >= 600 || landscape ? 2 : 1,
+      ReaderPageSpread.single => 1,
     };
   }
 

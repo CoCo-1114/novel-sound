@@ -811,6 +811,7 @@ void main() {
     expect(session.playing.value, isFalse);
     expect(session.wantsPlay, isTrue, reason: 'EOF must remain replayable');
     expect(store.entry?['episodeId'], 'a-3');
+    expect(store.entry?['author'], '演员');
     expect(store.entry?['episode'], 2);
     expect(
       store.entry?['position'],

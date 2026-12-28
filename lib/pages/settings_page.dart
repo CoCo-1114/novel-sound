@@ -1459,7 +1459,9 @@ class _SettingsPageState extends State<SettingsPage> {
     id: SettingsItemId.startupTab,
     icon: CupertinoIcons.home,
     title: '启动默认页',
-    subtitle: '应用启动时默认进入首页、书架或短剧；入口隐藏时自动回退书架',
+    subtitle: isWindowsDesktop
+        ? '选择首页、沉浸首页、短剧或书架，重启后生效'
+        : '应用启动时默认进入首页、书架或短剧；入口隐藏时自动回退书架',
     rowBuilder: (context) => ListenableBuilder(
       listenable: Listenable.merge([
         StartupPreferences.instance.defaultPage,
@@ -1479,6 +1481,8 @@ class _SettingsPageState extends State<SettingsPage> {
           valueLabel: effective.label,
           options: {
             if (tabs.contains(0)) StartupPage.home: StartupPage.home.label,
+            if (isWindowsDesktop)
+              StartupPage.immersive: StartupPage.immersive.label,
             StartupPage.shelf: StartupPage.shelf.label,
             if (tabs.contains(1)) StartupPage.drama: StartupPage.drama.label,
           },

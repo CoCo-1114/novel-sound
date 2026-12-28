@@ -3157,6 +3157,7 @@ class _DetailPageState extends State<DetailPage> {
     }
     final page = switch (widget.item.kind) {
       'video' || 'manju' => PlayerPage(
+        author: widget.item.author,
         bookId: _contentId,
         kind: widget.item.kind,
         title: widget.item.title,

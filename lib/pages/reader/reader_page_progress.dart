@@ -786,8 +786,14 @@ extension _ReaderPageProgress on _ReaderPageState {
       }
     }
     final listeningTime = _listeningCheckpoint?.time;
+    final author = [widget.bookDetail?.author.name, item?.author, _bookAuthor]
+        .whereType<String>()
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .firstOrNull;
     final entry = {
       'id': widget.bookId,
+      'author': ?author,
       'kind': 'book',
       'title': widget.title,
       'bookId': widget.bookId,

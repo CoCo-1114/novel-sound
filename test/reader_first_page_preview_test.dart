@@ -1,4 +1,6 @@
+import 'package:flutter/services.dart' show JSONMessageCodec, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -140,6 +142,85 @@ void main() {
       pager.layout.pages[pager.pageIndex].end,
       greaterThanOrEqualTo(12000),
     );
+  });
+
+  testWidgets('reopening restores the latest anchor and releases old lines', (
+    tester,
+  ) async {
+    final store = MemoryReaderStore();
+    Future<ReaderPagedView> open({Chapter? chapter}) async {
+      await pumpReaderWidget(
+        tester,
+        ProviderScope(
+          child: MaterialApp(home: _reader(store, chapter: chapter)),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      return tester.widget<ReaderPagedView>(_pager);
+    }
+
+    Future<void> leave() async {
+      await tester.pumpWidget(
+        const ProviderScope(child: MaterialApp(home: SizedBox.shrink())),
+      );
+      await pumpReaderAndSettle(tester);
+    }
+
+    final initial = (await open()).layout;
+    await leave();
+    final middle = initial.pages.length ~/ 2;
+    final anchor = initial.pages[middle].start;
+    store.entry = {
+      ...store.entry!,
+      'positionVersion': 2,
+      'textOffset': initial.sourceOffsetForDisplay(anchor),
+    };
+    final resumed = await open();
+    expect(resumed.pageIndex, middle);
+    expect(
+      _fragments(resumed.layout.pages[middle]),
+      _fragments(initial.pages[middle]),
+    );
+    expect(resumed.layout.blocks[2], isNot(same(initial.blocks[2])));
+    expect(resumed.layout.blocks[2].lines, same(initial.blocks[2].lines));
+    final rect = tester.getRect(_pager);
+    await tester.tapAt(Offset(rect.right - 40, rect.center.dy));
+    await pumpReaderAndSettle(tester);
+    await leave();
+    final next = initial.pages[middle + 1].start;
+    expect(store.entry?['textOffset'], initial.sourceOffsetForDisplay(next));
+
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.system.name,
+      const JSONMessageCodec().encodeMessage({'type': 'memoryPressure'}),
+      (_) {},
+    );
+    final fresh = await open();
+    expect(fresh.pageIndex, middle + 1);
+    expect(fresh.layout.blocks[2].lines, isNot(same(initial.blocks[2].lines)));
+    await leave();
+    await tester.pump(const Duration(minutes: 1));
+    final expired = await open();
+    expect(
+      expired.layout.blocks[2].lines,
+      isNot(same(fresh.layout.blocks[2].lines)),
+    );
+    expect(expired.pageIndex, middle + 1);
+    await leave();
+    final revised = await open(
+      chapter: Chapter(
+        itemId: _chapter.itemId,
+        title: _chapter.title,
+        volumeName: _chapter.volumeName,
+        version: 'updated',
+      ),
+    );
+    expect(
+      revised.layout.blocks[2].lines,
+      isNot(same(expired.layout.blocks[2].lines)),
+    );
+    expect(revised.pageIndex, middle + 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

@@ -77,6 +77,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
 
   /// Layouts measured ahead of time (in slices) for neighbouring chapters.
   final _preparedLayouts = <String, _PreparedChapterLayout>{};
+  late final _ReaderResumeCache? _resumeCache;
+  late final int? _resumeGeneration;
   _PreparedLayoutJob? _preparedLayoutJob;
 
   /// Foreground chapter measurement spread over frames after a chapter switch
@@ -420,6 +422,74 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _ideasSheetOpen = false;
 
   DateTime _desktopWheelAt = DateTime.fromMillisecondsSinceEpoch(0);
+}
+
+final _readerResumeCacheProvider = Provider<_ReaderResumeCache>((ref) {
+  final cache = _ReaderResumeCache();
+  ref.onDispose(cache.dispose);
+  return cache;
+});
+
+/// One handoff between reader routes. Nothing here owns a route, builder,
+/// callback or progress record. A new visit must load its own chapter first.
+class _ReaderResumeCache with WidgetsBindingObserver {
+  _ReaderResumeCache() {
+    WidgetsBinding.instance.addObserver(this);
+    PaintingBinding.instance.systemFonts.addListener(_clear);
+    AppLocaleService.instance.preference.addListener(_clear);
+  }
+
+  // A font change or memory warning during the visit must not resurrect the
+  // invalidated measurements when the user leaves the reader.
+  int generation = 0;
+  (String, String, String)? _key;
+  ReaderResumeLines? _lines;
+  Timer? _expiry;
+
+  void remember(String bookId, Chapter chapter, ReaderChapterLayout layout) {
+    _discard();
+    _lines = ReaderResumeLines.capture(layout);
+    if (_lines == null) return;
+    _key = (bookId, chapter.itemId, chapter.version);
+    _expiry = Timer(const Duration(minutes: 1), _discard);
+  }
+
+  ReaderResumeLines? take(String bookId, Chapter chapter) {
+    final matches = _key == (bookId, chapter.itemId, chapter.version);
+    final lines = matches ? _lines : null;
+    _discard();
+    return lines;
+  }
+
+  void _discard() {
+    _expiry?.cancel();
+    _expiry = null;
+    _key = null;
+    _lines = null;
+  }
+
+  void _clear() {
+    generation++;
+    _discard();
+  }
+
+  void dispose() {
+    _clear();
+    WidgetsBinding.instance.removeObserver(this);
+    PaintingBinding.instance.systemFonts.removeListener(_clear);
+    AppLocaleService.instance.preference.removeListener(_clear);
+  }
+
+  @override
+  void didHaveMemoryPressure() => _clear();
+
+  @override
+  void didChangeLocales(List<Locale>? locales) => _clear();
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _clear();
+  }
 }
 
 /// A neighbouring chapter whose layout was measured while the reader was on

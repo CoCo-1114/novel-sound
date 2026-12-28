@@ -23,6 +23,8 @@ import 'dart:ui' show ColorFilter, ImageFilter;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart'
+    show Provider, UncontrolledProviderScope;
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +54,7 @@ import 'player_page.dart';
 import '../services/api_client.dart';
 import '../services/user_facing_error.dart';
 import '../services/app_theme.dart';
+import '../services/app_locale_service.dart';
 import '../services/theme_package.dart';
 import '../widgets/theme_backdrop.dart';
 import '../services/app_links.dart';
@@ -522,6 +525,12 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void initState() {
     super.initState();
+    // Standalone reader hosts can omit the app's provider scope.
+    _resumeCache = context
+        .findAncestorWidgetOfExactType<UncontrolledProviderScope>()
+        ?.container
+        .read(_readerResumeCacheProvider);
+    _resumeGeneration = _resumeCache?.generation;
     _sourceChapters = widget.chapters;
     _chapters = _sourceChapters;
     _index = _chapters.isEmpty
@@ -704,6 +713,19 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void dispose() {
+    final layout = _chapterLayout;
+    final cache = _resumeCache;
+    if (cache != null &&
+        cache.generation == _resumeGeneration &&
+        _appActive &&
+        _progressReady &&
+        !_layoutInTransition &&
+        !_nativeEpub &&
+        layout != null &&
+        _index >= 0 &&
+        _index < _chapters.length) {
+      cache.remember(widget.bookId, _chapter, layout);
+    }
     _keepLightTimer?.cancel();
     ReaderHighlightRuleStore.instance.removeListener(
       _ruleConfigurationChangedListener,

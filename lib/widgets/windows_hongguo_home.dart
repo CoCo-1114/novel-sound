@@ -47,6 +47,8 @@ List<MediaItem> immersivePicks(
   return [...items.where(matches), ...items.where((item) => !matches(item))];
 }
 
+typedef SourcePoster = ({MediaItem item, VoidCallback open});
+
 class WindowsHongguoHome extends ConsumerStatefulWidget {
   const WindowsHongguoHome({
     super.key,
@@ -57,12 +59,16 @@ class WindowsHongguoHome extends ConsumerStatefulWidget {
     required this.onRank,
     required this.onCategory,
     required this.onOpen,
+    this.sourceName,
+    this.loadPosters,
     this.showDrama = true,
     this.history = const [],
     this.browseLabel = '浏览综合首页',
     this.recent = const [],
     this.onResume,
   });
+  final String? sourceName;
+  final Future<List<SourcePoster>> Function()? loadPosters;
   final bool showDrama;
   final List<Map<String, dynamic>> history;
   final String browseLabel;
@@ -71,9 +77,9 @@ class WindowsHongguoHome extends ConsumerStatefulWidget {
   final List<String> channels;
   final ValueChanged<int> onChannel;
   final VoidCallback onBrowseAll;
-  final VoidCallback onSearch;
-  final VoidCallback onRank;
-  final VoidCallback onCategory;
+  final VoidCallback? onSearch;
+  final VoidCallback? onRank;
+  final VoidCallback? onCategory;
   final ValueChanged<MediaItem> onOpen;
   @override
   ConsumerState<WindowsHongguoHome> createState() => _WindowsHongguoHomeState();
@@ -81,12 +87,33 @@ class WindowsHongguoHome extends ConsumerStatefulWidget {
 
 class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
   bool _initialLoading = true;
+  bool _sourceFailed = false;
+  Map<MediaItem, VoidCallback> _posters = {};
+
+  Future<void> _loadSource() async {
+    final loader = widget.loadPosters;
+    if (loader == null) return;
+    setState(() => _initialLoading = true);
+    try {
+      final posters = await loader();
+      if (!mounted) return;
+      setState(() {
+        _posters = {for (final poster in posters) poster.item: poster.open};
+        _sourceFailed = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _sourceFailed = true);
+    } finally {
+      if (mounted) setState(() => _initialLoading = false);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     Future.microtask(() async {
       if (!mounted) return;
+      if (widget.sourceName != null) return _loadSource();
       try {
         await Future.wait([
           _loadRight(),
@@ -119,12 +146,27 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
   }
 
   void _reload() {
+    if (widget.sourceName != null) {
+      if (!_initialLoading) unawaited(_loadSource());
+      return;
+    }
     unawaited(_loadRight(manualRefresh: true));
     unawaited(ref.read(windowsNovelWing.notifier).load(manualRefresh: true));
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.sourceName != null) {
+      final ordered = immersivePicks(_posters.keys.toList(), widget.history);
+      return _layout(
+        [
+          for (var wing = 0; wing < 2; wing++)
+            [for (var i = wing; i < ordered.length; i += 2) ordered[i]],
+        ],
+        const HomeState(),
+        const HomeState(),
+      );
+    }
     final right = ref.watch(
       widget.showDrama ? windowsDramaWing : windowsMangaWing,
     );
@@ -151,6 +193,14 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
         widget.history,
       ),
     ];
+    return _layout(picks, novels, right);
+  }
+
+  Widget _layout(
+    List<List<MediaItem>> picks,
+    HomeState novels,
+    HomeState right,
+  ) {
     return Theme(
       data: ThemeData.dark(useMaterial3: true),
       child: Material(
@@ -180,45 +230,52 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                       child: CustomPaint(painter: _OrbitBackground()),
                     ),
                     for (var wing = 0; wing < 2; wing++) ...[
-                      Positioned(
-                        left: width * (wing == 0 ? .055 : .765),
-                        top: height * .235 - 34,
-                        child: _WingLabel(
-                          dark: wing == 1,
-                          label: wing == 0
-                              ? '小说'
-                              : widget.showDrama
-                              ? '短剧'
-                              : '漫画',
-                        ),
-                      ),
-                      for (var i = 0; i < 4; i++)
+                      if (widget.sourceName == null)
                         Positioned(
-                          left:
-                              width *
-                              (wing == 0
-                                  ? [.055, .275, .095, .28][i]
-                                  : [.58, .775, .565, .765][i]),
-                          top:
-                              height *
-                              (wing == 0
-                                  ? [.235, .055, lowerCardTop, lowerCardTop][i]
-                                  : [
-                                      .055,
-                                      .235,
-                                      lowerCardTop,
-                                      lowerCardTop,
-                                    ][i]),
-                          width: cardWidth,
-                          height: cardHeight,
-                          child: _wingCard(
-                            wing == 0 ? novels : right,
-                            picks[wing],
-                            wing,
-                            i,
-                            initialLoading: _initialLoading,
+                          left: width * (wing == 0 ? .055 : .765),
+                          top: height * .235 - 34,
+                          child: _WingLabel(
+                            dark: wing == 1,
+                            label: wing == 0
+                                ? '小说'
+                                : widget.showDrama
+                                ? '短剧'
+                                : '漫画',
                           ),
                         ),
+                      for (var i = 0; i < 4; i++)
+                        if (widget.sourceName == null || i < picks[wing].length)
+                          Positioned(
+                            left:
+                                width *
+                                (wing == 0
+                                    ? [.055, .275, .095, .28][i]
+                                    : [.58, .775, .565, .765][i]),
+                            top:
+                                height *
+                                (wing == 0
+                                    ? [
+                                        .235,
+                                        .055,
+                                        lowerCardTop,
+                                        lowerCardTop,
+                                      ][i]
+                                    : [
+                                        .055,
+                                        .235,
+                                        lowerCardTop,
+                                        lowerCardTop,
+                                      ][i]),
+                            width: cardWidth,
+                            height: cardHeight,
+                            child: _wingCard(
+                              wing == 0 ? novels : right,
+                              picks[wing],
+                              wing,
+                              i,
+                              initialLoading: _initialLoading,
+                            ),
+                          ),
                     ],
                     Positioned(
                       top: height / 2 - 58,
@@ -246,21 +303,27 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                                   child: InkWell(
                                     borderRadius: BorderRadius.circular(24),
                                     onTap: widget.onSearch,
-                                    child: const Padding(
-                                      padding: EdgeInsets.all(16),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(16),
                                       child: Row(
                                         children: [
                                           Icon(
-                                            Icons.search,
+                                            widget.onSearch == null
+                                                ? Icons.library_books_outlined
+                                                : Icons.search,
                                             color: Colors.white70,
                                             size: 20,
                                           ),
-                                          SizedBox(width: 10),
+                                          const SizedBox(width: 10),
                                           Expanded(
                                             child: Text(
-                                              '搜索作品、作者或作品 ID…',
+                                              widget.onSearch == null
+                                                  ? '书源 · ${widget.sourceName}'
+                                                  : widget.sourceName == null
+                                                  ? '搜索作品、作者或作品 ID…'
+                                                  : '搜索 · ${widget.sourceName}',
                                               overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
+                                              style: const TextStyle(
                                                 color: Colors.white70,
                                               ),
                                             ),
@@ -270,37 +333,63 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                                     ),
                                   ),
                                 ),
-                                IconButton(
-                                  tooltip: '换一批',
-                                  onPressed: _reload,
-                                  icon: const Icon(
-                                    Icons.refresh,
-                                    color: Colors.white60,
-                                    size: 18,
+                                if (widget.sourceName == null ||
+                                    widget.loadPosters != null)
+                                  IconButton(
+                                    tooltip: '换一批',
+                                    onPressed: _reload,
+                                    icon: const Icon(
+                                      Icons.refresh,
+                                      color: Colors.white60,
+                                      size: 18,
+                                    ),
                                   ),
-                                ),
-                                IconButton(
-                                  tooltip: '排行榜',
-                                  onPressed: widget.onRank,
-                                  icon: const Icon(
-                                    Icons.trending_up,
-                                    color: Colors.white60,
-                                    size: 18,
+                                if (widget.onRank != null)
+                                  IconButton(
+                                    tooltip: '排行榜',
+                                    onPressed: widget.onRank,
+                                    icon: const Icon(
+                                      Icons.trending_up,
+                                      color: Colors.white60,
+                                      size: 18,
+                                    ),
                                   ),
-                                ),
-                                IconButton(
-                                  tooltip: '分类',
-                                  onPressed: widget.onCategory,
-                                  icon: const Icon(
-                                    Icons.grid_view,
-                                    color: Colors.white60,
-                                    size: 18,
+                                if (widget.onCategory != null)
+                                  IconButton(
+                                    tooltip: '分类',
+                                    onPressed: widget.onCategory,
+                                    icon: const Icon(
+                                      Icons.grid_view,
+                                      color: Colors.white60,
+                                      size: 18,
+                                    ),
                                   ),
-                                ),
                               ],
                             ),
                           ),
                           const SizedBox(height: 14),
+                          if (widget.loadPosters != null && _posters.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Material(
+                                color: const Color(0xff202028),
+                                borderRadius: BorderRadius.circular(16),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 5,
+                                    horizontal: 14,
+                                  ),
+                                  child: Text(
+                                    _initialLoading
+                                        ? '正在加载书源…'
+                                        : _sourceFailed
+                                        ? '书源加载失败，点击刷新重试'
+                                        : '当前书源暂无推荐',
+                                    style: const TextStyle(color: Colors.white),
+                                  ),
+                                ),
+                              ),
+                            ),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
@@ -429,7 +518,7 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
           clipBehavior: Clip.antiAlias,
           color: const Color(0xff24242c),
           child: InkWell(
-            onTap: () => widget.onOpen(item),
+            onTap: _posters[item] ?? () => widget.onOpen(item),
             child: Stack(
               fit: StackFit.expand,
               children: [

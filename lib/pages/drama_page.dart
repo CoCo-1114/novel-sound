@@ -2832,6 +2832,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
         context,
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage(
+            author: item.author,
             bookId: contentId,
             kind: item.kind,
             title: item.title,
@@ -2889,6 +2890,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
           context,
           MaterialPageRoute<void>(
             builder: (_) => SeriesDetailPage(
+              author: item.author,
               seriesId: item.seriesId ?? item.id,
               kind: item.kind,
               title: item.title,

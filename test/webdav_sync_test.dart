@@ -855,6 +855,128 @@ void main() {
       'time': ?time,
     };
 
+    group('reader navigation preview migration', () {
+      const actor = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const oldKey = 'reader_show_system_navigation_bar_v2';
+      const canonical = 'reader_show_system_navigation_bar';
+      const key = 'st|$oldKey';
+      SyncDocument legacy() => SyncDocument()
+        ..change('st|$canonical', {'v': true}, actor: actor, wall: 1)
+        ..change(key, {'v': false}, actor: actor, wall: 2);
+
+      test(
+        'loads a profile with a preview baseline and pending recovery',
+        () async {
+          final service = MultiDeviceSyncService.instance..resetForTesting();
+          const profile = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+          flutterSecureValues['fqapp.multi-device-sync.config.v1'] = jsonEncode(
+            {'provider': 'ftp', 'enabled': 'false', 'profile': profile},
+          );
+          final old = legacy();
+          final box = await Hive.openBox<dynamic>('multi_device_sync_v1');
+          await box.put(
+            profile,
+            jsonEncode({
+              'actor': actor,
+              'document': old.toJson(),
+              'baseline': old.visible,
+              'pending': old.visible,
+              'sequence': 1,
+              'published': '',
+            }),
+          );
+          try {
+            await service.initialize();
+            expect(service.ready, isTrue);
+            expect(service.documentForTesting.vector, old.vector);
+            expect(
+              service.documentForTesting.records.containsKey(key),
+              isFalse,
+            );
+            expect(service.baselineForTesting.values, {
+              'st|$canonical': {'v': true},
+            });
+          } finally {
+            await service.shutdown();
+            service.resetForTesting();
+          }
+        },
+      );
+
+      test('drops only the retired register from a verified slot', () {
+        final old = legacy()..change(key, null, actor: actor, wall: 3);
+        final slot = SyncSlot(actor, 1, old);
+        final doc = SyncSlot.decode(slot.encode(), slot.filename).document;
+        SyncSnapshot.discardPreviewNavigation(doc);
+        expect(doc.records.containsKey(key), isFalse);
+        expect(doc.vector, old.vector);
+        expect(SyncSnapshot.fromDocument(doc).values, {
+          'st|$canonical': {'v': true},
+        });
+        doc.change('st|unknown_reader_key', null, actor: actor, wall: 4);
+        expect(doc.vector[actor], 4);
+        SyncSnapshot.discardPreviewNavigation(doc);
+        expect(() => SyncSnapshot.fromDocument(doc), throwsFormatException);
+      });
+
+      test('a malformed preview record still blocks migration', () {
+        final bad = legacy()
+          ..change(key, {'v': 'false'}, actor: actor, wall: 3);
+        expect(
+          () => SyncSnapshot.discardPreviewNavigation(bad),
+          throwsFormatException,
+        );
+        expect(bad.records.containsKey(key), isTrue);
+        expect(
+          () => SyncSnapshot.validateKey(key, {'v': true}),
+          throwsFormatException,
+        );
+      });
+
+      for (final pending in [false, true]) {
+        test(
+          'upgrades WebDAV journal without losing settings, pending=$pending',
+          () async {
+            final old = legacy();
+            final projection = jsonDecode(
+              utf8.decode(WebDavSyncDocument(backup()).encode()),
+            );
+            projection['backup']['settings'] = {oldKey: false, canonical: true};
+            final encoded = jsonEncode(projection);
+            if (!pending) dav.seed(utf8.encode(encoded));
+            final journal = {
+              'format': 'fqapp.webdav-state',
+              'version': 1,
+              'committed': pending ? null : old.toJson(),
+              if (pending)
+                'pending': {
+                  'base': null,
+                  'writer': actor,
+                  'projection': encoded,
+                  'document': old.toJson(),
+                },
+            };
+            dav.journal.seed(utf8.encode(jsonEncode(journal)));
+            final preview = await exchange.preview(SyncDocument());
+            expect(preview.document.records.containsKey(key), isFalse);
+            expect((dav.public.writes, dav.journal.writes), (0, 0));
+            final result = await exchange.sync(SyncDocument());
+            expect(result.vector, old.vector);
+            expect(result.visible, {
+              'st|$canonical': {'v': true},
+            });
+            expect(utf8.decode(dav.journal.bytes!), isNot(contains(oldKey)));
+            if (pending) {
+              expect(utf8.decode(dav.public.bytes!), isNot(contains(oldKey)));
+            }
+            final writes = (dav.public.writes, dav.journal.writes);
+            await exchange.sync(result);
+            expect((dav.public.writes, dav.journal.writes), writes);
+          },
+        );
+      }
+    });
+
     // Byte-for-byte responses from the 09f860b exchange. Both peers started
     // at c2. The c9 read synced before the older c5 read. The stats case
     // also has 60 and 30 seconds respectively on the same day.

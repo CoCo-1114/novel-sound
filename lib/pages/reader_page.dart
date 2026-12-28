@@ -644,6 +644,7 @@ class _ReaderPageState extends State<ReaderPage>
       _routeCurrent = current;
       _epubDocument?.pauseVerification(!current || !_appActive);
       if (!current) {
+        ++_panelRequestGeneration;
         ++_chapterPrefetchGeneration;
         _pauseAutoTurn();
         _cancelVideoOpen();
@@ -884,7 +885,13 @@ class _ReaderPageState extends State<ReaderPage>
     }
     final reader = MediaQuery(
       data: readerMediaQueryWithCutoutInsets(
-        StableSystemInsetsScope.rawMediaQueryOf(context),
+        // Reserve the Android navigation area during focus changes and
+        // while the platform is still dispatching the new window insets.
+        !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.android &&
+                _showReaderNavigation
+            ? MediaQuery.of(context)
+            : StableSystemInsetsScope.rawMediaQueryOf(context),
       ),
       child: Builder(builder: _buildReader),
     );

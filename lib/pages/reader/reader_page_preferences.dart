@@ -197,6 +197,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
     );
   }
 
+  // A menu can close and reopen before an async lookup finishes. Only the
+  // latest request from the same menu (or direct shortcut) may open a panel.
+  bool _canOpenPendingPanel(int generation) =>
+      !_poppingRoute &&
+      !_leavingForChildRoute &&
+      generation == _panelRequestGeneration &&
+      ModalRoute.of(context)?.isCurrent != false;
+
   void _releaseReaderPanelIfCurrent() {
     if (!mounted || !_readerPanelOpen) return;
     if (_routeCurrent) {
@@ -206,9 +214,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
   }
 
-  void _releaseSystemBarsForChildRoute() {
+  void _releaseSystemBarsForChildRoute({bool closeControls = false}) {
     _readerPanelOpen = false;
     _leavingForChildRoute = true;
+    if (closeControls) _setControlsVisible(false);
     _syncDesktopShell();
     _syncSystemBars();
   }
@@ -226,6 +235,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
       readerHasConfiguredTips(_preferences.style) &&
       _preferences.style.integer('headerMode', 2) == 1;
 
+  // Keep system navigation reachable while operating the reader, even
+  // when the user explicitly chose to hide it on the reading surface.
+  bool get _showReaderNavigation =>
+      _preferences.showSystemNavigationBar ||
+      _controlsVisible ||
+      _readerPanelOpen ||
+      _ideasSheetOpen;
+
   void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
     final request = (
@@ -237,7 +254,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
           _chapters.isNotEmpty,
       showStatusBar:
           _preferences.showSystemStatusBar && !_headerReplacesStatusBar,
-      showNavigationBar: _preferences.showSystemNavigationBar,
+      showNavigationBar: _showReaderNavigation,
       avoidCutout: _menuSettings.avoidCutout,
     );
     if (!force && request == _lastSystemBarsRequest) return;
@@ -525,7 +542,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
 
   void _setControlsVisible(bool visible) {
     if (visible) _pauseAutoTurn();
-    if (visible != _controlsVisible) _dismissReaderNotice();
+    if (visible != _controlsVisible) {
+      ++_panelRequestGeneration;
+      _dismissReaderNotice();
+    }
     if (!visible) {
       _cancelVideoOpen();
       _finishChapterPreview();
@@ -538,6 +558,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     } else {
       unawaited(_chrome.reverse());
     }
+    _syncSystemBars();
     _syncVolumeKeyEnabled();
     if (!visible) _resumeAutoReadAfterMenu();
   }

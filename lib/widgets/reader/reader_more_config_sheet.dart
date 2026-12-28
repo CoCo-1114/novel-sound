@@ -457,6 +457,14 @@ class ReaderSystemBarSettings extends StatelessWidget {
             );
           },
         ),
+        if (!showNavigation)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              '收起菜单后隐藏系统导航栏，打开菜单可恢复',
+              style: TextStyle(fontSize: 13, color: palette.mutedTextColor),
+            ),
+          ),
         if (headerReplacesStatus)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),

@@ -207,6 +207,11 @@ class ReaderPreferences {
   static const _showSystemStatusBarKey = 'reader_show_system_status_bar';
   static const _showSystemNavigationBarKey =
       'reader_show_system_navigation_bar';
+  // Older peers reject the entire sync document on an unknown settings key.
+  // Keep the wire key and boolean type. Mark new saves inside the existing
+  // style JSON so an old auto-saved false doesn't opt users into immersion.
+  static const _navigationMarker = '_navigationBarV2';
+  static const _previewNavigationKey = 'reader_show_system_navigation_bar_v2';
   static const _followSystemBrightnessKey = 'reader_follow_system_brightness';
   static const _brightnessKey = 'reader_brightness';
   static const _negativeBrightnessKey = 'reader_negative_brightness';
@@ -436,7 +441,7 @@ class ReaderPreferences {
     bool? showReadingInfo,
     ReaderInfoMode readingInfoMode = ReaderInfoMode.compact,
     this.showSystemStatusBar = true,
-    this.showSystemNavigationBar = false,
+    this.showSystemNavigationBar = true,
     this.followSystemBrightness = true,
     this.brightness = 0.5,
     this.negativeBrightness = 0,
@@ -1012,10 +1017,11 @@ class ReaderPreferences {
       (value) => value.name == rawPreset,
       orElse: () => ReaderThemePreset.light,
     );
+    final savedStyle = hasSavedLayout
+        ? _readReaderStyle(preferences.getString(_styleKey))
+        : defaults.style;
     final snapshot = ReaderPreferences(
-      style: hasSavedLayout
-          ? _readReaderStyle(preferences.getString(_styleKey))
-          : defaults.style,
+      style: savedStyle.remove(const [_navigationMarker]),
       fontSize: _number(preferences, _fontSizeKey) ?? defaultFontSize,
       fontWeight: (_number(preferences, _fontWeightKey) ?? 400).round(),
       lineHeight:
@@ -1062,8 +1068,9 @@ class ReaderPreferences {
       ),
       showSystemStatusBar:
           _boolean(preferences, _showSystemStatusBarKey) ?? true,
-      showSystemNavigationBar:
-          _boolean(preferences, _showSystemNavigationBarKey) ?? false,
+      showSystemNavigationBar: savedStyle.flag(_navigationMarker)
+          ? _boolean(preferences, _showSystemNavigationBarKey) ?? true
+          : _boolean(preferences, _previewNavigationKey) ?? true,
       followSystemBrightness:
           _boolean(preferences, _followSystemBrightnessKey) ?? true,
       brightness: _number(preferences, _brightnessKey) ?? 0.5,
@@ -1164,7 +1171,10 @@ class ReaderPreferences {
     await Future.wait<bool>([
       preferences.setString(
         _styleKey,
-        jsonEncode(_durableReaderStyle(value.style)),
+        jsonEncode({
+          ..._durableReaderStyle(value.style),
+          _navigationMarker: true,
+        }),
       ),
       preferences.setDouble(_fontSizeKey, value.fontSize),
       preferences.setInt(_fontWeightKey, value.fontWeight),
@@ -1197,6 +1207,8 @@ class ReaderPreferences {
       preferences.setBool(_showReadingInfoKey, value.showReadingInfo),
       preferences.setString(_readingInfoModeKey, value.readingInfoMode.name),
       preferences.setBool(_showSystemStatusBarKey, value.showSystemStatusBar),
+      if (preferences.containsKey(_previewNavigationKey))
+        preferences.remove(_previewNavigationKey),
       preferences.setBool(
         _showSystemNavigationBarKey,
         value.showSystemNavigationBar,

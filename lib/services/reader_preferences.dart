@@ -396,16 +396,6 @@ class ReaderPreferences {
   final bool videoChapterSync;
   final bool desktopSidebarOpen;
 
-  double get paddingLeft => style.number('paddingLeft', horizontalPadding);
-  double get paddingRight => style.number('paddingRight', horizontalPadding);
-  double get paddingTop => style.number('paddingTop', verticalPadding);
-  double get paddingBottom => style.number('paddingBottom', verticalPadding);
-  int get paragraphIndentCount => style.values['paragraphIndent'] is String
-      ? style.text('paragraphIndent').runes.length.clamp(0, 4)
-      : firstLineIndent
-      ? 2
-      : 0;
-
   // Keep this in the layout style so independent books, presets and backup
   // snapshots all use the same setting, including pre-existing profiles.
   bool get bottomJustify => style.flag('textBottomJustify', true);
@@ -419,6 +409,16 @@ class ReaderPreferences {
       lineHeight >= 1 &&
       pageMode == ReaderPageMode.paged &&
       textLayoutMode == ReaderTextLayoutMode.horizontal;
+
+  double get paddingLeft => style.number('paddingLeft', horizontalPadding);
+  double get paddingRight => style.number('paddingRight', horizontalPadding);
+  double get paddingTop => style.number('paddingTop', verticalPadding);
+  double get paddingBottom => style.number('paddingBottom', verticalPadding);
+  int get paragraphIndentCount => style.values['paragraphIndent'] is String
+      ? style.text('paragraphIndent').runes.length.clamp(0, 4)
+      : firstLineIndent
+      ? 2
+      : 0;
 
   int columnsFor(Size viewport) {
     if (textLayoutMode == ReaderTextLayoutMode.vertical) return 1;

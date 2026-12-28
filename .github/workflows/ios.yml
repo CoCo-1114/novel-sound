@@ -1,12 +1,17 @@
 name: iOS unsigned IPA
 on:
   workflow_call:
+    outputs:
+      simulator:
+        value: ${{ jobs.build-simulator.outputs.status }}
+      device:
+        value: ${{ jobs.build-device.outputs.status }}
     inputs:
       simulator_only:
         type: boolean
         default: false
       source_sha:
-        description: 'Exact release commit selected by release.yml'
+        description: 'Exact source commit selected by the caller'
         required: true
         type: string
       build_channel:
@@ -119,6 +124,8 @@ jobs:
           printf '真机仅编译与链接通过，未验证真机签名、安装和业务交互。\n' >> "$GITHUB_STEP_SUMMARY"
 
   build-simulator:
+    outputs:
+      status: ${{ job.status }}
     name: Build iOS simulator App
     # Keep PR coverage without making preview or release IPA assembly wait for a Mac.
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.build_simulator == true

@@ -3,6 +3,9 @@ name: iOS unsigned IPA on Linux ARM64
 on:
   workflow_dispatch:
   workflow_call:
+    outputs:
+      status:
+        value: ${{ jobs.build-device.outputs.status }}
     inputs:
       source_sha:
         type: string
@@ -19,6 +22,8 @@ permissions:
 
 jobs:
   build-device:
+    outputs:
+      status: ${{ job.status }}
     name: Build unsigned iOS device IPA
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60

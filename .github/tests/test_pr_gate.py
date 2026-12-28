@@ -12,11 +12,15 @@ GATE = textwrap.dedent(WORKFLOW.split("python3 -I - <<'PY'\n")[1].split("\n     
 
 
 class GateTest(unittest.TestCase):
-    def check_gate(self, targets, passing, *, overrides=None, plan="success", ok=True):
+    def check_gate(self, targets, passing, *, children=None, overrides=None, plan="success", ok=True):
         results = {
             job: {"result": "success" if job in passing else "skipped"}
             for job in ("format", "android", "ios", "linux", "macos", "windows")
         }
+        for workflow, checks in (("android", ("dart", "apk", "runtime")), ("ios", ("simulator", "device"))):
+            results[workflow]["outputs"] = {
+                key: (children or {}).get(key, "success") for key in checks
+            }
         for name, result in (overrides or {}).items():
             results[name]["result"] = result
         results["plan"] = {"result": plan, "outputs": {"targets": json.dumps(targets)}}
@@ -41,6 +45,24 @@ class GateTest(unittest.TestCase):
         for result in ("cancelled", "failure", "skipped"):
             self.check_gate(["format", "dart", "windows"], ["format", "android"],
                             overrides={"windows": result}, ok=False)
+
+    def test_invalid_plans(self):
+        for targets in ([], {}, "format", ["dart"], ["format", "android"],
+                        ["format", "dart", "ios"], ["format", "dart", "unknown"],
+                        ["format", "format"], ["format", None]):
+            self.check_gate(targets, ["format", "android", "ios"], ok=False)
+
+    def test_required_child_jobs(self):
+        self.check_gate(["format", "dart", "simulator"], ["format", "android", "ios"],
+                        children={"apk": "skipped", "runtime": "skipped", "device": "skipped"})
+        for child in ("dart", "apk", "runtime", "simulator", "device"):
+            for result in ("skipped", "", "failure", "cancelled"):
+                self.check_gate(["format", "dart", "android", "simulator", "ios"],
+                                ["format", "android", "ios"], children={child: result}, ok=False)
+
+    def test_merge_source_and_metadata(self):
+        self.assertIn("source_sha: ${{ github.sha }}", WORKFLOW)
+        self.assertIn("needs.plan.result == 'skipped' && 'Metadata only'", WORKFLOW)
 
     def test_gate_dependencies(self):
         self.assertIn("needs: [plan, format, android, ios, windows, macos, linux]", WORKFLOW)

@@ -44,6 +44,13 @@ on:
       - '!third_party/**/*.md'
       - '!test/**/*.md'
   workflow_call:
+    outputs:
+      dart:
+        value: ${{ jobs.dart-gate.outputs.status }}
+      apk:
+        value: ${{ jobs.apk.outputs.status }}
+      runtime:
+        value: ${{ jobs.android-runtime.outputs.status }}
     inputs:
       dart_only:
         type: boolean
@@ -99,6 +106,8 @@ env:
 
 jobs:
   apk:
+    outputs:
+      status: ${{ job.status }}
     if: inputs.dart_only != true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -699,6 +708,8 @@ jobs:
   # checkout so test plugin registration cannot affect the release build.
   # The release resolver requires success of this entire workflow.
   android-runtime:
+    outputs:
+      status: ${{ job.status }}
     if: inputs.dart_only != true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -739,6 +750,8 @@ jobs:
   # every test/**/*_test.dart file (guarded for exact union equality, no skips
   # or duplicates), covering the same full run as `scripts/test_quick.sh --all`.
   dart-gate:
+    outputs:
+      status: ${{ job.status }}
     name: dart-gate (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     strategy:
       fail-fast: false

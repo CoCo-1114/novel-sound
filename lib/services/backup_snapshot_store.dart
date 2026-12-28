@@ -391,8 +391,12 @@ class BackupSnapshotStore {
     return meta;
   });
 
-  /// Verifies integrity and rolls back ALL captured local stores to [snapshotId].
-  Future<void> rollback(String snapshotId) => _enqueue(() async {
+  /// Manual rollback restores every captured store. Automatic recovery can
+  /// leave local sources alone when the failed operation never changed them.
+  Future<void> rollback(
+    String snapshotId, {
+    bool restoreLegado = true,
+  }) => _enqueue(() async {
     if (!_idPattern.hasMatch(snapshotId)) {
       throw const FormatException('快照标识无效');
     }
@@ -499,7 +503,11 @@ class BackupSnapshotStore {
           ]
         : const <ReaderRangeUnderline>[];
 
-    final legado = decoded['legado'] != null && !omitted.contains('legado')
+    final hasLegado =
+        restoreLegado &&
+        decoded['legado'] != null &&
+        !omitted.contains('legado');
+    final legado = hasLegado
         ? LegadoSourceBackup.fromJson(decoded['legado'])
         : null;
     final hasReplacements =
@@ -525,6 +533,7 @@ class BackupSnapshotStore {
     if (!LibraryStore.instance.isInitialized || !ShelfStore.instance.isReady) {
       throw StateError('本机数据尚未初始化，无法回滚快照');
     }
+    await legado?.preflightRestore();
     if (hasReplacements) {
       await TextReplacementEngine.instance.validateRules(replacements.rules);
     }

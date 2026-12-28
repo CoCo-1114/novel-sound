@@ -25,6 +25,7 @@ import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/reader_characters.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/widgets/legado_switch_sheet.dart';
 
 import 'support/fakes.dart';
 
@@ -168,7 +169,19 @@ void main() {
         expect(target.index, 2);
         expect(requests.where((p) => p == '/2'), hasLength(2));
         expect(requests, isNot(contains('/1')));
+        expect(await cache.savedCatalogue(next.id), isNull);
+        await expectLater(
+          coordinator.commit(
+            first,
+            oldBook,
+            target,
+            expectedProgress: {'episode': 1},
+          ),
+          throwsStateError,
+        );
+        expect(await cache.savedCatalogue(next.id), isNull);
         await coordinator.commit(first, oldBook, target);
+        expect(requests.where((p) => p == '/2'), hasLength(2));
         expect(shelf.containsItem(old), isFalse);
         final record = shelf.recordOf(next)!;
         expect(record.item.title, '手改书名');
@@ -202,6 +215,97 @@ void main() {
         await server.close(force: true);
       }
     }, _LocalIO());
+  });
+
+  testWidgets('换源时取消覆盖已有进度，保留目标版本的离线目录和下载正文', (tester) async {
+    final original = book(first);
+    final target = book(second);
+    final id = target.scopedBookId;
+    final chapterId = const LegadoChapterItem(
+      index: 0,
+      title: '第一章',
+      url: 'https://second.test/1',
+    ).chapterId;
+    final cached = CachedBook(
+      id: id,
+      title: target.name,
+      chapters: [
+        Chapter(itemId: chapterId, title: '旧章节名', volumeName: ''),
+        Chapter(itemId: 'old-only', title: '旧版后记', volumeName: ''),
+      ],
+    );
+    await completeReaderIo(tester, () async {
+      await LegadoCandidates.save(original, [target]);
+      await cache.saveBook(cached);
+      await cache.write(
+        bookId: id,
+        chapterId: chapterId,
+        title: '旧章节名',
+        text: '已下载的旧正文',
+        pinned: true,
+      );
+      await library.addHistory({
+        'id': id,
+        'bookId': id,
+        'kind': 'book',
+        'title': target.name,
+        'source': second.sourceKey,
+        'contentId': id,
+        'chapterId': 'old-only',
+        'episode': 1,
+        'chapterCount': 2,
+        'time': 1,
+        'progress': 0.6,
+      });
+    });
+    final service = LegadoBookService(
+      tocCacheDirectoryProvider: () async => null,
+      client: MockClient((request) async {
+        final html = switch (request.url.path) {
+          '/book' => '<h1>山河录</h1><a class="toc" href="/toc">目录</a>',
+          '/toc' => '<div class="chapter"><a href="/1">第一章</a></div>',
+          '/1' => '<div id="content">重新获取的试读正文</div>',
+          _ => fail('意外请求 ${request.url}'),
+        };
+        return http.Response(
+          html,
+          200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        );
+      }),
+    );
+    addTearDown(service.close);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final closed = showLegadoSwitchSheet(
+      context,
+      source: first,
+      book: original,
+      service: service,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('switch-$id')));
+    // The progress indicator under the dialog keeps animating.
+    final dialog = find.text('目标书源已有阅读记录');
+    final timer = Stopwatch()..start();
+    while (dialog.evaluate().isEmpty &&
+        timer.elapsed < const Duration(seconds: 5)) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(dialog, findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('换源 · 山河录'), findsOneWidget);
+    Navigator.of(context).pop();
+    await tester.pumpAndSettle();
+    await closed;
+    await completeReaderIo(tester, () async {
+      expect((await cache.savedCatalogue(id))!.toMap(), cached.toMap());
+      expect(await cache.read(bookId: id, chapterId: chapterId), '已下载的旧正文');
+      expect((await library.historyEntry(id))!['chapterId'], 'old-only');
+    });
   });
 
   test('候选持久化后重新过滤停用、删除及不同作者版本', () async {

@@ -44,6 +44,10 @@ class TextReplacementContext {
       if (trimmed.isNotEmpty) values.add(trimmed);
     }
 
+    void addSite(String host) {
+      values.addAll([host, 'http://$host', 'https://$host']);
+    }
+
     add(bookId);
     final colon = bookId.indexOf(':');
     if (colon >= 0 && colon + 1 < bookId.length) {
@@ -59,14 +63,14 @@ class TextReplacementContext {
     add(bookAuthor);
     final src = bookSource.trim().toLowerCase();
     if (src == 'fanqie') {
-      values.add('fanqienovel.com');
+      addSite('fanqienovel.com');
       if (bookId.trim().isNotEmpty) {
         values.add(
           'https://fanqienovel.com/page/${bookId.trim().toLowerCase()}',
         );
       }
     } else if (src == 'shuqi') {
-      values.add('shuqi.com');
+      addSite('shuqi.com');
     }
     return values.toList(growable: false);
   }

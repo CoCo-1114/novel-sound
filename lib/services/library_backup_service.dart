@@ -434,6 +434,7 @@ class LibraryBackupService {
     if (backup.textReplacements case final replacements?) {
       await TextReplacementEngine.instance.validateRules(replacements.rules);
     }
+    await backup.legado?.preflightRestore();
 
     // Automatically capture a pre-restore rollback snapshot before first write.
     BackupSnapshotMeta? snapshot;
@@ -517,7 +518,10 @@ class LibraryBackupService {
       // Mid-restore failure: automatically roll back to the pre-restore snapshot.
       if (snapshot != null) {
         try {
-          await _snapshotStore.rollback(snapshot.id);
+          await _snapshotStore.rollback(
+            snapshot.id,
+            restoreLegado: backup.legado != null,
+          );
         } catch (_) {}
       }
       rethrow;

@@ -281,7 +281,10 @@ class LegadoReaderBridge {
         currentIndex: catalogue.tocIndex(chapter),
         service: bookService,
       ),
-      chapterLoader: (ch) => catalogue.load(source, book, ch, bookService),
+      chapterLoader: (ch) => LegadoBookService.withSession(
+        source,
+        () => catalogue.load(source, book, ch, bookService),
+      ),
       textIdeasLoader: hasCommentRules
           ? (itemId, content) async {
               final target = catalogue.chapterFor(itemId);

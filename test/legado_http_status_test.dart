@@ -104,6 +104,35 @@ void main() {
     expect(response, '403|denied');
   });
 
+  test('登录检查可以读取首个错误响应，原样返回仍报告 HTTP 失败', () async {
+    final base = await _serve((request, _) {
+      if (request.uri.path == '/available') {
+        request.response.write('{"rows":[{"name":"One","url":"/1"}]}');
+      } else {
+        request.response.statusCode = 401;
+        request.response.write('check');
+      }
+    });
+    final service = _bookService();
+    for (final url in [
+      '/search',
+      '/search,{"method":"POST","body":"q={{key}}"}',
+    ]) {
+      final source = _source(base).copyWith(searchUrl: url);
+      for (final script in ['', 'result']) {
+        await expectLater(
+          service.search(source.copyWith(loginCheckJs: script), 'book'),
+          _statusError(401, '搜索失败'),
+        );
+      }
+      final checked = source.copyWith(
+        loginCheckJs:
+            'result.code() === 401 && result.body() === "check" ? java.connect("/available") : result',
+      );
+      expect((await service.search(checked, 'book')).single.name, 'One');
+    }
+  });
+
   test('搜索 200 空列表仍是有效结果', () async {
     final base = await _serve((request, _) {
       request.response.write('{"rows":[]}');

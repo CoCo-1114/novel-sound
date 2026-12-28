@@ -1362,31 +1362,40 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
     try {
       final service = widget.service ?? LegadoBookService.instance;
       final initial = _book;
-      if (!_source.enabled ||
-          LegadoSourceStore.instance.findByUrl(_source.sourceId)?.enabled ==
-              false) {
-        throw StateError('书源已停用，请启用或换源');
-      }
       // Some sources initialise variables or cookies in the detail rule.
       // Wait for that rule before requesting an uncached directory.
-      LegadoBookItem info;
-      List<LegadoChapterItem>? offline;
-      try {
-        info = await service.bookInfo(_source, initial);
-      } catch (_) {
-        if (!mounted || request != _request) return;
-        // Some sources use the book URL itself as the directory. On a detail
-        // failure only reuse a saved directory there, never retry the same URL.
-        offline =
-            initial.tocUrl.trim().isEmpty || _source.needsBookInitialization
-            ? await service.cachedToc(_source, initial)
-            : await service.toc(_source, initial);
-        if (offline == null || offline.isEmpty) rethrow;
-        info = initial;
-      }
-      if (!mounted || request != _request) return;
-      final loaded = offline ?? await service.toc(_source, info);
-      if (!mounted || request != _request) return;
+      final source = _source;
+      final store = LegadoSourceStore.instance;
+      final installed = store.findByUrl(source.sourceId) != null;
+      final result = await LegadoBookService.withSession(source, () async {
+        if (!mounted || request != _request) return null;
+        final enabled = store.findByUrl(source.sourceId)?.enabled;
+        if (!source.enabled ||
+            enabled == false ||
+            (installed && enabled == null)) {
+          throw StateError('书源已停用，请启用或换源');
+        }
+        LegadoBookItem info;
+        List<LegadoChapterItem>? offline;
+        try {
+          info = await service.bookInfo(source, initial);
+        } catch (_) {
+          if (!mounted || request != _request) return null;
+          // Some sources use the book URL itself as the directory. On a detail
+          // failure only reuse a saved directory there, never retry the same URL.
+          offline =
+              initial.tocUrl.trim().isEmpty || source.needsBookInitialization
+              ? await service.cachedToc(source, initial)
+              : await service.toc(source, initial);
+          if (offline == null || offline.isEmpty) rethrow;
+          info = initial;
+        }
+        if (!mounted || request != _request) return null;
+        final loaded = offline ?? await service.toc(source, info);
+        return (info, loaded);
+      });
+      if (result == null || !mounted || request != _request) return;
+      final (info, loaded) = result;
       setState(() {
         _book = info;
         _chapters = loaded;

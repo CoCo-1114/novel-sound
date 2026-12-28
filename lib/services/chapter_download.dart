@@ -804,23 +804,36 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
 
   Future<ChapterContent> _fetch(Chapter chapter) async {
     final request = _queuedFetches;
+    // Only time out the consumer. A loader can still be fetching pages after
+    // the deadline, so both gates must keep their slots until it settles.
+    final deadline = Completer<String>();
+    Timer? timer;
     Future<String> load() {
       if (request?.isCancelled == true) throw BackendRequestAborted('缓存已停止');
-      return loader(chapter).timeout(const Duration(seconds: 30));
+      timer = Timer(const Duration(seconds: 30), () {
+        deadline.completeError(TimeoutException('请求超时'));
+      });
+      return loader(chapter);
     }
 
     Future<String> fetch() =>
         fetchGate?.run(book.id, share: false, request: request, send: load) ??
         load();
     // Wait for a stateful source before taking a shared network slot.
-    final text =
-        await (sourceGate?.run(
-              book.id,
-              share: false,
-              request: request,
-              send: fetch,
-            ) ??
-            fetch());
+    late final String text;
+    try {
+      final flight =
+          sourceGate?.run(
+            book.id,
+            share: false,
+            request: request,
+            send: fetch,
+          ) ??
+          fetch();
+      text = await Future.any([flight, deadline.future]);
+    } finally {
+      timer?.cancel();
+    }
     final fetched = ChapterContent.isStructuredCache(text)
         ? ChapterContent.fromCacheText(text)
         : ChapterContent.fromPlainText(text, illustrationsChecked: false);

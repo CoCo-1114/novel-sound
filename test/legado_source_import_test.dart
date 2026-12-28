@@ -30,6 +30,53 @@ void main() {
     expect(_book.groups, ['古典 文学', '小说', '热门', '长篇', '短篇']);
   });
 
+  test('无效规则不能覆盖同址书源，导入跳过坏行，备份拒绝整批替换', () async {
+    final local = _book.copyWith(
+      ruleSearch: const LegadoSearchRule(bookList: 'article'),
+    );
+    await store.upsertAll([local]);
+    final valid = _book.copyWith(bookSourceUrl: 'https://other.test').toJson();
+    final invalid = [
+      for (final value in [[], '{broken', '[]', 7, false])
+        {..._book.toJson(), 'lastUpdateTime': 23, 'ruleSearch': value},
+    ];
+    final preview = await LegadoSourceIo.preview(
+      jsonEncode([valid, ...invalid]),
+    );
+    expect(preview.skippedReasons, {'ruleSearch 格式无效': invalid.length});
+    final plan = store.prepareImport(preview.sources);
+    expect(plan.single.local, isNull);
+    await store.importSelected(plan, const LegadoImportOptions());
+    for (final bad in invalid) {
+      await expectLater(
+        store.restoreBackup([valid, bad], replace: true),
+        throwsFormatException,
+      );
+    }
+    store.resetForTest();
+    await store.init();
+    expect(store.sources, hasLength(2));
+    expect(store.findByUrl(local.sourceId)!.ruleSearch!.bookList, 'article');
+  });
+
+  test('空规则、缺失字段和字符串编码的规则对象兼容导入与恢复', () async {
+    final valid = {
+      ..._book.toJson(),
+      'ruleSearch': ' {"bookList":"a"} ',
+      'ruleExplore': '  ',
+      'ruleBookInfo': null,
+      'ruleToc': {},
+      'ruleContent': 'null',
+    };
+    final preview = await LegadoSourceIo.preview(jsonEncode(valid));
+    expect(preview.skipped, 0);
+    expect(preview.sources.single.ruleSearch!.bookList, 'a');
+    await store.restoreBackup([valid], replace: true);
+    expect(store.sources.single.ruleSearch!.bookList, 'a');
+    expect(store.sources.single.ruleExplore, isNull);
+    expect(store.sources.single.ruleContent, isNull);
+  });
+
   test('损坏记录不会被当作空表备份或覆盖，修复后可重试', () async {
     const key = 'fq_legado_book_sources_v1';
     final prefs = await SharedPreferences.getInstance();

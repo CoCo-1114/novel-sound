@@ -7,6 +7,7 @@ import 'package:js_interpreter/js_interpreter.dart';
 import 'package:pointycastle/export.dart' as pc;
 
 import '../models/legado_book_source.dart';
+import 'app_log.dart';
 import 'legado_http_client.dart';
 import 'legado_source_store.dart';
 import 'legado_webview_client.dart';
@@ -339,8 +340,8 @@ class LegadoJsEngine {
           );
   }
 
-  /// loginCheckJs receives the same response API as java.connect. Keep status
-  /// checks on both the original request and any response returned by JS.
+  /// The caller validates the final status after loginCheckJs has inspected
+  /// the original response, including non-success statuses.
   Future<LegadoHttpResponse> checkLogin(
     LegadoHttpResponse response,
     LegadoJsContext ctx,
@@ -371,7 +372,7 @@ class LegadoJsEngine {
         target.origin != Uri.parse(response.url).origin) {
       throw StateError('$stage失败，登录检查返回了无效地址或跨站地址');
     }
-    final checked = LegadoHttpResponse(
+    return LegadoHttpResponse(
       url: url,
       statusCode: status,
       body: body,
@@ -379,8 +380,6 @@ class LegadoJsEngine {
       headers: _coerceHeaderMap(value['headers']),
       redirected: response.redirected || url != response.url,
     );
-    LegadoHttpClient.checkStatus(checked, stage);
-    return checked;
   }
 
   /// Run directory formatting in one shared scope, after pagination and
@@ -392,6 +391,7 @@ class LegadoJsEngine {
     final code = _script(script);
     final interpreter = JSInterpreter()..setGlobal('gInt', 0);
     final titles = <String>[];
+    var reportedError = false;
     for (var i = 0; i < chapters.length; i++) {
       if (i > 0 && i % 64 == 0) {
         await Future<void>.delayed(Duration.zero);
@@ -401,7 +401,20 @@ class LegadoJsEngine {
       interpreter.setGlobal('index', i + 1);
       interpreter.setGlobal('chapter', chapter);
       interpreter.setGlobal('title', chapter['title']);
-      final value = _jsToDart(interpreter.eval(code))?.toString().trim();
+      String? value;
+      try {
+        value = _jsToDart(interpreter.eval(code))?.toString().trim();
+      } catch (error) {
+        // Legado keeps the original title on an individual formatting error.
+        // Report only once per directory, without logging the source script.
+        if (!reportedError) {
+          reportedError = true;
+          AppLog.w(
+            'legado',
+            '目录第 ${i + 1} 项标题格式化失败，保留原题（${error.runtimeType}）',
+          );
+        }
+      }
       titles.add(
         value == null || value.isEmpty ? chapter['title'] as String : value,
       );

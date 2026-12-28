@@ -62,6 +62,15 @@ class LegadoSourceBackup {
 
   Map<String, dynamic> toJson() => {'sources': sources, 'books': books};
 
+  /// A rollback also needs the current book mappings for error recovery.
+  /// Check that both local stores are readable before replacing the shelf.
+  Future<void> preflightRestore() async {
+    final store = LegadoSourceStore.instance;
+    await store.init();
+    store.validateRestore(sources);
+    await LegadoReaderBridge.savedBooksForBackup();
+  }
+
   Future<({int added, int updated})> restore({bool replace = false}) async {
     final store = LegadoSourceStore.instance;
     await store.init();

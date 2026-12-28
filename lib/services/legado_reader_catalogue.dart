@@ -5,23 +5,11 @@ import 'chapter_cache_store.dart';
 import 'chapter_text_formatter.dart';
 import 'legado_book_service.dart';
 import 'legado_source_store.dart';
-import 'request_gate.dart';
 
 /// The source TOC includes volume headings. The reader, history and downloads
 /// all count readable chapters only. Keep the original objects for JS rules
 /// that inspect the index or next URL, and hash each URL only once.
 class LegadoReaderCatalogue {
-  // Detail scripts can install variables shared by all books on this source.
-  // Stateless sources keep the downloader's normal per-book parallelism.
-  static final _sessions = Expando<RequestGate>();
-
-  static RequestGate? sessionGate(LegadoBookSource source) {
-    if (!source.needsBookInitialization) return null;
-    final live =
-        LegadoSourceStore.instance.findByUrl(source.sourceId) ?? source;
-    return _sessions[live] ??= RequestGate(maxConcurrent: 1);
-  }
-
   LegadoReaderCatalogue(List<LegadoChapterItem> toc)
     : _toc = List.unmodifiable(toc) {
     final readable = <Chapter>[];

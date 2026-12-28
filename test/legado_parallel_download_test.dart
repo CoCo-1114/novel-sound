@@ -6,7 +6,7 @@ import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_download.dart';
-import 'package:fqapp/services/legado_reader_catalogue.dart';
+import 'package:fqapp/services/legado_book_service.dart';
 
 import 'support/fakes.dart';
 
@@ -33,9 +33,7 @@ void main() {
     loader: load,
     startIndex: 0,
     count: count,
-    sourceGate: source == null
-        ? null
-        : LegadoReaderCatalogue.sessionGate(source),
+    sourceGate: source == null ? null : LegadoBookService.sessionGate(source),
   );
 
   Future<void> until(bool Function() ready) async {
@@ -117,6 +115,35 @@ void main() {
     block.complete();
     await until(() => a.value.isCompleted && b.value.isCompleted);
     expect(requests, 6);
+  });
+
+  testWidgets('下载超时后保留同源名额直至原请求结束，迟到结果不写入缓存', (tester) async {
+    const source = LegadoBookSource(
+      bookSourceUrl: 'https://slow.test',
+      bookSourceName: '测试',
+      ruleBookInfo: LegadoBookInfoRule(init: '@js:result'),
+    );
+    final pending = Completer<String>();
+    final calls = <String>[];
+    final first = start('a', (_) {
+      calls.add('a');
+      return pending.future;
+    }, source: source);
+    await tester.pump();
+    expect(calls, ['a']);
+    final second = start('b', (_) async {
+      calls.add('b');
+      return '乙正文';
+    }, source: source);
+    await tester.pump(const Duration(seconds: 31));
+    expect(first.value.failed, isTrue);
+    expect(first.value.errorReason, '请求超时');
+    expect(calls, ['a']);
+    pending.complete('过期正文');
+    await tester.pump();
+    expect(second.value.isCompleted, isTrue);
+    expect(calls, ['a', 'b']);
+    expect(cache.content['a'], isNull);
   });
 
   test('依赖详情变量的同源书串行取正文，其他来源仍能完成', () async {

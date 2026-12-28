@@ -79,7 +79,11 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="legado"/>
                 <data android:scheme="yuedu"/>
-                <data android:host="import" android:path="/booksource"/>
+                <data android:host="import"/>
+                <data android:path="/booksource"/>
+                <data android:path="/booksource/"/>
+                <data android:path="/bookSource"/>
+                <data android:path="/bookSource/"/>
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
@@ -87,7 +91,12 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="legado"/>
                 <data android:scheme="yuedu"/>
-                <data android:host="booksource" android:path="/importonline"/>
+                <data android:host="booksource"/>
+                <data android:host="bookSource"/>
+                <data android:path="/importonline"/>
+                <data android:path="/importonline/"/>
+                <data android:path="/importOnline"/>
+                <data android:path="/importOnline/"/>
             </intent-filter>
         </activity>
         <activity-alias

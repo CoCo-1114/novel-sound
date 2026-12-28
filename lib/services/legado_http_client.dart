@@ -162,6 +162,8 @@ class LegadoHttpClient {
     if (_ownsClient) _client.close();
   }
 
+  static final _pageToken = RegExp(r'\{\{\s*page\s*\}\}');
+
   /// Resolve [rawUrl] against [baseUrl] according to RFC 3986.
   static String resolveUrl(String baseUrl, String rawUrl) {
     final trimmed = rawUrl.trim();
@@ -175,8 +177,13 @@ class LegadoHttpClient {
     }
     // Uri.resolve would otherwise percent-encode options on relative links.
     if (trimmed.contains(',')) {
-      final (path, options) = splitUrlAndOptions(trimmed);
+      // A relative pagination link may contain an unquoted numeric page.
+      // Validate its options now, but leave the page for the actual request.
+      final (path, options) = splitUrlAndOptions(trimmed, page: 1);
       if (path != trimmed) {
+        if (_pageToken.hasMatch(trimmed)) {
+          return '${resolveUrl(baseUrl, path)}${trimmed.substring(path.length)}';
+        }
         return '${resolveUrl(baseUrl, path)},${jsonEncode(options)}';
       }
     }
@@ -221,14 +228,21 @@ class LegadoHttpClient {
   /// Split a Legado URL expression into URL part and optional trailing JSON
   /// option object (`url,{...}`).
   static (String urlPart, Map<String, dynamic> options) splitUrlAndOptions(
-    String rawExpr,
-  ) {
+    String rawExpr, {
+    int? page,
+  }) {
+    // Page is numeric, so it can occur outside JSON strings. Keep the search
+    // key untouched until we can escape it according to the body type.
+    Map<String, dynamic>? parseOptions(String raw) => _tryDecodeLooseJsonObject(
+      page == null ? raw : raw.replaceAll(_pageToken, '$page'),
+    );
+
     final trimmed = rawExpr.trim();
     final commaBrace = trimmed.indexOf(',{');
     if (commaBrace > 0) {
       final urlPart = trimmed.substring(0, commaBrace).trim();
       final optStr = trimmed.substring(commaBrace + 1).trim();
-      final parsed = _tryDecodeLooseJsonObject(optStr);
+      final parsed = parseOptions(optStr);
       if (parsed != null) {
         return (urlPart, parsed);
       }
@@ -237,7 +251,7 @@ class LegadoHttpClient {
     final m = RegExp(r',\s*(\{[\s\S]*\})$').firstMatch(trimmed);
     if (m != null) {
       final urlPart = trimmed.substring(0, m.start).trim();
-      final parsed = _tryDecodeLooseJsonObject(m.group(1)!);
+      final parsed = parseOptions(m.group(1)!);
       if (parsed != null) {
         return (urlPart, parsed);
       }
@@ -286,7 +300,7 @@ class LegadoHttpClient {
     Map<String, String> variables = const {},
     Map<String, String> sourceHeaders = const {},
   }) {
-    final (rawUrlPart, opts) = splitUrlAndOptions(rawTemplate);
+    final (rawUrlPart, opts) = splitUrlAndOptions(rawTemplate, page: page);
     final charsetName = (opts['charset'] ?? '').toString().trim();
     final encodedKey = encodeQueryComponent(key, charsetName: charsetName);
 
@@ -467,6 +481,7 @@ class LegadoHttpClient {
     LegadoBookSource? source,
     Duration timeout = const Duration(seconds: 15),
     String? bookStage,
+    bool deferStatusCheck = false,
   }) async {
     final webView = spec.useWebView && source != null;
     if (bookStage == null || spec.method != 'POST' || webView) {
@@ -477,7 +492,7 @@ class LegadoHttpClient {
         timeout,
         followRedirects: true,
       );
-      if (bookStage != null) {
+      if (bookStage != null && !deferStatusCheck) {
         checkStatus(response, bookStage, webView: webView);
       }
       return response;
@@ -501,7 +516,7 @@ class LegadoHttpClient {
       );
       final status = response.statusCode;
       if (status < 300 || status >= 400) {
-        checkStatus(response, bookStage);
+        if (!deferStatusCheck) checkStatus(response, bookStage);
         return response;
       }
       final prefix = '$bookStage失败（HTTP $status）';

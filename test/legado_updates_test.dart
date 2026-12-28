@@ -217,6 +217,43 @@ void main() {
     expect(await engine.cachedToc(_source, _book(_source, 'stale')), isNull);
   });
 
+  test('同源下载持有初始化状态时查更等待，结束后依次获取详情和目录', () async {
+    final source = _source.copyWith(
+      ruleBookInfo: const LegadoBookInfoRule(init: '@js:result'),
+    );
+    await store.upsertAll([source]);
+    final item = await _remember(source, 'b');
+    final release = Completer<void>();
+    final started = Completer<void>();
+    final download = LegadoBookService.withSession(source, () {
+      started.complete();
+      return release.future;
+    });
+    await started.future;
+    final calls = <String>[];
+    final engine = _engine((request) async {
+      calls.add(request.url.path);
+      return _directory();
+    });
+    final queued = Completer<void>();
+    final update = LegadoUpdates(service: engine).check(
+      [item],
+      cache: cache,
+      isCurrent: (_) {
+        if (!queued.isCompleted) queued.complete();
+        return true;
+      },
+      onUpdated: (_, _) {},
+    );
+    await queued.future;
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, isEmpty);
+    release.complete();
+    await Future.wait([download, update]);
+    expect(calls, ['/book/b', '/toc/b']);
+    expect(cache.catalogs.keys, [item.id]);
+  });
+
   test('单本超时后继续查下一本，超时结果不写回任何目录', () async {
     await store.upsertAll([_source]);
     final slow = await _remember(_source, 'slow');

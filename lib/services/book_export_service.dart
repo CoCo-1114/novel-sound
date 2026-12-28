@@ -425,13 +425,23 @@ class BookExportSourceResolver {
       if (legadoBook != null && legadoSource != null && legadoSource.enabled) {
         try {
           final service = LegadoBookService.instance;
-          if (legadoSource.needsBookInitialization) {
-            legadoBook = await service.bookInfo(legadoSource, legadoBook);
-          }
-          LegadoReaderCatalogue.requireEnabled(legadoSource);
-          final toc = refreshDirectory
-              ? await service.refreshToc(legadoSource, legadoBook)
-              : await service.toc(legadoSource, legadoBook);
+          final source = legadoSource;
+          final initial = legadoBook;
+          final (book, toc) = await LegadoBookService.withSession(
+            source,
+            () async {
+              LegadoReaderCatalogue.requireEnabled(source);
+              final book = source.needsBookInitialization
+                  ? await service.bookInfo(source, initial)
+                  : initial;
+              LegadoReaderCatalogue.requireEnabled(source);
+              final toc = refreshDirectory
+                  ? await service.refreshToc(source, book)
+                  : await service.toc(source, book);
+              return (book, toc);
+            },
+          );
+          legadoBook = book;
           legadoCatalogue = LegadoReaderCatalogue(toc);
           chapters ??= legadoCatalogue.chapters;
         } catch (_) {
@@ -499,11 +509,10 @@ class BookExportSourceResolver {
         if (catalogue == null) throw StateError('无法读取书源目录');
         final entry = catalogue.chapterFor(chapter.itemId);
         if (entry == null) throw StateError('未找到章节地址');
-        final content = await LegadoBookService.instance.content(
-          src,
-          book,
-          entry,
-        );
+        final content = await LegadoBookService.withSession(src, () {
+          LegadoReaderCatalogue.requireEnabled(src);
+          return LegadoBookService.instance.content(src, book, entry);
+        });
         final text = content.paragraphs.isNotEmpty
             ? content.paragraphs.join('\n')
             : content.rawText;

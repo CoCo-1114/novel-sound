@@ -271,22 +271,37 @@ class LegadoBookSource {
     return fallback;
   }
 
-  static Map<String, dynamic>? _asMap(dynamic v) {
-    if (v is String && v.trimLeft().startsWith('{')) {
+  // Older exports can contain a JSON-encoded object or an empty placeholder.
+  // Dropping a malformed rule would turn an update into a partial replacement.
+  static Map<String, dynamic>? _rule(String key, Object? value) {
+    if (value == null) return null;
+    if (value is String) {
+      final text = value.trim();
+      if (text.isEmpty || text == 'null') return null;
       try {
-        v = jsonDecode(v);
+        value = jsonDecode(text);
       } on FormatException {
-        return null;
+        throw FormatException('$key 格式无效');
       }
     }
-    if (v is Map) return v.cast<String, dynamic>();
-    return null;
+    if (value is Map) return value.cast<String, dynamic>();
+    throw FormatException('$key 格式无效');
   }
 
   static LegadoBookSource? tryFromJson(Map<String, dynamic> j) {
+    try {
+      return LegadoBookSource.fromJson(j);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  factory LegadoBookSource.fromJson(Map<String, dynamic> j) {
     final url = _asStr(j['bookSourceUrl']).trim();
     final name = _asStr(j['bookSourceName']).trim();
-    if (url.isEmpty || name.isEmpty) return null;
+    if (url.isEmpty || name.isEmpty) {
+      throw const FormatException('缺少名称或地址');
+    }
 
     final extras = <String, dynamic>{};
     for (final entry in j.entries) {
@@ -295,12 +310,12 @@ class LegadoBookSource {
       }
     }
 
-    final re = _asMap(j['ruleExplore']);
-    final rs = _asMap(j['ruleSearch']);
-    final bi = _asMap(j['ruleBookInfo']);
-    final rt = _asMap(j['ruleToc']);
-    final rc = _asMap(j['ruleContent']);
-    final rcm = _asMap(j['ruleComment']);
+    final re = _rule('ruleExplore', j['ruleExplore']);
+    final rs = _rule('ruleSearch', j['ruleSearch']);
+    final bi = _rule('ruleBookInfo', j['ruleBookInfo']);
+    final rt = _rule('ruleToc', j['ruleToc']);
+    final rc = _rule('ruleContent', j['ruleContent']);
+    final rcm = _rule('ruleComment', j['ruleComment']);
 
     return LegadoBookSource(
       bookSourceUrl: url,

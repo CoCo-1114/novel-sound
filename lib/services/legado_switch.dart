@@ -47,11 +47,22 @@ int? matchingLegadoChapter(
 }
 
 class LegadoSwitchTarget {
-  const LegadoSwitchTarget(this.source, this.book, this.chapters, this.index);
+  const LegadoSwitchTarget._(
+    this.source,
+    this.book,
+    this.chapters,
+    this.index,
+    this._sample,
+    this._cacheToken,
+  );
   final LegadoBookSource source;
   final LegadoBookItem book;
   final List<LegadoChapterItem> chapters;
   final int index;
+  // A switch can still be declined after the trial request. Keep the original
+  // write fence so a cache clear during confirmation also wins.
+  final String _sample;
+  final ChapterCacheWriteToken _cacheToken;
 }
 
 class LegadoSwitch {
@@ -89,11 +100,6 @@ class LegadoSwitch {
     }
   }
 
-  Future<T> _withSession<T>(LegadoBookSource source, Future<T> Function() run) {
-    final gate = LegadoReaderCatalogue.sessionGate(source);
-    return gate?.run(source.sourceId, share: false, send: run) ?? run();
-  }
-
   /// Only request metadata and the directory. Preview failures leave the
   /// candidate selectable for foreground verification and the saved book intact.
   Future<LegadoCandidateStats> inspect(
@@ -114,7 +120,7 @@ class LegadoSwitch {
     );
     _probes.add(probe);
     try {
-      return await _withSession(
+      return await LegadoBookService.withSession(
         source,
         () => probe.run(const Duration(seconds: 12), () async {
           probe.check();
@@ -188,12 +194,15 @@ class LegadoSwitch {
     }
     _validate(source);
     final token = ChapterCacheStore.instance.writeToken(candidate.scopedBookId);
-    final (book, chapters) = await _withSession(source, () async {
-      _validate(source);
-      final book = await service.bookInfo(source, candidate);
-      _validate(source);
-      return (book, await service.toc(source, book));
-    });
+    final (book, chapters) = await LegadoBookService.withSession(
+      source,
+      () async {
+        _validate(source);
+        final book = await service.bookInfo(source, candidate);
+        _validate(source);
+        return (book, await service.toc(source, book));
+      },
+    );
     _validate(source);
     final first = chapters.indexWhere((e) => !e.isVolume);
     if (first < 0) throw StateError('该书源没有可读章节');
@@ -214,21 +223,24 @@ class LegadoSwitch {
     if (index == null) return null;
     _validate(source);
     final selected = chapters[index];
-    final text = await _withSession(source, () {
+    final text = await LegadoBookService.withSession(source, () {
       _validate(source);
       return service.content(source, book, selected);
     });
-    if (text.rawText.trim().isEmpty) throw StateError('目标章节正文为空');
+    if (text.rawText.trim().isEmpty ||
+        (text.paragraphs.length == 1 &&
+            chapterTitlesMatch(text.paragraphs.single, selected.title))) {
+      throw StateError('目标章节正文为空');
+    }
     _validate(source);
-    final cached = await LegadoReaderCatalogue.cacheVerifiedChapter(
+    return LegadoSwitchTarget._(
+      source,
       book,
       chapters,
       index,
       text.rawText,
       token,
     );
-    if (!cached) throw StateError('试读章节未能写入缓存，请检查剩余空间后重试');
-    return LegadoSwitchTarget(source, book, chapters, index);
   }
 
   /// Metadata and progress are made durable first. Keep the original shelf
@@ -248,19 +260,29 @@ class LegadoSwitch {
       target.book,
     );
     final old = shelf.recordOf(before);
-    if (shelf.containsItem(after)) throw StateError('目标版本已在书架中，请从书架直接打开');
     final library = LibraryStore.instance;
     final history = ReaderHistory(library);
     final key = after.id;
+    final sourcePosition = await history.load(before.id);
     final oldProgress = await history.load(key);
     if (!mapEquals(oldProgress, expectedProgress)) {
       throw StateError('目标阅读记录已变化，请重新换源');
     }
-    final sourcePosition = await history.load(before.id);
     final newChapters = LegadoReaderBridge.readerChaptersOf(target.chapters);
     final ch = target.chapters[target.index];
     final index = newChapters.indexWhere((c) => c.itemId == ch.chapterId);
     if (index < 0) throw StateError('未找到目标章节');
+    _validate(target.source);
+    if (shelf.containsItem(after)) throw StateError('目标版本已在书架中，请从书架直接打开');
+    final cached = await LegadoReaderCatalogue.cacheVerifiedChapter(
+      target.book,
+      target.chapters,
+      target.index,
+      target._sample,
+      target._cacheToken,
+    );
+    if (!cached) throw StateError('试读章节未能写入缓存，请检查剩余空间后重试');
+    _validate(target.source);
     if (!await LegadoReaderBridge.rememberBook(target.source, target.book)) {
       throw StateError('无法保存新书源');
     }

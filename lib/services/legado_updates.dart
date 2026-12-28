@@ -85,17 +85,21 @@ class LegadoUpdates {
     final token = fence?.writeToken(item.id);
     final engine = service ?? LegadoBookService.instance;
     final probe = LegadoBackgroundProbe(current);
-    final (detail, toc) = await probe.run(timeout, () async {
-      final needDetails =
-          source.needsBookInitialization ||
-          (book.tocUrl.isEmpty &&
-              (source.ruleBookInfo?.tocUrl.trim().isNotEmpty ?? false));
-      final detail = needDetails ? await engine.bookInfo(source, book) : book;
-      probe.check();
-      final toc = await engine.refreshToc(source, detail);
-      probe.check();
-      return (detail, toc);
-    });
+    final (detail, toc) = await probe.run(
+      timeout,
+      () => LegadoBookService.withSession(source, () async {
+        probe.check();
+        final needDetails =
+            source.needsBookInitialization ||
+            (book.tocUrl.isEmpty &&
+                (source.ruleBookInfo?.tocUrl.trim().isNotEmpty ?? false));
+        final detail = needDetails ? await engine.bookInfo(source, book) : book;
+        probe.check();
+        final toc = await engine.refreshToc(source, detail);
+        probe.check();
+        return (detail, toc);
+      }),
+    );
 
     if (!current()) return;
     final chapters = LegadoReaderBridge.readerChaptersOf(toc);

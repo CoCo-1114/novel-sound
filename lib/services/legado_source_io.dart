@@ -151,9 +151,11 @@ class LegadoSourceIo {
           skip('书源格式无效');
           continue;
         }
-        final source = LegadoBookSource.tryFromJson(item);
-        if (source == null) {
-          skip('缺少名称或地址');
+        final LegadoBookSource source;
+        try {
+          source = LegadoBookSource.fromJson(item);
+        } on FormatException catch (error) {
+          skip(error.message);
           continue;
         }
         final key = source.bookSourceUrl;

@@ -9,6 +9,7 @@ import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_http_client.dart';
 import 'package:fqapp/services/legado_js_engine.dart';
+import 'package:fqapp/services/legado_reader_bridge.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/legado_webview_client.dart';
 
@@ -503,6 +504,29 @@ result;
     expect((await service.cachedToc(source, _book))!.first.title, '1/1/0/A');
   });
 
+  test('单行标题脚本出错时保留原题，后续行继续使用共享计数器', () async {
+    final service = _service(
+      (_) async => _json({
+        'rows': [
+          {'name': 'A', 'url': '/a'},
+          {'name': '序章', 'url': '/intro'},
+          {'name': 'B', 'url': '/b'},
+        ],
+      }),
+    );
+    final source = _source.copyWith(
+      ruleToc: const LegadoTocRule(
+        chapterList: r'$.rows',
+        chapterName: r'$.name',
+        chapterUrl: r'$.url',
+        formatJs: 'if (index === 2) throw new Error("skip"); (++gInt) + title',
+      ),
+    );
+    final chapters = await service.toc(source, _book);
+    expect(chapters.map((item) => item.title), ['1A', '序章', '2B']);
+    expect((await service.cachedToc(source, _book))![1].title, '序章');
+  });
+
   test('保留旧 preUpdateJs 对已读取目录的逐页转换', () async {
     final service = _service(
       (request) async => _json({
@@ -522,6 +546,105 @@ result;
       ),
     );
     expect((await service.probeToc(source, _book)).single.title, 'Row');
+  });
+
+  test('JSON 裸页码保留数值类型，字符串页码和搜索词分别编码', () async {
+    final service = _service((request) async {
+      expect(request.method, 'POST');
+      expect(request.url.toString(), '$_base/find');
+      expect(jsonDecode(request.body), {'q': 'a"b', 'p': 2, 's': '2'});
+      return _json({'rows': []});
+    });
+    final source = _source.copyWith(
+      searchUrl:
+          '/find,{"method":"POST","body":{"q":"{{key}}","p":{{page}},"s":"{{page}}"}}',
+    );
+    expect(await service.search(source, 'a"b', page: 2), isEmpty);
+    final relative = LegadoHttpClient.resolveUrl(
+      '$_base/book/1',
+      'more,{"method":"POST","body":{"p":{{page}}}}',
+    );
+    final spec = LegadoHttpClient.buildRequestSpec(
+      relative,
+      baseUrl: _base,
+      page: 3,
+    );
+    expect(spec.url, '$_base/book/more');
+    expect(spec.method, 'POST');
+    expect(jsonDecode(spec.body!), {'p': 3});
+  });
+
+  test('未跳转的 POST 直达详情独立持久化，复用同页目录并按当前规则重放', () async {
+    final calls = <(String, int, String)>[];
+    Future<http.Response> lookup(http.Request request) async {
+      expect(request.method, 'POST');
+      expect(request.url.path, '/lookup');
+      final body = jsonDecode(utf8.decode(request.bodyBytes)) as Map;
+      final key = body['q'] as String;
+      calls.add((key, body['p'] as int, request.headers['x-mode']!));
+      return _json({
+        'name': '书-$key',
+        if (key == '乙') 'toc': '/lookup',
+        'next': '/lookup',
+        'rows': [
+          {'name': '第一章-$key', 'url': 'read'},
+        ],
+      });
+    }
+
+    final service = _service(lookup);
+    const source = LegadoBookSource(
+      bookSourceName: '直达',
+      bookSourceUrl: _base,
+      header: '{"X-Mode":"initial-secret"}',
+      searchUrl:
+          '/lookup,{"method":"POST","headers":{"X-Local":"local-secret"},'
+          '"body":{"q":"{{key}}","p":{{page}},"extra":"form-secret"}}',
+      ruleBookInfo: LegadoBookInfoRule(name: r'$.name', tocUrl: r'$.toc'),
+      ruleToc: LegadoTocRule(
+        chapterList: r'$.rows',
+        chapterName: r'$.name',
+        chapterUrl: r'$.url',
+        nextTocUrl: r'$.next',
+      ),
+    );
+    const firstKey = '甲 +&"';
+    final a = (await service.search(source, firstKey, page: 2)).single;
+    final b = (await service.search(source, '乙', page: 2)).single;
+    expect(a.scopedBookId, isNot(b.scopedBookId));
+    for (final result in [a, b]) {
+      final info = await service.bookInfo(source, result);
+      final toc = await service.toc(source, info);
+      expect(toc.single.url, '$_base/read');
+      expect(toc.single.title, '第一章-${info.name.substring(2)}');
+      expect(await LegadoReaderBridge.rememberBook(source, info), isTrue);
+    }
+    expect(calls, [
+      (firstKey, 2, 'initial-secret'),
+      ('乙', 2, 'initial-secret'),
+    ]);
+    final saved = await LegadoReaderBridge.savedBooksForBackup();
+    expect(saved, hasLength(2));
+    expect(jsonEncode(saved), isNot(contains('secret')));
+    final restored = await LegadoReaderBridge.loadRememberedBook(
+      a.scopedBookId,
+    );
+    expect(restored!.name, '书-$firstKey');
+    final cold = _service(lookup);
+    final changed = source.copyWith(header: '{"X-Mode":"fresh"}');
+    final info = await cold.bookInfo(changed, restored);
+    expect(info.scopedBookId, a.scopedBookId);
+    expect((await cold.toc(changed, info)).single.title, '第一章-$firstKey');
+    expect(calls, hasLength(3));
+    expect(calls.last, (firstKey, 2, 'fresh'));
+    final other = await LegadoReaderBridge.loadRememberedBook(b.scopedBookId);
+    expect((await cold.probeToc(changed, other!)).single.title, '第一章-乙');
+    expect(calls.last, ('乙', 2, 'fresh'));
+    final refresh = await cold.bookInfo(changed, info);
+    await cold.toc(changed, refresh);
+    await cold.refreshToc(changed, refresh);
+    expect(calls, hasLength(6));
+    expect(calls.last, (firstKey, 2, 'fresh'));
   });
 
   test('URL 串联脚本支持 @result，多分支页码，保留 JSON 请求体中的引号', () async {

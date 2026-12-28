@@ -24,6 +24,32 @@ void main() {
     bookSourceName: '来源甲',
   );
   const rule = TextReplacementRule(id: 'a', pattern: '前', replacement: '后');
+  test('番茄和书旗继续识别旧规则里的根网址，不扩大到其他路径或片段', () {
+    for (final entry in {
+      'fanqie': 'fanqienovel.com',
+      'shuqi': 'shuqi.com',
+    }.entries) {
+      final context = TextReplacementContext(
+        bookSource: entry.key,
+        bookId: '1',
+      );
+      final site = 'https://${entry.value}/';
+      expect(
+        rule.copyWith(excludeScope: site).matchesContext(context),
+        isFalse,
+      );
+      expect(rule.copyWith(scope: site).matchesContext(context), isTrue);
+      expect(
+        rule.copyWith(scope: '${site}page/12').matchesContext(context),
+        isFalse,
+      );
+      expect(
+        rule.copyWith(scope: '$site#other').matchesContext(context),
+        isFalse,
+      );
+    }
+  });
+
   test('作用域识别来源、域名和旧同址异名，排除优先且短 ID 不会匹配其他网址', () async {
     await sources.init();
     await sources.upsertAll([

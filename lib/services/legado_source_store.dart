@@ -311,9 +311,13 @@ class LegadoSourceStore extends ChangeNotifier {
       }
       final variant = row['_fqVariantName'];
       final imported = row['_fqImportedName'];
-      final source = LegadoBookSource.tryFromJson(row);
-      if (source == null ||
-          variant != null && (variant is! String || variant.trim().isEmpty) ||
+      final LegadoBookSource source;
+      try {
+        source = LegadoBookSource.fromJson(row);
+      } on FormatException catch (error) {
+        throw FormatException('第 ${index + 1} 条书源${error.message}');
+      }
+      if (variant != null && (variant is! String || variant.trim().isEmpty) ||
           imported != null &&
               (imported is! String || imported.trim().isEmpty)) {
         throw FormatException('第 ${index + 1} 条书源标识无效');
@@ -330,22 +334,29 @@ class LegadoSourceStore extends ChangeNotifier {
     return parsed.values.toList(growable: false);
   }
 
+  List<LegadoBookSource> validateRestore(List<dynamic> rows) {
+    final restored = parseBackup(rows);
+    final installed = {for (final s in _sources) s.sourceId: s};
+    for (final source in restored) {
+      final old = installed[source.sourceId];
+      if (old != null && old.bookSourceUrl != source.bookSourceUrl) {
+        throw const FormatException('书源标识冲突');
+      }
+    }
+    return restored;
+  }
+
   Future<({int added, int updated})> restoreBackup(
     List<dynamic> rows, {
     bool replace = false,
   }) => _write(() async {
-    final restored = parseBackup(rows);
+    // Recheck inside the write queue in case a source changed after preflight.
+    final restored = validateRestore(rows);
     final installed = {for (final s in _sources) s.sourceId: s};
     final next = <String, LegadoBookSource>{if (!replace) ...installed};
     var updated = 0;
     for (final source in restored) {
-      final old = installed[source.sourceId];
-      if (old != null) {
-        if (old.bookSourceUrl != source.bookSourceUrl) {
-          throw const FormatException('书源标识冲突');
-        }
-        updated++;
-      }
+      if (installed.containsKey(source.sourceId)) updated++;
       next[source.sourceId] = source;
     }
     final removed = installed.values

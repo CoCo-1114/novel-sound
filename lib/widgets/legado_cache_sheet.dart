@@ -152,7 +152,7 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
     FocusScope.of(context).unfocus();
     WholeBookDownload.start(
       cache: widget.cache,
-      sourceGate: LegadoReaderCatalogue.sessionGate(widget.source),
+      sourceGate: LegadoBookService.sessionGate(widget.source),
       book: widget.book,
       readingOrder: widget.ordered,
       loader: widget.loader,

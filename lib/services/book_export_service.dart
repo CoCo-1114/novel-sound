@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
-import '../models/shuqi_book.dart';
 import '../models/text_replacement_rule.dart';
 import 'api_client.dart';
 import 'backend_transport.dart';
@@ -270,7 +269,11 @@ bool _hasUsableChapterBody(String rawText, String chapterTitle) {
     if (exportChapterBody(rawText, chapterTitle: chapterTitle) != null) {
       return true;
     }
-    return ChapterContent.fromCacheText(rawText).blocks.isNotEmpty;
+    // Structured content such as image-only pages can still be exported to
+    // EPUB. A title and invisible paragraphs alone need a fresh fetch.
+    return ChapterContent.fromCacheText(
+      rawText,
+    ).blocks.any((block) => block is! ChapterParagraph);
   } on FormatException {
     return false;
   }
@@ -364,6 +367,7 @@ class BookExportSourceResolver {
     Future<List<Chapter>> Function()? directoryLoader,
     Set<String>? initialCachedChapterIds,
     ChapterCacheStore? cacheStore,
+    ApiClient? client,
   }) async {
     final title = item.title.trim().isEmpty ? '未命名书籍' : item.title.trim();
     final author = (authorOverride?.trim().isNotEmpty == true)
@@ -389,6 +393,10 @@ class BookExportSourceResolver {
       'book',
       source: item.source,
     );
+    final shuqiId = shuqiBookIdFromReaderId(readerId);
+    if (readerId.startsWith('shuqi:') && shuqiId == null) {
+      throw StateError('书旗缓存标识无效，请删除后重新缓存');
+    }
     final cachedIds =
         initialCachedChapterIds ?? await cache.cachedChapterIds(readerId);
 
@@ -435,10 +443,11 @@ class BookExportSourceResolver {
       try {
         if (directoryLoader != null) {
           chapters = await directoryLoader();
-        } else if (item.source == shuqiSourceId ||
-            shuqiBookIdFromReaderId(readerId) != null) {
-          final rawId = shuqiBookIdFromReaderId(readerId) ?? contentId;
-          chapters = await loadShuqiDirectory(rawId);
+        } else if (shuqiId != null) {
+          chapters = await loadShuqiDirectory(
+            shuqiId,
+            loader: client?.shuqiToc,
+          );
         } else {
           chapters = await loadBookDirectory(contentId, source: item.source);
         }
@@ -500,12 +509,11 @@ class BookExportSourceResolver {
         return text;
       }
 
-      final shuqiId = shuqiBookIdFromReaderId(readerId);
-      if (shuqiId != null || item.source == shuqiSourceId) {
-        final rawBookId = shuqiId ?? contentId;
-        return ApiClient.instance.withCancellation(
+      if (shuqiId != null) {
+        return (client ?? ApiClient.instance).withCancellation(
           request,
-          () => loadShuqiChapter(rawBookId, chapter),
+          () =>
+              loadShuqiChapter(shuqiId, chapter, loader: client?.shuqiChapter),
         );
       }
 
@@ -526,9 +534,9 @@ class BookExportSourceResolver {
         return text;
       }
 
-      return ApiClient.instance.withCancellation(
+      return (client ?? ApiClient.instance).withCancellation(
         request,
-        () => loadChapterForDownload(chapter),
+        () => loadChapterForDownload(chapter, client: client),
       );
     }
 

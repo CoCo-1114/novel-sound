@@ -19,7 +19,17 @@ void main() {
       for (final page in layout.pages)
         [
           for (final f in page.fragments)
-            (f.block.index, f.start, f.end, f.column, f.top, f.height, f.text),
+            (
+              f.block.index,
+              f.start,
+              f.end,
+              f.column,
+              f.top,
+              f.height,
+              f.lineGap,
+              f.displayHeight,
+              f.text,
+            ),
         ],
     ];
     for (final width in [350.0, 940.0]) {
@@ -33,6 +43,7 @@ void main() {
       expect(resized.spec, same(fresh.spec));
       expect(resized.pages.length, greaterThan(before.pages.length));
       expect(geometry(resized), geometry(fresh));
+      expect(geometry(resized.tryResizeHeight(before.spec)!), geometry(before));
       expect(
         geometry(resized.withPageStartAt(anchor)),
         geometry(fresh.withPageStartAt(anchor)),
@@ -52,6 +63,7 @@ void main() {
       _layout(size: const Size(370, 460)),
       _layout(size: size, scale: 1.2),
       _layout(size: size, preferences: prefs.copyWith(fontSize: 26)),
+      _layout(size: size, preferences: prefs.withBottomJustify(false)),
       _layout(
         size: size,
         preferences: prefs.withManualTextColor(const Color(0xff124589)),

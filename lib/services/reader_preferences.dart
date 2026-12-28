@@ -406,6 +406,20 @@ class ReaderPreferences {
       ? 2
       : 0;
 
+  // Keep this in the layout style so independent books, presets and backup
+  // snapshots all use the same setting, including pre-existing profiles.
+  bool get bottomJustify => style.flag('textBottomJustify', true);
+
+  ReaderPreferences withBottomJustify(bool enabled) =>
+      copyWith(style: style.update({'textBottomJustify': enabled}));
+
+  // Negative leading can place glyphs across line boundaries, so keep
+  // those paragraphs intact until the reader restores normal spacing.
+  bool get supportsBottomJustify =>
+      lineHeight >= 1 &&
+      pageMode == ReaderPageMode.paged &&
+      textLayoutMode == ReaderTextLayoutMode.horizontal;
+
   int columnsFor(Size viewport) {
     if (textLayoutMode == ReaderTextLayoutMode.vertical) return 1;
     if (pageMode == ReaderPageMode.scroll) return 1;

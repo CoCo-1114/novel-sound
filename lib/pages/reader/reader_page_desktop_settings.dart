@@ -297,7 +297,9 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
             titleAlignment: quick ? null : d.titleAlignment,
             justifyText: quick ? null : d.justifyText,
             firstLineIndent: quick ? null : d.firstLineIndent,
-            style: quick ? null : prefs.style.remove(['paragraphIndent']),
+            style: quick
+                ? null
+                : prefs.style.remove(['paragraphIndent', 'textBottomJustify']),
           ),
         );
         _width(1040);
@@ -1018,6 +1020,12 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
       prefs.justifyText,
       (v) => _apply(prefs.copyWith(justifyText: v)),
     ),
+    if (prefs.supportsBottomJustify)
+      _toggle(
+        '底部对齐',
+        prefs.bottomJustify,
+        (enabled) => _apply(prefs.withBottomJustify(enabled)),
+      ),
     _title('页面与配色', LucideIcons.palette),
     _row('正文行宽', _pageWidth(), hint: '窗口变窄时保留字号，自动换行'),
     _row('背景', _swatches()),

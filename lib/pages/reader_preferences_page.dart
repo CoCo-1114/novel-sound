@@ -552,6 +552,12 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 (enabled) =>
                     _apply((value) => value.copyWith(justifyText: enabled)),
               ),
+              if (_value.supportsBottomJustify)
+                _switchRow(
+                  '底部对齐',
+                  _value.bottomJustify,
+                  (enabled) => _apply((p) => p.withBottomJustify(enabled)),
+                ),
               if (_value.pageMode == ReaderPageMode.scroll)
                 _choiceRow(
                   label: '滚动跨章',

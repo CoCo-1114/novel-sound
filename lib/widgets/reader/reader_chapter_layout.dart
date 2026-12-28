@@ -152,7 +152,8 @@ class ReaderLayoutSpec {
   bool get isVertical =>
       preferences.textLayoutMode == ReaderTextLayoutMode.vertical;
   double get pageFlowExtent => isVertical ? pageWidth : pageHeight;
-  double get verticalCellExtent => math.max(
+  double get verticalCellExtent => scaledLineHeight;
+  double get scaledLineHeight => math.max(
     1,
     textScaler.scale(bodyStyle.fontSize ?? 18) * (bodyStyle.height ?? 1),
   );
@@ -611,13 +612,56 @@ class ReaderPageFragment {
   final double top;
   final int column;
 
+  /// Added space between *visible* lines. Source metrics stay unchanged for
+  /// scroll layout, text offsets, hit testing and reusing the block painter.
+  final double lineGap;
+
   const ReaderPageFragment({
     required this.block,
     required this.firstLine,
     required this.lastLine,
     required this.top,
     this.column = 0,
+    this.lineGap = 0,
   });
+
+  double get displayHeight => height + (lastLine - firstLine) * lineGap;
+
+  double shiftForLine(int index) => (index - firstLine) * lineGap;
+
+  // Map a point in the expanded window back to the original paragraph.
+  // Split added whitespace at the midpoint between the two adjacent lines.
+  double sourceY(double y) {
+    if (lineGap == 0) return y;
+    int low = firstLine, high = lastLine;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (y < block.lines[mid].bottom + shiftForLine(mid) + lineGap / 2) {
+        high = mid;
+      } else {
+        low = mid + 1;
+      }
+    }
+    final line = block.lines[low];
+    return (y - shiftForLine(low)).clamp(
+      line.top,
+      math.max(line.top, line.bottom - .001),
+    );
+  }
+
+  double displayY(double y) {
+    if (lineGap == 0) return y;
+    int low = firstLine, high = lastLine;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (y < block.lines[mid].bottom) {
+        high = mid;
+      } else {
+        low = mid + 1;
+      }
+    }
+    return y + shiftForLine(low);
+  }
 
   double get sourceTop => block.lines[firstLine].top;
   double get height => block.lines[lastLine].bottom - sourceTop;
@@ -638,7 +682,7 @@ class ReaderTextPage {
   double get height {
     var maxBottom = 0.0;
     for (final fragment in fragments) {
-      final bottom = fragment.top + fragment.height;
+      final bottom = fragment.top + fragment.displayHeight;
       if (bottom > maxBottom) maxBottom = bottom;
     }
     return maxBottom;
@@ -1655,6 +1699,7 @@ class ReaderChapterLayout {
                 lastLine: fragment.lastLine,
                 top: fragment.top,
                 column: fragment.column,
+                lineGap: fragment.lineGap,
               ),
           ]),
         ),
@@ -1711,6 +1756,7 @@ class ReaderChapterLayout {
                 lastLine: fragment.lastLine,
                 top: fragment.top,
                 column: fragment.column,
+                lineGap: fragment.lineGap,
               ),
           ]),
         ),
@@ -2376,6 +2422,49 @@ class ReaderChapterLayout {
     );
   }
 
+  /// Only natural overflow closes a full column. A forced anchor, chapter
+  /// ending or table break must never pull a short page down to the footer.
+  static void _justifyColumn(
+    List<ReaderPageFragment> fragments,
+    int start,
+    ReaderLayoutSpec spec,
+  ) {
+    if (start >= fragments.length) return;
+    final last = fragments.last;
+    final slack = spec.pageHeight - last.top - last.height;
+    if (slack <= .001) return;
+    // Keep headings intact. Their fixed spacing precedes the first body line.
+    if (fragments[start].block.isTitle) start++;
+    var count = 0;
+    for (var i = start; i < fragments.length; i++) {
+      final f = fragments[i];
+      if (!f.block.isProse || f.block.isTitle) return;
+      count += f.lastLine - f.firstLine + 1;
+    }
+    if (count < 2) return;
+    final gap = slack / (count - 1);
+    final lineHeight = spec.scaledLineHeight;
+    // A tall embed or a huge font in a shallow window can leave an
+    // unusually large remainder. Avoid opening conspicuous gaps.
+    if (slack > lineHeight + spec.paragraphSpacing + 1 ||
+        gap > lineHeight * .2) {
+      return;
+    }
+    var preceding = 0;
+    for (var i = start; i < fragments.length; i++) {
+      final f = fragments[i];
+      fragments[i] = ReaderPageFragment(
+        block: f.block,
+        firstLine: f.firstLine,
+        lastLine: f.lastLine,
+        top: f.top + gap * preceding,
+        column: f.column,
+        lineGap: f.firstLine == f.lastLine ? 0 : gap,
+      );
+      preceding += f.lastLine - f.firstLine + 1;
+    }
+  }
+
   static List<ReaderTextPage> _paginate(
     List<ReaderContentBlock> blocks,
     ReaderLayoutSpec spec, {
@@ -2384,12 +2473,17 @@ class ReaderChapterLayout {
   }) {
     final pages = <ReaderTextPage>[];
     var fragments = <ReaderPageFragment>[];
+    final justify =
+        spec.preferences.supportsBottomJustify &&
+        spec.preferences.bottomJustify;
+    var columnStart = 0;
     var column = 0;
     var used = 0.0;
     bool finishPage() {
       if (fragments.isEmpty) return false;
       pages.add(ReaderTextPage(List.unmodifiable(fragments)));
       fragments = [];
+      columnStart = 0;
       column = 0;
       used = 0;
       return firstCompletePageOnly;
@@ -2410,7 +2504,11 @@ class ReaderChapterLayout {
         if (block.start + line.start == pageStart && finishPage()) return pages;
         if (fragments.isNotEmpty &&
             used + line.height > spec.pageFlowExtent + .001) {
+          if (justify && block.isProse && !block.isTitle) {
+            _justifyColumn(fragments, columnStart, spec);
+          }
           if (column + 1 < spec.columns) {
+            columnStart = fragments.length;
             column++;
             used = 0;
           } else {

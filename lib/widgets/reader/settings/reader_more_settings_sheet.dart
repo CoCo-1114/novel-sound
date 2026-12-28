@@ -33,6 +33,7 @@ Future<ReaderMoreSettingsResult?> showReaderMoreSettings({
   required bool einkOverride,
   required bool oledOverride,
   required bool backgroundLocked,
+  bool nativeEpub = false,
   bool showListeningSource = false,
   VoidCallback? onContentChanged,
 }) {
@@ -53,6 +54,7 @@ Future<ReaderMoreSettingsResult?> showReaderMoreSettings({
         einkOverride: einkOverride,
         oledOverride: oledOverride,
         backgroundLocked: backgroundLocked,
+        nativeEpub: nativeEpub,
         showListeningSource: showListeningSource,
         onContentChanged: onContentChanged,
       ),
@@ -68,6 +70,7 @@ class ReaderMoreSettingsSheet extends StatefulWidget {
     this.einkOverride = false,
     this.oledOverride = false,
     this.backgroundLocked = false,
+    this.nativeEpub = false,
     this.showListeningSource = false,
     this.onContentChanged,
     this.category = ReaderBehaviorCategory.all,
@@ -82,6 +85,7 @@ class ReaderMoreSettingsSheet extends StatefulWidget {
   final bool einkOverride;
   final bool oledOverride;
   final bool backgroundLocked;
+  final bool nativeEpub;
   final bool showListeningSource;
   final VoidCallback? onContentChanged;
   final ReaderBehaviorCategory category;
@@ -185,6 +189,7 @@ class _ReaderMoreSettingsSheetState
       if (widget.category == ReaderBehaviorCategory.all) ...[
         if (!_compactForm) const ReaderSettingsSectionHeader(title: '排版'),
         ReaderTypographySettings(
+          nativeEpub: widget.nativeEpub,
           value: value,
           onChanged: commitPreferences,
           backgroundLocked: widget.backgroundLocked,

@@ -16,6 +16,9 @@ import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 
+import 'package:fqapp/widgets/shelf/shelf_folder_preview.dart';
+import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
+
 import 'support/fakes.dart';
 
 /// 书架分组：三 tab 共用归属、作者分类、移出保留归属、删本地书清归属、
@@ -75,6 +78,45 @@ void main() {
     await tester.tap(find.byKey(ValueKey(key)));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('宫格文件夹最多预览四本，切换样式保留数量和空组', (tester) async {
+    final id = await seed(tester);
+    await tester.runAsync(() async {
+      for (final key in ['d', 'e']) {
+        await ShelfStore.instance.add(_item(key));
+      }
+      await groups.assignKeys(['book:b', 'book:c', 'book:d', 'book:e'], id);
+    });
+    setSingleChapterPrefs({'shelfShowFolders': true, 'shelfLayout': 'grid'});
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    final preview = find.descendant(
+      of: cell(id),
+      matching: find.byType(ShelfFolderPreview),
+    );
+    expect(
+      tester.widget<ShelfFolderPreview>(preview).style,
+      ShelfFolderStyle.grid,
+    );
+    for (final style in ShelfFolderStyle.values.reversed) {
+      final picked = showShelfFolderStyles(tester.element(cell(id)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(style.label));
+      await tester.pumpAndSettle();
+      await picked;
+      expect(tester.widget<ShelfFolderPreview>(preview).style, style);
+      expect(
+        find.descendant(of: cell(id), matching: find.byType(ShelfCoverImage)),
+        findsNWidgets(4),
+      );
+      expect(
+        find.descendant(of: cell(id), matching: find.text('5 本')),
+        findsOneWidget,
+      );
+      expect(find.text('0 本'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
 
   testWidgets('默认平铺，分类开关持久化；同屏不重复，置顶只调整文件夹', (tester) async {
     final id = await seed(tester);
@@ -339,7 +381,15 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(cell(id), findsOneWidget);
-      expect(find.text('山中来信'), findsNothing);
+      // 文字封面可在文件夹缩略图中显示书名，根目录不能重复展示独立书籍。
+      for (final prefix in ['book', 'grid', 'double', 'list']) {
+        expect(find.byKey(ValueKey('shelf-$prefix-book:a')), findsNothing);
+      }
+      final titles = find.text('山中来信');
+      expect(
+        find.descendant(of: cell(id), matching: titles),
+        findsNWidgets(titles.evaluate().length),
+      );
       await tester.ensureVisible(cell(id));
       await tester.pumpAndSettle();
       await tester.tap(cell(id));

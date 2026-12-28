@@ -305,6 +305,15 @@ Object? _decodeRecord(Object? value) {
   }
 }
 
+enum ShelfFolderStyle {
+  grid('四宫格'),
+  minimal('极简四宫格'),
+  stacked('书籍堆叠');
+
+  const ShelfFolderStyle(this.label);
+  final String label;
+}
+
 /// 一次书架渲染所需的全部视图偏好。
 @immutable
 class ShelfViewState {
@@ -317,6 +326,7 @@ class ShelfViewState {
     this.category = ShelfCategory.all,
     this.density = const BookGridDensity.auto(),
     this.showFolders = false,
+    this.folderStyle = ShelfFolderStyle.grid,
     this.showUnreadCount = false,
     this.shelfPreferences = const BookShelfPreferences.defaults(),
     this.shelfContent = const BookShelfContentPreferences.defaults(),
@@ -333,6 +343,7 @@ class ShelfViewState {
   final String category;
   final BookGridDensity density;
   final bool showFolders;
+  final ShelfFolderStyle folderStyle;
   final bool showUnreadCount;
   final BookShelfPreferences shelfPreferences;
 
@@ -349,6 +360,7 @@ class ShelfViewState {
     String? category,
     BookGridDensity? density,
     bool? showFolders,
+    ShelfFolderStyle? folderStyle,
     bool? showUnreadCount,
     BookShelfPreferences? shelfPreferences,
     BookShelfContentPreferences? shelfContent,
@@ -362,6 +374,7 @@ class ShelfViewState {
     category: category ?? this.category,
     density: density ?? this.density,
     showFolders: showFolders ?? this.showFolders,
+    folderStyle: folderStyle ?? this.folderStyle,
     showUnreadCount: showUnreadCount ?? this.showUnreadCount,
     shelfPreferences: shelfPreferences ?? this.shelfPreferences,
     shelfContent: shelfContent ?? this.shelfContent,
@@ -379,6 +392,7 @@ class ShelfViewState {
       category == other.category &&
       density == other.density &&
       showFolders == other.showFolders &&
+      folderStyle == other.folderStyle &&
       showUnreadCount == other.showUnreadCount &&
       shelfPreferences == other.shelfPreferences &&
       shelfContent == other.shelfContent &&
@@ -394,6 +408,7 @@ class ShelfViewState {
     category,
     density,
     showFolders,
+    folderStyle,
     showUnreadCount,
     shelfPreferences,
     shelfContent,

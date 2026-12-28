@@ -43,6 +43,7 @@ class ShelfViewStore extends ChangeNotifier {
   static const String creationKey = 'shelfCreationFilter';
   static const String sourceKey = 'shelfSourceFilter';
   static const String gridDensityKey = 'shelfGridDensity';
+  static const String folderStyleKey = 'shelfFolderStyle';
   static const String foldersKey = 'shelfShowFolders';
   static const String unreadCountKey = 'shelfShowUnreadCount';
   static const String shelfPreferencesKey = 'shelfPreferences';
@@ -169,6 +170,15 @@ class ShelfViewStore extends ChangeNotifier {
       if (_untouched(marks, 'density')) {
         next = next.copyWith(density: density);
       }
+      if (_untouched(marks, 'folderStyle')) {
+        final saved = prefs.get(folderStyleKey);
+        next = next.copyWith(
+          folderStyle: ShelfFolderStyle.values.firstWhere(
+            (style) => style.name == saved,
+            orElse: () => ShelfFolderStyle.grid,
+          ),
+        );
+      }
       if (_untouched(marks, 'showFolders')) {
         next = next.copyWith(showFolders: prefs.get(foldersKey) == true);
       }
@@ -294,6 +304,14 @@ class ShelfViewStore extends ChangeNotifier {
     _state = _state.copyWith(shelfContent: next);
     notifyListeners();
     await _writeString(shelfContentKey, next.record);
+  }
+
+  Future<void> setFolderStyle(ShelfFolderStyle value) async {
+    _touch('folderStyle');
+    if (_state.folderStyle == value) return;
+    _state = _state.copyWith(folderStyle: value);
+    notifyListeners();
+    await _writeString(folderStyleKey, value.name);
   }
 
   Future<void> setShowFolders(bool value) async {

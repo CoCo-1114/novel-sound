@@ -5,7 +5,14 @@ part of 'library_page.dart';
 sealed class _ShelfCell {}
 
 final class _ShelfFolder implements _ShelfCell {
-  const _ShelfFolder(this.id, this.name, this.count, this.pinnedAt);
+  const _ShelfFolder(
+    this.id,
+    this.name,
+    this.count,
+    this.pinnedAt,
+    this.preview,
+  );
+  final List<MediaItem> preview;
   final String id;
   final String name;
   final int count;
@@ -31,6 +38,7 @@ final class _ShelfContent {
   }) {
     final groups = store.groups;
     if (groups.isEmpty) return _ShelfContent.plain(entries);
+    final previews = <String, List<MediaItem>>{};
     final counts = <String, int>{};
     final books = <_ShelfEntry>[];
     final positions = <String, int>{};
@@ -42,6 +50,8 @@ final class _ShelfContent {
         if (entry.pinned) pinnedBooks++;
       } else {
         positions.putIfAbsent(id, () => books.length);
+        final preview = previews[id] ??= <MediaItem>[];
+        if (preview.length < 4) preview.add(entry.item);
         counts[id] = (counts[id] ?? 0) + 1;
       }
     }
@@ -58,6 +68,7 @@ final class _ShelfContent {
         groups[id]!,
         counts[id] ?? 0,
         store.pinnedAt(id),
+        previews[id] ?? const <MediaItem>[],
       );
       if (folder.pinnedAt != null) {
         pinned.add(folder);
@@ -79,22 +90,25 @@ final class _ShelfContent {
   }
 }
 
+enum _FolderLayout { list, grid, doubleColumn, horizontal }
+
 class _FolderTile extends StatelessWidget {
   const _FolderTile({
     super.key,
     required this.folder,
-    required this.grid,
+    required this.layout,
     required this.onOpen,
     required this.onPin,
   });
   final _ShelfFolder folder;
-  final bool grid;
+  final _FolderLayout layout;
   final VoidCallback? onOpen;
   final VoidCallback? onPin;
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final grid = layout != _FolderLayout.list;
     final pinned = folder.pinnedAt != null;
     final accent = palette.accentText;
     final pin = IconButton(
@@ -103,6 +117,7 @@ class _FolderTile extends StatelessWidget {
       onPressed: onPin,
       color: pinned ? accent : palette.muted,
       iconSize: 18,
+      padding: grid ? EdgeInsets.zero : null,
       icon: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
     );
     final title = Text(
@@ -121,18 +136,129 @@ class _FolderTile extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
       style: TextStyle(color: palette.muted, fontSize: 12),
     );
-    final icon = Icon(
-      folder.count == 0 ? Icons.folder_open_rounded : Icons.folder_rounded,
-      color: accent,
-      size: grid ? 56 : 42,
-    );
-    final tile = Material(
-      color: grid && !palette.eink
-          ? Color.alphaBlend(
-              palette.accentFill.withValues(alpha: .06),
-              palette.surface,
-            )
-          : palette.surface,
+    if (grid) {
+      final view = ShelfViewStore.instance.state;
+      final geometry = BookGridScope.of(context);
+      final fixed = geometry?.fixed == true;
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onOpen,
+          child: MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.35,
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final gap = palette.isClassic
+                    ? shelfGridTitleGap(context)
+                    : 10.0;
+                final scaler = MediaQuery.textScalerOf(context);
+                final textHeight = math.max(
+                  44.0,
+                  scaler.scale(14) * 1.4 + scaler.scale(12) * 1.4 + 3,
+                );
+                final details = SizedBox(
+                  height: textHeight,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [title, const SizedBox(height: 3), count],
+                        ),
+                      ),
+                      SizedBox(width: 32, child: pin),
+                    ],
+                  ),
+                );
+                Widget cover(double width, double height) => SizedBox(
+                  width: width,
+                  height: height,
+                  child: ExcludeSemantics(
+                    child: ShelfFolderPreview(
+                      style: view.folderStyle,
+                      books: folder.preview,
+                    ),
+                  ),
+                );
+                if (layout == _FolderLayout.horizontal ||
+                    layout == _FolderLayout.doubleColumn) {
+                  final horizontal = layout == _FolderLayout.horizontal;
+                  final width = horizontal
+                      ? shelfHorizontalCoverWidth(bounds.maxHeight)
+                      : math.max(
+                          1.0,
+                          math.min(
+                            bounds.maxWidth - 2 * ShelfTokens.doubleCardPadding,
+                            (bounds.maxHeight -
+                                    shelfDoubleTextHeight(context)) /
+                                ShelfTokens.doubleCoverRatio,
+                          ),
+                        );
+                  final preview = cover(
+                    width,
+                    width * ShelfTokens.doubleCoverRatio,
+                  );
+                  return Padding(
+                    padding: const EdgeInsets.all(
+                      ShelfTokens.doubleCardPadding,
+                    ),
+                    child: horizontal
+                        ? Row(
+                            children: [
+                              preview,
+                              const SizedBox(width: ShelfTokens.spaceM),
+                              Expanded(child: details),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              preview,
+                              const SizedBox(height: ShelfTokens.spaceS),
+                              details,
+                            ],
+                          ),
+                  );
+                }
+                final reserved = palette.isClassic
+                    ? math.max(
+                        shelfGridTextHeight(context, !view.showUnreadCount),
+                        textHeight + gap,
+                      )
+                    : textHeight + gap;
+                final ratio = palette.isClassic
+                    ? ShelfTokens.gridCoverRatio
+                    : 1 / BookCollectionLayout.gridCoverAspectRatio;
+                final width = fixed
+                    ? geometry!.coverWidth
+                    : math.min(
+                        bounds.maxWidth,
+                        math.max(1.0, (bounds.maxHeight - reserved) / ratio),
+                      );
+                return SizedBox(
+                  height: fixed ? geometry!.rowHeight : null,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Center(
+                        child: cover(
+                          width,
+                          fixed ? geometry!.coverHeight : width * ratio,
+                        ),
+                      ),
+                      SizedBox(height: gap),
+                      details,
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    }
+    return Material(
+      color: palette.surface,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(HomePalette.panelRadiusOf(context)),
@@ -142,66 +268,29 @@ class _FolderTile extends StatelessWidget {
         onTap: onOpen,
         child: MediaQuery.withClampedTextScaling(
           maxScaleFactor: 1.35,
-          child: grid
-              ? Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 34, 8, 12),
-                      child: Column(
-                        children: [
-                          Expanded(
-                            child: Center(
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: icon,
-                              ),
-                            ),
-                          ),
-                          title,
-                          const SizedBox(height: 3),
-                          count,
-                        ],
-                      ),
-                    ),
-                    Positioned(top: 0, right: 0, child: pin),
-                  ],
-                )
-              : Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 6, 16),
-                  child: Row(
-                    children: [
-                      icon,
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [title, const SizedBox(height: 4), count],
-                        ),
-                      ),
-                      pin,
-                    ],
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 6, 16),
+            child: Row(
+              children: [
+                Icon(
+                  folder.count == 0
+                      ? Icons.folder_open_rounded
+                      : Icons.folder_rounded,
+                  color: accent,
+                  size: 42,
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [title, const SizedBox(height: 4), count],
                   ),
                 ),
+                pin,
+              ],
+            ),
+          ),
         ),
-      ),
-    );
-    if (!grid || palette.isClassic) return tile;
-    // Archive grid rows use an unconstrained SliverList. Follow the same
-    // cover ratio and fixed-density geometry as ShelfBookGridTile.
-    final geometry = BookGridScope.of(context);
-    if (geometry?.fixed == true) {
-      return SizedBox(height: geometry!.rowHeight, child: tile);
-    }
-    return LayoutBuilder(
-      builder: (context, constraints) => SizedBox(
-        height:
-            constraints.maxWidth / BookCollectionLayout.gridCoverAspectRatio +
-            10 +
-            MediaQuery.textScalerOf(context).scale(14) * 1.4 +
-            4 +
-            48,
-        child: tile,
       ),
     );
   }

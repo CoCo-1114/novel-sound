@@ -22,6 +22,7 @@ import '../reader_bookmark_store.dart';
 import '../reader_underline_store.dart';
 import '../shelf_group_store.dart';
 import '../shelf_store.dart';
+import '../shelf_view_store.dart';
 import '../text_replacement_store.dart';
 import '../webdav_client.dart';
 import '../legacy_webdav_config_store.dart';
@@ -1166,14 +1167,20 @@ class MultiDeviceSyncService extends ChangeNotifier
     // deletion into a fresh local add on next startup.
     await _persist(pending: desired.values);
     _pendingRecovery = desired.values;
+    var shelfValidated = false;
     try {
-      final shelfApplied = await ShelfStore.instance.applySyncedRecords(
-        incoming: backup.shelf,
-        acceptsCurrent: (shelf) => SyncSnapshot.fromBackup(
+      await ShelfStore.instance.reconcileSyncedRecords((shelf) {
+        final current = SyncSnapshot.fromBackup(
           LibraryBackup.capture(shelf: shelf, history: [], watched: {}),
-        ).sameDomain(_baseline, 's|'),
-      );
-      if (shelfApplied) _baseline.replaceDomain(desired, 's|');
+        );
+        final rows = current.sameDomain(_baseline, 's|')
+            ? backup.shelf
+            : desired.reconcileShelf(_baseline, current).toBackup().shelf;
+        shelfValidated = true;
+        return rows;
+      });
+      // Capture the racing local edits against the remote projection below.
+      _baseline.replaceDomain(desired, 's|');
       final libraryApplied = await LibraryStore.instance.applySyncedRecords(
         history: backup.history,
         watched: backup.watched,
@@ -1262,10 +1269,28 @@ class MultiDeviceSyncService extends ChangeNotifier
               !backup.themes!.isEmpty) {
             await PortableSettingsStore.applyTheme(sp, backup.themes!);
           }
-          if (settingsChanged &&
-              backup.settings != null &&
-              !backup.settings!.isEmpty) {
-            await PortableSettingsStore.applySettings(sp, backup.settings!);
+          if (settingsChanged) {
+            // Backup imports fill gaps. A synced filter is a live preference:
+            // apply a peer's edit only while the local value still matches
+            // what we captured. A racing local change is captured below.
+            const key = ShelfViewStore.creationKey;
+            const syncKey = SyncDocument.creationFilterKey;
+            final settings = <String, Object>{...?backup.settings?.values};
+            final next = settings.remove(key);
+            final previous = _baseline.values[syncKey]?['v'];
+            if (previous != next && sp.get(key) == previous) {
+              if (next is String) {
+                await sp.setString(key, next);
+              } else if (next == null) {
+                await sp.remove(key);
+              }
+            }
+            if (settings.isNotEmpty) {
+              await PortableSettingsStore.applySettings(
+                sp,
+                PortableSettingsBackup(values: settings),
+              );
+            }
           }
           await PortableSettingsStore.reloadAllInMemoryStores(sp);
           if (themesChanged) {
@@ -1280,7 +1305,9 @@ class MultiDeviceSyncService extends ChangeNotifier
       await _persist();
       await _capture(); // Capture user writes that raced the conditional apply.
     } catch (_) {
-      if (snapshot != null) {
+      // Validation can fail on an oversized union before any store write.
+      // Rolling back then would discard edits made after the backup.
+      if (shelfValidated && snapshot != null) {
         try {
           await BackupSnapshotStore.instance.rollback(snapshot.id);
         } catch (_) {}

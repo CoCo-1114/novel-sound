@@ -190,6 +190,63 @@ void main() {
     });
   }
 
+  Future<void> removeSelected(WidgetTester tester) async {
+    await tester.runAsync(() async {
+      final removed = Completer<void>();
+      final changes = ShelfStore.instance.listenable;
+      void onChanged() => removed.complete();
+      changes.addListener(onChanged);
+      try {
+        await tester.tap(find.byKey(const Key('shelf-remove-action')));
+        await removed.future.timeout(const Duration(seconds: 5));
+      } finally {
+        changes.removeListener(onChanged);
+      }
+    });
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('作品状态刷新后全选和移出不会误删刚隐藏的选择', (tester) async {
+    final store = ShelfStore.instance;
+    view.resetForTest();
+    final a = _item('a').copyWith(creationStatus: 1);
+    final b = _item('b').copyWith(creationStatus: 1);
+    await tester.runAsync(() async {
+      await store.add(a);
+      await store.add(b);
+    });
+    await view.setCreation(ShelfCreationFilter.ongoing);
+    await tester.pumpWidget(
+      MaterialApp(home: LibraryPage(cacheStore: MemoryChapterCache())),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(book('a'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 1 本'), findsOneWidget);
+
+    // A deliberate filter switch still keeps selections on a flat shelf.
+    await view.setCreation(ShelfCreationFilter.completed);
+    await tester.pumpAndSettle();
+    expect(book('a'), findsNothing);
+    await tester.runAsync(() => store.togglePin(b));
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 1 本'), findsOneWidget);
+    await view.setCreation(ShelfCreationFilter.ongoing);
+    await tester.pumpAndSettle();
+    expect(book('a'), findsOneWidget);
+
+    await tester.runAsync(() => store.backfillMetadata(a, creationStatus: 0));
+    await tester.pumpAndSettle();
+    expect(book('a'), findsNothing);
+    expect(book('b'), findsOneWidget);
+    expect(find.text('已选择 0 本'), findsOneWidget);
+    await tap(tester, 'shelf-select-all');
+    expect(find.text('已选择 1 本'), findsOneWidget);
+    await removeSelected(tester);
+    expect(store.recordOf(a)?.item.creationStatus, 0);
+    expect(store.recordOf(b), isNull);
+  });
+
   testWidgets('收起搜索后全选和移出只处理根目录可见的小说', (tester) async {
     final id = await seed(tester);
     await view.setShowFolders(true);
@@ -206,19 +263,7 @@ void main() {
     expect(find.text('已选择 0 本'), findsOneWidget);
     await tap(tester, 'shelf-select-all');
     expect(find.text('已选择 2 本'), findsOneWidget);
-    await tester.runAsync(() async {
-      final removed = Completer<void>();
-      final changes = ShelfStore.instance.listenable;
-      void onChanged() => removed.complete();
-      changes.addListener(onChanged);
-      try {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await removed.future.timeout(const Duration(seconds: 5));
-      } finally {
-        changes.removeListener(onChanged);
-      }
-    });
-    await tester.pumpAndSettle();
+    await removeSelected(tester);
     expect(ShelfStore.instance.records().map((r) => r.item.id), ['a']);
     expect(groups.groupOfKey('book:a'), id);
   });

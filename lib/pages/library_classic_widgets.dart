@@ -348,17 +348,31 @@ class _ClassicGroupChip extends StatelessWidget {
               ),
               const SizedBox(width: 5),
               Flexible(
-                child: showChevron && !active
+                child: showChevron
                     ? LayoutBuilder(
                         builder: (context, constraints) {
                           // Keep the full group name for tooltips and screen readers.
                           final em = MediaQuery.textScalerOf(
                             context,
                           ).scale(ShelfTokens.subtitle);
-                          return groupName(
-                            constraints.maxWidth < em * label.length
-                                ? '全部'
-                                : label,
+                          final name =
+                              !active &&
+                                  constraints.maxWidth < em * label.length
+                              ? '全部'
+                              : label;
+                          // Lay out at least two characters and an ellipsis before
+                          // fitting the result into the space left by the count.
+                          return FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: math.max(
+                                  constraints.maxWidth,
+                                  em * 3 + 2,
+                                ),
+                              ),
+                              child: groupName(name),
+                            ),
                           );
                         },
                       )

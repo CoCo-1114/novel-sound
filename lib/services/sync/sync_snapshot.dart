@@ -169,6 +169,69 @@ class SyncSnapshot {
     values.addAll(other.domain(prefix));
   }
 
+  /// Replay only changes made since capture. Replacing a whole live row here
+  /// would publish its stale note and pin as a new edit after a status probe.
+  SyncSnapshot reconcileShelf(SyncSnapshot baseline, SyncSnapshot current) {
+    final result = domain('s|');
+    final before = baseline.domain('s|');
+    final live = current.domain('s|');
+    for (final key in {...before.keys, ...live.keys}) {
+      final old = before[key];
+      final local = live[key];
+      if (syncJson(old) == syncJson(local)) continue;
+      final remote = result[key];
+      if (local == null) {
+        if (remote?['addedAt'] == old?['addedAt']) result.remove(key);
+        continue;
+      }
+      if (old == null || local['addedAt'] != old['addedAt']) {
+        result[key] = local;
+        continue;
+      }
+      // Never resurrect a deleted book or patch another incarnation of it.
+      if (remote == null || remote['addedAt'] != old['addedAt']) continue;
+
+      Set<String> edits(Map<String, dynamic> row) =>
+          (row['editedFields'] as List?)?.cast<String>().toSet() ?? {};
+      final priorEdits = edits(old);
+      final localEdits = edits(local);
+      final mergedEdits = edits(remote);
+      final row = {...remote};
+      for (final field in {
+        ...old.keys,
+        ...local.keys,
+        ...priorEdits,
+        ...localEdits,
+      }) {
+        if (field == 'editedFields') continue;
+        final manual = localEdits.contains(field);
+        final changedFlag = priorEdits.contains(field) != manual;
+        if (!changedFlag && syncJson(old[field]) == syncJson(local[field])) {
+          continue;
+        }
+        // A metadata backfill cannot overwrite an explicit peer edit.
+        if (!manual && !changedFlag && mergedEdits.contains(field)) continue;
+        if (local.containsKey(field)) {
+          row[field] = local[field];
+        } else {
+          row.remove(field);
+        }
+        if (manual) {
+          mergedEdits.add(field);
+        } else if (changedFlag) {
+          mergedEdits.remove(field);
+        }
+      }
+      if (mergedEdits.isEmpty) {
+        row.remove('editedFields');
+      } else {
+        row['editedFields'] = mergedEdits.toList()..sort();
+      }
+      result[key] = row;
+    }
+    return SyncSnapshot(result);
+  }
+
   // A preview build emitted this key before returning to the original
   // navigation setting. It cannot be republished, even as a tombstone:
   // older peers reject the entire document on any unknown key.

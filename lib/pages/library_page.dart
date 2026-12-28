@@ -538,6 +538,27 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     if (_folderMode) _pruneSelection();
   }
 
+  // Flat shelves preserve selections across manual filter changes. A refresh
+  // that moves a selected book out of the active filter is different: the
+  // user can no longer see that book when confirming a bulk action.
+  void _pruneRefreshedSelection(List<_ShelfEntry> previous) {
+    if (_tab != 0 || _folderMode || _selected.isEmpty) return;
+    final filter = ShelfViewStore.instance.state.creation;
+    if (filter == ShelfCreationFilter.all) return;
+    final matched = {
+      for (final entry in previous)
+        if (_selected.contains(entry.selectionKey) &&
+            filter.matches(entry.item.creationStatus))
+          entry.selectionKey,
+    };
+    for (final entry in _shelf) {
+      if (matched.contains(entry.selectionKey) &&
+          !filter.matches(entry.item.creationStatus)) {
+        _selected.remove(entry.selectionKey);
+      }
+    }
+  }
+
   bool get _insideFolder => _insideFolderForTab(_tab);
 
   bool _classicFilterPanelOpen(int tab) =>
@@ -947,11 +968,20 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     }
   }
 
+  // 仅在发起新请求前检查可见性。筛选弹层也会遮住书架，应收下已返回
+  // 的这一批，剩余请求等书架重新可见时再查。
+  bool get _canStartUpdateProbe {
+    if (!mounted) return false;
+    if (_visible) return true;
+    _updateChecks.markInterrupted();
+    return false;
+  }
+
   /// 逐本探测：[chapterCountLoader] 是测试与插件的注入点，没有批量入口。
   Future<bool> _probeUpdatesOneByOne(List<MediaItem> books) async {
     var changed = false;
     for (var i = 0; i < books.length; i += 3) {
-      if (!mounted || !_visible) break;
+      if (!_canStartUpdateProbe) break;
       await Future.wait(
         books.skip(i).take(3).map((item) async {
           try {
@@ -977,7 +1007,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     var batchUnavailable = false;
 
     for (var start = 0; start < books.length; start += _updateProbeBatchSize) {
-      if (!mounted || !_visible) break;
+      if (!_canStartUpdateProbe) break;
       final batch = books
           .skip(start)
           .take(_updateProbeBatchSize)
@@ -999,7 +1029,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         );
         batchUnavailable = true;
       }
-      if (!mounted || !_visible) break;
+      if (!mounted) break;
 
       if (snapshots != null) {
         final hasMatch = batch.any((item) => snapshots!.containsKey(item.id));
@@ -1030,7 +1060,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   ) async {
     var changed = false;
     for (var i = 0; i < books.length; i += 3) {
-      if (!mounted || !_visible) break;
+      if (!_canStartUpdateProbe) break;
       await Future.wait(
         books.skip(i).take(3).map((item) async {
           try {
@@ -1072,13 +1102,19 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
             allowReplaceValid: true,
           );
       if (needsMetadata) {
+        // 请求期间详情页或同步可能已更新同一本书。只接受仍与请求前
+        // 一致的状态和封面，读取当前值到 Hive 批量写入之间没有 await。
+        final current = ShelfStore.instance.recordOf(item)?.item;
+        if (current == null) continue;
         metadata.add(
           item.copyWith(
             title: snap.title,
-            cover: snap.cover,
+            cover: current.cover == item.cover ? snap.cover : '',
             author: snap.author,
             ep: '',
-            creationStatus: snap.creationStatus,
+            creationStatus: current.creationStatus == item.creationStatus
+                ? snap.creationStatus
+                : -1,
           ),
         );
       }
@@ -1161,7 +1197,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     void applySnapshot() {
       if (rebuildShelf) {
         // All media kinds belong on the shelf; collection is the video subset.
+        final previous = _shelf;
         _shelf = _shelfEntries(_shelfRecordSnapshot, _historyByIdentity);
+        _pruneRefreshedSelection(previous);
         _shelfProjectionBuildCount++;
         _shelfEntriesRevision++;
         _invalidateVisibleEntries(0);

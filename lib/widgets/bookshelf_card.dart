@@ -94,12 +94,14 @@ class _ShelfCover extends StatelessWidget {
             includeOverlay: false,
             override: design?.spec,
           ),
-          if (!selected && (badge != null || pinned))
+          if (!editing &&
+              !selected &&
+              (badge != null || pinned || item.creationStatus == 0))
             ShelfGridBadges(
               pin: pinned ? const _PinBadge() : null,
               badge: badge,
+              completed: item.creationStatus == 0,
             ),
-          if (!editing && item.creationStatus == 0) const ShelfCompletedBadge(),
         ],
       ),
     );

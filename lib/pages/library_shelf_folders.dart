@@ -118,7 +118,18 @@ class _FolderTile extends StatelessWidget {
       color: pinned ? accent : palette.muted,
       iconSize: 18,
       padding: grid ? EdgeInsets.zero : null,
-      icon: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
+      alignment: grid ? Alignment.topRight : Alignment.center,
+      icon: grid
+          ? Container(
+              margin: const EdgeInsets.all(3),
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: palette.surface.withValues(alpha: palette.eink ? 1 : .9),
+              ),
+              child: Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
+            )
+          : Icon(pinned ? Icons.push_pin : Icons.push_pin_outlined),
     );
     final title = Text(
       folder.name,
@@ -128,13 +139,18 @@ class _FolderTile extends StatelessWidget {
         color: palette.ink,
         fontWeight: FontWeight.w600,
         fontSize: grid ? 14 : 16,
+        height: grid ? 1.2 : null,
       ),
     );
     final count = Text(
       '${folder.count} 本',
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: TextStyle(color: palette.muted, fontSize: 12),
+      style: TextStyle(
+        color: palette.muted,
+        fontSize: 12,
+        height: grid ? 1.2 : null,
+      ),
     );
     if (grid) {
       final view = ShelfViewStore.instance.state;
@@ -147,38 +163,36 @@ class _FolderTile extends StatelessWidget {
           child: MediaQuery.withClampedTextScaling(
             maxScaleFactor: 1.35,
             child: LayoutBuilder(
-              builder: (context, bounds) {
+              builder: (_, bounds) {
                 final gap = palette.isClassic
                     ? shelfGridTitleGap(context)
                     : 10.0;
-                final scaler = MediaQuery.textScalerOf(context);
-                final textHeight = math.max(
-                  44.0,
-                  scaler.scale(14) * 1.4 + scaler.scale(12) * 1.4 + 3,
-                );
-                final details = SizedBox(
-                  height: textHeight,
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [title, const SizedBox(height: 3), count],
-                        ),
-                      ),
-                      SizedBox(width: 32, child: pin),
-                    ],
-                  ),
+                final details = Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [title, const SizedBox(height: 2), count],
                 );
                 Widget cover(double width, double height) => SizedBox(
                   width: width,
                   height: height,
-                  child: ExcludeSemantics(
-                    child: ShelfFolderPreview(
-                      style: view.folderStyle,
-                      books: folder.preview,
-                    ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ExcludeSemantics(
+                        child: ShelfFolderPreview(
+                          style: view.folderStyle,
+                          books: folder.preview,
+                        ),
+                      ),
+                      Positioned(
+                        top: 0,
+                        right: 0,
+                        child: SizedBox.square(
+                          dimension: kMinInteractiveDimension,
+                          child: pin,
+                        ),
+                      ),
+                    ],
                   ),
                 );
                 if (layout == _FolderLayout.horizontal ||
@@ -212,32 +226,32 @@ class _FolderTile extends StatelessWidget {
                             ],
                           )
                         : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              preview,
+                              Center(child: preview),
                               const SizedBox(height: ShelfTokens.spaceS),
                               details,
                             ],
                           ),
                   );
                 }
-                final reserved = palette.isClassic
-                    ? math.max(
-                        shelfGridTextHeight(context, !view.showUnreadCount),
-                        textHeight + gap,
-                      )
-                    : textHeight + gap;
                 final ratio = palette.isClassic
                     ? ShelfTokens.gridCoverRatio
                     : 1 / BookCollectionLayout.gridCoverAspectRatio;
                 final width = fixed
                     ? geometry!.coverWidth
-                    : math.min(
+                    : palette.isClassic
+                    ? shelfGridCoverWidth(
+                        context,
                         bounds.maxWidth,
-                        math.max(1.0, (bounds.maxHeight - reserved) / ratio),
-                      );
+                        bounds.maxHeight,
+                        !view.showUnreadCount,
+                      )
+                    : bounds.maxWidth;
                 return SizedBox(
                   height: fixed ? geometry!.rowHeight : null,
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Center(

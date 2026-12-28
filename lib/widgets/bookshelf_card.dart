@@ -671,14 +671,11 @@ class BookshelfGridCard extends StatelessWidget {
               final cellWidth = constraints.maxWidth.isFinite
                   ? constraints.maxWidth
                   : shelfGridCellWidth(360);
-              final width = math.min(
+              final width = shelfGridCoverWidth(
+                context,
                 cellWidth,
-                math.max(
-                  1.0,
-                  (constraints.maxHeight -
-                          shelfGridTextHeight(context, infoText != null)) /
-                      ShelfTokens.gridCoverRatio,
-                ),
+                constraints.maxHeight,
+                infoText != null,
               );
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

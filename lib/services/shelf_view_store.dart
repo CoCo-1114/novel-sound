@@ -308,9 +308,11 @@ class ShelfViewStore extends ChangeNotifier {
 
   Future<void> setFolderStyle(ShelfFolderStyle value) async {
     _touch('folderStyle');
-    if (_state.folderStyle == value) return;
-    _state = _state.copyWith(folderStyle: value);
-    notifyListeners();
+    if (_state.folderStyle != value) {
+      _state = _state.copyWith(folderStyle: value);
+      notifyListeners();
+    }
+    // A failed save leaves the chosen style visible. Allow an explicit retry.
     await _writeString(folderStyleKey, value.name);
   }
 

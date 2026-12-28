@@ -358,6 +358,21 @@ void main() {
       expect(notifications, 1);
     });
 
+    test('文件夹样式保存失败后可重试同一选项', () async {
+      final platform = _FlakyWriteStore();
+      _installPlatform(platform);
+      await expectLater(
+        store.setFolderStyle(ShelfFolderStyle.stacked),
+        throwsFormatException,
+      );
+      expect(store.state.folderStyle, ShelfFolderStyle.stacked);
+      await store.setFolderStyle(ShelfFolderStyle.stacked);
+      expect(
+        (await platform.getAll())['flutter.${ShelfViewStore.folderStyleKey}'],
+        'stacked',
+      );
+    });
+
     test(
       'a failed write keeps the chosen value and does not poison the queue',
       () async {

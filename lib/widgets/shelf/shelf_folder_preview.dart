@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../models/shelf_identity.dart';
 import '../../models/shelf_view_state.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/shelf_view_store.dart';
@@ -94,6 +95,10 @@ class ShelfFolderPreview extends StatelessWidget {
             children: [
               for (int i = (stacked ? count : 4) - 1; i >= 0; i--)
                 Positioned(
+                  // Gapless playback must never carry artwork across books.
+                  key: books != null && i < count
+                      ? ValueKey(ShelfIdentity.storageKeyOf(books![i]))
+                      : ValueKey(i),
                   left: stacked
                       ? w * (count == 1 ? .12 : step * i)
                       : inset + (i % 2) * (width + gap),

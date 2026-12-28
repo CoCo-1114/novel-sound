@@ -36,6 +36,10 @@ class LegadoRuleEngine {
   final LegadoJsEngine _js;
 
   static final _templateBracePattern = RegExp(r'\{\{([\s\S]*?)\}\}');
+  static final _titleTemplate = RegExp(r'\{\{\s*(?:chapter\.)?title\s*\}\}');
+  static final _replacementToken = RegExp(
+    [r'\$(\d+)', _titleTemplate.pattern].join('|'),
+  );
   static final _putRulePattern = RegExp(r'@put:\{([^}]*)\}');
   static final _jsTagPattern = RegExp(
     r'<js>([\s\S]*?)</js>',
@@ -162,7 +166,9 @@ class LegadoRuleEngine {
           });
         }
         current = await _js.eval(jsCode, ctx);
-      } else if (seg.text.contains('{{') && seg.text.contains('}}')) {
+      } else if (seg.text.contains('{{') &&
+          seg.text.contains('}}') &&
+          !_hasTitleSuffix(seg.text)) {
         current = await _resolveTemplateBraces(
           seg.text,
           content: current,
@@ -174,6 +180,7 @@ class LegadoRuleEngine {
           current,
           ctx.baseUrl,
           ctx.variables,
+          chapterTitle: ctx.chapterTitle,
           isUrl: isUrl && i == segments.length - 1,
         );
         final nextIsJs = i + 1 < segments.length && segments[i + 1].isJs;
@@ -224,6 +231,7 @@ class LegadoRuleEngine {
           current,
           ctx.baseUrl,
           ctx.variables,
+          chapterTitle: ctx.chapterTitle,
           isUrl: isUrl && i == segments.length - 1,
         );
         current = list;
@@ -338,6 +346,8 @@ class LegadoRuleEngine {
         replacement = ctx.baseUrl;
       } else if (ctx.variables.containsKey(inner)) {
         replacement = ctx.variables[inner]!;
+      } else if (inner == 'title' || inner == 'chapter.title') {
+        replacement = ctx.chapterTitle;
       } else {
         ctx.result = content;
         final val = await _js.eval(inner, ctx);
@@ -501,6 +511,7 @@ class LegadoRuleEngine {
     dynamic content,
     String baseUrl,
     Map<String, String> variables, {
+    String? chapterTitle,
     bool isUrl = false,
   }) {
     final r = rule.trim();
@@ -512,31 +523,25 @@ class LegadoRuleEngine {
       return val.isEmpty ? const [] : [val];
     }
 
+    List<String> evaluate(String part) => _evalStringListSingle(
+      part,
+      content,
+      baseUrl,
+      chapterTitle: chapterTitle,
+      isUrl: isUrl,
+    );
+
     // Top-level combinators (`&&`, `||`, `%%`)
     if (_containsTopLevel(r, '&&')) {
       final out = <String>[];
       for (final part in _splitTopLevel(r, '&&')) {
-        out.addAll(
-          _evalStringListSingle(
-            part,
-            content,
-            baseUrl,
-            variables,
-            isUrl: isUrl,
-          ),
-        );
+        out.addAll(evaluate(part));
       }
       return out;
     }
     if (_containsTopLevel(r, '||')) {
       for (final part in _splitTopLevel(r, '||')) {
-        final candidate = _evalStringListSingle(
-          part,
-          content,
-          baseUrl,
-          variables,
-          isUrl: isUrl,
-        );
+        final candidate = evaluate(part);
         if (candidate.any((e) => e.trim().isNotEmpty)) {
           return candidate;
         }
@@ -544,34 +549,27 @@ class LegadoRuleEngine {
       return const [];
     }
     if (_containsTopLevel(r, '%%')) {
-      final lists = _splitTopLevel(r, '%%')
-          .map(
-            (p) => _evalStringListSingle(
-              p,
-              content,
-              baseUrl,
-              variables,
-              isUrl: isUrl,
-            ),
-          )
-          .toList();
+      final lists = _splitTopLevel(r, '%%').map(evaluate).toList();
       return _interleave(lists);
     }
 
-    return _evalStringListSingle(r, content, baseUrl, variables, isUrl: isUrl);
+    return evaluate(r);
   }
 
   List<String> _evalStringListSingle(
     String rule,
     dynamic content,
-    String baseUrl,
-    Map<String, String> variables, {
+    String baseUrl, {
+    String? chapterTitle,
     bool isUrl = false,
   }) {
     final r = rule.trim();
     if (r.isEmpty) return const [];
 
-    final (mainRule, regexOp) = _splitRegexSuffix(r);
+    final (mainRule, regexOp) = _splitRegexSuffix(
+      r,
+      chapterTitle: chapterTitle,
+    );
     final rawStr = content is String ? content : jsonEncode(content);
 
     List<String> rawValues;
@@ -998,7 +996,17 @@ class LegadoRuleEngine {
 
   // ── Regex post-processing (`##pattern##replacement[###]`) ─────────────────
 
-  static (String mainRule, _RegexOp? op) _splitRegexSuffix(String rule) {
+  // A selector followed by ##{{title}} still needs to select the body.
+  // Split operators before inserting title text, which can itself contain ##.
+  static bool _hasTitleSuffix(String rule) {
+    final index = rule.indexOf('##');
+    return index >= 0 && _titleTemplate.hasMatch(rule.substring(index + 2));
+  }
+
+  static (String mainRule, _RegexOp? op) _splitRegexSuffix(
+    String rule, {
+    String? chapterTitle,
+  }) {
     final idx = rule.indexOf('##');
     if (idx < 0) return (rule, null);
     final main = rule.substring(0, idx).trim();
@@ -1006,18 +1014,23 @@ class LegadoRuleEngine {
     final replaceFirst = rest.endsWith('###');
     final body = replaceFirst ? rest.substring(0, rest.length - 3) : rest;
     final sep = body.indexOf('##');
-    if (sep < 0) {
-      return (
-        main,
-        _RegexOp(pattern: body, replacement: '', firstOnly: replaceFirst),
-      );
+    var pattern = sep < 0 ? body : body.substring(0, sep);
+    if (chapterTitle != null && _titleTemplate.hasMatch(pattern)) {
+      // An absent title must not turn a rule such as ^.*{{title}} into ^.*.
+      if (chapterTitle.trim().isEmpty) return (main, null);
+      final extractor = main.split('@').last.toLowerCase();
+      final literal = extractor == 'html' || extractor == 'all'
+          ? const HtmlEscape(HtmlEscapeMode.element).convert(chapterTitle)
+          : chapterTitle;
+      pattern = pattern.replaceAll(_titleTemplate, RegExp.escape(literal));
     }
     return (
       main,
       _RegexOp(
-        pattern: body.substring(0, sep),
-        replacement: body.substring(sep + 2),
+        pattern: pattern,
+        replacement: sep < 0 ? '' : body.substring(sep + 2),
         firstOnly: replaceFirst,
+        chapterTitle: chapterTitle,
       ),
     );
   }
@@ -1029,19 +1042,18 @@ class LegadoRuleEngine {
       if (op.firstOnly) {
         final m = re.firstMatch(input);
         if (m == null) return '';
-        return _expandBackrefs(op.replacement, m);
+        return _expandBackrefs(op, m);
       }
-      return input.replaceAllMapped(
-        re,
-        (m) => _expandBackrefs(op.replacement, m),
-      );
+      return input.replaceAllMapped(re, (m) => _expandBackrefs(op, m));
     } catch (_) {
       return input;
     }
   }
 
-  static String _expandBackrefs(String replacement, Match m) {
-    return replacement.replaceAllMapped(RegExp(r'\$(\d+)'), (ref) {
+  static String _expandBackrefs(_RegexOp op, Match m) {
+    // Substitute once so that e.g. "$1" in the title remains literal.
+    return op.replacement.replaceAllMapped(_replacementToken, (ref) {
+      if (ref.group(1) == null) return op.chapterTitle ?? ref.group(0)!;
       final idx = int.tryParse(ref.group(1) ?? '') ?? 0;
       if (idx <= m.groupCount) {
         return m.group(idx) ?? '';
@@ -1099,9 +1111,11 @@ class _RegexOp {
     required this.pattern,
     required this.replacement,
     required this.firstOnly,
+    this.chapterTitle,
   });
 
   final String pattern;
   final String replacement;
   final bool firstOnly;
+  final String? chapterTitle;
 }

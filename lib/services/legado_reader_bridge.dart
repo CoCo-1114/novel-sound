@@ -94,7 +94,7 @@ class LegadoReaderBridge {
       final prefs = await _getPrefs();
       final map = _decodeSavedMap(prefs.getString(_savedBooksKey));
       map[book.scopedBookId] = {
-        'sourceUrl': source.bookSourceUrl,
+        'sourceUrl': source.sourceId,
         'sourceName': source.bookSourceName,
         'bookUrl': book.bookUrl,
         'name': book.name,

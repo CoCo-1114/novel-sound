@@ -72,7 +72,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
   @override
   void didUpdateWidget(covariant LegadoSourceHomeBody oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.source.bookSourceUrl != widget.source.bookSourceUrl) {
+    if (oldWidget.source.sourceId != widget.source.sourceId) {
       _channels = const [];
       _selectedChannel = 0;
       _hasResult = false;
@@ -156,7 +156,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final src = widget.source;
-    final check = LegadoSourceStore.instance.checkResultOf(src.bookSourceUrl);
+    final check = LegadoSourceStore.instance.checkResultOf(src.sourceId);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -427,7 +427,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
     }
 
     return AppRefreshIndicator(
-      key: ValueKey((src.bookSourceUrl, _selectedChannel)),
+      key: ValueKey((src.sourceId, _selectedChannel)),
       loading: _loading,
       onRefresh: () => _loadChannel(_selectedChannel),
       child: ListView.separated(
@@ -528,8 +528,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute<void>(
-          builder: (_) =>
-              SearchPage(initialQuery: query, initialShuqi: scope == 'shuqi'),
+          builder: (_) => SearchPage(
+            initialQuery: query,
+            initialShuqi: scope == 'shuqi',
+            fromAggregate: true,
+          ),
         ),
       );
       return;
@@ -619,7 +622,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         legadoOnly: group != null || src != null,
         includeLegado: (item) =>
             (group == null || item.groups.contains(group)) &&
-            (src == null || item.bookSourceUrl == src.bookSourceUrl),
+            (src == null || item.sourceId == src.sourceId),
         onProgress: (done, count, rows, failed) {
           if (!mounted || generation != _searchGeneration) return;
           setState(() {
@@ -879,7 +882,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                           in LegadoSourceStore.instance.enabledSources)
                         if (src.bookSourceType == 0 && src.supportsSearch)
                           PopupMenuItem(
-                            value: 'source:${src.bookSourceUrl}',
+                            value: 'source:${src.sourceId}',
                             child: Text(src.bookSourceName),
                           ),
                     ],
@@ -1337,9 +1340,7 @@ class _LegadoBookDetailPageState extends State<LegadoBookDetailPage> {
       final service = widget.service ?? LegadoBookService.instance;
       final initial = _book;
       if (!_source.enabled ||
-          LegadoSourceStore.instance
-                  .findByUrl(_source.bookSourceUrl)
-                  ?.enabled ==
+          LegadoSourceStore.instance.findByUrl(_source.sourceId)?.enabled ==
               false) {
         throw StateError('书源已停用，请启用或换源');
       }

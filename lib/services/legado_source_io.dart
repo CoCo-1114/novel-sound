@@ -109,7 +109,7 @@ class LegadoSourceIo {
     http.Client? client,
     bool Function()? cancelled,
   }) async {
-    final sources = <String, LegadoBookSource>{};
+    final sources = <(String, String), LegadoBookSource>{};
     final reasons = <String, int>{};
     final seen = <Uri>{};
     final pending = Queue<Uri>();
@@ -152,10 +152,11 @@ class LegadoSourceIo {
           skip('缺少名称或地址');
           continue;
         }
-        if (sources.containsKey(source.bookSourceUrl)) {
-          skip('地址重复，使用最后一条');
+        final key = (source.bookSourceUrl, source.bookSourceName);
+        if (sources.containsKey(key)) {
+          skip('地址和名称重复，使用最后一条');
         }
-        sources[source.bookSourceUrl] = source;
+        sources[key] = source;
       }
     }
 

@@ -30,6 +30,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
   final _selected = <String>{};
   final _client = http.Client();
   LegadoSourcePreview? _preview;
+  List<LegadoBookSource> _rows = const [];
   Object? _error;
 
   @override
@@ -57,7 +58,8 @@ class _PreviewSheetState extends State<_PreviewSheet> {
       if (!mounted) return;
       setState(() {
         _preview = result;
-        _selected.addAll(result.sources.map((s) => s.bookSourceUrl));
+        _rows = LegadoSourceStore.instance.prepareImport(result.sources);
+        _selected.addAll(_rows.map((s) => s.sourceId));
       });
     } catch (error) {
       if (mounted) {
@@ -72,11 +74,11 @@ class _PreviewSheetState extends State<_PreviewSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final preview = _preview;
-    final rows = preview?.sources ?? const <LegadoBookSource>[];
+    final rows = _rows;
     final current = {
-      for (final s in LegadoSourceStore.instance.sources) s.bookSourceUrl,
+      for (final s in LegadoSourceStore.instance.sources) s.sourceId,
     };
-    final updates = rows.where((s) => current.contains(s.bookSourceUrl)).length;
+    final updates = rows.where((s) => current.contains(s.sourceId)).length;
     final all = rows.length == _selected.length;
     return SafeArea(
       top: false,
@@ -113,8 +115,9 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                               '新增 ${rows.length - updates} · 更新 $updates · 跳过 ${preview.skipped}',
                               style: theme.textTheme.titleSmall,
                             ),
-                            if (updates > 0)
-                              const Text('同地址更新规则，保留原来的启用状态和分组。'),
+                            if (updates > 0 ||
+                                rows.any((s) => s.variantName != null))
+                              const Text('同地址的不同名称分别保存。更新时保留启用状态和分组。'),
                             for (final reason in preview.skippedReasons.entries)
                               Text(
                                 '${reason.key} · ${reason.value}',
@@ -136,7 +139,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                         onChanged: (include) => setState(() {
                           _selected.clear();
                           if (include == true) {
-                            _selected.addAll(rows.map((s) => s.bookSourceUrl));
+                            _selected.addAll(rows.map((s) => s.sourceId));
                           }
                         }),
                       ),
@@ -146,7 +149,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                       itemCount: rows.length,
                       itemBuilder: (context, index) {
                         final source = rows[index];
-                        final url = source.bookSourceUrl;
+                        final url = source.sourceId;
                         return CheckboxListTile(
                           key: ValueKey('preview-$url'),
                           controlAffinity: ListTileControlAffinity.leading,
@@ -157,7 +160,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                             overflow: TextOverflow.ellipsis,
                           ),
                           subtitle: Text(
-                            url,
+                            source.bookSourceUrl,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -197,7 +200,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                           ? null
                           : () => Navigator.pop(context, [
                               for (final s in rows)
-                                if (_selected.contains(s.bookSourceUrl)) s,
+                                if (_selected.contains(s.sourceId)) s,
                             ]),
                       child: Text('导入 (${_selected.length})'),
                     ),

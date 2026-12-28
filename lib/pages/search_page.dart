@@ -179,6 +179,10 @@ class SearchPage extends StatefulWidget {
   final String? initialQuery;
   final bool initialShuqi;
 
+  /// A built-in result opened from the aggregate scope picker should show
+  /// its own scope without changing the user's home source.
+  final bool fromAggregate;
+
   /// 分类入口带进来的分类词(如「都市」)。设置后结果按作品的分类标签过滤,
   /// 而不是把分类词当关键词只匹配书名。
   final String? initialTag;
@@ -204,6 +208,7 @@ class SearchPage extends StatefulWidget {
     super.key,
     this.initialQuery,
     this.initialShuqi = false,
+    this.fromAggregate = false,
     this.initialTag,
     this.searchLoader,
     this.idSearchLoader,
@@ -1994,7 +1999,8 @@ class _SearchPageState extends State<SearchPage> {
               constraints: const BoxConstraints(maxWidth: 100),
               child: BookSourceSwitcherChip(
                 embedded: true,
-                builtInSearchQuery: () => _ctrl.text.trim(),
+                searchQuery: () => _ctrl.text.trim(),
+                builtInSearch: widget.fromAggregate,
                 onChanged: _handleBookSourceChanged,
               ),
             ),
@@ -2044,7 +2050,8 @@ class _SearchPageState extends State<SearchPage> {
                 child: BookSourceSwitcherChip(
                   embedded: true,
                   inline: true,
-                  builtInSearchQuery: () => _ctrl.text.trim(),
+                  searchQuery: () => _ctrl.text.trim(),
+                  builtInSearch: widget.fromAggregate,
                   onChanged: _handleBookSourceChanged,
                 ),
               ),

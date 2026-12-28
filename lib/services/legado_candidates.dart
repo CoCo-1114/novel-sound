@@ -44,7 +44,7 @@ abstract final class LegadoCandidates {
         if (source == null || !readable(source)) continue;
         String field(String k) => row[k] is String ? row[k] as String : '';
         final candidate = LegadoBookItem(
-          sourceUrl: source.bookSourceUrl,
+          sourceUrl: source.sourceId,
           sourceName: source.bookSourceName,
           bookUrl: field('url'),
           name: field('name'),

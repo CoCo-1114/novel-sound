@@ -88,8 +88,7 @@ class LegadoReaderCatalogue {
   // A reader or background task can outlive its source's enabled state.
   static bool isEnabled(LegadoBookSource source) =>
       source.enabled &&
-      LegadoSourceStore.instance.findByUrl(source.bookSourceUrl)?.enabled ==
-          true;
+      LegadoSourceStore.instance.findByUrl(source.sourceId)?.enabled == true;
 
   static void requireEnabled(LegadoBookSource source) {
     if (!isEnabled(source)) {

@@ -17,6 +17,7 @@ import 'legado_http_client.dart';
 import 'legado_js_engine.dart';
 import 'legado_rule_engine.dart';
 import 'legado_source_store.dart';
+import 'legado_text_cleanup.dart';
 import 'legado_webview_client.dart' show LegadoBackgroundProbe;
 
 /// Explore channel parsed from `LegadoBookSource.exploreUrl`.
@@ -154,6 +155,7 @@ class _PageQueue {
 
   bool get hasNext => _position < _pending.length;
   bool get firstPage => _position == 1;
+  String get stage => '$label第 $_position 页';
 
   String take() => _pending[_position++];
 
@@ -171,9 +173,6 @@ class _PageQueue {
   }
 
   bool accept(LegadoHttpResponse response) {
-    if (response.statusCode >= 400) {
-      throw StateError('$label第 $_position 页加载失败（HTTP ${response.statusCode}）');
-    }
     // Preserve the original request options for sources with multiple POSTs
     // to one endpoint. A redirect alias must not duplicate an earlier page.
     if (!response.redirected) return _accepted.add(_pending[_position - 1]);
@@ -566,7 +565,7 @@ class LegadoBookService {
       key: keyword,
       page: page,
     );
-    final resp = await _http.send(spec, source: source);
+    final resp = await _http.send(spec, source: source, bookStage: '搜索');
     ctx.baseUrl = resp.url;
     ctx.content = resp.body;
 
@@ -604,12 +603,14 @@ class LegadoBookService {
       if (name.isEmpty || bookUrl.isEmpty || !seenUrls.add(bookUrl)) continue;
       items.add(
         LegadoBookItem(
-          sourceUrl: source.bookSourceUrl,
+          sourceUrl: source.sourceId,
           sourceName: source.bookSourceName,
           bookUrl: bookUrl,
           name: name,
           author: await _rules.evalString(rule.author, content: el, ctx: ctx),
-          intro: await _rules.evalString(rule.intro, content: el, ctx: ctx),
+          intro: cleanLegadoIntro(
+            await _rules.evalString(rule.intro, content: el, ctx: ctx),
+          ),
           kind: await _rules.evalString(rule.kind, content: el, ctx: ctx),
           lastChapter: await _rules.evalString(
             rule.lastChapter,
@@ -645,7 +646,7 @@ class LegadoBookService {
     final rule = source.ruleBookInfo;
     if (rule == null || rule.name.trim().isEmpty) return const [];
     final book = LegadoBookItem(
-      sourceUrl: source.bookSourceUrl,
+      sourceUrl: source.sourceId,
       sourceName: source.bookSourceName,
       bookUrl: response.url,
       name: '',
@@ -680,7 +681,7 @@ class LegadoBookService {
       ctx: ctx,
       page: page,
     );
-    final resp = await _http.send(spec, source: source);
+    final resp = await _http.send(spec, source: source, bookStage: '发现');
     ctx.baseUrl = resp.url;
     ctx.content = resp.body;
 
@@ -708,7 +709,7 @@ class LegadoBookService {
       if (name.isEmpty || bookUrl.isEmpty) continue;
       items.add(
         LegadoBookItem(
-          sourceUrl: source.bookSourceUrl,
+          sourceUrl: source.sourceId,
           sourceName: source.bookSourceName,
           bookUrl: bookUrl,
           name: name,
@@ -717,10 +718,12 @@ class LegadoBookService {
             content: el,
             ctx: ctx,
           ),
-          intro: await _rules.evalString(
-            pick(re?.intro, rs?.intro),
-            content: el,
-            ctx: ctx,
+          intro: cleanLegadoIntro(
+            await _rules.evalString(
+              pick(re?.intro, rs?.intro),
+              content: el,
+              ctx: ctx,
+            ),
           ),
           kind: await _rules.evalString(
             pick(re?.kind, rs?.kind),
@@ -762,7 +765,7 @@ class LegadoBookService {
       source: source,
       ctx: ctx,
     );
-    final resp = await _http.send(spec, source: source);
+    final resp = await _http.send(spec, source: source, bookStage: '详情');
     return _parseBookInfo(source, book, rule, ctx, resp);
   }
 
@@ -819,7 +822,7 @@ class LegadoBookService {
     final info = book.copyWith(
       name: await safeEval(rule.name),
       author: await safeEval(rule.author),
-      intro: await safeEval(rule.intro),
+      intro: cleanLegadoIntro(await safeEval(rule.intro)),
       kind: await safeEval(rule.kind),
       lastChapter: await safeEval(rule.lastChapter),
       coverUrl: await safeEval(rule.coverUrl, isUrl: true),
@@ -903,7 +906,7 @@ class LegadoBookService {
   }
 
   bool _enabledInStore(LegadoBookSource source) =>
-      _store.findByUrl(source.bookSourceUrl)?.enabled == true;
+      _store.findByUrl(source.sourceId)?.enabled == true;
 
   void _checkStillEnabled(LegadoBookSource source, bool wasEnabled) {
     // Validation also runs on disabled and not-yet-installed sources.
@@ -950,7 +953,11 @@ class LegadoBookService {
         ctx: ctx,
       );
       _checkStillEnabled(source, wasEnabled);
-      final resp = await _http.send(spec, source: source);
+      final resp = await _http.send(
+        spec,
+        source: source,
+        bookStage: pages.stage,
+      );
       if (!pages.accept(resp)) continue;
       ctx.baseUrl = resp.url;
       ctx.content = resp.body;
@@ -1092,7 +1099,11 @@ class LegadoBookService {
         );
       }
       _checkStillEnabled(source, wasEnabled);
-      final resp = await _http.send(spec, source: source);
+      final resp = await _http.send(
+        spec,
+        source: source,
+        bookStage: pages.stage,
+      );
       if (!pages.accept(resp)) continue;
       ctx.baseUrl = resp.url;
       ctx.content = resp.body;
@@ -1133,11 +1144,7 @@ class LegadoBookService {
       fullText = _applyReplaceRegex(fullText, rule.replaceRegex);
     }
 
-    final paragraphs = fullText
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList(growable: false);
+    final paragraphs = cleanLegadoParagraphs(fullText);
 
     return LegadoChapterContent(
       title: resolvedTitle,
@@ -1385,7 +1392,7 @@ class LegadoBookService {
         }
       } else {
         return LegadoSourceCheckResult(
-          sourceUrl: source.bookSourceUrl,
+          sourceUrl: source.sourceId,
           ok: false,
           elapsedMs: sw.elapsedMilliseconds,
           stage: '规则校验',
@@ -1396,7 +1403,7 @@ class LegadoBookService {
 
       if (books.isEmpty) {
         return LegadoSourceCheckResult(
-          sourceUrl: source.bookSourceUrl,
+          sourceUrl: source.sourceId,
           ok: false,
           elapsedMs: sw.elapsedMilliseconds,
           stage: '搜索/发现',
@@ -1410,7 +1417,7 @@ class LegadoBookService {
       final firstReadable = chapters.where((c) => !c.isVolume).firstOrNull;
       if (firstReadable == null) {
         return LegadoSourceCheckResult(
-          sourceUrl: source.bookSourceUrl,
+          sourceUrl: source.sourceId,
           ok: false,
           elapsedMs: sw.elapsedMilliseconds,
           stage: '目录解析',
@@ -1422,7 +1429,7 @@ class LegadoBookService {
       final chContent = await content(source, detail, firstReadable);
       if (chContent.paragraphs.isEmpty) {
         return LegadoSourceCheckResult(
-          sourceUrl: source.bookSourceUrl,
+          sourceUrl: source.sourceId,
           ok: false,
           elapsedMs: sw.elapsedMilliseconds,
           stage: '正文解析',
@@ -1433,7 +1440,7 @@ class LegadoBookService {
 
       sw.stop();
       return LegadoSourceCheckResult(
-        sourceUrl: source.bookSourceUrl,
+        sourceUrl: source.sourceId,
         ok: true,
         elapsedMs: sw.elapsedMilliseconds,
         stage: '全链通过',
@@ -1444,11 +1451,11 @@ class LegadoBookService {
     } catch (e) {
       sw.stop();
       return LegadoSourceCheckResult(
-        sourceUrl: source.bookSourceUrl,
+        sourceUrl: source.sourceId,
         ok: false,
         elapsedMs: sw.elapsedMilliseconds,
         stage: '链路异常',
-        message: e.toString(),
+        message: e is StateError ? e.message : e.toString(),
         checkedAtMs: now,
       );
     }

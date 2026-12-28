@@ -48,7 +48,7 @@ class LegadoSourceStore extends ChangeNotifier {
     final url = _activeSourceUrl;
     if (url == null || url.isEmpty) return null;
     for (final s in _sources) {
-      if (s.bookSourceUrl == url && s.enabled) return s;
+      if (s.sourceId == url && s.enabled) return s;
     }
     return null;
   }
@@ -68,9 +68,42 @@ class LegadoSourceStore extends ChangeNotifier {
 
   LegadoBookSource? findByUrl(String sourceUrl) {
     for (final s in _sources) {
-      if (s.bookSourceUrl == sourceUrl) return s;
+      if (s.sourceId == sourceUrl) return s;
     }
     return null;
+  }
+
+  /// Resolve third-party names against installed rules before preview and save.
+  /// The first rule at a site retains the pre-variant URL-based identity.
+  /// Siblings never change that rule's shelf, session, or active selection.
+  List<LegadoBookSource> prepareImport(Iterable<LegadoBookSource> incoming) {
+    final byName = <(String, String), LegadoBookSource>{};
+    final occupied = <String>{};
+    for (final source in _sources) {
+      final url = source.bookSourceUrl;
+      occupied.add(source.sourceId);
+      byName[(url, source.bookSourceName)] = source;
+      byName[(url, source.importedName ?? source.bookSourceName)] = source;
+    }
+    final planned = <String, LegadoBookSource>{};
+    for (final row in incoming) {
+      final url = row.bookSourceUrl;
+      final key = (url, row.bookSourceName);
+      final previous = byName[key];
+      final source = previous != null
+          ? row.copyWith(
+              variantName: previous.variantName,
+              importedName: previous.importedName,
+              bookSourceName: previous.bookSourceName,
+            )
+          : occupied.contains(url)
+          ? row.copyWith(variantName: row.bookSourceName)
+          : row;
+      byName[key] = source;
+      occupied.add(source.sourceId);
+      planned[source.sourceId] = source;
+    }
+    return planned.values.toList(growable: false);
   }
 
   LegadoBookSource? findByKey(String sourceKey) {
@@ -91,7 +124,23 @@ class LegadoSourceStore extends ChangeNotifier {
     _activeSourceUrl = prefs.getString(_activeSourcePrefsKey);
     if (raw != null && raw.isNotEmpty) {
       try {
-        final parsed = LegadoBookSource.parseJsonText(raw);
+        final saved = jsonDecode(raw);
+        final parsed = <LegadoBookSource>[];
+        for (final row in saved is List ? saved : [saved]) {
+          if (row is! Map<String, dynamic>) continue;
+          // Only trust local identity metadata from our preferences. The
+          // public Legado decoder never assigns IDs supplied by a source.
+          final variant = row.remove('_fqVariantName');
+          final imported = row.remove('_fqImportedName');
+          final source = LegadoBookSource.tryFromJson(row);
+          if (source == null) continue;
+          parsed.add(
+            source.copyWith(
+              variantName: variant is String ? variant : null,
+              importedName: imported is String ? imported : null,
+            ),
+          );
+        }
         _sources
           ..clear()
           ..addAll(parsed);
@@ -131,7 +180,15 @@ class LegadoSourceStore extends ChangeNotifier {
   }) async {
     final prefs = await _getPrefs();
     final encoded = jsonEncode(
-      next.map((s) => s.toJson()).toList(growable: false),
+      next
+          .map(
+            (s) => {
+              ...s.toJson(),
+              '_fqVariantName': s.variantName,
+              '_fqImportedName': s.importedName,
+            },
+          )
+          .toList(growable: false),
     );
     if (!await prefs.setString(_sourcesPrefsKey, encoded)) {
       throw StateError('书源保存失败');
@@ -155,12 +212,15 @@ class LegadoSourceStore extends ChangeNotifier {
     }
   }
 
-  /// Import rules, retaining local switch and grouping choices on updates.
+  /// Low-level edits address an existing ID. External imports resolve names
+  /// again within the write queue in case a previous import has just finished.
   Future<({int added, int updated})> upsertAll(
-    List<LegadoBookSource> incoming,
-  ) => _write(() async {
-    final byUrl = {for (final s in _sources) s.bookSourceUrl: s};
-    final updates = {for (final s in incoming) s.bookSourceUrl: s};
+    List<LegadoBookSource> incoming, {
+    bool matchByName = false,
+  }) => _write(() async {
+    final byUrl = {for (final s in _sources) s.sourceId: s};
+    final rows = matchByName ? prepareImport(incoming) : incoming;
+    final updates = {for (final s in rows) s.sourceId: s};
     var updated = 0;
     for (final entry in updates.entries) {
       final previous = byUrl[entry.key];
@@ -184,10 +244,9 @@ class LegadoSourceStore extends ChangeNotifier {
   ) {
     final selected = urls.toSet();
     return _write(() async {
-      if (!_sources.any((s) => selected.contains(s.bookSourceUrl))) return;
+      if (!_sources.any((s) => selected.contains(s.sourceId))) return;
       await _commit([
-        for (final s in _sources)
-          selected.contains(s.bookSourceUrl) ? change(s) : s,
+        for (final s in _sources) selected.contains(s.sourceId) ? change(s) : s,
       ]);
     });
   }
@@ -211,14 +270,25 @@ class LegadoSourceStore extends ChangeNotifier {
     required String comment,
   }) {
     if (name.trim().isEmpty) throw const FormatException('书源名称不能为空');
-    return _edit(
-      [url],
-      (s) => s.copyWith(
-        bookSourceName: name.trim(),
+    return _edit([url], (s) {
+      final label = name.trim();
+      if (_sources.any(
+        (other) =>
+            other.sourceId != s.sourceId &&
+            other.bookSourceUrl == s.bookSourceUrl &&
+            (other.bookSourceName == label || other.importedName == label),
+      )) {
+        throw const FormatException('同一地址已存在这个名称的书源');
+      }
+      return s.copyWith(
+        bookSourceName: label,
+        importedName: label == s.bookSourceName
+            ? null
+            : s.importedName ?? s.bookSourceName,
         bookSourceGroup: group.trim(),
         bookSourceComment: comment.trim(),
-      ),
-    );
+      );
+    });
   }
 
   Future<void> remove(String sourceUrl) async {
@@ -229,12 +299,12 @@ class LegadoSourceStore extends ChangeNotifier {
     final selected = sourceUrls.toSet();
     return _write(() async {
       final targets = _sources
-          .where((s) => selected.contains(s.bookSourceUrl))
+          .where((s) => selected.contains(s.sourceId))
           .toList();
       if (targets.isEmpty) return 0;
       await _commit([
         for (final s in _sources)
-          if (!selected.contains(s.bookSourceUrl)) s,
+          if (!selected.contains(s.sourceId)) s,
       ], invalidate: selected);
       for (final s in targets) {
         await clearSourceSession(s.sourceKey);
@@ -273,7 +343,7 @@ class LegadoSourceStore extends ChangeNotifier {
     final applied = <String, LegadoSourceCheckResult>{};
     final next = _sources.map((source) {
       final result = results[source];
-      if (result == null || result.sourceUrl != source.bookSourceUrl) {
+      if (result == null || result.sourceUrl != source.sourceId) {
         return source;
       }
       applied[result.sourceUrl] = result;
@@ -292,7 +362,7 @@ class LegadoSourceStore extends ChangeNotifier {
     return _write(() async {
       var count = 0;
       final next = _sources.map((source) {
-        final result = _checkResults[source.bookSourceUrl];
+        final result = _checkResults[source.sourceId];
         if (!source.enabled ||
             result == null ||
             result.ok ||

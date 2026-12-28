@@ -67,6 +67,7 @@ void main() {
         ],
         '/b' => [
           _alpha.copyWith(bookSourceName: '甲站新版').toJson(),
+          _alpha.copyWith(bookSourceComment: '第二份的规则').toJson(),
           _beta.toJson(),
         ],
         _ => null,
@@ -85,7 +86,9 @@ void main() {
       final result = await LegadoSourceIo.preview(link, client: client);
       expect(requests.first, root);
       expect(requests, hasLength(4));
-      expect(result.sources.map((s) => s.bookSourceName), ['甲站新版', '乙站']);
+      expect(result.sources.map((s) => s.bookSourceName), ['甲站', '甲站新版', '乙站']);
+      expect(result.sources.first.bookSourceComment, '第二份的规则');
+      expect(result.skippedReasons['地址和名称重复，使用最后一条'], 1);
       expect(result.skipped, 5);
       expect(result.skippedReasons['链接读取失败'], 1);
       expect(store.sources, isEmpty);
@@ -168,6 +171,39 @@ void main() {
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('同址异名在预览和列表中独立选择，再次导入精确更新', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final other = _alpha.copyWith(bookSourceName: '甲站备用');
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method != 'Clipboard.getData') return null;
+      return {
+        'text': jsonEncode([_alpha.toJson(), other.toJson()]),
+      };
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await open(tester);
+    await tap(tester, find.text('剪贴板导入'));
+    expect(find.text('新增 2 · 更新 0 · 跳过 0'), findsOneWidget);
+    await tap(tester, find.text('甲站'));
+    await tap(tester, find.text('导入 (1)'));
+    expect(store.sources.single.bookSourceName, '甲站备用');
+    final savedId = store.sources.single.sourceId;
+    await tap(tester, find.byTooltip('导入书源'));
+    await tap(tester, find.text('粘贴书源内容'));
+    expect(find.text('新增 1 · 更新 1 · 跳过 0'), findsOneWidget);
+    await tap(tester, find.text('导入 (2)'));
+    expect(store.sources, hasLength(2));
+    expect(store.findByUrl(savedId)?.bookSourceName, '甲站备用');
+    expect(store.sources.map((s) => s.sourceId).toSet(), hasLength(2));
+    await tester.longPress(find.text('甲站'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 个'), findsOneWidget);
+    await tap(tester, find.text('禁用'));
+    expect(store.enabledSources.single.bookSourceName, '甲站备用');
+  });
 
   testWidgets('剪贴板导入先预览，取消不落盘，按勾选结果写入', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;

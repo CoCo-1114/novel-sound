@@ -72,7 +72,8 @@ class _SourceRequestWindow {
     if (limit == null || limit <= 0 || intervalMs == null || intervalMs <= 0) {
       return;
     }
-    final key = source.sourceKey;
+    // Multiple local variants of one website share its request budget.
+    final key = source.bookSourceUrl.trim();
     while (true) {
       LegadoBackgroundProbe.current?.check();
       var window = _active[key];
@@ -365,10 +366,123 @@ class LegadoHttpClient {
 
   /// Execute an HTTP request scoped to [source] with isolated cookies and
   /// login headers. Never touches host Fanqie cookies or account state.
+  ///
+  /// Book operations supply [bookStage] to check the response before applying
+  /// selectors. JS and login scripts need the original HTTP status and body.
   Future<LegadoHttpResponse> send(
     LegadoRequestSpec spec, {
     LegadoBookSource? source,
     Duration timeout = const Duration(seconds: 15),
+    String? bookStage,
+  }) async {
+    final webView = spec.useWebView && source != null;
+    if (bookStage == null || spec.method != 'POST' || webView) {
+      // Keep the normal GET/HEAD behaviour for sites that moved domains.
+      final response = await _sendOnce(
+        spec,
+        source,
+        timeout,
+        followRedirects: true,
+      );
+      if (bookStage != null) {
+        _checkStatus(response, bookStage, webView: webView);
+      }
+      return response;
+    }
+
+    final enabledSource =
+        source != null && _store.findByUrl(source.sourceId)?.enabled == true
+        ? source
+        : null;
+    var current = spec;
+    final seen = <(String, Uri)>{};
+    for (var hop = 0; ; hop++) {
+      final uri = Uri.parse(current.url);
+      seen.add((current.method, uri.removeFragment()));
+      final response = await _sendOnce(
+        current,
+        source,
+        timeout,
+        followRedirects: false,
+        redirected: hop != 0,
+      );
+      final status = response.statusCode;
+      if (status < 300 || status >= 400) {
+        _checkStatus(response, bookStage);
+        return response;
+      }
+      final prefix = '$bookStage失败（HTTP $status）';
+      final canFollow = hop == 0
+          ? status == 302 || status == 303
+          : const {301, 302, 303, 307, 308}.contains(status);
+      if (!canFollow) throw StateError('$prefix，无法自动完成该跳转');
+      if (hop >= 5) throw StateError('$prefix，跳转次数超过 5 次');
+      final location =
+          (response.headers['location'] ?? response.headers['Location'])
+              ?.trim();
+      if (location == null || location.isEmpty) {
+        throw StateError('$prefix，缺少跳转地址');
+      }
+      final Uri target;
+      try {
+        target = uri.resolve(location).removeFragment();
+      } on FormatException {
+        throw StateError('$prefix，跳转地址无效');
+      }
+      // Check every hop before rebuilding source-specific headers. This also
+      // prevents a same-origin redirect from forwarding a later hop elsewhere.
+      if ((target.scheme != 'http' && target.scheme != 'https') ||
+          target.userInfo.isNotEmpty ||
+          target.scheme != uri.scheme ||
+          target.host != uri.host ||
+          target.port != uri.port) {
+        throw StateError('$prefix，书源要求跨站跳转，已停止请求');
+      }
+      if (seen.contains(('GET', target))) {
+        throw StateError('$prefix，检测到循环跳转');
+      }
+      if (enabledSource != null &&
+          _store.findByUrl(enabledSource.sourceId)?.enabled != true) {
+        throw StateError('书源「${enabledSource.bookSourceName}」已禁用或移除');
+      }
+      current = LegadoRequestSpec(
+        url: target.toString(),
+        headers: spec.headers,
+        charsetName: spec.charsetName,
+      );
+    }
+  }
+
+  static void _checkStatus(
+    LegadoHttpResponse response,
+    String stage, {
+    bool webView = false,
+  }) {
+    final status = response.statusCode;
+    if (status >= 200 && status < 300) return;
+    // Some native WebViews only report the rendered DOM/JS result.
+    if (webView && status == 0 && response.body.trim().isNotEmpty) return;
+    final reason = switch (status) {
+      0 => '未取得有效响应',
+      400 => '请求参数错误，请检查书源规则',
+      401 => '站点要求登录',
+      403 => '站点拒绝访问',
+      404 => '页面不存在，请检查书源地址',
+      408 => '站点响应超时',
+      429 => '请求过于频繁，请稍后重试',
+      >= 300 && < 400 => '网页跳转未完成',
+      >= 500 && < 600 => '站点服务异常，请稍后重试',
+      _ => '站点返回异常状态',
+    };
+    throw StateError('$stage失败（HTTP $status），$reason');
+  }
+
+  Future<LegadoHttpResponse> _sendOnce(
+    LegadoRequestSpec spec,
+    LegadoBookSource? source,
+    Duration timeout, {
+    required bool followRedirects,
+    bool redirected = false,
   }) async {
     final probe = LegadoBackgroundProbe.current;
     probe?.check();
@@ -377,11 +491,9 @@ class LegadoHttpClient {
 
     if (source != null) {
       if (source.concurrentRate.trim().isNotEmpty) {
-        final wasEnabled =
-            _store.findByUrl(source.bookSourceUrl)?.enabled == true;
+        final wasEnabled = _store.findByUrl(source.sourceId)?.enabled == true;
         await _SourceRequestWindow.acquire(source);
-        if (wasEnabled &&
-            _store.findByUrl(source.bookSourceUrl)?.enabled != true) {
+        if (wasEnabled && _store.findByUrl(source.sourceId)?.enabled != true) {
           throw StateError('书源「${source.bookSourceName}」已禁用或移除');
         }
       }
@@ -439,6 +551,16 @@ class LegadoHttpClient {
             uri,
             abortTrigger: probe.abortTrigger,
           );
+    req.followRedirects = followRedirects;
+    if (redirected) {
+      // Redirects in checked mode never replay a request body.
+      headers.removeWhere((name, _) {
+        final key = name.toLowerCase();
+        return key.startsWith('content-') ||
+            key == 'transfer-encoding' ||
+            key == 'expect';
+      });
+    }
     req.headers.addAll(headers);
     if (spec.body != null && spec.method != 'GET' && spec.method != 'HEAD') {
       final cs = spec.charsetName.toLowerCase();
@@ -482,7 +604,7 @@ class LegadoHttpClient {
     };
     return LegadoHttpResponse(
       url: finalUri.toString(),
-      redirected: streamed.isRedirect || finalUri != uri,
+      redirected: redirected || streamed.isRedirect || finalUri != uri,
       statusCode: streamed.statusCode,
       body: body,
       bodyBytes: bytes,

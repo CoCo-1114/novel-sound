@@ -73,7 +73,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     setState(() {
       if (!_groups.contains(_selectedGroup)) _selectedGroup = '全部';
       if (_selecting) {
-        _selection.retainAll(_filteredSources.map((s) => s.bookSourceUrl));
+        _selection.retainAll(_filteredSources.map((s) => s.sourceId));
       }
     });
   }
@@ -98,9 +98,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   }
 
   List<LegadoBookSource> get _targets => _filteredSources
-      .where(
-        (source) => !_selecting || _selection.contains(source.bookSourceUrl),
-      )
+      .where((source) => !_selecting || _selection.contains(source.sourceId))
       .toList(growable: false);
 
   List<LegadoBookSource> get _filteredSources {
@@ -151,7 +149,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       final selected = await showLegadoImportPreview(context, read: read);
       if (selected == null || selected.isEmpty || !mounted) return;
       await _save(() async {
-        final result = await _store.upsertAll(selected);
+        final result = await _store.upsertAll(selected, matchByName: true);
         if (!mounted) return;
         _searchCtrl.clear();
         _selectedGroup = '全部';
@@ -375,7 +373,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         .search(source, keyword.isEmpty ? '我的' : keyword)
         .timeout(const Duration(seconds: 15));
     return LegadoSourceCheckResult(
-      sourceUrl: source.bookSourceUrl,
+      sourceUrl: source.sourceId,
       elapsedMs: timer.elapsedMilliseconds,
       ok: found.isNotEmpty,
       stage: '搜索校验',
@@ -413,12 +411,12 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             : await full(source);
       } catch (e) {
         result = LegadoSourceCheckResult(
-          sourceUrl: source.bookSourceUrl,
+          sourceUrl: source.sourceId,
           ok: false,
           checkedAtMs: DateTime.now().millisecondsSinceEpoch,
           elapsedMs: timer.elapsedMilliseconds,
           stage: quick ? '搜索校验' : '全链校验',
-          message: e.toString(),
+          message: e is StateError ? e.message : e.toString(),
         );
       }
       if (!mounted || _checking != service) return;
@@ -501,7 +499,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     );
     if (updated == null || !mounted) return;
     await _save(
-      () => _store.setGroups(sources.map((s) => s.bookSourceUrl), updated),
+      () => _store.setGroups(sources.map((s) => s.sourceId), updated),
     );
   }
 
@@ -566,7 +564,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     if (confirmed != true || !mounted) return;
     await _save(
       () => _store.setDetails(
-        source.bookSourceUrl,
+        source.sourceId,
         name: name,
         group: group,
         comment: comment,
@@ -605,7 +603,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     );
     if (confirmed != true || !mounted) return;
     await _save(() async {
-      final count = await _store.removeAll(sources.map((s) => s.bookSourceUrl));
+      final count = await _store.removeAll(sources.map((s) => s.sourceId));
       _snack('已删除 $count 个书源');
     });
   }
@@ -624,7 +622,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         case 'disable_failed':
           _disableFailed(
             _targets
-                .map((s) => _store.checkResultOf(s.bookSourceUrl))
+                .map((s) => _store.checkResultOf(s.sourceId))
                 .whereType<LegadoSourceCheckResult>(),
           );
       }
@@ -711,10 +709,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   );
 
   Widget _batchBar(List<LegadoBookSource> items) {
-    final chosen = items
-        .where((s) => _selection.contains(s.bookSourceUrl))
-        .toList();
-    final urls = chosen.map((s) => s.bookSourceUrl);
+    final chosen = items.where((s) => _selection.contains(s.sourceId)).toList();
+    final urls = chosen.map((s) => s.sourceId);
     final active = chosen.isNotEmpty && !_busy;
     Widget menuLabel(IconData icon, String label) {
       final theme = Theme.of(context);
@@ -969,16 +965,16 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   }
 
   Widget _sourceRow(LegadoBookSource source, int index, int total) {
-    final url = source.bookSourceUrl;
+    final url = source.sourceId;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final check = _pendingChecks[source] ?? _store.checkResultOf(url);
     final selected = _selection.contains(url);
-    final host = Uri.tryParse(url)?.host;
+    final host = Uri.tryParse(source.bookSourceUrl)?.host;
     final subtitle = [
       if (source.bookSourceGroup.isNotEmpty) source.bookSourceGroup,
       if (source.bookSourceType != 0) source.typeLabel,
-      host == null || host.isEmpty ? url : host,
+      host == null || host.isEmpty ? source.bookSourceUrl : host,
     ].join(' · ');
     final shape = groupedRowShape(index, total);
     return ExpressiveSlide(
@@ -1200,7 +1196,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                         if (all) {
                           _selection.clear();
                         } else {
-                          _selection.addAll(items.map((s) => s.bookSourceUrl));
+                          _selection.addAll(items.map((s) => s.sourceId));
                         }
                       }),
                 child: Text(all ? '清空' : '全选'),
@@ -1210,8 +1206,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                     ? null
                     : () => setState(() {
                         for (final s in items) {
-                          if (!_selection.add(s.bookSourceUrl)) {
-                            _selection.remove(s.bookSourceUrl);
+                          if (!_selection.add(s.sourceId)) {
+                            _selection.remove(s.sourceId);
                           }
                         }
                       }),

@@ -51,6 +51,7 @@ class LegadoJsContext {
   final Map<String, String> variables;
   final Map<String, dynamic> book;
   final Map<String, dynamic> chapter;
+  String get chapterTitle => chapter['title']?.toString() ?? '';
   final List<String> logs = <String>[];
 }
 
@@ -289,13 +290,14 @@ class LegadoJsEngine {
     _registerHostChannels(interpreter, ctx);
 
     // Bootstrap Legado globals (`java`, `cookie`, `cache`, `source`, `book`,
-    // `chapter`, `result`, `baseUrl`, `key`, `page`) and optional `jsLib`.
+    // `chapter`, `title`, `result`, `baseUrl`, `key`, `page`) and optional `jsLib`.
     interpreter.setGlobal('result', ctx.result);
     interpreter.setGlobal(
       'src',
       ctx.content.isNotEmpty ? ctx.content : ctx.result,
     );
     interpreter.setGlobal('baseUrl', ctx.baseUrl);
+    interpreter.setGlobal('title', ctx.chapterTitle);
     interpreter.setGlobal('key', ctx.key);
     interpreter.setGlobal('page', ctx.page);
     interpreter.setGlobal('commentId', ctx.commentId);

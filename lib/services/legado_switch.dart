@@ -63,7 +63,7 @@ class LegadoSwitch {
       ValueNotifier<({String oldId, LegadoSwitchTarget target})?>(null);
 
   static void _validate(LegadoBookSource source) {
-    final live = LegadoSourceStore.instance.findByUrl(source.bookSourceUrl);
+    final live = LegadoSourceStore.instance.findByUrl(source.sourceId);
     if (live == null ||
         !LegadoCandidates.readable(live) ||
         !identical(live, source)) {

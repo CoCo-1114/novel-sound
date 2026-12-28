@@ -11,6 +11,8 @@ class LegadoBookSource {
   const LegadoBookSource({
     required this.bookSourceUrl,
     required this.bookSourceName,
+    this.variantName,
+    this.importedName,
     this.bookSourceGroup = '',
     this.bookSourceType = 0,
     this.bookSourceComment = '',
@@ -42,6 +44,15 @@ class LegadoBookSource {
 
   final String bookSourceUrl;
   final String bookSourceName;
+
+  /// Local identity metadata. Neither value is part of exported Legado JSON.
+  /// Existing sources retain their URL as the identity for shelf and cache IDs.
+  /// A sibling keeps its original discriminator even after a local rename.
+  final String? variantName;
+  final String? importedName;
+  String get sourceId => variantName == null
+      ? bookSourceUrl
+      : jsonEncode([bookSourceUrl, variantName]);
   final String bookSourceGroup;
 
   /// `0` = text novel, `1` = audio, `2` = image/comic, `3` = file.
@@ -81,10 +92,10 @@ class LegadoBookSource {
   /// Preserves any non-standard fields present in imported community JSON.
   final Map<String, dynamic> extraFields;
 
-  /// Stable collision-resistant ID derived from [bookSourceUrl] for isolated
+  /// Stable collision-resistant ID derived from [sourceId] for isolated
   /// cookie/session/variable storage and scoped book/shelf IDs.
   String get sourceKey {
-    final digest = sha256.convert(utf8.encode(bookSourceUrl.trim())).toString();
+    final digest = sha256.convert(utf8.encode(sourceId.trim())).toString();
     return 'legado_${digest.substring(0, 16)}';
   }
 
@@ -134,6 +145,8 @@ class LegadoBookSource {
   };
 
   LegadoBookSource copyWith({
+    String? variantName,
+    String? importedName,
     String? bookSourceUrl,
     String? bookSourceName,
     String? bookSourceGroup,
@@ -165,6 +178,8 @@ class LegadoBookSource {
     Map<String, dynamic>? extraFields,
   }) {
     return LegadoBookSource(
+      variantName: variantName ?? this.variantName,
+      importedName: importedName ?? this.importedName,
       bookSourceUrl: bookSourceUrl ?? this.bookSourceUrl,
       bookSourceName: bookSourceName ?? this.bookSourceName,
       bookSourceGroup: bookSourceGroup ?? this.bookSourceGroup,

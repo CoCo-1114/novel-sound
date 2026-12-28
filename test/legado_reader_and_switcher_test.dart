@@ -99,7 +99,8 @@ void main() {
         home: Scaffold(
           body: Center(
             child: BookSourceSwitcherChip(
-              builtInSearchQuery: () => '山河',
+              builtInSearch: true,
+              searchQuery: () => '山河',
               onChanged: () => changed++,
             ),
           ),

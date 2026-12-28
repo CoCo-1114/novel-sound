@@ -754,20 +754,44 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     }
   }
 
-  Widget _classicToolbar(HomePalette palette, int tab) =>
-      switch (_classicHeaderStyle) {
-        ClassicShelfHeaderStyle.minimal => _classicMinimalToolbar(palette, tab),
-        ClassicShelfHeaderStyle.channel => _classicChannelToolbar(palette, tab),
-        ClassicShelfHeaderStyle.pills => _classicPillsToolbar(palette, tab),
-      };
+  Widget _classicToolbar(HomePalette palette, int tab) {
+    Widget toolbar(Widget? sync) => switch (_classicHeaderStyle) {
+      ClassicShelfHeaderStyle.minimal => _classicMinimalToolbar(
+        palette,
+        tab,
+        sync,
+      ),
+      ClassicShelfHeaderStyle.channel => _classicChannelToolbar(
+        palette,
+        tab,
+        sync,
+      ),
+      ClassicShelfHeaderStyle.pills => _classicPillsToolbar(palette, tab, sync),
+    };
+    if (tab != 0 || !_showShelfSync) return toolbar(null);
+    return LayoutBuilder(
+      builder: (_, constraints) =>
+          toolbar(_shelfSyncButton(constraints.maxWidth, palette: palette)),
+    );
+  }
 
   /// A · Two rows: top tabs + two icon actions; one compact toolbar row with
   /// group, filters, in-shelf search and layout. Type chips live in the
   /// collapsible inline filter card. A deliberately omits the today-reading
   /// text both in the row and in the filter card.
-  Widget _classicMinimalToolbar(HomePalette palette, int tab) {
+  Widget _classicMinimalToolbar(HomePalette palette, int tab, Widget? sync) {
     final search = _buildShelfSearchBar(tab);
     final panel = _classicFilterPanelOpen;
+    Widget groupAndFilter() => SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          _classicHeaderGroupTrigger(palette, tab: tab),
+          const SizedBox(width: 6),
+          _classicFilterToggle(palette),
+        ],
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         ShelfTokens.screenPadding,
@@ -783,22 +807,23 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
               builder: (context, constraints) => Row(
                 children: [
                   Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _classicHeaderGroupTrigger(palette, tab: tab),
-                          const SizedBox(width: 6),
-                          _classicFilterToggle(palette),
-                        ],
-                      ),
-                    ),
+                    child: sync == null
+                        ? groupAndFilter()
+                        : Row(
+                            children: [
+                              Flexible(child: groupAndFilter()),
+                              const SizedBox(width: 6),
+                              sync,
+                            ],
+                          ),
                   ),
                   const SizedBox(width: 4),
                   _classicInSearchToggle(palette),
                   _classicLayoutControl(
                     palette,
-                    compact: palette.isExpressive && constraints.maxWidth < 560,
+                    compact:
+                        (palette.isExpressive || sync != null) &&
+                        constraints.maxWidth < 560,
                   ),
                 ],
               ),
@@ -821,7 +846,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
 
   /// B · Three rows: top tabs + three icon actions; a plain-text channel row
   /// with layout; then groups + today + filters.
-  Widget _classicChannelToolbar(HomePalette palette, int tab) {
+  Widget _classicChannelToolbar(HomePalette palette, int tab, Widget? sync) {
     final search = _buildShelfSearchBar(tab);
     final panel = _classicFilterPanelOpen;
     return Padding(
@@ -883,6 +908,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                   const SizedBox(width: 6),
                 ],
                 _classicFilterToggle(palette, showCount: false),
+                if (sync != null) ...[const SizedBox(width: 6), sync],
               ],
             ),
           ),
@@ -901,7 +927,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
   /// C · Two rows by default: top tabs + three icon actions; capsule type
   /// strip with group / filter / layout icons. The group chip row is shown
   /// only when custom groups exist or a group is selected.
-  Widget _classicPillsToolbar(HomePalette palette, int tab) {
+  Widget _classicPillsToolbar(HomePalette palette, int tab, Widget? sync) {
     final search = _buildShelfSearchBar(tab);
     final panel = _classicFilterPanelOpen;
     final showGroups =
@@ -931,6 +957,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                 const SizedBox(width: 2),
                 if (tab == 0) _classicGroupIconAction(palette),
                 _classicFilterIconToggle(palette),
+                ?sync,
                 _classicLayoutControl(palette),
               ],
             ),

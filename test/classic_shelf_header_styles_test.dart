@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_3_expressive/material_3_expressive.dart'
@@ -11,6 +14,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/shelf_view_state.dart';
+import 'package:fqapp/pages/fanqie_shelf_update_page.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
@@ -147,6 +151,109 @@ void main() {
       ShelfViewStore.instance.resetForTest();
       ClassicShelfHeaderPreferences.instance.resetForTest();
     });
+
+    for (final style in [
+      AppThemeStyle.classic,
+      AppThemeStyle.expressive,
+      AppThemeStyle.archive,
+    ]) {
+      testWidgets(
+        'Fanqie shortcut follows filter and collapses on resize ($style)',
+        (t) async {
+          debugDefaultTargetPlatformOverride = style == AppThemeStyle.archive
+              ? TargetPlatform.macOS
+              : TargetPlatform.windows;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          const account = MethodChannel('fqapp/fanqie_account');
+          final messenger = t.binding.defaultBinaryMessenger;
+          var logins = 0;
+          messenger.setMockMethodCallHandler(account, (call) async {
+            if (call.method == 'login') logins++;
+            return null;
+          });
+          addTearDown(() => messenger.setMockMethodCallHandler(account, null));
+          await _pumpLibrary(t, size: const Size(960, 800), style: style);
+          final sync = find.byKey(const Key('shelf-sync-fanqie'));
+          final filter = find.byKey(
+            Key(
+              style == AppThemeStyle.archive
+                  ? 'shelf-filter'
+                  : 'classic-shelf-filter-toggle',
+            ),
+          );
+          expect(find.text('同步番茄书架'), findsOneWidget);
+          expect(
+            t.getTopLeft(sync).dx,
+            greaterThanOrEqualTo(t.getTopRight(filter).dx),
+          );
+          await t.binding.setSurfaceSize(const Size(400, 800));
+          await t.pumpAndSettle();
+          expect(find.text('同步番茄书架'), findsNothing);
+          expect(sync.hitTestable(), findsOneWidget);
+          expect(t.getTopRight(sync).dx, lessThanOrEqualTo(400));
+          expect(logins, 0);
+          await t.tap(sync);
+          await t.pumpAndSettle();
+          expect(find.byType(FanqieShelfUpdatePage), findsOneWidget);
+          expect(logins, 1);
+        },
+      );
+    }
+
+    testWidgets('Fanqie shortcut leaves room for large archive text', (
+      t,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await _pumpLibrary(
+        t,
+        style: AppThemeStyle.archive,
+        size: const Size(490, 880),
+        textScaler: const TextScaler.linear(1.4),
+      );
+      expect(
+        find.byKey(const Key('shelf-sync-fanqie')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets(
+      'Fanqie shortcut stays reachable in all compact desktop headers',
+      (t) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await _pumpLibrary(t, size: const Size(340, 800));
+        final sync = find.byKey(const Key('shelf-sync-fanqie'));
+        for (final style in ClassicShelfHeaderStyle.values) {
+          await ClassicShelfHeaderPreferences.instance.setStyle(style);
+          await t.pumpAndSettle();
+          expect(sync.hitTestable(), findsOneWidget);
+          expect(find.text('同步番茄书架'), findsNothing);
+          expect(
+            t.getTopRight(sync).dx,
+            lessThanOrEqualTo(340),
+            reason: style.name,
+          );
+        }
+        await t.tap(find.text('浏览历史'));
+        await t.pumpAndSettle();
+        expect(sync.hitTestable(), findsNothing);
+      },
+    );
+
+    for (final platform in [
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.linux,
+    ]) {
+      testWidgets('Fanqie shortcut stays hidden on wide $platform', (t) async {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await _pumpLibrary(t, size: const Size(960, 800));
+        expect(find.byKey(const Key('shelf-sync-fanqie')), findsNothing);
+      });
+    }
 
     testWidgets(
       'Expressive shelf slides to reveal actions without removing the book',
@@ -602,6 +709,7 @@ Future<void> _pumpLibrary(
   WidgetTester tester, {
   Size size = const Size(400, 900),
   AppThemeStyle style = AppThemeStyle.classic,
+  TextScaler? textScaler,
 }) async {
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -625,6 +733,7 @@ Future<void> _pumpLibrary(
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(
           size: size,
+          textScaler: textScaler,
           disableAnimations: style != AppThemeStyle.expressive,
         ),
         child: child!,

@@ -1377,25 +1377,17 @@ class MultiDeviceSyncService extends ChangeNotifier
       final slots = await exchange.readAll(
         prepare: _config['provider'] != 'webdav-compat',
       );
-      late SyncSlot outgoing;
-      await _serial(() async {
+      final (outgoing, fingerprint, publishedVersion) = await _serial(() async {
         await _capture();
-        final merged = _document.copy();
-        for (final slot in slots.values) {
-          SyncSnapshot.discardPreviewNavigation(slot.document);
-          merged.merge(slot.document);
-        }
-        final desired = SyncSnapshot.fromDocument(merged);
+        final (merged, desired) = await _reconcileSlots(_document, slots);
         _document = merged;
         if ((slots[_actor]?.sequence ?? 0) > _sequence) {
           _sequence = slots[_actor]!.sequence;
         }
         await _applyMerged(desired);
-        outgoing = SyncSlot(_actor, _sequence + 1, _document.copy());
+        // Applying remote changes can capture concurrent local writes.
+        return _prepareSlot(_actor, _sequence + 1, _document);
       });
-      final fingerprint = sha256
-          .convert(utf8.encode(syncJson(outgoing.document.toJson())))
-          .toString();
       // Recreate our slots if a user intentionally changed/emptied the folder.
       final didPublish =
           fingerprint != _published || !slots.containsKey(_actor);
@@ -1407,8 +1399,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         _published = fingerprint;
         lastSuccess = DateTime.now();
         await _persist();
-        if (syncJson(_document.toJson()) !=
-            syncJson(outgoing.document.toJson())) {
+        if (await _documentVersion(_document) != publishedVersion) {
           _schedule();
         }
       });
@@ -1441,6 +1432,32 @@ class MultiDeviceSyncService extends ChangeNotifier
 
   static Future<String> _documentVersion(SyncDocument document) =>
       Isolate.run(() => syncJson(document.toJson()));
+
+  // Only send document data to the worker. The live transports and journal
+  // remain on the main isolate, and the serial queue still owns each update.
+  static Future<(SyncDocument, SyncSnapshot)> _reconcileSlots(
+    SyncDocument local,
+    Map<String, SyncSlot> slots,
+  ) => Isolate.run(() {
+    final merged = local.copy();
+    for (final slot in slots.values) {
+      SyncSnapshot.discardPreviewNavigation(slot.document);
+      merged.merge(slot.document);
+    }
+    return (merged, SyncSnapshot.fromDocument(merged));
+  });
+
+  static Future<(SyncSlot, String, String)> _prepareSlot(
+    String actor,
+    int sequence,
+    SyncDocument document,
+  ) => Isolate.run(() {
+    final slot = SyncSlot(actor, sequence, document.copy());
+    // Reuse the exact fingerprint input to check for edits during upload.
+    final version = syncJson(slot.document.toJson());
+    final fingerprint = sha256.convert(utf8.encode(version)).toString();
+    return (slot, fingerprint, version);
+  });
 
   static Future<(SyncDocument, SyncSnapshot)> _reconcileWebDav(
     SyncDocument merged,

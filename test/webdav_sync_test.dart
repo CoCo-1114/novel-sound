@@ -933,6 +933,89 @@ void main() {
         );
       });
 
+      test(
+        'compatible sync rejects invalid slots and publishes edits made during merge',
+        () async {
+          const book = 'h|book|progress';
+          final library = LibraryStore.instance;
+          final service = MultiDeviceSyncService.instance..resetForTesting();
+          final server = await SelfSignedWebDavServer.start();
+          final peer = SyncDocument()
+            ..change(book, progress('remote', 2), actor: actor, wall: 2);
+          void seed(Object value) {
+            final doc = peer.copy()
+              ..change(key, {'v': value}, actor: actor, wall: 3);
+            final slot = SyncSlot(actor, 1, doc);
+            server.files['/fqapp/${slot.filename}'] = (
+              bytes: slot.encode(),
+              etag: '"v1"',
+            );
+          }
+
+          int uploads() =>
+              server.requests.where((s) => s.startsWith('PUT ')).length;
+          try {
+            await library.addHistory(progress('initial', 1));
+            await service.initialize();
+            await service.configure({
+              'provider': 'webdav-compat',
+              'endpoint': server.rootUrl,
+              'username': server.username,
+              'password': server.password,
+              'allowInsecureTls': 'true',
+              'enabled': 'false',
+              'unifiedSyncConfirmed': 'true',
+            });
+            await HttpOverrides.runWithHttpOverrides(() async {
+              seed('false');
+              await service.sync();
+              expect(service.status, '测试版导航栏设置无效');
+              expect(uploads(), 0);
+              expect(
+                service.documentForTesting.vector.containsKey(actor),
+                isFalse,
+              );
+
+              seed(false);
+              // The second capture has read history but not yet applied the
+              // remote change. This edit must win the conditional apply and
+              // be included in the very first outbound snapshot.
+              var captures = 0;
+              service.preferencesProviderForTest = () async {
+                if (++captures == 2) {
+                  await library.addHistory(progress('latest', 4));
+                }
+                return SharedPreferences.getInstance();
+              };
+              await service.sync();
+              expect(service.status, '同步完成');
+              expect(uploads(), 1);
+              final entry = server.files.entries.singleWhere(
+                (e) => !e.key.contains(actor),
+              );
+              final slot = SyncSlot.decode(
+                entry.value.bytes,
+                entry.key.split('/').last,
+              );
+              expect(slot.document.records.containsKey(key), isFalse);
+              expect(slot.document.vector[actor], 2);
+              expect(slot.document.visible[book]?['chapterId'], 'latest');
+              expect(
+                (await library.historyEntry('progress'))?['chapterId'],
+                'latest',
+              );
+              await service.sync();
+              expect(service.status, '同步完成');
+              expect(uploads(), 1);
+            }, _RealDavHttp());
+          } finally {
+            await service.shutdown();
+            service.resetForTesting();
+            await server.close();
+          }
+        },
+      );
+
       for (final pending in [false, true]) {
         test(
           'upgrades WebDAV journal without losing settings, pending=$pending',

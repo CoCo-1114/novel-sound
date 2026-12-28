@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       build_simulator:
-        description: 'Also build the simulator app on macOS'
+        description: 'Also build the simulator app with iDroid'
         type: boolean
         default: false
   push:
@@ -61,52 +61,9 @@ jobs:
       FQAPP_VPS_HMAC_SECRET: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
 
   build-simulator:
-    outputs:
-      status: ${{ job.status }}
-    name: Build iOS simulator App
-    # Keep PR coverage without making preview or release IPA assembly wait for a Mac.
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.build_simulator == true
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: *ios_ref
-      - name: Verify Xcode
-        run: |
-          test -d "$DEVELOPER_DIR"
-          xcodebuild -version
-          xcrun --sdk iphonesimulator --show-sdk-version
-      - uses: ./.github/actions/apple-pr
-        if: github.event_name == 'pull_request'
-        with:
-          plugin: ios-simulator
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        if: github.event_name != 'pull_request'
-        with:
-          flutter-version: '3.50.0'
-          channel: stable
-          # 停用整包 Flutter SDK 缓存（约 2 GB），只保留 pub 缓存。
-          cache: false
-          pub-cache: true
-      - name: Resolve locked dependencies
-        run: |
-          flutter config --no-enable-swift-package-manager
-          flutter pub get --enforce-lockfile
-      - name: Build simulator App
-        env:
-          FQAPP_BUILD_CHANNEL: *ios_channel
-        run: |
-          set -o pipefail
-          mkdir -p build/validation/ios
-          rustup target add aarch64-apple-ios-sim
-          bash scripts/build_ios.sh simulator 2>&1 | tee build/validation/ios/build-simulator.log
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: novel-sound-ios-simulator-app
-          path: build/ios/iphonesimulator/Runner.app
-          retention-days: 14
-          if-no-files-found: error
+    uses: ./.github/workflows/ios-idroid.yml
+    with:
+      source_sha: *ios_ref
+      build_channel: *ios_channel
+      simulator: true

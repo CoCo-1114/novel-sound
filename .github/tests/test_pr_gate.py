@@ -72,7 +72,23 @@ class GateTest(unittest.TestCase):
         self.assertIn("if: inputs.simulator_only != true", ios)
         self.assertIn("uses: ./.github/workflows/ios-idroid.yml", ios)
         self.assertIn("inputs.build_simulator == true", ios)
-        self.assertIn("build_ios.sh simulator", ios)
+        self.assertNotIn("runs-on: macos", ios)
+
+    def test_simulator_uses_idroid_without_device_secrets(self):
+        workflows = Path(__file__).resolve().parents[1] / "workflows"
+        ios = (workflows / "ios.yml").read_text()
+        simulator = ios.split("\n  build-simulator:\n")[1]
+        self.assertIn("uses: ./.github/workflows/ios-idroid.yml", simulator)
+        self.assertIn("simulator: true", simulator)
+        self.assertIn("source_sha: *ios_ref", simulator)
+        self.assertNotIn("secrets:", simulator)
+        builder = (workflows / "ios-idroid.yml").read_text()
+        self.assertIn("runs-on: ubuntu-24.04-arm", builder)
+        self.assertIn("simulator) sdk=iphonesimulator; rust_target=aarch64-apple-ios-sim", builder)
+        self.assertIn("device) sdk=iphoneos; rust_target=aarch64-apple-ios", builder)
+        self.assertIn('bash scripts/build_ios.sh "$target"', builder)
+        self.assertIn("name: novel-sound-ios-simulator-app", builder)
+        self.assertIn("path: build/ios/iphonesimulator/Runner.app", builder)
 
     def test_gate_dependencies(self):
         self.assertIn("needs: [plan, format, android, ios, windows, macos, linux]", WORKFLOW)

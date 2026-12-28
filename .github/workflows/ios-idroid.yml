@@ -1,12 +1,15 @@
-name: iOS unsigned IPA on Linux ARM64
+name: iOS build on Linux ARM64
 
 on:
   workflow_dispatch:
   workflow_call:
     outputs:
       status:
-        value: ${{ jobs.build-device.outputs.status }}
+        value: ${{ jobs.build.outputs.status }}
     inputs:
+      simulator:
+        type: boolean
+        default: false
       source_sha:
         type: string
         required: true
@@ -21,10 +24,10 @@ permissions:
   contents: read
 
 jobs:
-  build-device:
+  build:
     outputs:
       status: ${{ job.status }}
-    name: Build unsigned iOS device IPA
+    name: ${{ inputs.simulator && 'Build iOS simulator App' || 'Build unsigned iOS device IPA' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -76,17 +79,19 @@ jobs:
             217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8
           chmod +x rustup-init
 
-      - name: Resolve dependencies and build unsigned device IPA in iDroid
+      - name: Resolve dependencies and build in iDroid
         env:
           ROOT: ${{ steps.xcode.outputs.root }}
           IKERNEL: ${{ steps.xcode.outputs.ikernel }}
           GUEST_RUNNER: ${{ steps.xcode.outputs.runner }}
+          IOS_TARGET: ${{ inputs.simulator && 'simulator' || 'device' }}
           FQAPP_BUILD_CHANNEL: ${{ inputs.build_channel || 'ci' }}
-          FQAPP_VPS_HMAC_SECRET: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
+          FQAPP_VPS_HMAC_SECRET: ${{ !inputs.simulator && github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
         run: |
           set -euo pipefail
           # The guest runner does not forward arbitrary environment variables.
           # Pass data outside the checkout, without embedding it in a script or argv.
+          printf '%s\n' "$IOS_TARGET" > "$ROOT/work/ios-target"
           revision="$(git rev-parse HEAD)"
           build_env="$ROOT/work/ios-build.env"
           trap 'rm -f "$build_env"' EXIT
@@ -110,7 +115,13 @@ jobs:
           stage "Check Xcode and Flutter"
           uname -sm
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          target="$(cat /work/ios-target)"
+          case "$target" in
+            device) sdk=iphoneos; rust_target=aarch64-apple-ios ;;
+            simulator) sdk=iphonesimulator; rust_target=aarch64-apple-ios-sim ;;
+            *) exit 2 ;;
+          esac
+          xcrun --sdk "$sdk" --show-sdk-version
           flutter --version
 
           stage "Resolve locked Flutter dependencies"
@@ -131,10 +142,10 @@ jobs:
 
           stage "Prepare the native plugin host toolchain"
           node --version
-          /work/tools/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable --target aarch64-apple-ios
+          /work/tools/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable --target "$rust_target"
           cargo --version
 
-          stage "Build, verify and package the unsigned IPA"
+          stage "Build and verify iOS $target"
           {
             IFS= read -r -d '' FQAPP_BUILD_CHANNEL
             IFS= read -r -d '' FQAPP_BUILD_SHA
@@ -146,7 +157,13 @@ jobs:
           # CocoaPods renames temporary files into the Pods project. Keep them
           # on the workspace bind mount so that rename doesn't fail with EXDEV.
           build_tmp="$(mktemp -d "$PWD/.idroid.XXXXXX")"
-          TMPDIR="$build_tmp" bash scripts/build_ios.sh device
+          TMPDIR="$build_tmp" bash scripts/build_ios.sh "$target"
+          if [[ "$target" == simulator ]]; then
+            runner=build/ios/iphonesimulator/Runner.app/Runner
+            xcrun lipo "$runner" -verify_arch arm64
+            xcrun vtool -show-build "$runner" | grep -E 'platform +IOSSIMULATOR'
+            exit 0
+          fi
           xcrun otool -l build/ios/iphoneos/Runner.app/Runner > /work/runner-load-commands.txt
           if grep -q LC_CODE_SIGNATURE /work/runner-load-commands.txt; then
             echo "Unexpected code signature on Runner" >&2
@@ -156,7 +173,17 @@ jobs:
           "$GUEST_RUNNER" --root "$ROOT" --ikernel "$IKERNEL" --timeout 2700 \
             -- /bin/bash /work/build-ios.sh
 
+      - name: Upload simulator App
+        if: inputs.simulator == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: novel-sound-ios-simulator-app
+          path: build/ios/iphonesimulator/Runner.app
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Verify IPA and checksum on Linux
+        if: inputs.simulator != true
         working-directory: dist
         run: |
           set -euo pipefail
@@ -166,6 +193,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: ipa
+        if: inputs.simulator != true
         with:
           # ios.yml and release.yml consume the standard name. Keep the standalone
           # manual workflow's existing artifact name and retention.
@@ -177,6 +205,7 @@ jobs:
           if-no-files-found: error
 
       - name: Write device build summary
+        if: inputs.simulator != true
         env:
           IPA_URL: ${{ steps.ipa.outputs.artifact-url }}
         run: |

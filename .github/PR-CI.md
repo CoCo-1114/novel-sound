@@ -22,6 +22,6 @@ PR 产物在 **PR validation** 运行页下载。Dart 分片由 Android 工作�
 
 **CI Gate** 汇总格式和五个平台工作流。计划不完整，或计划内工作流及其 Dart、APK、Android 运行时、iOS 模拟器和真机任务失败、取消或意外跳过均不通过。PR 历史、EPUB、原生、插件和更新等专项工作流仍独立触发，合并前也要查看其结果。仓库的分支保护未自动修改。
 
-iOS 真机未签名 IPA 统一由 Linux ARM64 上的 iDroid 构建。手动运行时可勾选额外编译 macOS 上的 iOS 模拟器 App。
+iOS 真机未签名 IPA 和模拟器 App 均由 Linux ARM64 上的 iDroid 构建。手动运行时可勾选额外编译模拟器 App。WASM 插件专项仍在 macOS 上启动模拟器。
 
 平台 push、标签和 Release 继续按各自原规则执行。PR 对资源文件的全量验证不会改变 master 的产物复用范围。需要回退时整体回退第二阶段提交，即可恢复各平台原有的 PR 入口和第一阶段的报告模式。

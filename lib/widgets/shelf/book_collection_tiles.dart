@@ -169,6 +169,8 @@ class ShelfNovelRow extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (!editing && item.creationStatus == 0)
+                      const ShelfCompletedBadge(),
                     if (!editing && badge != null && badge!.isNotEmpty)
                       Positioned(
                         top: 3,
@@ -315,6 +317,8 @@ class ShelfBookGridTile extends StatelessWidget {
                         ? ShelfCoverBadge(text: badge!)
                         : null),
               ),
+            if (!editing && item.creationStatus == 0)
+              const ShelfCompletedBadge(),
             if (editing) ShelfSelectionMark(selected: selected),
           ],
         ),

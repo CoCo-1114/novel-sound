@@ -584,14 +584,16 @@ class _ReaderMoreSettingsSheetState
               ReaderColumnMode.single => '单栏',
               ReaderColumnMode.dual => '双栏',
             },
-            selected: value.columnMode == mode,
+            selected: value.effectiveColumnMode == mode,
             onTap: () => _apply(
-              (current) => current.copyWith(
-                columnMode: mode,
-                pageMode: mode == ReaderColumnMode.dual
-                    ? ReaderPageMode.paged
-                    : null,
-              ),
+              (current) => mode == ReaderColumnMode.auto
+                  ? current.withPageSpread(ReaderPageSpread.auto)
+                  : current.copyWith(
+                      columnMode: mode,
+                      pageMode: mode == ReaderColumnMode.dual
+                          ? ReaderPageMode.paged
+                          : null,
+                    ),
             ),
           ),
       ],

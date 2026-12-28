@@ -530,6 +530,11 @@ class ShelfStore {
       if (old is Map) {
         next['addedAt'] = old['addedAt'];
         if (old['pinnedAt'] != null) next['pinnedAt'] = old['pinnedAt'];
+        // A library import can omit the status previously obtained from detail.
+        if (!_knownCreationStatus(next['creationStatus']) &&
+            _knownCreationStatus(old['creationStatus'])) {
+          next['creationStatus'] = old['creationStatus'];
+        }
         if (old['note'] is String && (old['note'] as String).isNotEmpty) {
           next['note'] = old['note'];
         }
@@ -578,21 +583,62 @@ class ShelfStore {
   /// For `cover`, an expired/expiring signed CDN URL (`x-expires`) is refreshed
   /// automatically; when [refreshCover] is `true` (fresh metadata from detail
   /// or update probes), a non-user-edited remote cover is also updated when the
-  /// upstream asset URL changes.
+  /// upstream asset URL changes. An explicit [creationStatus] may change
+  /// independently of the chapter count.
   Future<bool> backfillMetadata(
     MediaItem item, {
     String? title,
     String? cover,
     String? author,
     String? ep,
+    int? creationStatus,
+    bool refreshCover = false,
+    DateTime? now,
+  }) => backfillMetadataBatch(
+    [
+      // Only the supplied metadata is fresh. The caller's item is an identity
+      // and may contain an earlier status or cover.
+      item.copyWith(
+        title: title ?? '',
+        cover: cover ?? '',
+        author: author ?? '',
+        ep: ep ?? '',
+        creationStatus: creationStatus ?? -1,
+      ),
+    ],
+    refreshCover: refreshCover,
+    now: now,
+  );
+
+  /// Merge one response page against the current records, then notify once.
+  /// A removed book must stay removed even when its request is still in flight.
+  Future<bool> backfillMetadataBatch(
+    Iterable<MediaItem> updates, {
     bool refreshCover = false,
     DateTime? now,
   }) async {
     final box = _openBox;
     if (box == null) return false;
-    final key = keyOf(item);
-    final old = box.get(key);
-    if (old is! Map) return false;
+    final writes = <String, dynamic>{};
+    for (final update in updates) {
+      final key = keyOf(update);
+      final old = box.get(key);
+      if (old is! Map) continue;
+      final next = _mergeMetadata(old, update, refreshCover, now);
+      if (next != null) writes[key] = next;
+    }
+    if (writes.isEmpty) return false;
+    await box.putAll(writes);
+    _revision.value++;
+    return true;
+  }
+
+  Map<String, dynamic>? _mergeMetadata(
+    Map<dynamic, dynamic> old,
+    MediaItem update,
+    bool refreshCover,
+    DateTime? now,
+  ) {
     final edited = _editedFields(old);
     final next = Map<String, dynamic>.from(old);
     var changed = false;
@@ -609,9 +655,9 @@ class ShelfStore {
       changed = true;
     }
 
-    maybeFill('title', title);
+    maybeFill('title', update.title);
     if (!edited.contains('cover')) {
-      final incomingCover = cover?.trim() ?? '';
+      final incomingCover = update.cover.trim();
       final currentCover = next['cover']?.toString().trim() ?? '';
       if (shouldReplaceShelfCover(
         currentCover,
@@ -623,13 +669,18 @@ class ShelfStore {
         changed = true;
       }
     }
-    maybeFill('author', author);
-    maybeFill('ep', ep);
-    if (!changed) return false;
-    await box.put(key, next);
-    _revision.value++;
-    return true;
+    maybeFill('author', update.author);
+    maybeFill('ep', update.ep);
+    final status = update.creationStatus;
+    if (_knownCreationStatus(status) && next['creationStatus'] != status) {
+      next['creationStatus'] = status;
+      changed = true;
+    }
+    return changed ? next : null;
   }
+
+  static bool _knownCreationStatus(Object? value) =>
+      value == 0 || value == 1 || value == 4;
 
   /// One in-memory Hive batch: a user toggle after this starts wins naturally.
   /// Null placeholders hide removed entries without an await/delete race.

@@ -358,6 +358,13 @@ class _ReaderPageState extends State<ReaderPage>
   Color get debugEffectiveBackgroundColor => _effectiveBackgroundColor;
 
   bool _autoReadDisposed = false;
+
+  // The more sheet lives on a separate route. Publish readiness only while
+  // that route is open, after the reader has finished its layout.
+  ValueNotifier<bool>? _moreChapterReady;
+  bool get _chapterActionsReady =>
+      !_loading && _progressReady && _chapterLayout != null;
+
   late final VoidCallback _desktopFullscreenListener = _syncDesktopImmersion;
   late final VoidCallback _autoReadChangedListener = _onAutoReadChanged;
   late final VoidCallback _ruleConfigurationChangedListener =
@@ -637,7 +644,13 @@ class _ReaderPageState extends State<ReaderPage>
     final current = ModalRoute.isCurrentOf(context) ?? true;
     _device.updateOrientationRoute(context, (settings) {
       if (!mounted) return;
-      if (settings != null) setState(() => _menuSettings = settings);
+      if (settings != null) {
+        setState(
+          () => _menuSettings = settings.forReaderPreset(
+            _preferences.themePreset,
+          ),
+        );
+      }
       _syncOrientation();
     });
     if (_routeCurrent != current) {
@@ -659,6 +672,7 @@ class _ReaderPageState extends State<ReaderPage>
         _ideasSheetOpen = false;
         _readerPanelOpen = false;
         _leavingForChildRoute = false;
+        _syncSystemTheme();
         _resumeAutoReadAfterMenu();
       }
       _syncSystemBars();
@@ -798,6 +812,13 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   @override
+  void didChangePlatformBrightness() {
+    // Editors hold a snapshot until they close. Apply a pending change when
+    // this route becomes current, so editing a slider cannot undo it.
+    if (_routeCurrent) _syncSystemTheme();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 桌面端窗口失焦报的是 inactive，但窗口还在、内容还在跑。拿它当「退到
     // 后台」会让鼠标一点别的窗口听书跟随就停摆（见 desktopInactiveStillVisible）。
@@ -877,6 +898,14 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   Widget build(BuildContext context) {
+    final ready = _moreChapterReady;
+    if (ready != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(ready, _moreChapterReady)) {
+          ready.value = _chapterActionsReady;
+        }
+      });
+    }
     if (_sourceChapters.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),

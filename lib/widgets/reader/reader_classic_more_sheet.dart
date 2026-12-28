@@ -14,6 +14,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
     required this.preset,
     required this.canBookmark,
     required this.canSearch,
+    required this.canFind,
     this.canDetails = true,
     this.canRefreshChapter = false,
     this.refreshingChapter = false,
@@ -28,6 +29,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
   final ReaderThemePreset preset;
   final bool canBookmark;
   final bool canSearch;
+  final bool canFind;
 
   /// Online details are unavailable for imported books. Metadata stays visible.
   final bool canDetails;
@@ -227,6 +229,16 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                       LucideIcons.search,
                       '全文搜索',
                       canSearch ? () => Navigator.pop(context, 'search') : null,
+                    ),
+                  ),
+                  SizedBox(
+                    width: width,
+                    child: _action(
+                      context,
+                      'classic-reader-find',
+                      LucideIcons.file_search,
+                      '本章查找',
+                      canFind ? () => Navigator.pop(context, 'find') : null,
                     ),
                   ),
                   if (canRefreshChapter)

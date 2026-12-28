@@ -1196,6 +1196,17 @@ void main() {
       await tester.tap(blue);
       await tester.pumpAndSettle();
       expect(changed.last.themePreset, ReaderThemePreset.mistBlue);
+      final dark = find.byKey(const ValueKey('reader-theme-dark'));
+      await tester.ensureVisible(dark);
+      await tester.tap(dark);
+      await tester.pumpAndSettle();
+      final night = ReaderPreferences.fromJson(changed.last.toJson());
+      expect(night.themePreset, ReaderThemePreset.dark);
+      expect(night.dayPreset, ReaderThemePreset.mistBlue);
+      expect(
+        night.switchReaderMode(night.dayPreset).effectiveBackgroundColor,
+        ReaderThemePreset.mistBlue.backgroundColor,
+      );
       expect(tester.takeException(), isNull);
     });
 

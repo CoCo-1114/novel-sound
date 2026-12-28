@@ -617,6 +617,15 @@ class LibraryStore implements ReaderStore {
     required Map<String, Map<String, double>> readTimeDays,
     required Map<String, String> readTimeKinds,
   }) => _serializeResult(() async {
+    final writes = <String, dynamic>{};
+    Future<void> writeBatch(Box<dynamic> box) async {
+      if (writes.isEmpty) return;
+      await box.putAll(writes);
+      writes.clear();
+    }
+
+    // A failed batch may leave only part of the history restored.
+    _localHistoryCount = null;
     await _histBox.clear();
     for (final entry in history) {
       final kind = entry['kind']?.toString() ?? 'book';
@@ -629,27 +638,36 @@ class LibraryStore implements ReaderStore {
         source: source,
         pluginNamespace: entry['pluginNamespace'],
       );
-      await _histBox.put(key, {
+      // Different snapshot rows can resolve to the same physical key. Write
+      // the first one before replacing it so any write failure still surfaces.
+      if (writes.length >= _restoreBatchSize || writes.containsKey(key)) {
+        await writeBatch(_histBox);
+      }
+      writes[key] = {
         ...entry,
         'id': key,
         'source': source,
         if (key != contentId) 'contentId': contentId,
-      });
+      };
     }
-    _localHistoryCount = null;
+    await writeBatch(_histBox);
     await _watchedBox.clear();
     for (final entry in watched.entries) {
-      await _watchedBox.put(entry.key, Map<String, int>.from(entry.value));
+      if (writes.length >= _restoreBatchSize) await writeBatch(_watchedBox);
+      writes[entry.key] = Map<String, int>.from(entry.value);
     }
+    await writeBatch(_watchedBox);
     await _readTimeBox.clear();
     for (final entry in readTimeDays.entries) {
       if (entry.value.isNotEmpty) {
+        if (writes.length >= _restoreBatchSize) await writeBatch(_readTimeBox);
         final record = <String, dynamic>{...entry.value};
         final kind = readTimeKinds[entry.key];
         if (kind != null && kind.isNotEmpty) record[_kindKey] = kind;
-        await _readTimeBox.put(entry.key, record);
+        writes[entry.key] = record;
       }
     }
+    await writeBatch(_readTimeBox);
     await _histBox.flush();
     await _watchedBox.flush();
     await _readTimeBox.flush();

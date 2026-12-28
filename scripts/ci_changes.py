@@ -62,6 +62,8 @@ def targets_for(path):
         ):
             return common
     if path.endswith(".dart"):
+        if path.endswith(("_bridge.dart", "_channel.dart", "_ffi.dart")):
+            return FULL
         if path.startswith((
             "lib/widgets/desktop_", "lib/pages/desktop_", "lib/widgets/reader/desktop_",
             "lib/pages/reader/reader_page_desktop",
@@ -71,8 +73,6 @@ def targets_for(path):
             return FULL
         if path in WINDOWS_IMAGE_UI:
             return common | UI | {"windows"}
-        if path.endswith(("_bridge.dart", "_channel.dart", "_ffi.dart")):
-            return FULL
         if path in UI_FILES or path.startswith(UI_DIRS + (
             "lib/pages/library_shelf_", "lib/pages/library_classic_",
         )):

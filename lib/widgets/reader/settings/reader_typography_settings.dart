@@ -31,6 +31,7 @@ class ReaderTypographySettings extends StatelessWidget {
     required this.value,
     required this.onChanged,
     required this.backgroundLocked,
+    this.nativeEpub = false,
     this.category = ReaderTypographyCategory.all,
     this.sliderBuilder,
     this.decorate,
@@ -40,6 +41,7 @@ class ReaderTypographySettings extends StatelessWidget {
   final ReaderPreferences value;
   final ValueChanged<ReaderPreferences> onChanged;
   final bool backgroundLocked;
+  final bool nativeEpub;
   final ReaderTypographyCategory category;
   final ReaderTypographySliderBuilder? sliderBuilder;
   final Widget Function(Widget)? decorate;
@@ -364,6 +366,16 @@ class ReaderTypographySettings extends StatelessWidget {
             format: (n) => '${n.toStringAsFixed(1)} 字高',
             apply: (prefs, n) => prefs.copyWith(paragraphSpacing: n * 10),
           ),
+          if (!nativeEpub && value.supportsBottomJustify)
+            _item(
+              ReaderSettingsSwitchRow(
+                key: const ValueKey('reader-bottom-justify'),
+                label: '底部对齐',
+                value: value.bottomJustify,
+                onChanged: (enabled) =>
+                    _apply((p) => p.withBottomJustify(enabled)),
+              ),
+            ),
         ],
         if (_shows(ReaderTypographyCategory.page)) ...[
           if (compact) ...[
@@ -618,6 +630,7 @@ class ReaderTypographySettings extends StatelessWidget {
                 'paddingTop': 16,
                 'paddingBottom': 16,
                 'paragraphIndent': '　　',
+                'textBottomJustify': true,
                 'titleFont': '',
                 'titleFontFamily': '',
                 'titleBold': 400,

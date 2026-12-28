@@ -49,6 +49,7 @@ Future<void> showReaderSettingsSheet({
   required bool autoTurnActive,
   required VoidCallback? onAutoTurn,
   ValueChanged<TransitionRoute<dynamic>>? onRoute,
+  bool nativeEpub = false,
   bool einkOverride = false,
   bool oledOverride = false,
   VoidCallback? onTextReplacement,
@@ -96,6 +97,7 @@ Future<void> showReaderSettingsSheet({
           onFollowSystem: onFollowSystem,
           autoTurnActive: autoTurnActive,
           onAutoTurn: onAutoTurn,
+          nativeEpub: nativeEpub,
           einkOverride: einkOverride,
           oledOverride: oledOverride,
           onTextReplacement: onTextReplacement,
@@ -129,6 +131,7 @@ class ReaderAppearanceSheet extends StatefulWidget {
     required this.onFollowSystem,
     required this.autoTurnActive,
     required this.onAutoTurn,
+    this.nativeEpub = false,
     this.einkOverride = false,
     this.oledOverride = false,
     this.onTextReplacement,
@@ -155,6 +158,7 @@ class ReaderAppearanceSheet extends StatefulWidget {
   final VoidCallback onFollowSystem;
   final bool autoTurnActive;
   final VoidCallback? onAutoTurn;
+  final bool nativeEpub;
   final bool einkOverride;
   final bool oledOverride;
   final VoidCallback? onTextReplacement;
@@ -978,6 +982,7 @@ class _ReaderAppearanceSheetState
   Future<void> _openMore() async {
     _flushAll();
     final result = await showReaderMoreSettings(
+      nativeEpub: widget.nativeEpub,
       context: context,
       initialValue: value,
       einkOverride: widget.einkOverride,
@@ -1030,6 +1035,7 @@ class _ReaderAppearanceSheetState
               onClose: _flushAll,
               children: [
                 ReaderTypographySettings(
+                  nativeEpub: widget.nativeEpub,
                   value: value,
                   backgroundLocked: _backgroundLocked,
                   onPickTitleFont: widget.onPickFont,
@@ -1187,6 +1193,7 @@ class _ReaderAppearanceSheetState
 
   Widget _typography(ReaderTypographyCategory category) =>
       ReaderTypographySettings(
+        nativeEpub: widget.nativeEpub,
         value: value,
         onChanged: _apply,
         backgroundLocked: _backgroundLocked,

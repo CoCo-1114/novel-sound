@@ -307,6 +307,8 @@ class _BoardChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final light = palette.useLightExpressive(context);
+    final selectedColor = light ? palette.accentText : palette.canvas;
     final duration = palette.eink || MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 180);
@@ -336,10 +338,12 @@ class _BoardChips extends StatelessWidget {
                         child: AnimatedContainer(
                           duration: duration,
                           curve: Curves.easeOutCubic,
-                          constraints: const BoxConstraints(minHeight: 36),
+                          constraints: BoxConstraints(
+                            minHeight: light ? 32 : 36,
+                          ),
                           padding: const EdgeInsets.symmetric(horizontal: 14),
                           decoration: BoxDecoration(
-                            color: index == selectedIndex
+                            color: !light && index == selectedIndex
                                 ? palette.ink
                                 : Colors.transparent,
                             borderRadius: BorderRadius.circular(18),
@@ -362,7 +366,7 @@ class _BoardChips extends StatelessWidget {
                                     ? FontWeight.w700
                                     : FontWeight.w500,
                                 color: index == selectedIndex
-                                    ? palette.canvas
+                                    ? selectedColor
                                     : palette.muted,
                               ),
                               child: Text(names[index], maxLines: 1),

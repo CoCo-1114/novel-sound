@@ -26,6 +26,7 @@ import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_hero.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
+import 'package:fqapp/widgets/home/home_reading_row.dart';
 import 'package:fqapp/widgets/home/home_shelf.dart';
 
 MediaItem _book(int index) => MediaItem(
@@ -65,6 +66,48 @@ void main() {
     HomeFeedCache.hiveReady = false;
   });
   tearDown(() => HomeFeedCache.hiveReady = false);
+
+  testWidgets('light M3 continue row shows progress once and keeps actions', (
+    t,
+  ) async {
+    var opened = 0;
+    var dismissed = 0;
+    Future<void> mount(bool chapter) => t.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.light,
+          style: AppThemeStyle.expressive,
+        ),
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            child: HomeContinueRow(
+              now: ReadingNow(
+                item: _book(1),
+                verb: '继续阅读',
+                detail: chapter ? '读到 第三章' : '已读 18%',
+                progress: .18,
+                detailIsProgress: !chapter,
+              ),
+              onOpen: () => opened++,
+              onDismiss: () => dismissed++,
+            ),
+          ),
+        ),
+      ),
+    );
+    await mount(true);
+    expect(find.text('读到 第三章 · 已读 18%'), findsOneWidget);
+    await t.tap(find.text('继续阅读'));
+    expect(opened, 1);
+    await mount(false);
+    expect(find.text('已读 18%'), findsOneWidget);
+    expect(find.textContaining('18%'), findsOneWidget);
+    await t.tap(find.byTooltip('隐藏继续阅读'));
+    expect(dismissed, 1);
+    expect(opened, 1);
+    await t.pumpAndSettle();
+  });
 
   testWidgets(
     'pressing a segment moves both edges without moving hit targets',
@@ -201,6 +244,11 @@ void main() {
       );
       await mount();
       await t.pumpAndSettle();
+      final board = t.element(find.text('热门'));
+      expect(
+        DefaultTextStyle.of(board).style.color,
+        HomePalette.of(board).accentText,
+      );
       final search = t.getRect(find.byKey(const Key('home_search_button')));
       final category = find.byKey(const Key('home_category_button'));
       final tile = t.getRect(category);

@@ -74,6 +74,7 @@ import 'services/drama_mute_preferences.dart';
 import 'services/drama_orientation.dart';
 import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
+import 'services/quality_memory.dart';
 import 'services/pip_service.dart';
 import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
@@ -375,6 +376,7 @@ Future<void> _loadLocalData() async {
     // 解码器偏好必须先进内存：`NativePlayer.create` 在起播路径上直接读它，
     // 不能在那里再 await 读盘（见 DecoderPreferenceCache 的说明）。
     optional(DecoderPreferenceCache.load),
+    optional(QualityMemory.load),
     // 播放器独立音量同理：起播与解除静音直接读内存里的档位。
     optional(PlayerPanelPreferences.loadVolumeLevel),
     if (isMediaDesktop) optional(DesktopListeningVolume.load),

@@ -226,7 +226,7 @@ class _PlayerPageState extends State<_PlayerSession>
   /// 待触发的调度是为哪一集排的（同一集反复出首帧不推迟截止时间）。
   int? _autoCacheTimerIndex;
 
-  /// 播放器最近一次**实际选中**的短边质量（按 [QualityMemory] 的名字套用，
+  /// 播放器最近一次**实际选中**的短边质量（按 [QualityMemory] 的偏好选档，
   /// 或用户在画质菜单里换档）。null = 没选过档，播的是上游默认流。
   int? _renditionQualityHeight;
   int? _prefetchAttemptedGeneration;
@@ -293,6 +293,9 @@ class _PlayerPageState extends State<_PlayerSession>
     super.initState();
     DramaCalendarPage.registerPlayback(context, _pauseWhileRouteOnTop);
     PlayerPanelPreferences.defaultMuteListenable.addListener(_syncDefaultMute);
+    if (_page.shortSeries && _page.pluginMedia == null) {
+      QualityMemory.preference.addListener(_dropWarm);
+    }
     WidgetsBinding.instance.addObserver(this);
     PipService.instance.inPictureInPicture.addListener(
       _onPictureInPictureChanged,
@@ -436,6 +439,7 @@ class _PlayerPageState extends State<_PlayerSession>
   @override
   void dispose() {
     DramaCalendarPage.unregisterPlayback(context);
+    QualityMemory.preference.removeListener(_dropWarm);
     PlayerPanelPreferences.defaultMuteListenable.removeListener(
       _syncDefaultMute,
     );
@@ -1162,11 +1166,7 @@ class _PlayerPageState extends State<_PlayerSession>
     });
   }
 
-  /// The source the current player was created from (includes the rendition
-  /// list). The session-level quality choice lives in [QualityMemory],
-  /// shared with the feed: the official client keeps the resolution on the
-  /// engine for the session only; no cross-launch preference exists there,
-  /// so none is stored here either.
+  /// The source the current player was created from, including its renditions.
   EpisodeSource? _currentSource;
 
   /// 按集记住的 `vertical`（官方 `VideoInfo.vertical`）。目录回包若已带该
@@ -1189,7 +1189,18 @@ class _PlayerPageState extends State<_PlayerSession>
     final player = _player;
     if (source == null || player == null || _initVideo) return;
     if (source.variants.every((v) => v.url != variant.url)) return;
-    if (variant.url == source.url) return;
+    QualityMemory.remember(
+      _page.bookId,
+      variant.name,
+      qualityHeight: variant.playbackQualityHeight,
+    );
+    _preloader?.stop();
+    _dropWarm();
+    // 显式点选当前档也要锁定后续集数，无需重建当前播放器。
+    if (variant.url == source.url) {
+      _updatePrefetch();
+      return;
+    }
     final generation = ++_loadGeneration;
     _restoredPlaybackRate = null;
     final resume = player.position;
@@ -1197,10 +1208,6 @@ class _PlayerPageState extends State<_PlayerSession>
     final wasPlaying = _playing;
     final episode = _page.eps[_index];
     _decoderRetry = null;
-    QualityMemory.remember(_page.bookId, variant.name);
-    _preloader?.stop();
-    // 预热的下一集还是旧档位：作废，快播完时按新档位重新预热。
-    _dropWarm();
     final switchedSource = source.withVariant(variant);
     _currentSource = switchedSource;
     _renditionQualityHeight = variant.qualityHeight > 0

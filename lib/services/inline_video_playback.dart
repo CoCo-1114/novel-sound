@@ -426,7 +426,7 @@ class InlineVideoPlayback {
       _retire(previous);
     }
 
-    _currentSource = null;
+    _inlineSource = null;
     // Reuse path: the pool still holds this drama's paused decoder.
     final parked = pool.acquire(contentId);
     if (parked != null) {
@@ -436,7 +436,12 @@ class InlineVideoPlayback {
       } catch (_) {
         // A parked player is already paused; a refusal is not fatal.
       }
-      if (!_current(generation) || !player.isCreated) {
+      final restored = parked.payload is _ParkedPlayback
+          ? parked.payload as _ParkedPlayback
+          : null;
+      if (!_current(generation) ||
+          !player.isCreated ||
+          (restored?.source?.needsReload() ?? false)) {
         // The entry went stale while the request was in flight.
         await player.dispose();
         if (!_current(generation)) return;
@@ -445,10 +450,7 @@ class InlineVideoPlayback {
         _reusedFromPool = true;
         // 还原这部剧入池时的目录与集号：`_persistProgress` 要靠它们把
         // 进度写到正确的 episodeId 下（见 [_ParkedPlayback]）。
-        final restored = parked.payload is _ParkedPlayback
-            ? parked.payload as _ParkedPlayback
-            : null;
-        _currentSource = restored?.source;
+        _inlineSource = restored?.source;
         _episodes = restored?.episodes ?? const [];
         _activeIndex = restored?.index;
         activeVid.value = activeEpisode?.itemId;
@@ -521,26 +523,16 @@ class InlineVideoPlayback {
       final backup = alternate?.id == episodes[index].itemId
           ? alternate?.source
           : null;
-      var source =
+      final original =
           backup ??
           await _sourceFor(episodes[index], decoderRetry: decoderRetry);
       if (!_current(generation)) return;
-      // 会话内记住的画质选择（官方=引擎当前档）：按画质名在本集自己
-      // 的 variants 里找，找到就用，找不到回默认。记忆由
-      // [QualityMemory] 在 Feed 与播放页之间共享；只记名、不搬
-      // variant 对象——variant 的 URL 属于它自己的集。
-      final chosenName = decoderRetry == null && backup == null
-          ? QualityMemory.nameFor(contentId)
-          : null;
-      if (chosenName != null) {
-        for (final variant in source.variants) {
-          if (variant.name == chosenName) {
-            source = source.withVariant(variant);
-            break;
-          }
-        }
-      }
-      _currentSource = source;
+      final playback = _inlineSource = _InlineSource(
+        contentId,
+        original,
+        recovering: decoderRetry != null || backup != null,
+      );
+      final source = playback.selected;
       final uri = Uri.tryParse(source.url);
       if (uri == null ||
           (uri.scheme != 'file' &&
@@ -601,7 +593,8 @@ class InlineVideoPlayback {
 
   /// The source the current player was created from, including the rendition
   /// list. Null while nothing plays.
-  EpisodeSource? _currentSource;
+  _InlineSource? _inlineSource;
+  EpisodeSource? get _currentSource => _inlineSource?.selected;
 
   /// Renditions of the playing episode, best-quality first. Empty while
   /// nothing plays or the upstream offered a single stream (the panel hides
@@ -624,20 +617,21 @@ class InlineVideoPlayback {
   /// rendition is its own encrypted URL, so an equivalent switch reopens the
   /// stream on the same episode. Selection is remembered for the session.
   Future<void> switchVariant(EpisodeVariant variant) async {
-    final source = _currentSource;
+    final playback = _inlineSource;
     final player = _player;
-    final series = _active;
-    if (source == null || player == null || series == null || _disposed) return;
+    if (playback == null || player == null || _active == null || _disposed) {
+      return;
+    }
+    final source = playback.selected;
     if (source.variants.every((v) => v.url != variant.url)) return;
-    if (variant.url == source.url) return;
+    playback.remember(variant);
+    if (variant.url == source.url && variant.keyHex == source.keyHex) return;
     final generation = ++_generation;
     final resume = position.value;
     final resumeWantsPlay = _wantsPlay && _playbackRequested(player);
     _preloader?.stop();
     _detachSubscriptions();
     if (identical(_player, player)) _player = null;
-    _currentSource = source.withVariant(variant);
-    QualityMemory.remember(_poolKey(series), variant.name);
     // A replacement texture must not inherit the previous rendition's frame,
     // size, or rotation. The layer keeps its cover until the new stream is ready.
     textureId.value = null;
@@ -865,6 +859,17 @@ class InlineVideoPlayback {
     _wantsPlay = true;
     final player = _player;
     if (player == null || !player.isCreated || error.value != null) return;
+    final series = _active;
+    final index = _activeIndex;
+    if (series != null &&
+        index != null &&
+        (_inlineSource?.needsReload() ?? false)) {
+      return activate(
+        series,
+        startEpisodeIndex: index,
+        startPosition: player.completed ? Duration.zero : player.position,
+      );
+    }
     final generation = _generation;
     try {
       if (player.completed) {
@@ -1171,10 +1176,10 @@ class InlineVideoPlayback {
   void _parkWithState(String key, NativePlayer player) {
     final index = _activeIndex;
     final state = index != null && index >= 0 && index < _episodes.length
-        ? (episodes: _episodes, index: index, source: _currentSource)
+        ? (episodes: _episodes, index: index, source: _inlineSource)
         : null;
     pool.park(key, player, payload: state);
-    _currentSource = null;
+    _inlineSource = null;
   }
 
   void _subscribe(NativePlayer player, int generation, {int? startMs}) {
@@ -1360,7 +1365,7 @@ class InlineVideoPlayback {
         ? _currentSource?.backupFor(failure)
         : null;
     if (episode != null) _sources.invalidate(episode.itemId);
-    _currentSource = null;
+    _inlineSource = null;
     AppLog.e('drama', '内联短剧取流或播放失败', error: failure);
     if (retry == null) {
       error.value = failure is NativePlaybackException
@@ -1398,7 +1403,7 @@ class InlineVideoPlayback {
   Future<void> _teardown() {
     final old = _player;
     _player = null;
-    _currentSource = null;
+    _inlineSource = null;
     _episodes = const [];
     _activeIndex = null;
     activeVid.value = null;
@@ -1522,9 +1527,50 @@ class InlineVideoPlayback {
   }
 }
 
+/// 保留本集上游默认地址，切回「自动」时才能判断是否真的需要换流。
+class _InlineSource {
+  _InlineSource(this.key, this.original, {required bool recovering})
+    : _choice = QualityMemory.choiceFor(key) {
+    selected = recovering ? original : _preferred();
+  }
+
+  final String key;
+  final EpisodeSource original;
+  late EpisodeSource selected;
+  DramaQualityChoice _choice;
+
+  EpisodeSource _preferred() {
+    if (original.url.startsWith('file:')) return original;
+    final variant = QualityMemory.select(key, original);
+    return variant == null ? original : original.withVariant(variant);
+  }
+
+  void remember(EpisodeVariant variant) {
+    QualityMemory.remember(
+      key,
+      variant.name,
+      qualityHeight: variant.playbackQualityHeight,
+    );
+    _choice = QualityMemory.choiceFor(key);
+    selected = original.withVariant(variant);
+  }
+
+  bool needsReload() {
+    final choice = QualityMemory.choiceFor(key);
+    // 偏好没变时保留解码重试选出的兼容档。
+    if (_choice == choice) return false;
+    final target = _preferred();
+    if (target.url != selected.url || target.keyHex != selected.keyHex) {
+      return true;
+    }
+    _choice = choice;
+    return false;
+  }
+}
+
 /// 目录、集号和片源随播放器一起出入池，避免画质和进度串到另一部剧。
 typedef _ParkedPlayback = ({
   List<Chapter> episodes,
   int index,
-  EpisodeSource? source,
+  _InlineSource? source,
 });

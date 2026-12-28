@@ -109,6 +109,53 @@ void main() {
     await _flush(tester);
   }
 
+  testWidgets('更改默认清晰度替换预加载的下一集，当前集不断播', (tester) async {
+    mockConnectivity(['wifi']);
+    final prefs = DramaCachePreferences.instance;
+    await prefs.load();
+    await prefs.setAhead(0);
+    await QualityMemory.setPreference(DramaPlaybackQuality.p720);
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      _nativePlayerChannel,
+      (call) async {
+        calls.add(call);
+        return null;
+      },
+    );
+    await mount(
+      tester,
+      loader: (chapter) async => {
+        ..._source(chapter.itemId),
+        'variants': [
+          for (final height in [1080, 720])
+            {
+              'name': '${height}P',
+              'url': 'https://example.invalid/${chapter.itemId}-$height.mp4',
+              'key_hex': 'key-$height',
+              'quality_height': height,
+            },
+        ],
+      },
+    );
+    await tester.pump(const Duration(milliseconds: 800));
+    await _flush(tester);
+    final next = calls.where(
+      (c) => c.method == 'preloadDrama' && c.arguments['itemId'] == '2',
+    );
+    expect(next.single.arguments['cdnUrl'], endsWith('2-720.mp4'));
+    await QualityMemory.setPreference(DramaPlaybackQuality.highest);
+    await tester.pump(const Duration(milliseconds: 800));
+    await _flush(tester);
+    expect(next.last.arguments['cdnUrl'], endsWith('2-1080.mp4'));
+    expect(next.last.arguments['keyHex'], 'key-1080');
+    expect(players.single.calls.first, endsWith('1-720.mp4'));
+    players.single.emitCompleted();
+    await _flush(tester);
+    expect(players.last.calls.first, endsWith('2-1080.mp4'));
+    expect(downloader.value, isEmpty);
+  });
+
   testWidgets('Android 短剧按顺序预取两档媒体与第三集地址，切集复用', (tester) async {
     mockConnectivity(['wifi']);
     final prefs = DramaCachePreferences.instance;

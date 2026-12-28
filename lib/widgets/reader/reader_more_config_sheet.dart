@@ -219,12 +219,6 @@ class _ReaderMoreConfigEditorState extends State<_ReaderMoreConfigEditor> {
     children: [
       if (widget.pageSettings != null) widget.pageSettings!,
       const ReaderSettingsDivider(),
-      ReaderOptionRow(
-        title: '横屏与平板分栏',
-        value: _settings.text('doubleHorizontalPage'),
-        options: const {'0': '始终单页', '1': '始终双页', '2': '横屏双页', '3': '平板或横屏双页'},
-        onChanged: (value) => _update('doubleHorizontalPage', value),
-      ),
       ExpansionTile(
         title: const Text('按键与触摸', style: TextStyle(fontSize: 15)),
         shape: const Border(),

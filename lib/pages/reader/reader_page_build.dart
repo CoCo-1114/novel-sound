@@ -342,8 +342,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     if (!isMediaDesktop) {
       if (!TabletLayout.activeOf(context)) return _buildReaderSurface(context);
       final viewport = MediaQuery.sizeOf(context);
-      final spread =
-          _paged && _displayPreferences.columnMode.resolveColumns(viewport) > 1;
+      final spread = _paged && _displayPreferences.columnsFor(viewport) > 1;
       return ColoredBox(
         color: _effectiveBackgroundColor,
         child: TabletLayout.centered(
@@ -375,7 +374,7 @@ extension _ReaderPageBuild on _ReaderPageState {
               bounds.maxWidth,
               math.max(0, bounds.maxHeight - top),
             );
-            final columns = _displayPreferences.columnMode;
+            final preferences = _displayPreferences;
             final layout = DesktopReaderLayout.resolve(
               view: view,
               directory:
@@ -390,8 +389,9 @@ extension _ReaderPageBuild on _ReaderPageState {
                   .toDouble(),
               pageWidth: _desktopPageWidth,
               spreadAt: (size) =>
-                  !miniWindow && _paged && columns.resolveColumns(size) > 1,
-              protectSpread: columns == ReaderColumnMode.auto,
+                  !miniWindow && _paged && preferences.columnsFor(size) > 1,
+              protectSpread:
+                  preferences.effectiveColumnMode == ReaderColumnMode.auto,
             );
             _canDockDesktopComments =
                 !miniWindow && !_desktopImmersive && layout.canDockComments;

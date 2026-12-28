@@ -309,10 +309,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _setState(() {
       _preferences = preferences;
       _preferencesReady = true;
-      if (preferences.themePreset != ReaderThemePreset.dark) {
-        _dayTheme = preferences.themePreset;
-      }
+      _menuSettings = _menuSettings.forReaderPreset(preferences.themePreset);
     });
+    _syncSystemTheme();
     _syncDesktopShell();
     if (_controlsVisible) _loadReaderMenuData();
     _syncVolumeKeyEnabled();
@@ -625,6 +624,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   void _previewPreferences(
     ReaderPreferences preferences, {
     bool desktopFontChange = false,
+    bool applyingThemeMode = false,
   }) {
     if (!preferences.showVideoButton ||
         preferences.videoChapterSync != _preferences.videoChapterSync) {
@@ -667,14 +667,20 @@ extension _ReaderPagePreferences on _ReaderPageState {
         preferences.showParagraphBubbles != _preferences.showParagraphBubbles;
     final autoReadModeChanged =
         preferences.autoReadPageMode != _preferences.autoReadPageMode;
+    final manualTheme =
+        !applyingThemeMode &&
+        _preferences.themePreset != preferences.themePreset;
     if (autoReadModeChanged) _resetAutoRead();
     _setState(() {
       if (joinChanged) _chapterLayout = null;
       _preferences = preferences.normalized();
-      _cancelTurnIfScrolling();
-      if (_preferences.themePreset != ReaderThemePreset.dark) {
-        _dayTheme = _preferences.themePreset;
+      if (manualTheme) {
+        _menuSettings = _menuSettings.forReaderPreset(
+          _preferences.themePreset,
+          manual: true,
+        );
       }
+      _cancelTurnIfScrolling();
       // 刷新间隔或刷新模式改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
       if (intervalChanged || refreshModeChanged) _einkPageCounter = 0;
       if (commentsChanged && !_preferences.showParagraphBubbles) {
@@ -684,6 +690,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         ++_ideasRevision;
       }
     });
+    if (manualTheme) _saveMenuSettings();
     _autoRead.secondsPerPage = _preferences.autoTurnSeconds;
     _syncDesktopShell();
     _syncSystemBars();
@@ -847,11 +854,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
       _showMessage('全局 OLED 纯黑已开启，先在 设置 → 外观 关闭它再切换背景');
       return;
     }
-    final nextPreset = _preferences.themePreset == ReaderThemePreset.dark
-        ? _dayTheme
-        : ReaderThemePreset.dark;
-    _previewPreferences(_preferences.switchReaderMode(nextPreset));
-    unawaited(_savePreferences());
+    _selectReaderTheme(
+      _preferences.themePreset == ReaderThemePreset.dark ? 'day' : 'night',
+    );
   }
 
   Future<void> _showCache() async {

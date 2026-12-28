@@ -133,7 +133,6 @@ mixin _ReaderPageFields on State<ReaderPage> {
   String _bookAuthor = '';
   Timer? _keepLightTimer;
   String? _titleFontFamily;
-  ReaderThemePreset _dayTheme = ReaderThemePreset.light;
   final ValueNotifier<bool> _controlsVisibility = ValueNotifier(false);
   bool get _controlsVisible => _controlsVisibility.value;
   late final AnimationController _chrome;

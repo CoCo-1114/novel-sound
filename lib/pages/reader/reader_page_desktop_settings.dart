@@ -203,27 +203,8 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
     );
   }
 
-  void _paper(ReaderThemePreset choice) {
-    final suffix = choice.isDark
-        ? 'Night'
-        : choice.isEink
-        ? 'EInk'
-        : '';
-    _apply(
-      prefs.copyWith(
-        themePreset: choice,
-        clearCustomBackground: true,
-        useCustomImage: false,
-        style: prefs.style.remove(['textColor$suffix']).update({
-          'bgType$suffix': 0,
-          'bgStr$suffix':
-              '#${choice.backgroundColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
-          'textAccentColor$suffix':
-              '#${choice.accentColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
-        }),
-      ),
-    );
-  }
+  void _paper(ReaderThemePreset choice) =>
+      _apply(prefs.selectPaperPreset(choice));
 
   Future<void> _tapZones() async {
     final zones = await showReaderTapZoneEditor(
@@ -1066,12 +1047,6 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
   ];
 
   List<Widget> _turning() {
-    final columns = switch (prefs.style.integer('doubleHorizontalPage', -1)) {
-      0 => ReaderColumnMode.single,
-      1 => ReaderColumnMode.dual,
-      2 || 3 => ReaderColumnMode.auto,
-      _ => prefs.columnMode,
-    };
     return [
       _title('页面', LucideIcons.book_open),
       _row(
@@ -1093,7 +1068,7 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
           _row(
             '分栏',
             _segments(
-              columns,
+              prefs.effectiveColumnMode,
               const {
                 ReaderColumnMode.auto: '自动',
                 ReaderColumnMode.single: '单栏',

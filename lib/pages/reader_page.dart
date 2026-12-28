@@ -644,7 +644,13 @@ class _ReaderPageState extends State<ReaderPage>
     final current = ModalRoute.isCurrentOf(context) ?? true;
     _device.updateOrientationRoute(context, (settings) {
       if (!mounted) return;
-      if (settings != null) setState(() => _menuSettings = settings);
+      if (settings != null) {
+        setState(
+          () => _menuSettings = settings.forReaderPreset(
+            _preferences.themePreset,
+          ),
+        );
+      }
       _syncOrientation();
     });
     if (_routeCurrent != current) {
@@ -666,6 +672,7 @@ class _ReaderPageState extends State<ReaderPage>
         _ideasSheetOpen = false;
         _readerPanelOpen = false;
         _leavingForChildRoute = false;
+        _syncSystemTheme();
         _resumeAutoReadAfterMenu();
       }
       _syncSystemBars();
@@ -802,6 +809,13 @@ class _ReaderPageState extends State<ReaderPage>
     // Keyboard and orientation changes invalidate a transient notice's margin.
     _dismissReaderNotice();
     _resetAutoRead();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    // Editors hold a snapshot until they close. Apply a pending change when
+    // this route becomes current, so editing a slider cannot undo it.
+    if (_routeCurrent) _syncSystemTheme();
   }
 
   @override

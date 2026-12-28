@@ -328,6 +328,27 @@ void main() {
     expect(restored.titleSize, 70);
   });
 
+  test('分栏设置保留旧版宽度阈值，显式布局在保存后优先', () async {
+    const prefs = ReaderPreferences();
+    const phone = Size(760, 390);
+    expect(prefs.pageSpread, ReaderPageSpread.auto);
+    expect(prefs.columnsFor(phone), 1);
+    final tablet = prefs.withPageSpread(ReaderPageSpread.tablet);
+    expect(tablet.columnsFor(phone), 2);
+    expect(tablet.withPageSpread(ReaderPageSpread.auto).columnsFor(phone), 1);
+    const old = ReaderPreferences(columnMode: ReaderColumnMode.dual);
+    expect(old.pageSpread, ReaderPageSpread.wide);
+    expect(old.columnsFor(const Size(390, 800)), 1);
+    await old.withPageSpread(ReaderPageSpread.single).save();
+    final single = await ReaderPreferences.load();
+    expect(single.effectiveColumnMode, ReaderColumnMode.single);
+    expect(single.columnsFor(const Size(960, 640)), 1);
+    for (final spread in ReaderPageSpread.values) {
+      final next = single.withPageSpread(spread);
+      expect(ReaderPreferences.fromJson(next.toJson()).pageSpread, spread);
+    }
+  });
+
   test('column mode resolves single vs two-column spread by viewport', () {
     expect(ReaderColumnMode.auto.resolveColumns(const Size(390, 844)), 1);
     expect(ReaderColumnMode.auto.resolveColumns(const Size(780, 360)), 1);

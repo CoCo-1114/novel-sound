@@ -21,8 +21,10 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(ci.plan([]), ci.FULL)
 
     def test_ui_and_mixed_paths(self):
-        ui = ["lib/pages/library_shelf_folders.dart", "lib/widgets/shelf/cover.dart",
-              "test/library_shelf_groups_test.dart"]
+        ui = [
+            "lib/pages/library_shelf_folders.dart", "lib/widgets/shelf/cover.dart",
+            "test/library_shelf_groups_test.dart", "test/settings_player_layout_test.dart",
+        ]
         self.assertEqual(ci.plan(ui), {"format", "dart", "android", "simulator"})
         self.assertEqual(ci.plan(ui + ["windows/runner/main.cpp"]),
                          ci.plan(ui) | {"windows"})

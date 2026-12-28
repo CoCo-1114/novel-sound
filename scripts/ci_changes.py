@@ -40,7 +40,9 @@ def targets_for(path):
     if path.startswith("test/") and path.endswith(".dart"):
         # Real platform regressions (including Windows portable mode) need
         # their original runners. Only trim well-known widget/unit tests.
-        if name.startswith(("library_shelf_", "shelf_", "bookshelf_", "home_")):
+        if name == "settings_player_layout_test.dart" or name.startswith(
+            ("library_shelf_", "shelf_", "bookshelf_", "home_")
+        ):
             return common
     if path.endswith(".dart"):
         if path.startswith(("lib/widgets/desktop_", "lib/pages/desktop_")):

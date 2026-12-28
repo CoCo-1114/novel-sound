@@ -169,22 +169,21 @@ class ShelfNovelRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (!editing && item.creationStatus == 0)
-                      const ShelfCompletedBadge(),
-                    if (!editing && badge != null && badge!.isNotEmpty)
-                      Positioned(
-                        top: 3,
-                        right: 3,
-                        child: ShelfCoverBadge(text: badge!),
-                      ),
-                    if (!editing && pinned)
-                      const Positioned(
-                        top: 3,
-                        left: 3,
-                        child: ShelfCoverBadge(
-                          key: Key('shelf-pin-badge'),
-                          text: '置顶',
-                        ),
+                    if (!editing &&
+                        (pinned ||
+                            (badge?.isNotEmpty ?? false) ||
+                            item.creationStatus == 0))
+                      ShelfGridBadges(
+                        pin: pinned
+                            ? const ShelfCoverBadge(
+                                key: Key('shelf-pin-badge'),
+                                text: '置顶',
+                              )
+                            : null,
+                        badge: (badge?.isNotEmpty ?? false)
+                            ? ShelfCoverBadge(text: badge!)
+                            : null,
+                        completed: item.creationStatus == 0,
                       ),
                     if (editing)
                       Positioned.fill(
@@ -303,7 +302,10 @@ class ShelfBookGridTile extends StatelessWidget {
               ),
             ),
             if (!editing &&
-                (pinned || coverBadge != null || (badge?.isNotEmpty ?? false)))
+                (pinned ||
+                    coverBadge != null ||
+                    (badge?.isNotEmpty ?? false) ||
+                    item.creationStatus == 0))
               ShelfGridBadges(
                 pin: pinned
                     ? const ShelfCoverBadge(
@@ -316,9 +318,8 @@ class ShelfBookGridTile extends StatelessWidget {
                     ((badge?.isNotEmpty ?? false)
                         ? ShelfCoverBadge(text: badge!)
                         : null),
+                completed: item.creationStatus == 0,
               ),
-            if (!editing && item.creationStatus == 0)
-              const ShelfCompletedBadge(),
             if (editing) ShelfSelectionMark(selected: selected),
           ],
         ),

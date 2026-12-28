@@ -306,6 +306,8 @@ class UpstreamWebDavExchange {
             !remoteHasThemes) {
           return true;
         }
+        // Older clients can rewrite other preferences without this key.
+        if (key == SyncDocument.creationFilterKey) return true;
         if (key.startsWith('st|') && !remoteHasSettings) return true;
         return false;
       }
@@ -430,7 +432,11 @@ class UpstreamWebDavExchange {
       readingStats: projectedStats.isEmpty ? null : projectedStats,
       textReplacements: desired.textReplacements ?? old?.textReplacements,
       themes: desired.themes ?? old?.themes,
-      settings: desired.settings ?? old?.settings,
+      settings:
+          desired.settings ??
+          (merged.records.containsKey(SyncDocument.creationFilterKey)
+              ? null
+              : old?.settings),
     );
     return WebDavSyncDocument(backup, removed).encode();
   }

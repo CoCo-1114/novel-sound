@@ -391,12 +391,52 @@ class ShelfStore {
     _revision.value++;
   }
 
-  /// Persists edits to an existing shelf record while keeping its identity key.
-  Future<void> updateRecord(ShelfRecord record) async {
+  /// With an editor's [original] snapshot, apply only the user's changes to
+  /// the current record. Recheck after any asynchronous cover processing.
+  Future<void> updateRecord(ShelfRecord record, {ShelfRecord? original}) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
     final key = keyOf(record.item);
-    await box.put(key, _recordOfRecord(record));
+    final next = _recordOfRecord(record);
+    if (original == null) {
+      await box.put(key, next);
+    } else {
+      final current = box.get(key);
+      if (current is! Map ||
+          key != keyOf(original.item) ||
+          _addedAt(current).millisecondsSinceEpoch !=
+              original.addedAt.millisecondsSinceEpoch) {
+        throw const FormatException('书架记录已移除或替换，请重新打开后编辑');
+      }
+      final merged = Map<String, dynamic>.from(current);
+      final before = _recordOfRecord(original);
+      final edited = {..._editedFields(current)};
+      for (final field in [...ShelfRecord.editableFields, 'pinnedAt']) {
+        final unchanged = field == 'categories'
+            ? listEquals(original.item.categories, record.item.categories)
+            : before[field] == next[field];
+        final manual = record.editedFields.contains(field);
+        if (unchanged && manual == original.editedFields.contains(field)) {
+          continue;
+        }
+        if (next.containsKey(field)) {
+          merged[field] = next[field];
+        } else {
+          merged.remove(field);
+        }
+        if (manual) {
+          edited.add(field);
+        } else {
+          edited.remove(field);
+        }
+      }
+      if (edited.isEmpty) {
+        merged.remove('editedFields');
+      } else {
+        merged['editedFields'] = edited.toList()..sort();
+      }
+      await box.put(key, merged);
+    }
     _revision.value++;
   }
 

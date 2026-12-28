@@ -200,7 +200,7 @@ Future<bool> showShelfBookEditSheet(
     );
   }
 
-  await ShelfStore.instance.updateRecord(finalRecord);
+  await ShelfStore.instance.updateRecord(finalRecord, original: record);
   final groupStore = ShelfGroupStore.instance;
   final nextGroup = result.groupId;
   if (groupStore.isReady &&

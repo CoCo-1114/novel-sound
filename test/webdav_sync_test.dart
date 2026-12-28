@@ -22,6 +22,8 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/shelf_view_store.dart';
+import 'package:fqapp/services/sync/sync_capture_work.dart';
 import 'package:fqapp/services/sync/sync_document.dart';
 import 'package:fqapp/services/sync/sync_setup_session.dart';
 import 'package:fqapp/services/sync/sync_snapshot.dart';
@@ -1196,6 +1198,274 @@ void main() {
         } finally {
           await service.shutdown();
           service.resetForTesting();
+        }
+      },
+    );
+
+    test(
+      'shelf status refresh and manual edits converge through WebDAV and Hive',
+      () async {
+        const key = 's|book|one';
+        const peer = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        final shelf = ShelfStore.instance;
+        final book = item('one').copyWith(creationStatus: 1);
+        await shelf.add(book);
+        final original = shelf.recordOf(book)!;
+        SyncSnapshot snapshot(ShelfRecord row) =>
+            SyncSnapshot.fromBackup(backup(shelf: [row]));
+        final base = snapshot(original);
+        final common = SyncDocument()
+          ..change(key, base.values[key], actor: local.actor, wall: 100);
+        final edited = original.copyWith(
+          item: book.copyWith(
+            title: '手动书名',
+            cover: 'https://example.org/my.jpg',
+          ),
+          note: '我的备注',
+          pinnedAt: 180,
+          editedFields: {'title', 'cover', 'note'},
+        );
+        final edit = await diffLocalSyncCapture(snapshot(edited), base, null);
+        final a = common.copy()
+          ..change(key, edit.changes[key], actor: local.actor, wall: 200);
+        await shelf.backfillMetadataBatch([
+          book.copyWith(
+            creationStatus: 0,
+            cover: 'https://example.org/auto.jpg',
+          ),
+        ]);
+        final refresh = await diffLocalSyncCapture(
+          snapshot(shelf.recordOf(book)!),
+          base,
+          null,
+        );
+        final b = common.copy()
+          ..change(key, refresh.changes[key], actor: peer, wall: 300);
+        final expected = {...edit.changes[key]!, 'creationStatus': 0};
+        for (final (first, second) in [(a, b), (b, a)]) {
+          final merged = first.copy()..merge(second.copy());
+          expect(merged.copy().visible[key], expected);
+          expect(merged.records[key], hasLength(2));
+        }
+
+        await exchange.sync(b);
+        final merged = await exchange.sync(a);
+        expect(merged.visible[key], expected);
+        expect((await exchange.sync(b)).visible[key], expected);
+        final public = WebDavSyncDocument.decode(dav.public.bytes!).backup;
+        expect(SyncSnapshot.fromBackup(public).values[key], expected);
+        await shelf.updateRecord(edited);
+        expect(
+          await shelf.applySyncedRecords(
+            incoming: SyncSnapshot.fromDocument(merged).toBackup().shelf,
+            acceptsCurrent: (rows) =>
+                snapshot(rows.single).sameDomain(snapshot(edited), 's|'),
+          ),
+          isTrue,
+        );
+        expect(snapshot(shelf.recordOf(book)!).values[key], expected);
+      },
+    );
+
+    test(
+      'shelf status refresh preserves explicit clears, causal edits and deletes',
+      () {
+        const key = 's|book|one';
+        const peer = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        final initial = {
+          'addedAt': 1,
+          'creationStatus': 1,
+          'pinnedAt': 50,
+          'note': '旧备注',
+          'editedFields': ['note'],
+        };
+        final base = SyncDocument()
+          ..change(key, initial, actor: local.actor, wall: 500);
+        final cleared = {'addedAt': 1, 'creationStatus': 1};
+        final a = base.copy()
+          ..change(key, cleared, actor: local.actor, wall: 100)
+          ..change(
+            key,
+            {...cleared, 'creationStatus': 4},
+            actor: local.actor,
+            wall: 200,
+          );
+        final b = base.copy()
+          ..change(
+            key,
+            {...initial, 'creationStatus': 0},
+            actor: peer,
+            wall: 300,
+          );
+        final merged = a.copy()..merge(b.copy());
+        expect(merged.visible[key], {...cleared, 'creationStatus': 0});
+        final unknown = base.copy()
+          ..change(
+            key,
+            {...cleared, 'creationStatus': 99},
+            actor: local.actor,
+            wall: 600,
+          );
+        unknown.merge(b);
+        expect(unknown.visible[key], {...cleared, 'creationStatus': 0});
+        merged.change(
+          key,
+          {...merged.visible[key]!, 'pinnedAt': 10},
+          actor: local.actor,
+          wall: 10,
+        );
+        merged.merge(b);
+        expect(merged.visible[key]!['pinnedAt'], 10);
+        expect(merged.visible[key]!['creationStatus'], 0);
+        final removed = base.copy()..change(key, null, actor: peer, wall: 50);
+        final deleted = a.copy()..merge(removed);
+        expect(deleted.visible, isNot(contains(key)));
+        deleted.change(key, {'addedAt': 800}, actor: peer, wall: 800);
+        deleted.merge(a);
+        expect(deleted.visible[key], {'addedAt': 800});
+      },
+    );
+
+    test(
+      'shelf status refresh accepts a v1 relay but rejects conflicting stamps',
+      () {
+        const key = 's|book|one';
+        const peer = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        final base = SyncDocument()
+          ..change(key, {'creationStatus': 1}, actor: local.actor, wall: 1);
+        final refresh = base.copy()
+          ..change(key, {'creationStatus': 0}, actor: peer, wall: 3);
+        final edit = base.copy()
+          ..change(
+            key,
+            {'creationStatus': 1, 'note': '新'},
+            actor: local.actor,
+            wall: 2,
+          );
+        final wire = refresh.toJson();
+        final row = wire['records'][key].single as Map;
+        row.remove('edit');
+        row.remove('refreshWall');
+        final relay = SyncDocument.fromJson(wire);
+        expect((edit.copy()..merge(relay)).visible[key], {
+          'creationStatus': 0,
+          'note': '新',
+        });
+        for (final (first, second) in [(relay, refresh), (refresh, relay)]) {
+          final result = first.copy()
+            ..merge(second)
+            ..merge(edit);
+          expect(result.visible[key], {'creationStatus': 0, 'note': '新'});
+        }
+        row['edit'] = [local.actor, 1, 1];
+        row['refreshWall'] = 400;
+        expect(
+          () => refresh.copy().merge(SyncDocument.fromJson(wire)),
+          throwsFormatException,
+        );
+        row['edit'] = [local.actor, 2, 1];
+        expect(() => SyncDocument.fromJson(wire), throwsFormatException);
+      },
+    );
+
+    test(
+      'shelf creation filter survives an older WebDAV settings projection',
+      () async {
+        const key = SyncDocument.creationFilterKey;
+        final doc = SyncDocument()
+          ..change(key, {'v': 'completed'}, actor: local.actor, wall: 10)
+          ..change(
+            'st|shelfFilter',
+            {'v': 'unread'},
+            actor: local.actor,
+            wall: 11,
+          );
+        expect(doc.toJson()['records'], isNot(contains(key)));
+        await exchange.sync(doc);
+        final legacy = doc.toJson()..remove('shelfCreationFilter');
+        final older = SyncDocument.fromJson(legacy);
+        dav.seed(
+          WebDavSyncDocument(
+            SyncSnapshot.fromDocument(older).toBackup(),
+          ).encode(),
+        );
+        final merged = await exchange.sync(older);
+        expect(merged.visible[key], {'v': 'completed'});
+        final settings = WebDavSyncDocument.decode(
+          dav.public.bytes!,
+        ).backup.settings!;
+        expect(settings.values['shelfCreationFilter'], 'completed');
+        expect(settings.values['shelfFilter'], 'unread');
+        merged.change(key, null, actor: local.actor, wall: 12);
+        expect(merged.toJson()['records'], isNot(contains(key)));
+        expect(merged.copy().records[key]!.single.value, isNull);
+      },
+    );
+
+    test('shelf creation filter deletion survives a second sync', () async {
+      const key = SyncDocument.creationFilterKey;
+      final doc = SyncDocument()
+        ..change(key, {'v': 'completed'}, actor: local.actor, wall: 10);
+      await exchange.sync(doc);
+      doc.change(key, null, actor: local.actor, wall: 11);
+      await exchange.sync(doc);
+      expect((await exchange.sync(doc)).visible, isNot(contains(key)));
+    });
+
+    test(
+      'shelf creation filter changes on a second device do not bounce back',
+      () async {
+        final service = MultiDeviceSyncService.instance;
+        final prefs = await SharedPreferences.getInstance();
+        const key = SyncDocument.creationFilterKey;
+        await prefs.setString(ShelfViewStore.creationKey, 'completed');
+        service.resetForTesting();
+        ShelfViewStore.instance.resetForTest();
+        try {
+          await http.runWithClient(() async {
+            await service.initialize();
+            final connection = {
+              'provider': 'webdav',
+              'enabled': 'true',
+              'endpoint': config.directory,
+              'username': config.username,
+              'password': config.password,
+            };
+            final preview = await service.previewWebDav(connection);
+            await service.configure({
+              ...connection,
+              'webdavPreview': preview.revision,
+            });
+            await service.sync();
+            expect(service.status, '同步完成');
+            await service.setAutoSync(false);
+            for (final value in ['paused', null]) {
+              final peer = await exchange.sync(SyncDocument());
+              peer.change(
+                key,
+                value == null ? null : {'v': value},
+                actor: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                wall: 100,
+              );
+              await exchange.sync(peer);
+              await service.sync();
+              expect(service.status, '同步完成');
+              expect(prefs.get(ShelfViewStore.creationKey), value);
+              expect(
+                ShelfViewStore.instance.state.creation.name,
+                value ?? 'all',
+              );
+              await service.sync();
+              expect(
+                (await exchange.sync(SyncDocument())).visible[key]?['v'],
+                value,
+              );
+            }
+          }, dav.client);
+        } finally {
+          await service.shutdown();
+          service.resetForTesting();
+          ShelfViewStore.instance.resetForTest();
         }
       },
     );

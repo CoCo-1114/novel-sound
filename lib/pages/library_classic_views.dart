@@ -611,6 +611,20 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
   Widget _classicList(List<_ShelfCell> entries, int tab) {
     final palette = HomePalette.of(context);
     final separatedCards = palette.isMinimal || palette.isExpressive;
+    // historySnapshot is ordered by descending milliseconds; preserve its order
+    // and insert a heading only where the local calendar day changes.
+    final history = palette.builtInExpressive && tab == 1;
+    late final today = DateUtils.dateOnly(DateTime.now());
+    late final yesterday = DateUtils.addDaysToDate(today, -1);
+    String dayLabel(_ShelfEntry row) {
+      final time = row.readTime;
+      if (time == null || time <= 0 || time > 8640000000000000) return '更早';
+      final day = DateTime.fromMillisecondsSinceEpoch(time);
+      if (DateUtils.isSameDay(day, today)) return '今天';
+      if (DateUtils.isSameDay(day, yesterday)) return '昨天';
+      return '${day.year == today.year ? '' : '${day.year}年'}${day.month}月${day.day}日';
+    }
+
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
       key: PageStorageKey(_folderScrollKey('classic-shelf-list-$tab', tab)),
@@ -634,7 +648,12 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           key: ValueKey('shelf-list-${entry.selectionKey}'),
           item: entry.item,
           progressText: entry.readingText,
-          metaText: entry.metaText,
+          metaText:
+              palette.builtInExpressive &&
+                  tab == 2 &&
+                  entry.item.author.trim().isNotEmpty
+              ? '${bookshelfKindLabel(entry.item.kind)} · ${entry.metaText}'
+              : entry.metaText,
           progress: entry.progress,
           editing: _editing,
           selected: _selected.contains(entry.selectionKey),
@@ -644,7 +663,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           onLongPress: () => _longPress(entry),
         );
         if (!separatedCards) return card;
-        return ExpressiveSlide(
+        final slide = ExpressiveSlide(
           key: ValueKey('slide-$tab-${entry.selectionKey}'),
           inPager: true,
           enabled: !_editing && _tab == tab,
@@ -692,6 +711,32 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             ),
             child: card,
           ),
+        );
+        if (!history) return slide;
+        final label = dayLabel(entry);
+        final previous = index > 0 ? entries[index - 1] : null;
+        if (previous is _ShelfEntry && dayLabel(previous) == label) {
+          return slide;
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(4, index == 0 ? 0 : 8, 4, 8),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+            ),
+            slide,
+          ],
         );
       },
     );

@@ -19,6 +19,8 @@ import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/home/home_media_card.dart' show StoryCover;
 import '../widgets/home/home_shelf.dart' show homeGutter;
 import '../widgets/home/home_stream_footer.dart';
+import '../widgets/discovery/expressive_discovery.dart';
+import '../widgets/search/expressive_search.dart';
 import '../widgets/rank/rank_state_view.dart';
 import '../widgets/rank/rank_tabs.dart';
 import 'detail_page.dart';
@@ -236,7 +238,11 @@ class _RankPageState extends State<RankPage> {
         _loading = false;
         // A cached list stays on screen; the error page only takes over
         // when there was nothing to show.
-        if (_page.isEmpty) _error = userFacingError(error);
+        // An uncached tab must never show the previous board on failure.
+        if (_page.isEmpty ||
+            (snapshot == null && HomePalette.of(context).builtInExpressive)) {
+          _error = userFacingError(error);
+        }
       });
     }
   }
@@ -339,7 +345,12 @@ class _RankPageState extends State<RankPage> {
   }
 
   Widget _categoryChips(HomePalette palette) => SizedBox(
-    height: HomeChip.minTapTarget,
+    height: palette.builtInExpressive
+        ? math.max(
+            HomeChip.minTapTarget,
+            MediaQuery.textScalerOf(context).scale(13) * 1.2 + 24,
+          )
+        : HomeChip.minTapTarget,
     child: ListView.separated(
       key: const Key('rank_categories'),
       scrollDirection: Axis.horizontal,
@@ -352,6 +363,9 @@ class _RankPageState extends State<RankPage> {
           child: HomeChip(
             key: ValueKey('rank_category_${category.id}'),
             label: category.name,
+            style: palette.builtInExpressive
+                ? HomeChipStyle.inlineAccent
+                : HomeChipStyle.standard,
             selected: index == _categoryIndex,
             semanticLabel: '筛选${category.name}',
             onTap: () => _selectCategory(index),
@@ -363,6 +377,9 @@ class _RankPageState extends State<RankPage> {
 
   Widget _body() {
     if (_loading) {
+      if (HomePalette.of(context).builtInExpressive) {
+        return const DiscoveryLoading();
+      }
       return Center(
         child: PageLoadingIndicator(color: HomePalette.accentOf(context)),
       );
@@ -468,7 +485,9 @@ class _RankPageState extends State<RankPage> {
             );
           }
           return ListView.builder(
-            key: const Key('rank_list'),
+            key: palette.builtInExpressive
+                ? PageStorageKey(('rank_list', _rank?.algo, _category?.id))
+                : const Key('rank_list'),
             padding: EdgeInsets.fromLTRB(
               homeGutter,
               palette.isMinimal ? 8 : 4,
@@ -480,6 +499,21 @@ class _RankPageState extends State<RankPage> {
             itemBuilder: (context, index) {
               if (index >= entries.length) {
                 return _footer();
+              }
+              if (palette.builtInExpressive) {
+                final entry = entries[index];
+                final tag = (
+                  'rank',
+                  _rank?.algo,
+                  _category?.id,
+                  entry.id,
+                  index,
+                );
+                return _ExpressiveRankRow(
+                  entry: entry,
+                  coverTag: tag,
+                  onTap: () => _openEntry(entry, coverTag: tag),
+                );
               }
               final row = _RankRow(
                 entry: entries[index],
@@ -529,9 +563,9 @@ class _RankPageState extends State<RankPage> {
     return HomeStreamFooter.done(includeBottomSafeArea: true);
   }
 
-  void _openEntry(RankEntry entry) {
+  void _openEntry(RankEntry entry, {Object? coverTag}) {
     if (entry.id.isEmpty) return;
-    openBookDetail(context, entry.toMediaItem());
+    openBookDetail(context, entry.toMediaItem(), coverTag: coverTag);
   }
 }
 
@@ -634,6 +668,63 @@ class _RankRow extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ExpressiveRankRow extends StatelessWidget {
+  const _ExpressiveRankRow({
+    required this.entry,
+    required this.onTap,
+    required this.coverTag,
+  });
+  final Object coverTag;
+  final RankEntry entry;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final top = entry.position <= 3;
+    return Semantics(
+      key: ValueKey('rank_entry_${entry.id}'),
+      label: '第${entry.position}名',
+      child: DetailedSearchResult(
+        coverTag: coverTag,
+        query: '',
+        item: entry.toMediaItem().copyWith(
+          intro: entry.abstract,
+          wordNumber: entry.wordNumber,
+          categories: [entry.category, ...entry.tags],
+        ),
+        onTap: onTap,
+        titleTrailing: ExcludeSemantics(
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 26, maxWidth: 62),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: top
+                  ? scheme.primaryContainer
+                  : scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '${entry.position}',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: top ? FontWeight.w800 : FontWeight.w500,
+                  color: top
+                      ? scheme.onPrimaryContainer
+                      : scheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

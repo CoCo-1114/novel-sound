@@ -162,6 +162,25 @@ void main() {
         find.descendant(of: _episode(0), matching: find.byType(Material)).first,
       );
       expect(active.color, theme.colorScheme.primaryContainer);
+      expect(
+        find.descendant(of: _episode(0), matching: find.byType(Lottie)),
+        findsNothing,
+      );
+      expect(
+        t.widget<Text>(find.text('1-30')).style?.color,
+        theme.colorScheme.onPrimaryContainer,
+      );
+      expect(
+        t
+            .widget<Text>(
+              find
+                  .descendant(of: _episode(1), matching: find.byType(Text))
+                  .first,
+            )
+            .style
+            ?.color,
+        theme.colorScheme.onSurface,
+      );
       await t.tap(_episode(1));
       await t.pump(const Duration(milliseconds: 400));
       expect(fixture.selected, contains(1));

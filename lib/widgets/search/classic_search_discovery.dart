@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/search_discovery.dart';
 import '../home/home_design.dart';
+import '../expressive/expressive_motion.dart';
 import '../home/home_shelf.dart';
 import 'expressive_search.dart';
 import 'search_discovery.dart' show splitSearchHighlight;
@@ -545,7 +546,16 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
         _historyHeader(context),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-          child: _historyBody(context),
+          child:
+              useExpressivePhoneSearch(context) &&
+                  expressiveMotionEnabled(context)
+              ? AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  alignment: AlignmentDirectional.topStart,
+                  curve: Curves.easeOutCubic,
+                  child: _historyBody(context),
+                )
+              : _historyBody(context),
         ),
         if (filter.isEmpty && hot.isNotEmpty)
           ClassicHotSearchBoard(hot: hot, onSelect: onSearch),

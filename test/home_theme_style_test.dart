@@ -197,7 +197,15 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      expect(fill(0), scheme.primaryContainer);
+      final indicator = find.byKey(const ValueKey('expressive-tab-indicator'));
+      final paint =
+          t.widget<DecoratedBox>(indicator).decoration as ShapeDecoration;
+      expect(paint.color, scheme.primaryContainer);
+      expect(
+        t.getCenter(indicator),
+        t.getCenter(find.byKey(const ValueKey(0))),
+      );
+      expect(fill(0), Colors.transparent);
       expect(
         t.widget<Text>(find.text('推荐')).style?.color,
         scheme.onPrimaryContainer,
@@ -206,6 +214,52 @@ void main() {
       expect(t.getSize(find.byKey(const ValueKey(0))), const Size(72, 48));
     }
   });
+
+  testWidgets(
+    'Light pill travels between different widths without moving taps',
+    (t) async {
+      Widget host(int selected, {bool reduce = false}) => MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.light,
+          style: AppThemeStyle.expressive,
+        ),
+        home: Scaffold(
+          body: MediaQuery(
+            data: MediaQueryData(disableAnimations: reduce),
+            child: ExpressiveButtonGroup(
+              lightPills: true,
+              segments: [
+                for (var i = 0; i < 2; i++)
+                  ExpressiveSegment(
+                    key: ValueKey(i),
+                    width: i == 0 ? 64 : 112,
+                    label: i == 0 ? '书架' : '浏览历史',
+                    selected: selected == i,
+                    onTap: () {},
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final marker = find.byKey(const ValueKey('expressive-tab-indicator'));
+      await t.pumpWidget(host(0));
+      final target = t.getRect(find.byKey(const ValueKey(1)));
+      final origin = t.getCenter(marker);
+      await t.pumpWidget(host(1));
+      await t.pump(const Duration(milliseconds: 80));
+      expect(
+        t.getCenter(marker).dx,
+        inExclusiveRange(origin.dx, target.center.dx),
+      );
+      expect(t.getRect(find.byKey(const ValueKey(1))), target);
+      await t.pumpAndSettle();
+      expect(t.getCenter(marker), target.center);
+      expect(t.getSize(marker).width, 112);
+      await t.pumpWidget(host(0, reduce: true));
+      expect(t.getCenter(marker), origin);
+    },
+  );
 
   testWidgets(
     'pressing a segment moves both edges without moving hit targets',

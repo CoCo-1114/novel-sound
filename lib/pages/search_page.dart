@@ -29,6 +29,7 @@ import '../widgets/book_source_switcher.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_hero.dart';
+import '../widgets/home/home_feed_states.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/search/classic_search_content_toolbar.dart';
@@ -2254,13 +2255,33 @@ class _SearchPageState extends State<SearchPage> {
   );
 
   Widget _classicResultsView(BuildContext context, _SearchFeed feed) {
+    final phone = useExpressivePhoneSearch(context);
     if (_waitingForResults(feed)) {
+      if (phone && _phoneLayout == SearchResultLayout.detailed) {
+        return _classicResultsShell(
+          context,
+          const DetailedSearchSkeleton(),
+          skeleton: true,
+        );
+      }
       return _classicResultsShell(
         context,
         const Center(child: CircularProgressIndicator()),
       );
     }
     if (!feed.initialized && feed.error != null) {
+      if (phone) {
+        return _classicResultsShell(
+          context,
+          HomeStateView(
+            icon: LucideIcons.cloud_off,
+            title: '搜索失败',
+            message: feed.error,
+            actionLabel: '加载失败，点击重试',
+            onAction: _loadMore,
+          ),
+        );
+      }
       return _classicResultsShell(
         context,
         Center(
@@ -2286,6 +2307,35 @@ class _SearchPageState extends State<SearchPage> {
     if (items.isEmpty && authors.isEmpty) {
       final secondaryActive = _filtersEnabled && _filters.isActive;
       final ratingActive = _filtersEnabled && _minimumScore > 0;
+      if (phone) {
+        final filtered = secondaryActive || ratingActive;
+        return _classicResultsShell(
+          context,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              HomeStateView(
+                icon: LucideIcons.search,
+                title: _classicEmptyMessage(feed),
+                message:
+                    filtered ||
+                        feed.hasMore ||
+                        feed.loading ||
+                        feed.error != null ||
+                        _idQuery != null
+                    ? null
+                    : '试试其他书名、作者或书源',
+                actionLabel: filtered
+                    ? (secondaryActive ? '清除筛选' : '清除评分筛选')
+                    : null,
+                onAction: filtered ? _clearLoadedFilters : null,
+              ),
+              if (feed.hasMore || feed.loading || feed.error != null)
+                _classicPaginationFooter(context, feed),
+            ],
+          ),
+        );
+      }
       return _classicResultsShell(
         context,
         Center(
@@ -2310,13 +2360,41 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 结果态的外壳：工具条是内容区第一行，ID 提示行只在结果态出现。
   /// 空结果 / 首屏加载 / 首屏失败没有可滚动内容，也沿用同一层工具条。
-  Widget _classicResultsShell(BuildContext context, Widget body) => Column(
-    children: [
-      _classicToolbar(context),
-      if (_idQuery != null) _classicIdHint(context),
-      Expanded(child: body),
-    ],
-  );
+  Widget _classicResultsShell(
+    BuildContext context,
+    Widget body, {
+    bool skeleton = false,
+  }) {
+    // Let expanded filters scroll together with feedback on small keyboards.
+    if (useExpressivePhoneSearch(context)) {
+      return CustomScrollView(
+        primary: false,
+        slivers: [
+          SliverToBoxAdapter(child: _classicToolbar(context)),
+          if (_idQuery != null)
+            SliverToBoxAdapter(child: _classicIdHint(context)),
+          if (skeleton)
+            SliverList.builder(
+              itemCount: 6,
+              itemBuilder: (_, index) =>
+                  ExcludeSemantics(excluding: index != 0, child: body),
+            )
+          else
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: body),
+            ),
+        ],
+      );
+    }
+    return Column(
+      children: [
+        _classicToolbar(context),
+        if (_idQuery != null) _classicIdHint(context),
+        Expanded(child: body),
+      ],
+    );
+  }
 
   String _classicEmptyMessage(_SearchFeed feed) {
     if (_idQuery != null) {
@@ -2399,6 +2477,15 @@ class _SearchPageState extends State<SearchPage> {
                         itemCount: items.length,
                         itemBuilder: (context, index) {
                           final item = items[index];
+                          final tag = detailed
+                              ? (
+                                  'search-detail',
+                                  this,
+                                  item.kind,
+                                  item.id,
+                                  index,
+                                )
+                              : null;
                           return KeyedSubtree(
                             key: _resultKey(item),
                             child: detailed
@@ -2410,7 +2497,8 @@ class _SearchPageState extends State<SearchPage> {
                                     )),
                                     item: item,
                                     query: _query,
-                                    onTap: () => _openItem(item),
+                                    coverTag: tag,
+                                    onTap: () => _openItem(item, coverTag: tag),
                                   )
                                 : ClassicSearchResultRow(
                                     key: ValueKey((
@@ -2553,8 +2641,19 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  void _openItem(MediaItem item, {Object? coverTag}) {
-    openBookDetail(context, item, coverTag: coverTag);
+  bool _opening = false;
+
+  Future<void> _openItem(MediaItem item, {Object? coverTag}) async {
+    if (!useExpressivePhoneSearch(context)) {
+      return openBookDetail(context, item, coverTag: coverTag);
+    }
+    if (_opening) return;
+    _opening = true;
+    try {
+      await openBookDetail(context, item, coverTag: coverTag);
+    } finally {
+      _opening = false;
+    }
   }
 
   void _openAuthor(SearchAuthor author) {

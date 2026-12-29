@@ -287,6 +287,9 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         HomeChip(
           key: Key('library-collection-filter-${value ?? 'all'}'),
           label: label,
+          style: palette.builtInExpressive
+              ? HomeChipStyle.inlineAccent
+              : HomeChipStyle.standard,
           selected: _collectionFilter == value,
           onTap: () => setState(() => _collectionFilter = value),
         ),

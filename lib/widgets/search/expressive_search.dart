@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/media_item.dart';
 import '../../models/shuqi_book.dart';
 import '../app_popup_menu.dart';
+import '../expressive/expressive_motion.dart';
+import '../home/home_skeleton.dart';
 import '../home/home_design.dart';
 import '../home/home_media_card.dart';
 import '../media_card.dart';
@@ -87,15 +89,73 @@ class SearchSourceMenu extends StatelessWidget {
   }
 }
 
+bool _compactResult(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < 360 ||
+    MediaQuery.textScalerOf(context).scale(14) > 18;
+
+/// Match the real rows without requesting images or keeping a shimmer running.
+class DetailedSearchSkeleton extends StatelessWidget {
+  const DetailedSearchSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = _compactResult(context);
+    final width = compact ? 72.0 : 90.0;
+    return Semantics(
+      liveRegion: true,
+      label: '正在加载搜索结果',
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            HomeSkeletonBar(width: width, height: width * 1.35, radius: 10),
+            SizedBox(width: compact ? 10 : 14),
+            const Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  FractionallySizedBox(
+                    widthFactor: .68,
+                    child: HomeSkeletonBar(height: 17),
+                  ),
+                  SizedBox(height: 10),
+                  FractionallySizedBox(
+                    widthFactor: .48,
+                    child: HomeSkeletonBar(height: 12),
+                  ),
+                  SizedBox(height: 14),
+                  HomeSkeletonBar(height: 12, width: double.infinity),
+                  SizedBox(height: 7),
+                  FractionallySizedBox(
+                    widthFactor: .8,
+                    child: HomeSkeletonBar(height: 12),
+                  ),
+                  SizedBox(height: 10),
+                  HomeSkeletonBar(width: 78, height: 18, radius: 8),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class DetailedSearchResult extends StatelessWidget {
   const DetailedSearchResult({
     super.key,
     required this.item,
     required this.query,
+    this.coverTag,
+    this.titleTrailing,
     required this.onTap,
   });
   final MediaItem item;
   final String query;
+  final Object? coverTag;
+  final Widget? titleTrailing;
   final VoidCallback onTap;
 
   InlineSpan _title(HomePalette palette) {
@@ -143,9 +203,12 @@ class DetailedSearchResult extends StatelessWidget {
       ...item.categories,
       item.badge,
     }.where((tag) => tag.trim().isNotEmpty).take(2);
-    final narrow =
-        MediaQuery.sizeOf(context).width < 360 ||
-        MediaQuery.textScalerOf(context).scale(14) > 18;
+    final narrow = _compactResult(context);
+    final cover = StoryCover(
+      item: item,
+      cacheWidth: ((narrow ? 72 : 90) * MediaQuery.devicePixelRatioOf(context))
+          .ceil(),
+    );
     final width = narrow ? 72.0 : 90.0;
     return HomePressable(
       onTap: onTap,
@@ -162,7 +225,10 @@ class DetailedSearchResult extends StatelessWidget {
               child: SizedBox(
                 width: width,
                 height: width * 1.35,
-                child: StoryCover(item: item, cacheWidth: 300),
+                child:
+                    coverTag != null && useExpressiveControls(context, palette)
+                    ? Hero(tag: coverTag!, child: cover)
+                    : cover,
               ),
             ),
             SizedBox(width: narrow ? 10 : 14),
@@ -186,7 +252,10 @@ class DetailedSearchResult extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (score != null && score > 0 && score <= 10) ...[
+                      if (titleTrailing != null) ...[
+                        const SizedBox(width: 6),
+                        titleTrailing!,
+                      ] else if (score != null && score > 0 && score <= 10) ...[
                         const SizedBox(width: 6),
                         const Icon(
                           Icons.star_rounded,

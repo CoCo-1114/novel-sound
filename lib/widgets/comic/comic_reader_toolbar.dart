@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../app_popup_menu.dart';
+import '../home/home_design.dart';
 import 'comic_chrome_button.dart';
 
 /// 漫画阅读器顶栏（AppBar actions）：阅读模式、刷新、书架、目录和设置。
@@ -30,43 +32,77 @@ class ComicReaderToolbar extends StatelessWidget {
   final VoidCallback onDirectory;
   final VoidCallback onSettings;
 
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(right: 4),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ComicChromeButton(
-          tooltip: '阅读模式',
-          icon: pagedMode
-              ? LucideIcons.book_open
-              : LucideIcons.gallery_vertical,
-          onPressed: enabled ? onReadingMode : null,
+  Widget _more(BuildContext context) => AppPopupMenuButton<VoidCallback>(
+    tooltip: '更多漫画操作',
+    enabled: enabled,
+    icon: const Icon(LucideIcons.ellipsis_vertical, size: 20),
+    onSelected: (action) {
+      if (enabled) action();
+    },
+    itemBuilder: (_) => [
+      PopupMenuItem(
+        value: onReload,
+        child: const AppMenuLabel(LucideIcons.refresh_cw, '刷新章节'),
+      ),
+      if (onDownload != null)
+        PopupMenuItem(
+          key: const ValueKey('comic_reader_download_button'),
+          value: onDownload,
+          child: const AppMenuLabel(LucideIcons.download, '批量缓存章节'),
         ),
-        ComicChromeButton(
-          tooltip: '刷新章节',
-          icon: LucideIcons.refresh_cw,
-          onPressed: enabled ? onReload : null,
-        ),
-        if (onDownload != null)
-          ComicChromeButton(
-            key: const ValueKey('comic_reader_download_button'),
-            tooltip: '批量缓存章节',
-            icon: LucideIcons.download,
-            onPressed: enabled ? onDownload : null,
-          ),
-        shelfAction,
-        ComicChromeButton(
-          tooltip: '目录',
-          icon: LucideIcons.list,
-          onPressed: onDirectory,
-        ),
-        ComicChromeButton(
-          tooltip: '阅读设置',
-          icon: LucideIcons.settings,
-          onPressed: enabled ? onSettings : null,
-        ),
-      ],
-    ),
+      PopupMenuItem(
+        value: onSettings,
+        child: const AppMenuLabel(LucideIcons.settings, '阅读设置'),
+      ),
+    ],
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final compact =
+        HomePalette.of(context).builtInExpressive &&
+        MediaQuery.sizeOf(context).width < 480;
+    return Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ComicChromeButton(
+            tooltip: '阅读模式',
+            icon: pagedMode
+                ? LucideIcons.book_open
+                : LucideIcons.gallery_vertical,
+            onPressed: enabled ? onReadingMode : null,
+          ),
+          if (!compact)
+            ComicChromeButton(
+              tooltip: '刷新章节',
+              icon: LucideIcons.refresh_cw,
+              onPressed: enabled ? onReload : null,
+            ),
+          if (!compact && onDownload != null)
+            ComicChromeButton(
+              key: const ValueKey('comic_reader_download_button'),
+              tooltip: '批量缓存章节',
+              icon: LucideIcons.download,
+              onPressed: enabled ? onDownload : null,
+            ),
+          shelfAction,
+          ComicChromeButton(
+            tooltip: '目录',
+            icon: LucideIcons.list,
+            onPressed: onDirectory,
+          ),
+          if (compact)
+            _more(context)
+          else
+            ComicChromeButton(
+              tooltip: '阅读设置',
+              icon: LucideIcons.settings,
+              onPressed: enabled ? onSettings : null,
+            ),
+        ],
+      ),
+    );
+  }
 }

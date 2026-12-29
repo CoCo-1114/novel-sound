@@ -96,7 +96,10 @@ class ClassicSearchContentToolbar extends StatelessWidget {
     final palette = HomePalette.of(context);
     final activeCount = _activeCount;
     final showPanel = _canFilter && expanded;
-    final duration = palette.eink || MediaQuery.disableAnimationsOf(context)
+    final duration =
+        palette.eink ||
+            MediaQuery.disableAnimationsOf(context) ||
+            (palette.builtInExpressive && !expressiveMotionEnabled(context))
         ? Duration.zero
         : const Duration(milliseconds: 180);
     return Column(

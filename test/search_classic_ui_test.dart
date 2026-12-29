@@ -52,6 +52,87 @@ void main() {
     LegadoSourceStore.instance.resetForTest();
   });
 
+  testWidgets(
+    'M3 narrow dark search keeps loading and empty states accessible',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 520);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final pending = Completer<List<SearchTab>>();
+      await t.pumpWidget(
+        AppUiHost(
+          store: _store(AppThemeStyle.expressive),
+          brightness: Brightness.dark,
+          home: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.5)),
+              child: SearchPage(
+                initialQuery: '试读',
+                searchLoader: (query, {required tabType, required offset}) =>
+                    pending.future,
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.byType(DetailedSearchSkeleton), findsWidgets);
+      pending.complete([
+        SearchTab(title: '综合', items: const [], hasMore: false),
+      ]);
+      await t.pumpAndSettle();
+      expect(find.byType(DetailedSearchSkeleton), findsNothing);
+      expect(find.text('试试其他书名、作者或书源'), findsOneWidget);
+      await t.tap(find.byKey(const Key('search-filter-toggle')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('search-filter-panel')), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'M3 inline retry replaces the failed query with a detailed cover',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 780);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      var requests = 0;
+      await t.pumpWidget(
+        _host(
+          AppThemeStyle.expressive,
+          SearchPage(
+            initialQuery: '山海',
+            searchLoader: _loader((query, {required tabType, required offset}) {
+              if (++requests == 1) throw Exception('网络错误');
+              return [
+                SearchTab(
+                  title: '综合',
+                  items: [_item('12', '山海集')],
+                  hasMore: false,
+                ),
+              ];
+            }),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('加载失败，点击重试'));
+      await t.pumpAndSettle();
+      expect(requests, 2);
+      expect(
+        find.descendant(
+          of: find.byType(DetailedSearchResult),
+          matching: find.byType(Hero),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('Expressive search uses the existing query and filter pipeline', (
     tester,
   ) async {

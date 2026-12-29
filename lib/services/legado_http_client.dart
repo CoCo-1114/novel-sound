@@ -23,7 +23,7 @@ class LegadoRequestSpec {
     this.webViewDelayTime = 0,
     this.js = '',
     this.bodyJs = '',
-    this.retry = 0,
+    this._retry,
   });
 
   final String url;
@@ -37,7 +37,9 @@ class LegadoRequestSpec {
   final int webViewDelayTime;
   final String js;
   final String bodyJs;
-  final int retry;
+  // An explicit 0 disables even the single broken connection recovery.
+  final int? _retry;
+  int get retry => _retry ?? 0;
 
   LegadoRequestSpec copyWith({
     String? url,
@@ -56,7 +58,7 @@ class LegadoRequestSpec {
     webViewDelayTime: webViewDelayTime,
     js: js,
     bodyJs: bodyJs,
-    retry: retry,
+    retry: _retry,
   );
 }
 
@@ -407,7 +409,7 @@ class LegadoHttpClient {
       sourceRegex: sourceRegex,
       webViewDelayTime: (int.tryParse('${opts['webViewDelayTime']}') ?? 0)
           .clamp(0, 30000),
-      retry: (int.tryParse('${opts['retry']}') ?? 0).clamp(0, 3),
+      retry: int.tryParse('${opts['retry']}')?.clamp(0, 3),
       js: (opts['js'] ?? '').toString().trim(),
       bodyJs: (opts['bodyJs'] ?? '').toString().trim(),
     );
@@ -492,8 +494,9 @@ class LegadoHttpClient {
     bool deferStatusCheck = false,
   }) async {
     final webView = spec.useWebView && source != null;
-    if (bookStage == null || spec.method != 'POST' || webView) {
-      // Keep the normal GET/HEAD behaviour for sites that moved domains.
+    if (bookStage == null ||
+        !const {'GET', 'HEAD', 'POST'}.contains(spec.method) ||
+        webView) {
       final response = await _sendOnce(
         spec,
         source,
@@ -511,6 +514,12 @@ class LegadoHttpClient {
         ? source
         : null;
     var current = spec;
+    var sameOrigin = true;
+    // Normal reads have one header timeout across the redirect chain.
+    // Explicit retries keep their configured per-attempt timeout.
+    final readTimer = spec.method != 'POST' && spec.retry == 0
+        ? Stopwatch()
+        : null;
     final seen = <(String, Uri)>{};
     for (var hop = 0; ; hop++) {
       final uri = Uri.parse(current.url);
@@ -521,6 +530,8 @@ class LegadoHttpClient {
         timeout,
         followRedirects: false,
         redirected: hop != 0,
+        allowSourceHeaders: sameOrigin,
+        readTimer: readTimer,
       );
       final status = response.statusCode;
       if (status < 300 || status >= 400) {
@@ -528,8 +539,8 @@ class LegadoHttpClient {
         return response;
       }
       final prefix = '$bookStage失败（HTTP $status）';
-      final canFollow = hop == 0
-          ? status == 302 || status == 303
+      final canFollow = current.method == 'POST'
+          ? const {301, 302, 303}.contains(status)
           : const {301, 302, 303, 307, 308}.contains(status);
       if (!canFollow) throw StateError('$prefix，无法自动完成该跳转');
       if (hop >= 5) throw StateError('$prefix，跳转次数超过 5 次');
@@ -545,16 +556,19 @@ class LegadoHttpClient {
       } on FormatException {
         throw StateError('$prefix，跳转地址无效');
       }
-      // Check every hop before rebuilding source-specific headers. This also
-      // prevents a same-origin redirect from forwarding a later hop elsewhere.
       if ((target.scheme != 'http' && target.scheme != 'https') ||
-          target.userInfo.isNotEmpty ||
-          target.scheme != uri.scheme ||
-          target.host != uri.host ||
-          target.port != uri.port) {
+          target.host.isEmpty ||
+          target.userInfo.isNotEmpty) {
+        throw StateError('$prefix，跳转地址无效');
+      }
+      // A public GET may move domains. Once it leaves the original origin,
+      // never reattach source headers or store cookies from the new site.
+      sameOrigin = sameOrigin && target.origin == uri.origin;
+      if (!sameOrigin && spec.method == 'POST') {
         throw StateError('$prefix，书源要求跨站跳转，已停止请求');
       }
-      if (seen.contains(('GET', target))) {
+      final method = spec.method == 'HEAD' ? 'HEAD' : 'GET';
+      if (seen.contains((method, target))) {
         throw StateError('$prefix，检测到循环跳转');
       }
       if (enabledSource != null &&
@@ -563,9 +577,10 @@ class LegadoHttpClient {
       }
       current = LegadoRequestSpec(
         url: target.toString(),
-        headers: spec.headers,
+        method: method,
+        headers: sameOrigin ? spec.headers : const {},
         charsetName: spec.charsetName,
-        retry: spec.retry,
+        retry: spec.method == 'POST' ? spec.retry : spec._retry,
       );
     }
   }
@@ -600,15 +615,17 @@ class LegadoHttpClient {
     Duration timeout, {
     required bool followRedirects,
     bool redirected = false,
+    bool allowSourceHeaders = true,
+    Stopwatch? readTimer,
   }) async {
     // A source may opt into bounded retries. Each attempt still passes the
     // rate limiter and cancellation checks. Never replay a form or WebView.
-    final retries =
-        !spec.useWebView && (spec.method == 'GET' || spec.method == 'HEAD')
-        ? spec.retry.clamp(0, 3)
-        : 0;
+    final read =
+        !spec.useWebView && (spec.method == 'GET' || spec.method == 'HEAD');
+    final retries = read ? spec.retry.clamp(0, 3) : 0;
+    final recover = readTimer != null && spec._retry == null;
     final wasEnabled =
-        retries > 0 &&
+        (retries > 0 || recover) &&
         source != null &&
         _store.findByUrl(source.sourceId)?.enabled == true;
     for (var attempt = 0; ; attempt++) {
@@ -625,13 +642,22 @@ class LegadoHttpClient {
           timeout,
           followRedirects: followRedirects,
           redirected: redirected,
+          allowSourceHeaders: allowSourceHeaders,
+          readTimer: readTimer,
         );
         if (attempt >= retries ||
             !const {408, 500, 502, 503, 504}.contains(response.statusCode)) {
           return response;
         }
       } on http.ClientException catch (error) {
-        if (attempt >= retries || error is http.RequestAbortedException) {
+        if (error is http.RequestAbortedException) rethrow;
+        // IOClient reports EOF before a response as a ClientException. Do
+        // not implicitly retry HTTP errors, timeouts or partial bodies.
+        final earlyClose =
+            error.message ==
+                'Connection closed before full header was received' ||
+            error.message == 'Connection closed before response was received';
+        if (attempt >= retries && !(recover && attempt == 0 && earlyClose)) {
           rethrow;
         }
       } on TimeoutException {
@@ -646,21 +672,35 @@ class LegadoHttpClient {
     Duration timeout, {
     required bool followRedirects,
     bool redirected = false,
+    required bool allowSourceHeaders,
+    required Stopwatch? readTimer,
   }) async {
     final probe = LegadoBackgroundProbe.current;
     probe?.check();
     final uri = Uri.parse(spec.url);
     final headers = <String, String>{...spec.headers};
 
-    if (source != null) {
-      if (source.concurrentRate.trim().isNotEmpty) {
-        final wasEnabled = _store.findByUrl(source.sourceId)?.enabled == true;
-        await _SourceRequestWindow.acquire(source);
-        if (wasEnabled && _store.findByUrl(source.sourceId)?.enabled != true) {
-          throw StateError('书源「${source.bookSourceName}」已禁用或移除');
-        }
+    if (source != null && source.concurrentRate.trim().isNotEmpty) {
+      final wasEnabled = _store.findByUrl(source.sourceId)?.enabled == true;
+      await _SourceRequestWindow.acquire(source);
+      if (wasEnabled && _store.findByUrl(source.sourceId)?.enabled != true) {
+        throw StateError('书源「${source.bookSourceName}」已禁用或移除');
       }
-      if (_closed) throw StateError('书源请求已关闭');
+    }
+    if (_closed) throw StateError('书源请求已关闭');
+    // A source may explicitly request a separate API or image host. Keep its
+    // URL-specific headers but never mix two origins in the saved state.
+    final sourceUri = source == null
+        ? null
+        : Uri.tryParse(source.bookSourceUrl);
+    final useSourceState =
+        source != null &&
+        allowSourceHeaders &&
+        sourceUri != null &&
+        sourceUri.scheme == uri.scheme &&
+        sourceUri.host == uri.host &&
+        sourceUri.port == uri.port;
+    if (useSourceState) {
       try {
         final loginHdr = await _store.getLoginHeader(source.sourceKey);
         if (loginHdr.isNotEmpty) {
@@ -672,9 +712,15 @@ class LegadoHttpClient {
       if (source.enabledCookieJar) {
         try {
           final cookie = await _store.getCookieHeader(source.sourceKey);
-          if (cookie.isNotEmpty &&
-              !headers.keys.any((k) => k.toLowerCase() == 'cookie')) {
-            headers['Cookie'] = cookie;
+          if (cookie.isNotEmpty) {
+            final key = headers.keys
+                .where((k) => k.toLowerCase() == 'cookie')
+                .firstOrNull;
+            if (key == null) {
+              headers['Cookie'] = cookie;
+            } else if (!spec.useWebView && headers[key]!.trim().isNotEmpty) {
+              headers[key] = _mergeCookies(cookie, headers[key]!);
+            }
           }
         } catch (_) {
           // Optional cookie jar failure degrades to cookieless request.
@@ -712,13 +758,14 @@ class LegadoHttpClient {
       );
     }
 
-    final req = probe == null
-        ? http.Request(spec.method, uri)
-        : http.AbortableRequest(
-            spec.method,
-            uri,
-            abortTrigger: probe.abortTrigger,
-          );
+    final abort = Completer<void>();
+    final req = http.AbortableRequest(
+      spec.method,
+      uri,
+      abortTrigger: probe == null
+          ? abort.future
+          : Future.any([probe.abortTrigger, abort.future]),
+    );
     req.followRedirects = followRedirects;
     if (redirected) {
       // Redirects in checked mode never replay a request body.
@@ -730,6 +777,15 @@ class LegadoHttpClient {
       });
     }
     req.headers.addAll(headers);
+    req.headers.putIfAbsent('User-Agent', () => defaultUserAgent);
+    req.headers.putIfAbsent('Cache-Control', () => 'no-cache');
+    final connection = req.headers.putIfAbsent(
+      'Connection',
+      () => 'Keep-Alive',
+    );
+    if (connection.toLowerCase() == 'keep-alive') {
+      req.headers.putIfAbsent('Keep-Alive', () => '300');
+    }
     if (spec.body != null && spec.method != 'GET' && spec.method != 'HEAD') {
       final cs = spec.charsetName.toLowerCase();
       if (cs == 'gbk' || cs == 'gb2312' || cs == 'gb18030') {
@@ -746,18 +802,40 @@ class LegadoHttpClient {
       }
     }
 
-    Future<T> wait<T>(Future<T> task) =>
-        (probe?.untilCancelled(task) ?? task).timeout(timeout);
-    final streamed = await wait(_client.send(req));
-    final bytes = await wait(streamed.stream.toBytes());
+    // Start after the initial rate-limit wait. Subsequent attempts must
+    // still fit the original budget, including any additional waits.
+    readTimer?.start();
+    final remaining = timeout - (readTimer?.elapsed ?? Duration.zero);
+    if (remaining <= Duration.zero) throw TimeoutException('书源请求超时', timeout);
+    Future<T> wait<T>(Future<T> task, Duration limit) async {
+      try {
+        return await (probe?.untilCancelled(task) ?? task).timeout(limit);
+      } catch (_) {
+        abort.complete();
+        rethrow;
+      }
+    }
+
+    final pending = _client.send(req).then((response) async {
+      // A client may attach to the abort signal only after TCP connect.
+      if (abort.isCompleted) await response.stream.listen((_) {}).cancel();
+      return response;
+    });
+    final streamed = await wait(pending, remaining);
+    final bytes = await wait(streamed.stream.toBytes(), timeout);
     probe?.check();
     final respHeaders = <String, String>{...streamed.headers};
 
-    if (source != null && source.enabledCookieJar) {
-      final setCookie = respHeaders['set-cookie'];
+    if (useSourceState && source.enabledCookieJar) {
+      // package:http joins multiple Set-Cookie fields with commas. Its
+      // splitter handles the comma inside an Expires date correctly.
+      final setCookie = streamed.headersSplitValues['set-cookie'];
       if (setCookie != null && setCookie.isNotEmpty) {
         try {
-          await _store.mergeCookiesFromHeader(source.sourceKey, setCookie);
+          await _store.mergeCookiesFromHeader(
+            source.sourceKey,
+            setCookie.map((c) => c.split(';').first).join('; '),
+          );
         } catch (_) {
           // Cookie persistence failure must not discard a successful HTTP response.
         }
@@ -787,5 +865,15 @@ class LegadoHttpClient {
       bodyBytes: bytes,
       headers: respHeaders,
     );
+  }
+
+  static String _mergeCookies(String stored, String explicit) {
+    final values = <String, String>{};
+    for (final part in [...stored.split(';'), ...explicit.split(';')]) {
+      final eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      values[part.substring(0, eq).trim()] = part.substring(eq + 1).trim();
+    }
+    return values.entries.map((p) => '${p.key}=${p.value}').join('; ');
   }
 }

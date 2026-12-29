@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
@@ -163,7 +166,75 @@ void main() {
     expect(paths, ['/search', '/result/list.html', '/result/book/1']);
   });
 
-  for (final code in [302, 303]) {
+  test('GET 同源跳转使用途中设置的 Cookie，跨站后只读取公开页面', () async {
+    final seen = <String?>[];
+    final other = await _serve((request, _) {
+      seen.add(request.headers.value('cookie'));
+      seen.add(request.headers.value('x-source-option'));
+      request.response.headers.add('Set-Cookie', 'lang=foreign');
+      request.response.write('public');
+    });
+    final base = await _serve((request, _) {
+      if (request.uri.path == '/start') {
+        request.response.headers.add('Set-Cookie', 'lang=zh');
+        _redirect(request, 302, '/second');
+      } else {
+        seen.add(request.headers.value('cookie'));
+        _redirect(request, 301, '$other/target');
+      }
+    });
+    final source = _source(base);
+    final response = await _client().send(
+      LegadoRequestSpec(
+        url: '$base/start',
+        headers: const {'X-Source-Option': 'local'},
+      ),
+      source: source,
+      bookStage: '搜索',
+    );
+    expect(response.body, 'public');
+    expect(response.url, '$other/target');
+    expect(seen, ['lang=zh', null, null]);
+    expect(
+      await LegadoSourceStore.instance.getCookieHeader(source.sourceKey),
+      'lang=zh',
+    );
+  });
+
+  test('书源直接请求其他来源时不自动附加或保存本地登录状态', () async {
+    final source = _source('https://books.example.test');
+    final store = LegadoSourceStore.instance;
+    await store.mergeCookiesFromHeader(source.sourceKey, 'lang=zh');
+    await store.putLoginHeader(source.sourceKey, '{"X-Preference":"source"}');
+    final seen = <(String?, String?)>[];
+    final mock = MockClient((request) async {
+      seen.add((request.headers['Cookie'], request.headers['X-Preference']));
+      return http.Response(
+        'ok',
+        200,
+        headers: const {HttpHeaders.setCookieHeader: 'lang=foreign'},
+      );
+    });
+    addTearDown(mock.close);
+    final client = LegadoHttpClient(client: mock);
+    addTearDown(client.close);
+    await client.send(
+      const LegadoRequestSpec(
+        url: 'https://cdn.example.test/page',
+        headers: {'X-Preference': 'page'},
+      ),
+      source: source,
+      bookStage: '详情',
+    );
+    await client.send(
+      LegadoRequestSpec(url: source.bookSourceUrl),
+      source: source,
+      bookStage: '目录',
+    );
+    expect(seen, [(null, 'page'), ('lang=zh', 'source')]);
+  });
+
+  for (final code in [301, 302, 303]) {
     test('POST $code 同源相对跳转只发 GET，复用最终详情地址解析目录', () async {
       final calls = <(String, String, String, String?)>[];
       final base = await _serve((request, body) {
@@ -192,6 +263,192 @@ void main() {
       ]);
     });
   }
+
+  test('POST 301 跨站仍停止，目标不接收表单或请求头', () async {
+    var received = 0;
+    final other = await _serve((request, _) => received++);
+    final base = await _serve((request, _) {
+      _redirect(request, 301, '$other/target');
+    });
+    await expectLater(
+      _client().send(
+        LegadoRequestSpec(
+          url: '$base/start',
+          method: 'POST',
+          body: 'q=test',
+          headers: const {'X-Source-Option': 'local-only'},
+        ),
+        source: _source(base),
+        bookStage: '搜索',
+      ),
+      _statusError(301, '跨站跳转'),
+    );
+    expect(received, 0);
+  });
+
+  test('普通请求带默认浏览器和缓存控制，保留显式请求头', () async {
+    final seen = <HttpHeaders>[];
+    final base = await _serve((request, _) => seen.add(request.headers));
+    final client = _client();
+    await client.send(LegadoRequestSpec(url: base), bookStage: '域名');
+    await client.send(
+      LegadoRequestSpec(
+        url: base,
+        headers: const {
+          'user-agent': 'Source',
+          'cache-control': 'no-store',
+          'connection': 'close',
+        },
+      ),
+      bookStage: '搜索',
+    );
+    expect(seen.first.value('User-Agent'), LegadoHttpClient.defaultUserAgent);
+    expect(seen.first.value('Cache-Control'), 'no-cache');
+    expect(seen.first.value('Connection')?.toLowerCase(), 'keep-alive');
+    expect(seen.first.value('Keep-Alive'), '300');
+    expect(seen.last.value('User-Agent'), 'Source');
+    expect(seen.last.value('Cache-Control'), 'no-store');
+    expect(seen.last.value('Connection'), 'close');
+    expect(seen.last.value('Keep-Alive'), isNull);
+  });
+
+  test('多条 Set-Cookie 保留各自值，同源临时 Cookie 按名称覆盖且不写回', () async {
+    final cookies = <String?>[];
+    final base = await _serve((request, _) {
+      cookies.add(request.headers.value('Cookie'));
+      if (request.uri.path == '/start') {
+        request.response.headers
+          ..add(
+            'Set-Cookie',
+            'style=old; Expires=Thu, 01 Jan 2099 00:00:00 GMT; Path=/',
+          )
+          ..add('Set-Cookie', 'lang=zh; Path=/; HttpOnly');
+      }
+    });
+    final client = _client();
+    final source = _source(base);
+    Future<void> fetch(
+      String path, [
+      Map<String, String> headers = const {},
+    ]) async {
+      await client.send(
+        LegadoRequestSpec(url: '$base/$path', headers: headers),
+        source: source,
+        bookStage: '搜索',
+      );
+    }
+
+    await fetch('start');
+    await fetch('custom', {'cookie': 'style=new; flag=1'});
+    await fetch('normal');
+    expect(cookies.first, isNull);
+    expect(
+      cookies[1]?.split('; '),
+      unorderedEquals(['style=new', 'lang=zh', 'flag=1']),
+    );
+    expect(
+      cookies.last?.split('; '),
+      unorderedEquals(['style=old', 'lang=zh']),
+    );
+  });
+
+  test('GET 搜索在响应头断流后只恢复一次，第二次用完整响应', () async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final requests = <String>[];
+    server.listen((socket) async {
+      try {
+        final first = await socket
+            .cast<List<int>>()
+            .transform(ascii.decoder)
+            .transform(const LineSplitter())
+            .first;
+        requests.add(first);
+        if (requests.length == 1) {
+          socket.write('HTTP/1.1 200 OK\r\nContent-Ty');
+        } else {
+          const body = '{"rows":[{"name":"One","url":"/1"}]}';
+          socket.write(
+            'HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body',
+          );
+        }
+        await socket.flush();
+      } finally {
+        socket.destroy();
+      }
+    });
+    final source = _source('http://127.0.0.1:${server.port}');
+    final results = await _bookService().search(source, 'book');
+    expect(results.single.name, 'One');
+    expect(requests, [
+      'GET /search?q=book HTTP/1.1',
+      'GET /search?q=book HTTP/1.1',
+    ]);
+  });
+
+  test('断流恢复区分显式重试上限、POST、脚本请求与不完整正文', () async {
+    var count = 0;
+    final mock = MockClient((request) async {
+      count++;
+      final part = request.url.path == '/body' ? 'body' : 'header';
+      throw http.ClientException(
+        'Connection closed before full $part was received',
+        request.url,
+      );
+    });
+    addTearDown(mock.close);
+    final client = LegadoHttpClient(client: mock);
+    addTearDown(client.close);
+    Future<void> check(String path, int calls, {String? stage = '搜索'}) async {
+      count = 0;
+      final spec = LegadoHttpClient.buildRequestSpec(
+        path,
+        baseUrl: 'https://books.example.test',
+      );
+      await expectLater(
+        client.send(spec, bookStage: stage),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(count, calls, reason: path);
+    }
+
+    await check('/default', 2);
+    await check('/off,{"retry":0}', 1);
+    await check('/configured,{"retry":1}', 2);
+    await check('/post,{"method":"POST"}', 1);
+    await check('/head,{"method":"HEAD"}', 2);
+    await check('/script', 1, stage: null);
+    await check('/body', 1);
+  });
+
+  test('请求超时实际发出取消信号，迟到的响应体不再被读取', () async {
+    var aborted = false;
+    var cancelled = false;
+    final pending = Completer<http.StreamedResponse>();
+    final mock = MockClient.streaming((request, stream) async {
+      await stream.drain<void>();
+      if (request case http.Abortable(:final abortTrigger?)) {
+        unawaited(abortTrigger.then((_) => aborted = true));
+      }
+      return pending.future;
+    });
+    addTearDown(mock.close);
+    final client = LegadoHttpClient(client: mock);
+    addTearDown(client.close);
+    await expectLater(
+      client.send(
+        const LegadoRequestSpec(url: 'https://books.example.test/slow'),
+        timeout: const Duration(milliseconds: 20),
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+    final body = StreamController<List<int>>(onCancel: () => cancelled = true);
+    addTearDown(body.close);
+    pending.complete(http.StreamedResponse(body.stream, 200));
+    await Future<void>.delayed(Duration.zero);
+    expect(aborted, isTrue);
+    expect(cancelled, isTrue);
+  });
 
   test('POST 同路径转 GET 合法，允许后续同源跳转，最终 HTTP 错误正常上报', () async {
     final calls = <String>[];

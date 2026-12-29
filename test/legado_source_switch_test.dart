@@ -92,6 +92,110 @@ void main() {
     expect(matchingLegadoChapter(chapters, '第五章 另一本'), isNull);
   });
 
+  test('换源优先选择前后章均一致的唯一候选，跳过卷名且同分时仍需确认', () {
+    final chapters = [
+      for (final (i, title) in [
+        '第一章 起',
+        '第二章 风',
+        '尾声',
+        '第1章 起',
+        '卷二',
+        '第２章 风',
+        '第三章 雨',
+      ].indexed)
+        LegadoChapterItem(
+          index: i,
+          title: title,
+          url: '/$i',
+          isVolume: title == '卷二',
+        ),
+    ];
+    int? match() => matchingLegadoChapter(
+      chapters,
+      '第二章 风',
+      previous: '第1章 起',
+      next: '第3章 雨',
+    );
+    expect(match(), 5);
+    chapters[2] = const LegadoChapterItem(index: 2, title: '第3章 雨', url: '/2');
+    expect(match(), isNull);
+  });
+
+  test('换源不使用同链接旧标题的邻章，目录对齐后试读和进度使用同一章', () async {
+    final current = book(first);
+    final candidate = book(second);
+    final chapter = Chapter(itemId: 'same-id', title: '第二章 风', volumeName: '');
+    Future<void> saveDirectory(String title) => cache.saveBook(
+      CachedBook(
+        id: current.scopedBookId,
+        title: current.name,
+        chapters: [
+          Chapter(itemId: 'before', title: '第一章 起', volumeName: ''),
+          Chapter(itemId: chapter.itemId, title: title, volumeName: ''),
+          Chapter(itemId: 'after', title: '第三章 雨', volumeName: ''),
+        ],
+      ),
+    );
+    await store.upsertAll([
+      second.copyWith(
+        ruleToc: const LegadoTocRule(
+          chapterList: '.chapter a',
+          chapterName: 'text',
+          chapterUrl: 'href',
+          isVolume: 'data-volume',
+        ),
+      ),
+    ]);
+    final calls = <String>[];
+    final service = LegadoBookService(
+      tocCacheDirectoryProvider: () async => null,
+      client: MockClient((request) async {
+        calls.add(request.url.path);
+        final html = switch (request.url.path) {
+          '/book' => '<h1>山河录</h1><a class="toc" href="/toc">目录</a>',
+          '/toc' =>
+            '<div class="chapter">'
+                '<a href="/1">第一章 起</a><a href="/2">第二章 风</a><a href="/3">尾声</a>'
+                '<a href="/4">第一章 起</a><a data-volume="1">第二卷</a>'
+                '<a href="/5">第２章 风</a><a href="/6">第三章 雨</a></div>',
+          '/5' => '<div id="content">目标章正文</div>',
+          _ => fail('不可试读错误的同名章'),
+        };
+        return http.Response(
+          html,
+          200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        );
+      }),
+    );
+    addTearDown(service.close);
+    final switcher = LegadoSwitch(service: service);
+    var confirmations = 0;
+    Future<LegadoSwitchTarget?> prepare() => switcher.prepare(
+      current: current,
+      candidate: candidate,
+      currentChapter: chapter,
+      choose: (_, _, _) async {
+        confirmations++;
+        return null;
+      },
+    );
+    await saveDirectory('不同的旧标题');
+    expect(await prepare(), isNull);
+    expect(calls, isNot(contains('/5')));
+    await saveDirectory(chapter.title);
+    final target = (await prepare())!;
+    expect(confirmations, 1);
+    expect(target.index, 5);
+    expect(calls.where((p) => p == '/5'), hasLength(1));
+    await switcher.commit(first, current, target);
+    final progress = (await library.historyEntry(candidate.scopedBookId))!;
+    final selected = target.chapters[target.index].chapterId;
+    expect(progress['chapterId'], selected);
+    expect(progress['episode'], 4);
+    expect(await cache.cachedChapterIds(candidate.scopedBookId), {selected});
+  });
+
   test('真实 HTTP 目录和试读，失败保留原书，成功迁移进度、分组、置顶与编辑内容', () async {
     await HttpOverrides.runWithHttpOverrides(() async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

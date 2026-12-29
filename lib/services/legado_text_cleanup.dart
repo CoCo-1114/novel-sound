@@ -16,4 +16,5 @@ String cleanLegadoIntro(String raw) {
 
 /// Source rules own content changes. User replacements run later on the
 /// original cached paragraphs, so disabling them can restore the full text.
-List<String> cleanLegadoParagraphs(String text) => splitChapterParagraphs(text);
+List<String> cleanLegadoParagraphs(String text) =>
+    splitChapterParagraphs(text, preserveBom: true);

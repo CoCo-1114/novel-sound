@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show compute;
+import 'package:html/parser.dart' show parseFragment;
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -137,6 +138,7 @@ class LegadoChapterItem {
     this.isVolume = false,
     this.isVip = false,
     this.nextChapterUrl = '',
+    this.wraparoundUrl = '',
     this.sharedUrlOccurrence = 0,
   });
 
@@ -149,6 +151,10 @@ class LegadoChapterItem {
   /// Boundary for rules whose "next page" link points at the next chapter
   /// after the last page. Empty on the final chapter and standalone entries.
   final String nextChapterUrl;
+
+  /// Some sites link the last chapter back to the first readable chapter.
+  /// Keep this pagination boundary separate from the actual next chapter.
+  final String wraparoundUrl;
 
   /// Non-zero only when several chapters share the same request URL. Keep
   /// ordinary URL-derived IDs byte-for-byte compatible with existing history.
@@ -191,7 +197,9 @@ class _PageQueue {
   String take() => _pending[_position++];
 
   void addAll(Iterable<String> urls) {
-    for (final url in urls) {
+    // Only the initial response can enumerate the whole set. In a linked
+    // sequence Legado follows the first next URL on every subsequent page.
+    for (final url in firstPage ? urls : urls.take(1)) {
       if (url.isEmpty || url == boundary || !_seen.add(url)) continue;
       if (_pending.length >= LegadoBookService.maxPaginationPages) {
         throw StateError(
@@ -1035,6 +1043,7 @@ class LegadoBookService {
       if (!row.isVolume && !seen.add(row.url)) shared.add(row.url);
     }
     final occurrences = <(String, String), int>{};
+    final first = ordered.indexWhere((row) => !row.isVolume);
     var next = 0;
     return List.generate(ordered.length, (index) {
       final row = ordered[index];
@@ -1049,6 +1058,13 @@ class LegadoBookService {
         isVolume: row.isVolume,
         isVip: row.isVip,
         nextChapterUrl: next < ordered.length ? ordered[next].url : '',
+        wraparoundUrl:
+            next == ordered.length &&
+                first >= 0 &&
+                index > first &&
+                !row.isVolume
+            ? ordered[first].url
+            : '',
         sharedUrlOccurrence: shared.contains(row.url)
             ? occurrences.update(
                 (row.url, row.title),
@@ -1267,7 +1283,9 @@ class LegadoBookService {
       '正文',
       boundary: LegadoHttpClient.resolveUrl(
         chapter.url,
-        chapter.nextChapterUrl,
+        chapter.nextChapterUrl.isEmpty
+            ? chapter.wraparoundUrl
+            : chapter.nextChapterUrl,
       ),
     );
     final parts = <String>[];
@@ -1683,23 +1701,35 @@ class LegadoBookService {
   }
 
   static String _htmlToPlainText(String raw) {
-    return raw
+    final text = raw
         .replaceAll(
-          RegExp(r'<script[\s\S]*?</script>', caseSensitive: false),
+          RegExp(
+            r'<(script|style)\b[^>]*>[\s\S]*?</\1\s*>',
+            caseSensitive: false,
+          ),
           '',
         )
-        .replaceAll(RegExp(r'<style[\s\S]*?</style>', caseSensitive: false), '')
-        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-        .replaceAll(RegExp(r'</p\s*>', caseSensitive: false), '\n')
-        .replaceAll(RegExp(r'</div\s*>', caseSensitive: false), '\n')
-        .replaceAll(RegExp(r'<[^>]+>'), '')
-        .replaceAll('&nbsp;', ' ')
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"')
-        .replaceAll('&#39;', "'")
-        .replaceAll('\u3000', ' ');
+        .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '')
+        .replaceAll(
+          RegExp(
+            r'</?(?:div|p|br|hr|h[1-6]|article|dd|dl)(?=[\s/>])[^>]*>',
+            caseSensitive: false,
+          ),
+          '\n',
+        )
+        .replaceAll(RegExp(r'</?[a-zA-Z][\w:-]*(?=[\s/>])[^<>]*>'), '');
+    // Decode entities once after stripping markup. Keep literal comparison
+    // signs in source text from being interpreted as tags during decoding.
+    final decoded = text.contains('&')
+        ? parseFragment(text.replaceAll('<', '&lt;')).text ?? ''
+        : text;
+    // Adjacent end/start tags and pretty-printed markup still mark a single
+    // paragraph boundary for whole-chapter replacement rules.
+    return decoded
+        .replaceAll('\u00a0', ' ')
+        .replaceAll('\u3000', ' ')
+        .replaceAll(RegExp(r'\n[ \t\r\n]*'), '\n')
+        .trim();
   }
 }
 

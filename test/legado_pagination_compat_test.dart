@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_http_client.dart';
 import 'package:fqapp/services/legado_source_store.dart';
@@ -347,6 +348,158 @@ void main() {
     final body = await service.content(_source, _book, chapters.first);
     expect(body.paragraphs, ['/a', '/a/2', '/a/3']);
     expect(calls, ['/toc/1', '/a', '/a/2', '/a/3']);
+  });
+
+  test('逐页目录与末章只跟随续页首个链接，整章不串入导航或开篇', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final base = 'http://127.0.0.1:${server.port}';
+    final calls = <String>[];
+    server.listen((request) async {
+      final path = request.uri.path;
+      calls.add(path);
+      final data = switch (path) {
+        '/toc1' => {
+          'rows': [
+            {'title': '卷首', 'volume': true},
+            {'title': '第一章 起', 'url': '/opening'},
+          ],
+          'next': '/toc2',
+        },
+        '/toc2' => {
+          'rows': [
+            {'title': '第二章 承', 'url': '/middle'},
+          ],
+          'next': ['/toc3', '/unrelated'],
+        },
+        '/toc3' => {
+          'rows': [
+            {'title': '第三章 合', 'url': '/end1'},
+            {'title': '下卷', 'volume': true},
+          ],
+        },
+        '/end1' => {'body': '一页第一段<br>一页末段', 'next': '/end2'},
+        '/end2' => {
+          'body': '二页第一段<br>二页末段',
+          'next': ['/end3', '/other'],
+        },
+        '/end3' => {'body': '三页第一段<br>全书完', 'next': '/opening'},
+        _ => {
+          'body': '不属于本章',
+          'rows': [
+            {'title': '其他目录', 'url': '/elsewhere'},
+          ],
+        },
+      };
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode(data));
+      await request.response.close();
+    });
+    final service = HttpOverrides.runWithHttpOverrides(
+      () => LegadoBookService(tocCacheDirectoryProvider: () async => null),
+      _LoopbackHttp(),
+    );
+    addTearDown(service.close);
+    final source = _source.copyWith(
+      bookSourceUrl: base,
+      ruleToc: const LegadoTocRule(
+        chapterList: r'$.rows',
+        chapterName: r'$.title',
+        chapterUrl: r'$.url',
+        isVolume: r'$.volume',
+        nextTocUrl: r'$.next',
+      ),
+    );
+    final book = LegadoBookItem(
+      sourceName: '分页',
+      sourceUrl: base,
+      bookUrl: '$base/book',
+      tocUrl: '$base/toc1',
+      name: '示例',
+    );
+    final rows = await service.toc(source, book);
+    final end = rows.singleWhere((row) => row.url == '$base/end1');
+    expect(end.nextChapterUrl, isEmpty);
+    final content = await service.content(source, book, end);
+    expect(content.rawText, '一页第一段\n\n一页末段\n\n二页第一段\n\n二页末段\n\n三页第一段\n\n全书完');
+    expect(rows.map((c) => c.title), ['卷首', '第一章 起', '第二章 承', '第三章 合', '下卷']);
+    expect(calls, ['/toc1', '/toc2', '/toc3', '/end1', '/end2', '/end3']);
+  });
+
+  test('text 按元素合并块间空白并忽略脚本，textNodes 只分行保留直接文本节点', () async {
+    final service = _service((_) async => _json({}));
+    const html =
+        '<div class="js-novel-text">开始<b>甲</b>乙'
+        '<p>第一   段<em>！</em></p>\n<p>第二段<br>续</p>'
+        '<script>run()</script><style>body{}</style>结束</div>'
+        '<div class="js-novel-text">尾声</div>';
+    String select(String rule) =>
+        service.ruleEngine.evalStringSync(rule, content: html, baseUrl: _base);
+    expect(
+      select('class.js-novel-text@text||class.p-novel__text@text'),
+      '开始甲乙 第一 段！ 第二段 续 结束\n尾声',
+    );
+    expect(select('class.js-novel-text@textNodes'), '开始\n乙\n结束\n尾声');
+    expect(select('class.js-novel-text@tag.p@text'), '第一 段！\n第二段 续');
+  });
+
+  test('源正文保留行内 BOM，显示时再等长替换，控制字符仍被清理', () async {
+    final service = _service(
+      (_) async => _json({'body': '甲\ufeff乙\u0001丙\n丁\u200b戊'}),
+    );
+    final content = await service.content(_source, _book, _chapter);
+    expect(content.rawText, '甲\ufeff乙\u200b丙\n\n丁\u200b戊');
+    final shown = ChapterContent.fromPlainText(content.rawText);
+    expect(shown.legacyText, '甲\u200b乙\u200b丙\n丁\u200b戊');
+  });
+
+  test('单独的 data 属性读取当前行，缺少属性时仍能选择同名标签', () {
+    final service = _service((_) async => _json({}));
+    String read(String markup) => service.ruleEngine.evalStringSync(
+      'data-volume',
+      content: markup,
+      baseUrl: _base,
+    );
+    expect(read('<a data-volume="1">第二卷</a>'), '1');
+    expect(read('<a href="/ch">正文</a>'), isEmpty);
+    expect(read('<div><data-volume>分卷</data-volume></div>'), '分卷');
+  });
+
+  test('整章正则执行前相邻段落之间只保留一个换行', () async {
+    final service = _service(
+      (_) async => _json({'body': '<p>甲</p><p>乙</p><p>丙</p>'}),
+    );
+    final source = _source.copyWith(
+      ruleContent: const LegadoContentRule(
+        content: r'$.body',
+        replaceRegex: r'##甲\n乙##甲乙',
+      ),
+    );
+    expect((await service.content(source, _book, _chapter)).paragraphs, [
+      '甲乙',
+      '丙',
+    ]);
+  });
+
+  test('正文格式化识别块边界和 HTML 实体，保留正文中的比较符号', () async {
+    final service = _service(
+      (_) async => _json({
+        'body':
+            '引子<article>小节<h2>标题</h2>1 < 2 且 3 > 2'
+            '<hr>续段&#x3002;<dl><dd>甲</dd><dd>乙</dd></dl></article>结束',
+      }),
+    );
+    final result = await service.content(_source, _book, _chapter);
+    expect(result.paragraphs, [
+      '引子',
+      '小节',
+      '标题',
+      '1 < 2 且 3 > 2',
+      '续段。',
+      '甲',
+      '乙',
+      '结束',
+    ]);
   });
 
   test('目录和正文均能连续读取 21 页，超限不返回残缺结果也不覆盖上次完整缓存', () async {

@@ -40,10 +40,22 @@ int? matchingLegadoChapter(
     return false;
   }
 
-  final adjacent = matches
-      .where((i) => neighbor(i, -1, previous) || neighbor(i, 1, next))
-      .toList();
-  return adjacent.length == 1 ? adjacent.single : null;
+  // Editions can repeat a run of headings in several volumes. Prefer both
+  // neighbours over a single matching neighbour, but never break a tie by
+  // list order or by the old chapter index.
+  int? best;
+  var score = 0;
+  for (final i in matches) {
+    final count =
+        (neighbor(i, -1, previous) ? 1 : 0) + (neighbor(i, 1, next) ? 1 : 0);
+    if (count > score) {
+      score = count;
+      best = i;
+    } else if (count == score) {
+      best = null;
+    }
+  }
+  return best;
 }
 
 class LegadoSwitchTarget {
@@ -185,7 +197,10 @@ class LegadoSwitch {
       );
       final list = old?.chapters ?? const <Chapter>[];
       final i = list.indexWhere((c) => c.itemId == id);
-      if (i >= 0) {
+      // Some sources reuse a URL when a directory changes. Neighbours of
+      // the old heading are not evidence for the chapter currently on screen.
+      if (i >= 0 &&
+          (title == null || chapterTitlesMatch(list[i].title, title))) {
         fallback = i;
         title ??= list[i].title;
         if (i > 0) previous = list[i - 1].title;

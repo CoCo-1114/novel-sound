@@ -44,6 +44,7 @@ class LegadoBookItem {
     this.coverUrl = '',
     this.wordCount = '',
     this.tocUrl = '',
+    this.ruleVariables = const {},
   });
 
   final String sourceUrl;
@@ -57,6 +58,9 @@ class LegadoBookItem {
   final String coverUrl;
   final String wordCount;
   final String tocUrl;
+
+  /// In-memory variables set by list and detail rules, never shelf metadata.
+  final Map<String, String> ruleVariables;
 
   /// Deterministic scoped book ID (`legado:<sourceHash12>:<bookUrlHash16>`)
   /// used to wire Legado books into `ShelfStore`, `LibraryStore`,
@@ -83,6 +87,7 @@ class LegadoBookItem {
     String? coverUrl,
     String? wordCount,
     String? tocUrl,
+    Map<String, String>? ruleVariables,
   }) => LegadoBookItem(
     sourceUrl: sourceUrl,
     sourceName: sourceName,
@@ -101,6 +106,7 @@ class LegadoBookItem {
         ? wordCount
         : this.wordCount,
     tocUrl: (tocUrl != null && tocUrl.isNotEmpty) ? tocUrl : this.tocUrl,
+    ruleVariables: ruleVariables ?? this.ruleVariables,
   );
 }
 
@@ -137,9 +143,12 @@ class LegadoChapterItem {
     required this.url,
     this.isVolume = false,
     this.isVip = false,
+    this.isPay = false,
     this.nextChapterUrl = '',
     this.wraparoundUrl = '',
     this.sharedUrlOccurrence = 0,
+    this.bookVariables = const {},
+    this.ruleVariables = const {},
   });
 
   final int index;
@@ -147,6 +156,11 @@ class LegadoChapterItem {
   final String url;
   final bool isVolume;
   final bool isVip;
+  final bool isPay;
+
+  /// Keep page defaults separate from the variables of this particular row.
+  final Map<String, String> bookVariables;
+  final Map<String, String> ruleVariables;
 
   /// Boundary for rules whose "next page" link points at the next chapter
   /// after the last page. Empty on the final chapter and standalone entries.
@@ -168,7 +182,17 @@ class LegadoChapterItem {
   }
 }
 
-typedef _TocRow = ({String title, String url, bool isVolume, bool isVip});
+typedef _TocRow = ({
+  String title,
+  String url,
+  bool isVolume,
+  bool isVip,
+  bool isPay,
+  Map<String, String> variables,
+});
+
+Map<String, String> _snapshot(Map<String, String> vars) =>
+    vars.isEmpty ? const {} : Map.unmodifiable(vars);
 
 /// Preserve rule order for both page-by-page links and lists of page links.
 /// Do not return a partial directory or chapter as a successful result.
@@ -279,14 +303,23 @@ class LegadoBookService {
   static const _tocCacheTtl = Duration(minutes: 5);
   static const _tocCacheMaxEntries = 6;
   static const _tocDiskCacheTtl = Duration(hours: 2);
-  static const _tocDiskCacheVersion = 2;
+  static const _tocDiskCacheVersion = 3;
   static const _tocDiskCacheMaxFiles = 12;
   final Map<String, ({List<LegadoChapterItem> chapters, DateTime cachedAt})>
   _tocCache = {};
   Future<Directory?>? _tocCacheDirFuture;
   // Detail scripts share a source-level JS session. A directory remains useful
   // offline, but cannot by itself authorize reuse of another book's session.
-  final _initializedBookUrls = <String, String>{};
+  final _initializedBooks =
+      <String, ({String url, Map<String, String> variables})>{};
+
+  Map<String, String> _bookVariables(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) {
+    final state = _initializedBooks[source.sourceKey];
+    return state?.url == book.bookUrl ? state!.variables : book.ruleVariables;
+  }
 
   // Persist only the search inputs. Resolve the current source's request
   // (including any dynamic headers and form fields) again on a cold start.
@@ -321,7 +354,7 @@ class LegadoBookService {
 
   void close() {
     _tocCache.clear();
-    _initializedBookUrls.clear();
+    _initializedBooks.clear();
     _tocCacheDirFuture = null;
     _http.close();
   }
@@ -333,6 +366,7 @@ class LegadoBookService {
     // TOC rules can read book metadata even when several books use one URL.
     // Include all extraction/pagination rules as well as the shared JS context.
     final variable = await _store.getSourceVariable(source.sourceKey);
+    final bookVariables = _bookVariables(source, book);
     final inputs = [
       source.sourceKey,
       book.scopedBookId,
@@ -342,6 +376,7 @@ class LegadoBookService {
       book.lastChapter,
       source.ruleToc?.toJson(),
       if (variable.isNotEmpty) variable,
+      if (bookVariables.isNotEmpty) bookVariables,
       source.jsLib,
       source.header,
       if (source.loginCheckJs.isNotEmpty) source.loginCheckJs,
@@ -421,7 +456,7 @@ class LegadoBookService {
       if (rows is! List || rows.isEmpty) return null;
       final out = <_TocRow>[];
       for (final row in rows) {
-        if (row is! List || row.length < 4) return null;
+        if (row is! List || row.length < 5) return null;
         final title = row[0];
         final url = row[1];
         if (title is! String || url is! String || url.isEmpty) return null;
@@ -430,6 +465,8 @@ class LegadoBookService {
           url: url,
           isVolume: row[2] == true,
           isVip: row[3] == true,
+          isPay: row[4] == true,
+          variables: const <String, String>{},
         ));
       }
       return out.isEmpty ? null : _orderedChapters(out);
@@ -447,12 +484,21 @@ class LegadoBookService {
       final dir = await _resolveTocCacheDirectory();
       if (dir == null) return;
       final file = File(p.join(dir.path, '$cacheKey.json'));
+      // A disk hit must never return chapter URLs without their runtime
+      // variables. Re-evaluate these catalogues after a cold start instead.
+      if (chapters.any(
+        (c) => c.ruleVariables.isNotEmpty || c.bookVariables.isNotEmpty,
+      )) {
+        if (await file.exists()) await file.delete();
+        return;
+      }
       final payload = jsonEncode({
         'v': _tocDiskCacheVersion,
         'key': cacheKey,
         'savedAt': DateTime.now().millisecondsSinceEpoch,
         'chapters': [
-          for (final c in chapters) [c.title, c.url, c.isVolume, c.isVip],
+          for (final c in chapters)
+            [c.title, c.url, c.isVolume, c.isVip, c.isPay],
         ],
       });
       final tmp = File(
@@ -617,7 +663,7 @@ class LegadoBookService {
               .trim()
               .replaceAll('{', '')
               .replaceAll('}', '');
-          sb.write(ctx.variables[k] ?? '');
+          sb.write(ctx.getVariable(k));
         } else if (inner.startsWith('@@')) {
           final v = await _rules.evalString(
             inner.substring(2),
@@ -697,7 +743,7 @@ class LegadoBookService {
         final inputs = Uri(queryParameters: {'key': keyword, 'page': '$page'});
         url = '$_directPost${inputs.query}';
       }
-      return _searchDetail(source, resp, url);
+      return _searchDetail(source, resp, url, ctx.variables);
     }
 
     final pattern = source.bookUrlPattern.trim();
@@ -726,55 +772,62 @@ class LegadoBookService {
       final detail = await detailBooks();
       if (detail.isNotEmpty) return detail;
     }
-    final elements = await _rules.evalElements(
-      rule.bookList,
-      content: resp.body,
-      ctx: ctx,
-    );
-    final items = <LegadoBookItem>[];
-    for (final el in elements) {
-      final name = await _rules.evalString(rule.name, content: el, ctx: ctx);
-      final bookUrl = await _rules.evalString(
-        rule.bookUrl,
-        content: el,
-        ctx: ctx,
-        isUrl: true,
-      );
-      if (name.isEmpty || bookUrl.isEmpty) continue;
-      items.add(
-        LegadoBookItem(
-          sourceUrl: source.sourceId,
-          sourceName: source.bookSourceName,
-          bookUrl: bookUrl,
-          name: name,
-          author: await _rules.evalString(rule.author, content: el, ctx: ctx),
-          intro: cleanLegadoIntro(
-            await _rules.evalString(rule.intro, content: el, ctx: ctx),
-          ),
-          kind: await _rules.evalString(rule.kind, content: el, ctx: ctx),
-          lastChapter: await _rules.evalString(
-            rule.lastChapter,
-            content: el,
-            ctx: ctx,
-          ),
-          coverUrl: await _rules.evalString(
-            rule.coverUrl,
-            content: el,
-            ctx: ctx,
-            isUrl: true,
-          ),
-          wordCount: await _rules.evalString(
-            rule.wordCount,
-            content: el,
-            ctx: ctx,
-          ),
-        ),
-      );
-    }
+    final items = await _bookRows(rule, ctx);
     if (items.isEmpty && resp.redirected && !hasDetailPattern) {
       return detailBooks();
     }
-    return mergeLegadoSearchBooks(items);
+    return items;
+  }
+
+  Future<List<LegadoBookItem>> _bookRows(
+    LegadoSearchRule rule,
+    LegadoJsContext page,
+  ) async {
+    // BookList deduplicates before reversing, so the first matching edition
+    // stays authoritative even on channels presented in reverse order.
+    final list = rule.bookList.trim();
+    final reverse = list.startsWith('-') && !list.startsWith('--');
+    final elements = await _rules.evalElements(
+      reverse ? list.substring(1).trim() : list,
+      content: page.content,
+      ctx: page,
+    );
+    final items = <LegadoBookItem>[];
+    for (final el in elements) {
+      final row = page.row();
+      Future<String> field(String rule, {bool isUrl = false}) =>
+          _rules.evalString(rule, content: el, ctx: row, isUrl: isUrl);
+      final name = await field(rule.name);
+      if (name.isEmpty) continue;
+      row.book['name'] = name;
+      final author = await field(rule.author);
+      row.book['author'] = author;
+      // The URL may depend on variables stored by the other metadata rules.
+      final kind = await field(rule.kind);
+      final words = await field(rule.wordCount);
+      final latest = await field(rule.lastChapter);
+      final intro = cleanLegadoIntro(await field(rule.intro));
+      final cover = await field(rule.coverUrl, isUrl: true);
+      final url = await field(rule.bookUrl, isUrl: true);
+      if (url.isEmpty) continue;
+      items.add(
+        LegadoBookItem(
+          sourceUrl: page.source.sourceId,
+          sourceName: page.source.bookSourceName,
+          bookUrl: url,
+          name: name,
+          author: author,
+          intro: intro,
+          kind: kind,
+          lastChapter: latest,
+          coverUrl: cover,
+          wordCount: words,
+          ruleVariables: _snapshot(row.variables),
+        ),
+      );
+    }
+    final books = mergeLegadoSearchBooks(items);
+    return reverse ? books.reversed.toList(growable: false) : books;
   }
 
   /// A search may have already delivered the detail document. Reuse it, so a
@@ -783,6 +836,7 @@ class LegadoBookService {
     LegadoBookSource source,
     LegadoHttpResponse response,
     String bookUrl,
+    Map<String, String> variables,
   ) => withSession(source, () async {
     final rule = source.ruleBookInfo;
     if (rule == null || rule.name.trim().isEmpty) {
@@ -793,6 +847,7 @@ class LegadoBookService {
       sourceName: source.bookSourceName,
       bookUrl: bookUrl,
       name: '',
+      ruleVariables: _snapshot(variables),
     );
     final ctx = _detailContext(source, book);
     final item = await _parseBookInfo(source, book, rule, ctx, response);
@@ -809,12 +864,13 @@ class LegadoBookService {
     String channelUrl, {
     int page = 1,
   }) async {
-    final re = source.ruleExplore;
-    final rs = source.ruleSearch;
-    final bookListRule = (re?.bookList.isNotEmpty ?? false)
-        ? re!.bookList
-        : (rs?.bookList ?? '');
-    if (bookListRule.isEmpty) {
+    // Both rule types use the same fields. Empty explore fields inherit
+    // the search defaults, including a missing list selector.
+    final rule = LegadoSearchRule.fromJson({
+      ...?source.ruleSearch?.toJson(),
+      ...?source.ruleExplore?.toJson(),
+    });
+    if (rule.bookList.trim().isEmpty) {
       throw StateError('书源「${source.bookSourceName}」未配置发现解析规则');
     }
     final ctx = LegadoJsContext(
@@ -823,73 +879,8 @@ class LegadoBookService {
       page: page,
     );
     final spec = await _prepareRequestSpec(channelUrl, ctx);
-    final resp = await _fetchPage(spec, ctx, '发现');
-
-    String pick(String? a, String? b) =>
-        (a != null && a.isNotEmpty) ? a : (b ?? '');
-
-    final elements = await _rules.evalElements(
-      bookListRule,
-      content: resp.body,
-      ctx: ctx,
-    );
-    final items = <LegadoBookItem>[];
-    for (final el in elements) {
-      final name = await _rules.evalString(
-        pick(re?.name, rs?.name),
-        content: el,
-        ctx: ctx,
-      );
-      final bookUrl = await _rules.evalString(
-        pick(re?.bookUrl, rs?.bookUrl),
-        content: el,
-        ctx: ctx,
-        isUrl: true,
-      );
-      if (name.isEmpty || bookUrl.isEmpty) continue;
-      items.add(
-        LegadoBookItem(
-          sourceUrl: source.sourceId,
-          sourceName: source.bookSourceName,
-          bookUrl: bookUrl,
-          name: name,
-          author: await _rules.evalString(
-            pick(re?.author, rs?.author),
-            content: el,
-            ctx: ctx,
-          ),
-          intro: cleanLegadoIntro(
-            await _rules.evalString(
-              pick(re?.intro, rs?.intro),
-              content: el,
-              ctx: ctx,
-            ),
-          ),
-          kind: await _rules.evalString(
-            pick(re?.kind, rs?.kind),
-            content: el,
-            ctx: ctx,
-          ),
-          lastChapter: await _rules.evalString(
-            pick(re?.lastChapter, rs?.lastChapter),
-            content: el,
-            ctx: ctx,
-          ),
-          coverUrl: await _rules.evalString(
-            pick(re?.coverUrl, rs?.coverUrl),
-            content: el,
-            ctx: ctx,
-            isUrl: true,
-          ),
-          wordCount: await _rules.evalString(
-            pick(re?.wordCount, rs?.wordCount),
-            content: el,
-            ctx: ctx,
-          ),
-        ),
-      );
-    }
-    return mergeLegadoSearchBooks(items);
+    await _fetchPage(spec, ctx, '发现');
+    return _bookRows(rule, ctx);
   }
 
   /// Fetch and enrich book details (`ruleBookInfo`), including optional `tocUrl`.
@@ -928,11 +919,12 @@ class LegadoBookService {
 
   LegadoJsContext _detailContext(LegadoBookSource source, LegadoBookItem book) {
     if (source.needsBookInitialization) {
-      _initializedBookUrls.remove(source.sourceKey);
+      _initializedBooks.remove(source.sourceKey);
     }
     return LegadoJsContext(
       source: source,
       baseUrl: book.bookUrl,
+      variables: Map.of(book.ruleVariables),
       book: {
         'name': book.name,
         'author': book.author,
@@ -987,7 +979,13 @@ class LegadoBookService {
 
     final rename = canReName && rule.canReName.trim().isNotEmpty;
     final name = await safeEval(rule.name);
+    if (name.isNotEmpty && (rename || book.name.isEmpty)) {
+      ctx.book['name'] = name;
+    }
     final author = await safeEval(rule.author);
+    if (author.isNotEmpty && (rename || book.author.isEmpty)) {
+      ctx.book['author'] = author;
+    }
     final info = book.copyWith(
       name: rename || book.name.isEmpty ? name : book.name,
       author: rename || book.author.isEmpty ? author : book.author,
@@ -997,9 +995,13 @@ class LegadoBookService {
       coverUrl: await safeEval(rule.coverUrl, isUrl: true),
       wordCount: await safeEval(rule.wordCount),
       tocUrl: await resolveToc(),
+      ruleVariables: _snapshot(ctx.variables),
     );
     if (source.needsBookInitialization) {
-      _initializedBookUrls[source.sourceKey] = book.bookUrl;
+      _initializedBooks[source.sourceKey] = (
+        url: book.bookUrl,
+        variables: info.ruleVariables,
+      );
     }
     return info;
   }
@@ -1036,7 +1038,10 @@ class LegadoBookService {
 
   // Assign indices and deterministic IDs only after merging all pages.
   // Use the same pass on disk restore to retain next-chapter boundaries.
-  static List<LegadoChapterItem> _orderedChapters(List<_TocRow> ordered) {
+  static List<LegadoChapterItem> _orderedChapters(
+    List<_TocRow> ordered, {
+    Map<String, String> bookVariables = const {},
+  }) {
     final seen = <String>{};
     final shared = <String>{};
     for (final row in ordered) {
@@ -1057,6 +1062,9 @@ class LegadoBookService {
         url: row.url,
         isVolume: row.isVolume,
         isVip: row.isVip,
+        isPay: row.isPay,
+        bookVariables: bookVariables,
+        ruleVariables: row.variables,
         nextChapterUrl: next < ordered.length ? ordered[next].url : '',
         wraparoundUrl:
             next == ordered.length &&
@@ -1078,7 +1086,7 @@ class LegadoBookService {
 
   static bool _enabledFlag(String value) {
     final text = value.trim().toLowerCase();
-    return text.isNotEmpty && text != 'false' && text != '0' && text != 'null';
+    return !const {'', 'false', 'no', 'not', '0', '0.0', 'null'}.contains(text);
   }
 
   bool _enabledInStore(LegadoBookSource source) =>
@@ -1111,7 +1119,8 @@ class LegadoBookService {
     final hasChapterUrl = rule.chapterUrl.trim().isNotEmpty;
     final pages = _PageQueue(startUrl, '目录');
     final wasEnabled = _enabledInStore(source);
-    final variables = <String, String>{};
+    final defaults = _bookVariables(source, book);
+    final variables = Map.of(defaults);
     final preUpdate = rule.preUpdateJs.trim();
     // Older app rules used result to transform each fetched page. A regular
     // preUpdateJs prepares variables before the first directory request.
@@ -1173,40 +1182,6 @@ class LegadoBookService {
         content: body,
         ctx: ctx,
       );
-      for (final el in elements) {
-        final title = await _rules.evalString(
-          rule.chapterName,
-          content: el,
-          ctx: ctx,
-        );
-        if (title.isEmpty) continue;
-        final volume =
-            rule.isVolume.isNotEmpty &&
-            _enabledFlag(
-              await _rules.evalString(rule.isVolume, content: el, ctx: ctx),
-            );
-        final url = await _rules.evalString(
-          rule.chapterUrl,
-          content: el,
-          ctx: ctx,
-          isUrl: true,
-        );
-        if (!volume && hasChapterUrl && url.isEmpty) continue;
-        final vip =
-            rule.isVip.isNotEmpty &&
-            _enabledFlag(
-              await _rules.evalString(rule.isVip, content: el, ctx: ctx),
-            );
-        rows.add((
-          title: title,
-          url: volume
-              ? 'volume://${rows.length}'
-              : (url.isEmpty ? fallbackUrl : url),
-          isVolume: volume,
-          isVip: vip,
-        ));
-      }
-
       if (pages.discoverNext && rule.nextTocUrl.trim().isNotEmpty) {
         final nextUrls = await _rules.evalStringList(
           rule.nextTocUrl,
@@ -1215,6 +1190,51 @@ class LegadoBookService {
           isUrl: true,
         );
         pages.addAll(nextUrls.where((url) => !directPost || url != resp.url));
+      }
+      for (final el in elements) {
+        final row = ctx.row(isChapter: true);
+        final title = await _rules.evalString(
+          rule.chapterName,
+          content: el,
+          ctx: row,
+        );
+        if (title.isEmpty) continue;
+        row.chapter['title'] = title;
+        final url = await _rules.evalString(
+          rule.chapterUrl,
+          content: el,
+          ctx: row,
+          isUrl: true,
+        );
+        row.chapter['url'] = url;
+        final volume =
+            rule.isVolume.isNotEmpty &&
+            _enabledFlag(
+              await _rules.evalString(rule.isVolume, content: el, ctx: row),
+            );
+        row.chapter['isVolume'] = volume;
+        if (!volume && hasChapterUrl && url.isEmpty) continue;
+        final vip =
+            rule.isVip.isNotEmpty &&
+            _enabledFlag(
+              await _rules.evalString(rule.isVip, content: el, ctx: row),
+            );
+        row.chapter['isVip'] = vip;
+        final paid =
+            rule.isPay.isNotEmpty &&
+            _enabledFlag(
+              await _rules.evalString(rule.isPay, content: el, ctx: row),
+            );
+        rows.add((
+          title: title,
+          url: volume
+              ? 'volume://${rows.length}'
+              : (url.isEmpty ? fallbackUrl : url),
+          isVolume: volume,
+          isVip: vip,
+          isPay: paid,
+          variables: _snapshot(row.variables),
+        ));
       }
     }
 
@@ -1227,8 +1247,12 @@ class LegadoBookService {
         if (row.isVolume || !hasChapterUrl || seen.add(row.url)) row,
     ];
     final ordered = unique.reversed.toList(growable: false);
+    final tocVariables = _snapshot({
+      for (final entry in variables.entries)
+        if (defaults[entry.key] != entry.value) entry.key: entry.value,
+    });
     if (rule.formatJs.trim().isEmpty || ordered.isEmpty) {
-      return _orderedChapters(ordered);
+      return _orderedChapters(ordered, bookVariables: tocVariables);
     }
     final titles = await _js.formatChapterTitles(rule.formatJs, [
       for (var i = 0; i < ordered.length; i++)
@@ -1238,6 +1262,7 @@ class LegadoBookService {
           'url': ordered[i].url,
           'isVolume': ordered[i].isVolume,
           'isVip': ordered[i].isVip,
+          'isPay': ordered[i].isPay,
         },
     ]);
     return _orderedChapters([
@@ -1247,8 +1272,10 @@ class LegadoBookService {
           url: ordered[i].url,
           isVolume: ordered[i].isVolume,
           isVip: ordered[i].isVip,
+          isPay: ordered[i].isPay,
+          variables: ordered[i].variables,
         ),
-    ]);
+    ], bookVariables: tocVariables);
   }
 
   /// Fetch chapter text (`ruleContent`), following `nextContentUrl` pagination
@@ -1275,7 +1302,8 @@ class LegadoBookService {
     final wasEnabled = _enabledInStore(source);
     final requiresSetup = source.needsBookInitialization;
     bool contextChanged() =>
-        requiresSetup && _initializedBookUrls[source.sourceKey] != book.bookUrl;
+        requiresSetup &&
+        _initializedBooks[source.sourceKey]?.url != book.bookUrl;
     if (contextChanged()) await bookInfo(source, book);
 
     final pages = _PageQueue(
@@ -1290,7 +1318,11 @@ class LegadoBookService {
     );
     final parts = <String>[];
     var resolvedTitle = chapter.title;
-    final variables = <String, String>{};
+    final variables = Map.of(chapter.ruleVariables);
+    final bookVariables = {
+      ..._bookVariables(source, book),
+      ...chapter.bookVariables,
+    };
     LegadoJsContext? firstContext;
 
     while (pages.hasNext) {
@@ -1300,15 +1332,20 @@ class LegadoBookService {
         baseUrl: nextUrl,
         page: pages.page,
         variables: variables,
+        bookVariables: bookVariables,
         book: {
           'name': book.name,
           'author': book.author,
           'bookUrl': book.bookUrl,
+          'tocUrl': book.tocUrl,
         },
         chapter: {
           'title': chapter.title,
           'url': chapter.url,
           'index': chapter.index,
+          'isVolume': chapter.isVolume,
+          'isVip': chapter.isVip,
+          'isPay': chapter.isPay,
           'nextChapterUrl': chapter.nextChapterUrl,
         },
       );

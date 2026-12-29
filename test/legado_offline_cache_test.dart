@@ -17,6 +17,7 @@ import 'package:fqapp/services/chapter_download.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/download_manager.dart';
 import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/legado_cache_batch.dart';
 import 'package:fqapp/services/legado_cache_queue.dart';
 import 'package:fqapp/services/legado_http_client.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
@@ -25,6 +26,7 @@ import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/legado_cache_sheet.dart';
+import 'package:fqapp/widgets/shelf/shelf_book_edit_sheet.dart';
 
 import 'support/fakes.dart';
 
@@ -232,6 +234,144 @@ void main() {
     await _press(tester, '后续 1 章');
     expect(service.requests, [4]);
     expect(WholeBookDownload.taskForBook(id)!.value.total, 1);
+  });
+
+  testWidgets('书架单书菜单只读本地，窄屏大字下可查看进度、暂停并继续同一任务', (tester) async {
+    final memory = MemoryChapterCache();
+    final item = LegadoReaderBridge.toShelfMediaItem(_source, _book);
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    ShelfQuickAction? action;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                action = await showShelfBookQuickActions(
+                  context,
+                  item: item,
+                  pinned: false,
+                  cache: memory,
+                  readingText: '第2章 · 共3章',
+                );
+              },
+              child: const Text('操作'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await _press(tester, '操作');
+    expect(find.text('第2章 · 共3章'), findsOneWidget);
+    expect(find.text('离线测试'), findsOneWidget);
+    expect(find.text('尚未缓存'), findsOneWidget);
+    expect(find.byTooltip('编辑封面'), findsOneWidget);
+    expect(find.text('换源'), findsOneWidget);
+    expect(find.text('查更'), findsOneWidget);
+    expect(service.requests, isEmpty);
+    final pending = service.pending[4] = Completer<void>();
+    final task = LegadoCacheBatch.start(
+      source: _source,
+      book: _book,
+      chapters: _toc,
+      chapterIds: [_toc[4].chapterId],
+      cache: memory,
+      service: service,
+    );
+    await tester.pumpAndSettle();
+    const toggle = Key('shelf-cache-toggle');
+    await tester.ensureVisible(find.byKey(toggle));
+    await tester.tap(find.byKey(toggle));
+    await tester.pumpAndSettle();
+    expect(task.value.paused, isTrue);
+    expect(find.text('已暂停 · 0/1 章'), findsOneWidget);
+    await sources.setEnabled(_source.sourceId, false);
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(find.byKey(toggle)).onPressed, isNull);
+    await sources.setEnabled(_source.sourceId, true);
+    pending.complete();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(toggle));
+    await tester.pumpAndSettle();
+    expect(task.value.isCompleted, isTrue);
+    expect(WholeBookDownload.taskForBook(id), same(task));
+    expect(find.text('已缓存 1 章'), findsOneWidget);
+    await _press(tester, '缓存');
+    expect(action, ShelfQuickAction.cacheChapters);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('从书架按历史定位，绕过分卷并缓存后续章节，停用时不联网', (tester) async {
+    final memory = MemoryChapterCache();
+    await completeReaderIo(tester, () async {
+      await LibraryStore.instance.init();
+      await LegadoReaderBridge.rememberBook(_source, _book);
+      await LibraryStore.instance.addHistory({
+        'id': id,
+        'bookId': id,
+        'kind': 'book',
+        'episode': 1,
+        'title': _book.name,
+        'chapterId': _toc[3].chapterId,
+      });
+    });
+    final item = LegadoReaderBridge.toShelfMediaItem(_source, _book);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showShelfLegadoCacheSheet(
+                context,
+                item: item,
+                service: service,
+                cache: memory,
+              ),
+              child: const Text('书架缓存'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await _press(tester, '书架缓存');
+    expect(find.text('当前第 2 章 · 第二章'), findsOneWidget);
+    await _press(tester, '后续 1 章');
+    expect(service.requests, [4]);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await sources.setEnabled(_source.sourceId, false);
+    await _press(tester, '书架缓存');
+    expect(find.textContaining('原书源已停用'), findsOneWidget);
+    expect(service.requests, [4]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('新增缓存保留全目录，按指定 ID 处理非连续章节，不按位置猜测缺失章节', (tester) async {
+    final memory = MemoryChapterCache();
+    ChapterDownload start(List<String> ids) => LegadoCacheBatch.start(
+      source: _source,
+      book: _book,
+      chapters: _toc,
+      chapterIds: ids,
+      service: service,
+      cache: memory,
+    );
+    expect(() => start(['missing']), throwsStateError);
+    expect(
+      () => start([_toc[1].chapterId, _toc[1].chapterId]),
+      throwsStateError,
+    );
+    final task = start([_toc[4].chapterId, _toc[1].chapterId]);
+    expect(() => start([_toc[3].chapterId]), throwsStateError);
+    await tester.pump();
+    expect(task.value.isCompleted, isTrue);
+    expect(service.requests, [4, 1]);
+    expect(memory.catalogs[id]!.chapters, hasLength(3));
+    expect(memory.pinned[id], {_toc[4].chapterId, _toc[1].chapterId});
   });
 
   test('分卷标题保留在目录中，正文请求使用原始章节和分页边界', () async {

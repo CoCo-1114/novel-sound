@@ -25,6 +25,7 @@ import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/legado_switch.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
+import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_characters.dart';
 import 'package:fqapp/services/reader_source_anchor.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
@@ -63,6 +64,18 @@ LegadoBookItem book(LegadoBookSource s) => LegadoBookItem(
 final first = source('甲书库', 'https://first.test');
 final second = source('乙书库', 'https://second.test');
 
+Future<void> _pumpSwitchReader(WidgetTester tester, Widget widget) async {
+  await pumpReaderWidget(tester, widget);
+  // Every ReaderPage loads the bookmark ribbon, even on a failed chapter.
+  // Finish the shared queue before this test's clock and Hive box go away.
+  addTearDown(
+    () => completeReaderIo(
+      tester,
+      ReaderBookmarkStore.instance.drainWritesForTesting,
+    ),
+  );
+}
+
 // A route can be idle while history or chapter data is being saved to Hive.
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   final timer = Stopwatch()..start();
@@ -72,6 +85,12 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
       () => Future<void>.delayed(const Duration(milliseconds: 10)),
     );
     await tester.pump(const Duration(milliseconds: 50));
+  }
+  if (finder.evaluate().isEmpty) {
+    final visible = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.data);
+    fail('等待 $finder 超时，当前页面文本：${visible.join("、")}');
   }
   await pumpReaderAndSettle(tester);
   expect(finder, findsOneWidget);
@@ -476,6 +495,7 @@ void main() {
     // Both the chapter and history boxes were written from the widget clock.
     // Keep that clock running while Hive flushes the real file handles.
     await completeReaderIo(tester, () async {
+      await ReaderBookmarkStore.instance.drainWritesForTesting();
       await cache.closeForTesting();
       await Hive.close();
     });
@@ -568,11 +588,17 @@ void main() {
     Navigator.of(context).pop();
     await tester.pumpAndSettle();
     await closed;
+    late final CachedBook? catalogue;
+    late final String? chapter;
+    late final Map<String, dynamic>? progress;
     await completeReaderIo(tester, () async {
-      expect((await cache.savedCatalogue(id))!.toMap(), cached.toMap());
-      expect(await cache.read(bookId: id, chapterId: chapterId), '已下载的旧正文');
-      expect((await library.historyEntry(id))!['chapterId'], 'old-only');
+      catalogue = await cache.savedCatalogue(id);
+      chapter = await cache.read(bookId: id, chapterId: chapterId);
+      progress = await library.historyEntry(id);
     });
+    expect(catalogue!.toMap(), cached.toMap());
+    expect(chapter, '已下载的旧正文');
+    expect(progress!['chapterId'], 'old-only');
   });
 
   test('候选持久化后重新过滤停用、删除及不同作者版本', () async {
@@ -601,7 +627,7 @@ void main() {
     });
     final original = book(first);
     final actions = <String>[];
-    await pumpReaderWidget(
+    await _pumpSwitchReader(
       tester,
       MaterialApp(
         home: ReaderPage(
@@ -671,7 +697,7 @@ void main() {
       tester,
       () => LegadoCandidates.save(original, [target]),
     );
-    await pumpReaderWidget(
+    await _pumpSwitchReader(
       tester,
       MaterialApp(theme: ThemeData.dark(), home: const Scaffold()),
     );
@@ -780,7 +806,7 @@ void main() {
             'progress': 0.6,
           });
         });
-        await pumpReaderWidget(
+        await _pumpSwitchReader(
           tester,
           MaterialApp(
             home: LegadoBookDetailPage(
@@ -832,6 +858,9 @@ void main() {
         expect(targetReads, 1);
         final migrated = (await library.historyEntry(target.scopedBookId))!;
         expect(migrated['episode'], 2);
+        expect(library.historySnapshot().map((entry) => entry['id']), [
+          target.scopedBookId,
+        ]);
         if (fromReader) {
           expect(migrated['textOffset'], '第二章 风\n$otherPrefix'.length);
         }

@@ -11,6 +11,34 @@ typedef ReaderSourceAnchor = ({
 /// Text-only source preview. Offsets follow ReaderChapterLayout's v2 history
 /// coordinates, including the synthetic title, separators and hidden title gap.
 class ReaderSourcePreview {
+  /// Shelf and detail switches do not have a mounted reader layout. Rebuild
+  /// the source coordinate from the cached chapter, including title gaps.
+  static ReaderSourceAnchor? anchorAt(
+    String title,
+    ChapterContent content,
+    int offset,
+  ) {
+    final body = content.readingBody(title, removeSameTitle: true);
+    final paragraphs = body.blocks.map((b) => b.readerText).toList();
+    var source = title.isEmpty ? 0 : title.length + 1;
+    var joined = 0;
+    for (final (i, paragraph) in paragraphs.indexed) {
+      source += body.sourceGapBefore(i);
+      if (offset >= source && offset < source + paragraph.length) {
+        final text = paragraphs.join();
+        final index = joined + offset - source;
+        return (
+          before: text.substring((index - 48).clamp(0, index), index),
+          after: text.substring(index, (index + 48).clamp(index, text.length)),
+          removeSameTitle: true,
+        );
+      }
+      source += paragraph.length + 1;
+      joined += paragraph.length;
+    }
+    return null;
+  }
+
   ReaderSourcePreview(String title, String text, {ReaderSourceAnchor? anchor}) {
     final body = ChapterContent.fromPlainText(
       text,

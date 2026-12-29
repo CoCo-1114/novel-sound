@@ -53,6 +53,18 @@ class LegadoBookSource {
   String get sourceId => variantName == null
       ? bookSourceUrl
       : jsonEncode([bookSourceUrl, variantName]);
+
+  /// Persisted login and cookie state belongs to a single web origin.
+  bool sharesOrigin(Uri? target) {
+    final source = Uri.tryParse(bookSourceUrl);
+    return source != null &&
+        target != null &&
+        target.host.isNotEmpty &&
+        source.scheme == target.scheme &&
+        source.host == target.host &&
+        source.port == target.port;
+  }
+
   final String bookSourceGroup;
 
   /// `0` = text novel, `1` = audio, `2` = image/comic, `3` = file.
@@ -120,6 +132,7 @@ class LegadoBookSource {
     return rule.init.trim().isNotEmpty ||
         rule.toJson().values.whereType<String>().any(
           (value) =>
+              value.toLowerCase().contains('@put:') ||
               value.contains('@js:') ||
               value.toLowerCase().contains('<js>') ||
               value.contains('{{'),

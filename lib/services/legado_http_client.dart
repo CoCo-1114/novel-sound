@@ -698,16 +698,8 @@ class LegadoHttpClient {
     if (_closed) throw StateError('书源请求已关闭');
     // A source may explicitly request a separate API or image host. Keep its
     // URL-specific headers but never mix two origins in the saved state.
-    final sourceUri = source == null
-        ? null
-        : Uri.tryParse(source.bookSourceUrl);
     final useSourceState =
-        source != null &&
-        allowSourceHeaders &&
-        sourceUri != null &&
-        sourceUri.scheme == uri.scheme &&
-        sourceUri.host == uri.host &&
-        sourceUri.port == uri.port;
+        source != null && allowSourceHeaders && source.sharesOrigin(uri);
     if (useSourceState) {
       try {
         final loginHdr = await _store.getLoginHeader(source.sourceKey);

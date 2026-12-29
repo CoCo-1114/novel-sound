@@ -443,6 +443,32 @@ void main() {
     expect(select('class.js-novel-text@tag.p@text'), '第一 段！\n第二段 续');
   });
 
+  test('@html 折叠行内标签间的排版换行，保留块、显式换行和预排版', () async {
+    const html =
+        '<div class="body"><h1>标题</h1>\r\n'
+        '<span>甲</span> \r\n\t<b>乙</b><i>丙</i><br>'
+        '<span>丁</span>\n<p>戊</p>'
+        '<pre><span>己</span>\n<span>庚</span></pre></div>';
+    final service = _service(
+      (_) async => http.Response.bytes(
+        utf8.encode(html),
+        200,
+        headers: {'content-type': 'text/html; charset=utf-8'},
+      ),
+    );
+    final source = _source.copyWith(
+      ruleContent: const LegadoContentRule(content: '.body@html'),
+    );
+    final result = await service.content(source, _book, _chapter);
+    expect(result.paragraphs, ['标题', '甲 乙丙', '丁', '戊', '己', '庚']);
+    final original = service.ruleEngine.evalStringSync(
+      '.body@all',
+      content: html,
+      baseUrl: _base,
+    );
+    expect(original, contains('</span> \n\t<b>'));
+  });
+
   test('源正文保留行内 BOM，显示时再等长替换，控制字符仍被清理', () async {
     final service = _service(
       (_) async => _json({'body': '甲\ufeff乙\u0001丙\n丁\u200b戊'}),

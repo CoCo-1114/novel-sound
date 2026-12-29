@@ -1295,6 +1295,35 @@ class LegadoRuleEngine {
     return out.toString().trim();
   }
 
+  static final _inlineTag = RegExp(
+    r'^(?:a|abbr|b|bdi|bdo|cite|code|del|em|font|i|ins|label|mark|q|ruby|'
+    r's|small|span|strong|sub|sup|time|u|var)$',
+  );
+  static final _indent = RegExp(r'^[ \t\r\n\f]+$');
+
+  // Jsoup serializes indentation between inline siblings as one space.
+  // Leaving a newline here would create a paragraph when stripping the tags.
+  static void _collapseInlineIndent(dom.Element root) {
+    if (root.localName == 'pre' || root.localName == 'textarea') return;
+    bool inline(dom.Node n) =>
+        n is dom.Element && _inlineTag.hasMatch(n.localName ?? '');
+    final nodes = root.nodes;
+    for (var i = 0; i < nodes.length; i++) {
+      final node = nodes[i];
+      if (node is dom.Element) {
+        _collapseInlineIndent(node);
+      } else if (node is dom.Text &&
+          i > 0 &&
+          i + 1 < nodes.length &&
+          node.data.contains('\n') &&
+          _indent.hasMatch(node.data) &&
+          inline(nodes[i - 1]) &&
+          inline(nodes[i + 1])) {
+        node.data = ' ';
+      }
+    }
+  }
+
   String _extractFromElement(dom.Element el, String extractor) {
     final lower = extractor.toLowerCase();
     switch (lower) {
@@ -1311,12 +1340,14 @@ class LegadoRuleEngine {
       case 'html':
         // The document is cached and subsequent rules may still need scripts.
         if (el.querySelector('script,style') == null) {
-          return el.innerHtml.trim();
+          final html = el.innerHtml.trim();
+          if (!html.contains('\n')) return html;
         }
         final copy = el.clone(true);
         for (final node in copy.querySelectorAll('script,style')) {
           node.remove();
         }
+        _collapseInlineIndent(copy);
         return copy.innerHtml.trim();
       case 'all':
         return el.outerHtml.trim();

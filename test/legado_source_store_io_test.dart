@@ -12,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/pages/legado_source_manager_page.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/legado_source_io.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 
@@ -212,6 +214,52 @@ void main() {
     },
   );
 
+  testWidgets(
+    'M3 source filters distinguish no matches and restore both query and group',
+    (t) async {
+      t.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(320, 800);
+      addTearDown(t.view.reset);
+      final store = LegadoSourceStore.instance;
+      await store.upsertAll(LegadoBookSource.parseJsonText(sampleJsonArray));
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.dark,
+            style: AppThemeStyle.expressive,
+          ),
+          home: const LegadoSourceManagerPage(),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.drag(find.byType(ListView).first, const Offset(-1500, 0));
+      await t.pumpAndSettle();
+      await t.tap(find.text('精选'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), '不存在');
+      await t.pumpAndSettle();
+      expect(find.text('没有符合筛选条件的书源'), findsOneWidget);
+      await t.tap(find.text('重置筛选'));
+      await t.pumpAndSettle();
+      expect(find.text('全部').hitTestable(), findsOneWidget);
+      expect(find.text('社区测试源A'), findsOneWidget);
+      expect(find.text('失效测试源B'), findsOneWidget);
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(highContrast: true);
+      await t.pumpAndSettle();
+      expect(
+        t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '全部')).selected,
+        isTrue,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
   testWidgets(
     'LegadoSourceManagerPage batch-validates and disables failed sources',
     (tester) async {

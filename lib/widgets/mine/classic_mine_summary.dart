@@ -138,7 +138,10 @@ class _ReadingWeek extends StatelessWidget {
       color: palette.muted,
       fontWeight: FontWeight.w500,
     );
-    final largeType = MediaQuery.textScalerOf(context).scale(14) > 19;
+    final m3 = palette.builtInExpressive;
+    final largeType =
+        MediaQuery.textScalerOf(context).scale(14) > 19 ||
+        (m3 && MediaQuery.sizeOf(context).width < 350);
     final title = TextStyle(
       color: palette.ink,
       fontSize: 17,
@@ -158,7 +161,12 @@ class _ReadingWeek extends StatelessWidget {
         child: Text(
           value,
           key: index == 0 ? const ValueKey('mine-today-minutes') : null,
-          style: title,
+          style: m3 && index == 0
+              ? title.copyWith(
+                  color: palette.accentText,
+                  fontWeight: FontWeight.w700,
+                )
+              : title,
         ),
       );
       if (largeType) {
@@ -189,7 +197,11 @@ class _ReadingWeek extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(homeGutter, 6, homeGutter, 0),
       child: SurfacePanel(
-        radius: palette.isExpressive ? 28 : 18,
+        radius: m3
+            ? 20
+            : palette.isExpressive
+            ? 28
+            : 18,
         ink: true,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 2, 16, 15),
@@ -198,18 +210,35 @@ class _ReadingWeek extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Expanded(child: Text('本周', style: label)),
+                  Expanded(
+                    child: Text(
+                      '本周',
+                      style: m3
+                          ? label.copyWith(
+                              color: palette.ink,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            )
+                          : label,
+                    ),
+                  ),
                   TextButton(
                     key: const ValueKey('mine-open-statistics'),
                     onPressed: onOpen,
                     style: TextButton.styleFrom(
-                      foregroundColor: palette.muted,
+                      foregroundColor: m3 ? palette.accentText : palette.muted,
+                      minimumSize: m3 ? const Size(48, 48) : null,
                       padding: EdgeInsets.zero,
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text('阅读统计', style: label),
+                        Text(
+                          '阅读统计',
+                          style: m3
+                              ? label.copyWith(color: palette.accentText)
+                              : label,
+                        ),
                         const SizedBox(width: 3),
                         const Icon(LucideIcons.chevron_right, size: 15),
                       ],

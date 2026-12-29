@@ -329,7 +329,8 @@ void main() {
         expect(t.getBottomRight(fab).dy, lessThanOrEqualTo(736));
         await t.tap(fab);
         await t.pumpAndSettle();
-        expect(find.text('离线缓存').hitTestable(), findsOneWidget);
+        expect(find.text('分类与分组').hitTestable(), findsOneWidget);
+        expect(find.text('书城搜索').hitTestable(), findsOneWidget);
         await t.tap(find.text('导入图书').hitTestable());
         await t.pumpAndSettle();
         expect(find.text('导入本地书籍'), findsOneWidget);
@@ -340,6 +341,23 @@ void main() {
         expect(fab, findsNothing);
       },
     );
+
+    testWidgets('reduced motion retains shelf quick actions', (t) async {
+      await _pumpLibrary(
+        t,
+        style: AppThemeStyle.expressive,
+        reduce: true,
+        size: const Size(320, 800),
+        textScaler: const TextScaler.linear(2),
+      );
+      await t.tap(find.byKey(const Key('shelf-quick-menu')));
+      await t.pumpAndSettle();
+      expect(find.text('分类与分组').hitTestable(), findsOneWidget);
+      expect(find.text('书城搜索').hitTestable(), findsOneWidget);
+      await t.tap(find.text('导入图书').hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('导入本地书籍'), findsOneWidget);
+    });
 
     testWidgets('Expressive shelf keeps batch selection on the card', (
       t,
@@ -848,6 +866,7 @@ Future<void> _pumpLibrary(
   Size size = const Size(400, 900),
   AppThemeStyle style = AppThemeStyle.classic,
   TextScaler? textScaler,
+  bool reduce = false,
 }) async {
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -872,7 +891,7 @@ Future<void> _pumpLibrary(
         data: MediaQuery.of(context).copyWith(
           size: size,
           textScaler: textScaler,
-          disableAnimations: style != AppThemeStyle.expressive,
+          disableAnimations: reduce || style != AppThemeStyle.expressive,
         ),
         child: child!,
       ),

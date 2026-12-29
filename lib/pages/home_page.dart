@@ -160,7 +160,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// Cached slivers capture geometry/props as well as data. Include the
   /// interpolated radius so AnimatedTheme cannot leave a halfway value cached.
-  (AppThemeStyle, bool, double)? _presentationKey;
+  (AppThemeStyle, bool, double, bool)? _presentationKey;
 
   /// Item keys whose entrance animation already played. A sliver disposes the
   /// children that leave its cache extent, so without this each scroll back up
@@ -282,6 +282,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       tokens.style,
       tokens.showDecorativeCodes,
       tokens.coverRadius,
+      HomePalette.of(context).useExpressiveLayout(context),
     );
     if (_presentationKey != presentationKey) {
       _presentationKey = presentationKey;
@@ -1087,10 +1088,19 @@ class _HomePageState extends ConsumerState<HomePage> {
     final tokens = AppStyleTokens.of(context);
     final classic = tokens.isClassic;
     final radius = classic ? 12.0 : tokens.coverRadius;
+    final titleSize = HomePalette.of(context).useExpressiveLayout(context)
+        ? 14.0
+        : classic
+        ? 15.0
+        : homeCardTitleSize;
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: homeGutter),
       sliver: SliverGrid(
-        gridDelegate: homeShelfDelegate(context, gridWidth),
+        gridDelegate: homeShelfDelegate(
+          context,
+          gridWidth,
+          titleSize: titleSize,
+        ),
         delegate: SliverChildBuilderDelegate((context, index) {
           final item = entries[index];
           final coverTag = (
@@ -1110,7 +1120,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               coverTag: coverTag,
               coverWidth: cardWidth,
               radius: radius,
-              titleSize: classic ? 15 : homeCardTitleSize,
+              titleSize: titleSize,
               archiveCode: classic ? null : homeFileCode(item),
               onTap: () => _openItem(item, coverTag: coverTag),
             ),

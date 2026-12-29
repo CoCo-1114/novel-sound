@@ -5,7 +5,7 @@ import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
-import '../expressive/expressive_motion.dart';
+import '../home/home_design.dart';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -490,7 +490,8 @@ class _ReaderAppearanceSheetState
 
   /// Brightness: the old Material [Slider] plus 跟随系统. Dragging goes to the
   /// page immediately; release settles the device write and the last value.
-  bool get _expressive => !_reduceMotion && expressiveControls(context);
+  bool get _expressive =>
+      !_displayPreset.isEink && HomePalette.of(context).builtInExpressive;
 
   Widget _levelSlider({
     required Key key,

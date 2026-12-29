@@ -111,12 +111,74 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
       !_editing &&
       !_shelfSearchOpen &&
       !_importingBook &&
-      expressiveControls(context) &&
+      HomePalette.of(context).builtInExpressive &&
       MediaQuery.viewInsetsOf(context).bottom == 0;
 
   double _listClearance(int tab) {
     final base = _classicContentBottomInset(context);
     return base + (_showShelfMenu(tab) ? 72 : 0);
+  }
+
+  Widget _shelfQuickMenu() {
+    const key = Key('shelf-quick-menu');
+    const label = '书架快捷操作';
+    final items = [
+      M3EFabMenuItem(
+        icon: const Icon(LucideIcons.folder),
+        label: '分类与分组',
+        onPressed: _openCategorySheet,
+      ),
+      M3EFabMenuItem(
+        icon: const Icon(LucideIcons.search),
+        label: '书城搜索',
+        onPressed: _openSearch,
+      ),
+      M3EFabMenuItem(
+        icon: const Icon(LucideIcons.book_plus),
+        label: '导入图书',
+        onPressed: _importLocalBook,
+      ),
+    ];
+    // The spring-based FAB has no instantaneous mode. Keep the same actions.
+    if (!expressiveMotionEnabled(context)) {
+      final scheme = Theme.of(context).colorScheme;
+      return AppPopupMenuButton<M3EFabMenuItem>(
+        key: key,
+        tooltip: label,
+        onSelected: (item) => item.onPressed?.call(),
+        itemBuilder: (_) => [
+          for (final item in items)
+            PopupMenuItem(
+              value: item,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  item.icon,
+                  const SizedBox(width: 12),
+                  Flexible(child: Text(item.label)),
+                ],
+              ),
+            ),
+        ],
+        child: Material(
+          color: scheme.primaryContainer,
+          borderRadius: BorderRadius.circular(16),
+          child: SizedBox.square(
+            dimension: 56,
+            child: Icon(LucideIcons.plus, color: scheme.onPrimaryContainer),
+          ),
+        ),
+      );
+    }
+    return Tooltip(
+      message: label,
+      child: M3EFabMenu(
+        key: key,
+        size: M3EFabSize.regular,
+        icon: const Icon(LucideIcons.plus),
+        items: items,
+      ),
+    );
   }
 
   Widget _classicPage(BuildContext context) {
@@ -132,31 +194,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
                           _classicRootDockBottomGap +
                           ShellDockSpacing.of(context),
               ),
-              child: Tooltip(
-                message: '书架快捷操作',
-                child: M3EFabMenu(
-                  key: const Key('shelf-quick-menu'),
-                  size: M3EFabSize.regular,
-                  icon: const Icon(LucideIcons.plus),
-                  items: [
-                    M3EFabMenuItem(
-                      icon: const Icon(LucideIcons.download),
-                      label: '离线缓存',
-                      onPressed: _openCachedBooks,
-                    ),
-                    M3EFabMenuItem(
-                      icon: const Icon(LucideIcons.search),
-                      label: '书城搜索',
-                      onPressed: _openSearch,
-                    ),
-                    M3EFabMenuItem(
-                      icon: const Icon(LucideIcons.book_plus),
-                      label: '导入图书',
-                      onPressed: _importLocalBook,
-                    ),
-                  ],
-                ),
-              ),
+              child: _shelfQuickMenu(),
             )
           : null,
       body: ThemeBackdrop(
@@ -573,6 +611,20 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
   Widget _classicList(List<_ShelfCell> entries, int tab) {
     final palette = HomePalette.of(context);
     final separatedCards = palette.isMinimal || palette.isExpressive;
+    // historySnapshot is ordered by descending milliseconds; preserve its order
+    // and insert a heading only where the local calendar day changes.
+    final history = palette.builtInExpressive && tab == 1;
+    late final today = DateUtils.dateOnly(DateTime.now());
+    late final yesterday = DateUtils.addDaysToDate(today, -1);
+    String dayLabel(_ShelfEntry row) {
+      final time = row.readTime;
+      if (time == null || time <= 0 || time > 8640000000000000) return '更早';
+      final day = DateTime.fromMillisecondsSinceEpoch(time);
+      if (DateUtils.isSameDay(day, today)) return '今天';
+      if (DateUtils.isSameDay(day, yesterday)) return '昨天';
+      return '${day.year == today.year ? '' : '${day.year}年'}${day.month}月${day.day}日';
+    }
+
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
       key: PageStorageKey(_folderScrollKey('classic-shelf-list-$tab', tab)),
@@ -596,7 +648,12 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           key: ValueKey('shelf-list-${entry.selectionKey}'),
           item: entry.item,
           progressText: entry.readingText,
-          metaText: entry.metaText,
+          metaText:
+              palette.builtInExpressive &&
+                  tab == 2 &&
+                  entry.item.author.trim().isNotEmpty
+              ? '${bookshelfKindLabel(entry.item.kind)} · ${entry.metaText}'
+              : entry.metaText,
           progress: entry.progress,
           editing: _editing,
           selected: _selected.contains(entry.selectionKey),
@@ -606,7 +663,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           onLongPress: () => _longPress(entry),
         );
         if (!separatedCards) return card;
-        return ExpressiveSlide(
+        final slide = ExpressiveSlide(
           key: ValueKey('slide-$tab-${entry.selectionKey}'),
           inPager: true,
           enabled: !_editing && _tab == tab,
@@ -654,6 +711,32 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             ),
             child: card,
           ),
+        );
+        if (!history) return slide;
+        final label = dayLabel(entry);
+        final previous = index > 0 ? entries[index - 1] : null;
+        if (previous is _ShelfEntry && dayLabel(previous) == label) {
+          return slide;
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(4, index == 0 ? 0 : 8, 4, 8),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+            ),
+            slide,
+          ],
         );
       },
     );

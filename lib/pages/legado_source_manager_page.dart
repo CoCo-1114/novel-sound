@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../widgets/app_popup_menu.dart';
+import '../widgets/home/home_chip.dart';
+import '../widgets/home/home_design.dart';
 import '../widgets/expressive/expressive_motion.dart';
 import '../widgets/expressive/expressive_status.dart';
 import '../widgets/expressive/expressive_slide.dart';
@@ -42,6 +44,7 @@ class LegadoSourceManagerPage extends StatefulWidget {
 class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   final _store = LegadoSourceStore.instance;
   final _searchCtrl = TextEditingController();
+  final _groupsScroll = ScrollController();
 
   String _selectedGroup = '全部';
   bool _checking = false;
@@ -60,6 +63,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   @override
   void dispose() {
     _store.removeListener(_onChanged);
+    _groupsScroll.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -351,10 +355,29 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final expressive = expressiveControls(context);
-    final items = _filteredSources;
+    final palette = HomePalette.of(context);
+    final m3 = palette.builtInExpressive;
     final groups = <String>['全部', '已启用', '已禁用', ..._store.allGroups];
     if (!groups.contains(_selectedGroup)) {
       _selectedGroup = '全部';
+    }
+    final items = _filteredSources;
+    final noMatches = m3 && items.isEmpty && _store.sources.isNotEmpty;
+    Widget sourceActions(List<Widget> actions) => m3
+        ? Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: actions,
+            ),
+          )
+        : Row(mainAxisAlignment: MainAxisAlignment.end, children: actions);
+
+    void resetFilters() {
+      if (_groupsScroll.hasClients) _groupsScroll.jumpTo(0);
+      _searchCtrl.clear();
+      setState(() => _selectedGroup = '全部');
     }
 
     return Scaffold(
@@ -471,12 +494,21 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                 prefixIcon: const Icon(Icons.search, size: 20),
                 hintText: '筛选书源名称、域名或分组',
                 isDense: true,
+                filled: m3 ? true : null,
+                fillColor: m3 ? palette.searchBar : null,
+                enabledBorder: m3
+                    ? OutlineInputBorder(
+                        borderSide: BorderSide.none,
+                        borderRadius: BorderRadius.circular(16),
+                      )
+                    : null,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(m3 ? 16 : 12),
                 ),
                 suffixIcon: _searchCtrl.text.isEmpty
                     ? null
                     : IconButton(
+                        tooltip: m3 ? '清空搜索' : null,
                         icon: const Icon(Icons.clear, size: 18),
                         onPressed: () {
                           _searchCtrl.clear();
@@ -488,14 +520,23 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             ),
           ),
           SizedBox(
-            height: 44,
+            height: m3 ? 48 : 44,
             child: ListView.separated(
+              controller: m3 ? _groupsScroll : null,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               scrollDirection: Axis.horizontal,
               itemCount: groups.length,
               separatorBuilder: (_, _) => const SizedBox(width: 6),
               itemBuilder: (_, i) {
                 final g = groups[i];
+                if (palette.useExpressiveLayout(context)) {
+                  return HomeChip(
+                    label: g,
+                    selected: _selectedGroup == g,
+                    style: HomeChipStyle.inlineAccent,
+                    onTap: () => setState(() => _selectedGroup = g),
+                  );
+                }
                 return ChoiceChip(
                   label: Text(g),
                   selected: _selectedGroup == g,
@@ -504,9 +545,35 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
               },
             ),
           ),
-          const Divider(height: 1),
+          if (!m3) const Divider(height: 1),
           Expanded(
-            child: items.isEmpty
+            child: noMatches
+                ? Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.search_off_rounded,
+                            size: 36,
+                            color: cs.primary,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            '没有符合筛选条件的书源',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: cs.onSurfaceVariant),
+                          ),
+                          TextButton(
+                            onPressed: resetFilters,
+                            child: const Text('重置筛选'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : items.isEmpty
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
@@ -592,7 +659,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
-                                    if (check != null)
+                                    if (!m3 && check != null)
                                       Padding(
                                         padding: const EdgeInsets.only(
                                           right: 6,
@@ -628,6 +695,36 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                                     ),
                                   ],
                                 ),
+                                if (m3 && check != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 6),
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: check.ok
+                                            ? cs.primaryContainer
+                                            : cs.errorContainer,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        child: Text(
+                                          check.ok
+                                              ? '可用 ${check.elapsedMs}ms'
+                                              : '失效',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: check.ok
+                                                ? cs.onPrimaryContainer
+                                                : cs.onErrorContainer,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 Text(
                                   '${src.bookSourceUrl} · ${src.typeLabel}'
                                   '${src.bookSourceGroup.isEmpty ? '' : ' · ${src.bookSourceGroup}'}',
@@ -642,83 +739,80 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                                       '校验失败（${check.stage}）：${check.message}',
                                       style: TextStyle(
                                         fontSize: 12,
-                                        color: Colors.red.shade700,
+                                        color: m3
+                                            ? cs.error
+                                            : Colors.red.shade700,
                                       ),
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: [
-                                    TextButton.icon(
-                                      onPressed: () => _editGroupDialog(src),
-                                      icon: const Icon(
-                                        Icons.label_outline,
-                                        size: 16,
+                                sourceActions([
+                                  TextButton.icon(
+                                    onPressed: () => _editGroupDialog(src),
+                                    icon: const Icon(
+                                      Icons.label_outline,
+                                      size: 16,
+                                    ),
+                                    label: const Text('分组'),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: () => _showQrExportDialog(src),
+                                    icon: const Icon(Icons.qr_code, size: 16),
+                                    label: const Text('二维码'),
+                                  ),
+                                  AppPopupMenuButton<String>(
+                                    tooltip: '书源操作',
+                                    onSelected: (act) async {
+                                      if (act == 'copy') {
+                                        final j =
+                                            LegadoSourceIo.exportToJsonString([
+                                              src,
+                                            ]);
+                                        await Clipboard.setData(
+                                          ClipboardData(text: j),
+                                        );
+                                        _snack(
+                                          '已复制「${src.bookSourceName}」JSON',
+                                        );
+                                      } else if (act == 'clear_session') {
+                                        await _store.clearSourceSession(
+                                          src.sourceKey,
+                                        );
+                                        _snack(
+                                          '已清除「${src.bookSourceName}」的独立 Cookie 与登录态',
+                                        );
+                                      } else if (act == 'delete') {
+                                        await _store.remove(src.bookSourceUrl);
+                                      }
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'copy',
+                                        child: AppMenuLabel(
+                                          LucideIcons.copy,
+                                          '复制 JSON',
+                                        ),
                                       ),
-                                      label: const Text('分组'),
-                                    ),
-                                    TextButton.icon(
-                                      onPressed: () => _showQrExportDialog(src),
-                                      icon: const Icon(Icons.qr_code, size: 16),
-                                      label: const Text('二维码'),
-                                    ),
-                                    AppPopupMenuButton<String>(
-                                      tooltip: '书源操作',
-                                      onSelected: (act) async {
-                                        if (act == 'copy') {
-                                          final j =
-                                              LegadoSourceIo.exportToJsonString(
-                                                [src],
-                                              );
-                                          await Clipboard.setData(
-                                            ClipboardData(text: j),
-                                          );
-                                          _snack(
-                                            '已复制「${src.bookSourceName}」JSON',
-                                          );
-                                        } else if (act == 'clear_session') {
-                                          await _store.clearSourceSession(
-                                            src.sourceKey,
-                                          );
-                                          _snack(
-                                            '已清除「${src.bookSourceName}」的独立 Cookie 与登录态',
-                                          );
-                                        } else if (act == 'delete') {
-                                          await _store.remove(
-                                            src.bookSourceUrl,
-                                          );
-                                        }
-                                      },
-                                      itemBuilder: (_) => const [
-                                        PopupMenuItem(
-                                          value: 'copy',
-                                          child: AppMenuLabel(
-                                            LucideIcons.copy,
-                                            '复制 JSON',
-                                          ),
+                                      PopupMenuItem(
+                                        value: 'clear_session',
+                                        child: AppMenuLabel(
+                                          LucideIcons.eraser,
+                                          '清除独立登录态与 Cookie',
+                                          destructive: true,
                                         ),
-                                        PopupMenuItem(
-                                          value: 'clear_session',
-                                          child: AppMenuLabel(
-                                            LucideIcons.eraser,
-                                            '清除独立登录态与 Cookie',
-                                            destructive: true,
-                                          ),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'delete',
+                                        child: AppMenuLabel(
+                                          LucideIcons.trash,
+                                          '删除书源',
+                                          destructive: true,
                                         ),
-                                        PopupMenuItem(
-                                          value: 'delete',
-                                          child: AppMenuLabel(
-                                            LucideIcons.trash,
-                                            '删除书源',
-                                            destructive: true,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
+                                      ),
+                                    ],
+                                  ),
+                                ]),
                               ],
                             ),
                           ),

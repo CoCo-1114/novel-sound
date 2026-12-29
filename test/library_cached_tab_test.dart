@@ -209,6 +209,36 @@ void main() {
     bytes: bytes,
   );
 
+  testWidgets('M3 缓存支持窄屏大字号及书籍分类清空操作', (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 840);
+    addTearDown(t.view.reset);
+    addTearDown(() => t.pumpWidget(const SizedBox.shrink()));
+    library.replace(CachedLibrarySnapshot([entry('book', '已缓存书籍', 200)]));
+    await pumpReaderWidget(
+      t,
+      MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.dark,
+          style: AppThemeStyle.expressive,
+        ),
+        builder: (ctx, child) => MediaQuery(
+          data: MediaQuery.of(
+            ctx,
+          ).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: Scaffold(body: LibraryCachedView(library: library)),
+      ),
+    );
+    await settle(t);
+    await t.tap(cachedChip('book'));
+    await settle(t);
+    expect(find.text('清空小说'), findsOneWidget);
+    expect(find.text('清空全部缓存'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
   testWidgets('横竖屏已缓存最后一行和底栏只保留一份间距', (t) async {
     t.view
       ..devicePixelRatio = 1

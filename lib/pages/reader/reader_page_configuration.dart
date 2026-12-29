@@ -535,7 +535,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
   );
 
   bool _showSeekPreview(ReaderThemePreset preset) =>
-      !preset.isEink && expressiveControls(context);
+      !preset.isEink && expressiveInteractions(context);
 
   // Use already laid-out text so replacements, illustration boundaries and
   // page offsets agree with the visible reader. Never fetch on a drag.

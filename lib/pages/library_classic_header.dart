@@ -186,6 +186,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
       expanded: _classicFilterExpanded,
       child: _ClassicToolbarPill(
         key: const Key('classic-shelf-filter-toggle'),
+        active: selected && palette.useExpressiveLayout(context),
         palette: palette,
         onTap: _toggleClassicFilterPanel,
         child: Row(
@@ -286,6 +287,9 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         HomeChip(
           key: Key('library-collection-filter-${value ?? 'all'}'),
           label: label,
+          style: palette.useExpressiveLayout(context)
+              ? HomeChipStyle.inlineAccent
+              : HomeChipStyle.standard,
           selected: _collectionFilter == value,
           onTap: () => setState(() => _collectionFilter = value),
         ),
@@ -731,6 +735,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
               children: [
                 if (palette.isExpressive)
                   ExpressiveButtonGroup(
+                    lightPills: true,
                     key: const Key('library-tabs'),
                     height: math.max(
                       48,

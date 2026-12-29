@@ -88,7 +88,9 @@ class BackupSnapshotMeta {
 /// `<appSupport>/backup_snapshots/` with SHA-256 verification and max-10 retention.
 ///
 /// Captures full local library/shelf/stats/groups/marks/rules/themes/allowlisted
-/// settings (never credentials, tokens, passwords, or API keys).
+/// settings and community source definitions. Excludes separately stored app
+/// credentials, login sessions, tokens, passwords, and API keys. Source
+/// definitions may embed private URLs or credential-bearing request headers.
 class BackupSnapshotStore {
   BackupSnapshotStore({
     this.supportDirectoryProvider,

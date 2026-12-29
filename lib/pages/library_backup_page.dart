@@ -671,7 +671,8 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                   '已看剧集、阅读统计、书架分组、书签和划线、文本替换规则、'
                   '外观主题与便携阅读设置。\n\n'
                   '本地 TXT / EPUB 原文件、下载缓存、设备本地图片/字体路径、'
-                  '账号凭据、WebDAV 密码与 API Key 不会写入备份文件。\n\n'
+                  '应用单独保存的账号凭据、登录会话、WebDAV 密码与 API Key 不会写入备份文件。'
+                  '若包含社区书源，书源内嵌的私人网址或带凭据的请求头也会保存，请妥善保管。\n\n'
                   '恢复前会自动生成本地压缩快照，随时可在「恢复前快照与回滚」中一键撤销。',
                   style: muted.copyWith(fontSize: 13),
                 ),

@@ -668,6 +668,10 @@ void main() {
         }
       }
 
+      expect(find.textContaining('不含任何密码或凭据'), findsNothing);
+      expect(find.textContaining('请求头'), findsOneWidget);
+      expect(find.textContaining('登录会话'), findsOneWidget);
+
       await tester.runAsync(
         () => tester.tap(find.byKey(const Key('snapshot-create-now'))),
       );
@@ -696,6 +700,13 @@ void main() {
         find.byKey(Key('snapshot-rollback-${created!.first.id}')),
       );
       await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.textContaining('请求头'),
+        ),
+        findsOneWidget,
+      );
       await tester.runAsync(
         () => tester.tap(find.byKey(const Key('snapshot-rollback-confirm'))),
       );

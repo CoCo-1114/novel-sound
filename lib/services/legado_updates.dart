@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import '../models/media_item.dart';
 import 'app_log.dart';
@@ -43,6 +46,35 @@ class LegadoUpdateResult {
   final LegadoBookItem? _book;
 }
 
+// Retain only an undelivered delta, never its full directory. Scope it to the
+// cache instance so reopening the shelf can retry with a new coordinator.
+class _PendingUpdate {
+  _PendingUpdate(
+    this.added,
+    this.catalogue,
+    this.source,
+    this.token, {
+    this.previousCatalogue,
+  });
+
+  final List<String> added;
+  final String catalogue;
+  final String? previousCatalogue;
+  final Object source;
+  final ChapterCacheWriteToken? token;
+}
+
+String _catalogueKey(CachedBook? book) => sha256
+    .convert(
+      utf8.encode(jsonEncode(book?.chapters.map((c) => c.itemId).toList())),
+    )
+    .toString();
+
+bool _sameToken(ChapterCacheWriteToken? a, ChapterCacheWriteToken? b) =>
+    a?.bookId == b?.bookId &&
+    a?.clearRevision == b?.clearRevision &&
+    a?.bookRevision == b?.bookRevision;
+
 /// A first lookup must not offer to download the entire book. Once a catalogue
 /// exists, compare readable IDs so moves, title edits and volume headers do not
 /// count as releases. If the site rewrote every URL, establish a new baseline.
@@ -80,6 +112,25 @@ class LegadoUpdates {
   final LegadoBookService? service;
   final Duration timeout;
 
+  static final _pending = Expando<Map<String, _PendingUpdate>>();
+  static final _checks = Expando<Map<String, Future<void>>>();
+  static const _maxPendingBooks = 80;
+
+  Future<void> _serialCheck(
+    ChapterCache cache,
+    String id,
+    Future<void> Function() action,
+  ) {
+    final checks = _checks[cache] ??= {};
+    final previous = checks[id] ?? Future<void>.value();
+    final next = previous.then((_) => action());
+    final settled = next.then<void>((_) {}, onError: (Object _) {});
+    checks[id] = settled;
+    return next.whenComplete(() {
+      if (identical(checks[id], settled)) checks.remove(id);
+    });
+  }
+
   Future<void> check(
     Iterable<MediaItem> items, {
     required ChapterCache cache,
@@ -103,31 +154,36 @@ class LegadoUpdates {
       while (pending.moveNext()) {
         final batch = pending.current;
         for (final item in batch) {
-          if (!isCurrent(item)) continue;
-          LegadoUpdateResult? result;
-          try {
-            result = await _refresh(item, cache, isCurrent, onUpdated);
-          } catch (error, stack) {
-            if (error is! LegadoWebViewUnavailableException) {
-              AppLog.w(
-                'shelf',
-                'Legado 书架查更失败（${item.id}），保留上次记录',
-                error: error,
-                stack: stack,
-              );
+          await _serialCheck(cache, item.id, () async {
+            if (!isCurrent(item)) return;
+            LegadoUpdateResult? result;
+            try {
+              result = await _refresh(item, cache, isCurrent, onUpdated);
+            } catch (error, stack) {
+              if (error is! LegadoWebViewUnavailableException) {
+                AppLog.w(
+                  'shelf',
+                  'Legado 书架查更失败（${item.id}），保留上次记录',
+                  error: error,
+                  stack: stack,
+                );
+              }
+              result = LegadoUpdateResult.failed(item, switch (error) {
+                LegadoWebViewUnavailableException() => '请打开图书完成站点验证',
+                TimeoutException() => '查更超时，请稍后重试',
+                LegadoHttpStatusError() => error.message,
+                _ => '读取目录失败，请重试或换源',
+              });
             }
-            result = LegadoUpdateResult.failed(item, switch (error) {
-              LegadoWebViewUnavailableException() => '请打开图书完成站点验证',
-              TimeoutException() => '查更超时，请稍后重试',
-              LegadoHttpStatusError() => error.message,
-              _ => '读取目录失败，请重试或换源',
-            });
-          }
-          if (isCurrent(item)) {
-            onResult?.call(
-              result ?? LegadoUpdateResult.failed(item, '书源或缓存已变化，请重试'),
-            );
-          }
+            if (isCurrent(item)) {
+              onResult?.call(
+                result ?? LegadoUpdateResult.failed(item, '书源或缓存已变化，请重试'),
+              );
+              if (result != null && result.error == null) {
+                _pending[cache]?.remove(item.id);
+              }
+            }
+          });
         }
       }
     }
@@ -187,17 +243,47 @@ class LegadoUpdates {
     if (chapters.isEmpty) return LegadoUpdateResult.failed(item, '目录中没有可读章节');
     final previous = await cache.savedCatalogue(item.id);
     if (!current()) return null;
-    final added = _addedChapters(
+    var added = _addedChapters(
       previous?.chapters ?? const [],
       chapters,
       book.lastChapter,
     );
+    final pending = _pending[cache] ??= {};
+    final undelivered = pending.remove(item.id);
+    late final previousKey = _catalogueKey(previous);
+    final retrying =
+        undelivered != null &&
+        identical(undelivered.source, source) &&
+        _sameToken(undelivered.token, fence?.writeToken(item.id)) &&
+        (undelivered.catalogue == previousKey ||
+            undelivered.previousCatalogue == previousKey);
+    if (retrying) {
+      final ids = {...undelivered.added, ...?added};
+      added = [
+        for (final chapter in chapters)
+          if (ids.contains(chapter.itemId)) chapter.itemId,
+      ];
+    }
     final saved = CachedBook(
       id: item.id,
       title: item.title,
       cover: item.cover,
       chapters: chapters,
     );
+    if (added != null && added.isNotEmpty) {
+      pending[item.id] = _PendingUpdate(
+        List.unmodifiable(added),
+        _catalogueKey(saved),
+        source,
+        token,
+        // If another write fails before replacing this directory, keep the
+        // earlier undelivered IDs as well as those from the latest response.
+        previousCatalogue: retrying ? previousKey : null,
+      );
+      while (pending.length > _maxPendingBooks) {
+        pending.remove(pending.keys.first);
+      }
+    }
     if (fence != null && token != null) {
       if (!await fence.saveBookIfCurrent(saved, token: token)) return null;
     } else {

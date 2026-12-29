@@ -76,6 +76,82 @@ LegadoBookService _engine(MockClientHandler handler) {
   return engine;
 }
 
+// Simulate a lifecycle change or another cache operation while saveBook is
+// awaiting disk. Keep this separate from the write-fenced variant so both
+// supported cache interfaces exercise delivery recovery.
+class _InterruptedUpdateCache extends MemoryChapterCache {
+  Future<void> Function(CachedBook)? beforeSave;
+  Future<void> Function(CachedBook)? afterSave;
+
+  @override
+  Future<void> saveBook(CachedBook book) async {
+    await beforeSave?.call(book);
+    await super.saveBook(book);
+    await afterSave?.call(book);
+  }
+}
+
+class _FencedUpdateCache extends _InterruptedUpdateCache
+    implements ChapterCacheWriteFence {
+  int revision = 0;
+
+  void clear() {
+    revision++;
+    catalogs.clear();
+    content.clear();
+    pinned.clear();
+  }
+
+  @override
+  ChapterCacheWriteToken writeToken(String bookId) => ChapterCacheWriteToken(
+    bookId: bookId,
+    clearRevision: revision,
+    bookRevision: 0,
+  );
+
+  @override
+  Future<bool> saveBookIfCurrent(
+    CachedBook book, {
+    required ChapterCacheWriteToken token,
+  }) async {
+    if (token.bookId != book.id || token.clearRevision != revision) {
+      return false;
+    }
+    await saveBook(book);
+    return true;
+  }
+
+  @override
+  Future<bool> writeIfCurrent({
+    required ChapterCacheWriteToken token,
+    required String bookId,
+    required String chapterId,
+    required String title,
+    required String text,
+    bool pinned = false,
+  }) async {
+    if (token.bookId != bookId || token.clearRevision != revision) return false;
+    await write(
+      bookId: bookId,
+      chapterId: chapterId,
+      title: title,
+      text: text,
+      pinned: pinned,
+    );
+    return true;
+  }
+}
+
+http.Response _chapters(String titles) => http.Response(
+  jsonEncode({
+    'chapters': [
+      for (final title in titles.split(''))
+        {'name': title, 'url': '/${title.toLowerCase()}'},
+    ],
+  }),
+  200,
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final store = LegadoSourceStore.instance;
@@ -88,6 +164,196 @@ void main() {
   tearDown(() {
     store.resetForTest();
     LegadoWebViewClient.debugHandler = null;
+  });
+
+  test('写新目录时离开页面，新的查更实例重试仍报告未交付新增，成功后不重复', () async {
+    await store.upsertAll([_source]);
+    final item = await _remember(_source, 'interrupted');
+    final disk = _InterruptedUpdateCache();
+    var visible = true;
+    var response = _chapters('AB');
+    final engine = _engine((_) async => response);
+    final rows = <LegadoUpdateResult>[];
+    Future<void> check() => LegadoUpdates(service: engine).check(
+      [item],
+      cache: disk,
+      isCurrent: (_) => visible,
+      onUpdated: (_, _) {},
+      onResult: rows.add,
+    );
+    await check();
+    response = _chapters('ABC');
+    disk.afterSave = (_) async {
+      visible = false;
+    };
+    await check();
+    expect(rows, hasLength(1));
+    expect(disk.catalogs[item.id]!.chapters.last.title, 'C');
+    disk.afterSave = null;
+    visible = true;
+    // A later response may add more chapters while the old report is pending.
+    response = _chapters('ABCD');
+    await check();
+    expect(rows.last.added, [
+      for (final chapter in disk.catalogs[item.id]!.chapters.skip(2))
+        chapter.itemId,
+    ]);
+    await check();
+    expect(rows.last.added, isEmpty);
+  });
+
+  test('更新书架回调中断报告后，重试仍可收到新增章节', () async {
+    await store.upsertAll([_source]);
+    final item = await _remember(_source, 'callback-interrupted');
+    var response = _chapters('AB');
+    var visible = true;
+    var interrupt = false;
+    final rows = <LegadoUpdateResult>[];
+    final updates = LegadoUpdates(service: _engine((_) async => response));
+    Future<void> check() => updates.check(
+      [item],
+      cache: cache,
+      isCurrent: (_) => visible,
+      onUpdated: (_, _) {
+        if (interrupt) visible = false;
+      },
+      onResult: rows.add,
+    );
+    await check();
+    response = _chapters('ABC');
+    interrupt = true;
+    await check();
+    expect(rows, hasLength(1));
+    visible = true;
+    interrupt = false;
+    await check();
+    expect(rows.last.added, [cache.catalogs[item.id]!.chapters.last.itemId]);
+  });
+
+  test('中断后再次写盘失败，不丢失上一次尚未交付的新增 ID', () async {
+    await store.upsertAll([_source]);
+    final item = await _remember(_source, 'failed-retry');
+    final disk = _InterruptedUpdateCache();
+    var visible = true;
+    var response = _chapters('AB');
+    final updates = LegadoUpdates(service: _engine((_) async => response));
+    final rows = <LegadoUpdateResult>[];
+    Future<void> check() => updates.check(
+      [item],
+      cache: disk,
+      isCurrent: (_) => visible,
+      onUpdated: (_, _) {},
+      onResult: rows.add,
+    );
+    await check();
+    response = _chapters('ABC');
+    disk.afterSave = (_) async {
+      visible = false;
+    };
+    await check();
+    visible = true;
+    disk.afterSave = null;
+    response = _chapters('ABCD');
+    disk.beforeSave = (_) async => throw StateError('disk unavailable');
+    await check();
+    expect(rows.last.error, isNotNull);
+    expect(disk.catalogs[item.id]!.chapters.last.title, 'C');
+    disk.beforeSave = null;
+    await check();
+    expect(rows.last.added, [
+      for (final chapter in disk.catalogs[item.id]!.chapters.skip(2))
+        chapter.itemId,
+    ]);
+  });
+
+  test('中断不回滚并发写入的目录，重试不恢复过期增量', () async {
+    await store.upsertAll([_source]);
+    final item = await _remember(_source, 'concurrent-catalogue');
+    final disk = _InterruptedUpdateCache();
+    var visible = true;
+    var response = _chapters('AB');
+    final rows = <LegadoUpdateResult>[];
+    final updates = LegadoUpdates(service: _engine((_) async => response));
+    Future<void> check() => updates.check(
+      [item],
+      cache: disk,
+      isCurrent: (_) => visible,
+      onUpdated: (_, _) {},
+      onResult: rows.add,
+    );
+    await check();
+    response = _chapters('ABC');
+    late CachedBook concurrent;
+    disk.afterSave = (book) async {
+      concurrent = CachedBook(
+        id: book.id,
+        title: book.title,
+        chapters: [
+          ...book.chapters,
+          Chapter(
+            itemId: LegadoChapterItem(
+              index: 3,
+              title: 'D',
+              url: 'https://updates.example.test/d',
+            ).chapterId,
+            title: 'D',
+            volumeName: '',
+          ),
+        ],
+      );
+      disk.catalogs[book.id] = concurrent;
+      visible = false;
+    };
+    await check();
+    expect(disk.catalogs[item.id], same(concurrent));
+    disk.afterSave = null;
+    visible = true;
+    response = _chapters('ABCD');
+    await check();
+    expect(rows.last.added, isEmpty);
+  });
+
+  test('缓存清理或换源使未交付增量失效，不恢复目录或已失效提示', () async {
+    await store.upsertAll([_source]);
+    final item = await _remember(_source, 'cleared-pending');
+    final disk = _FencedUpdateCache();
+    var visible = true;
+    var response = _chapters('AB');
+    final rows = <LegadoUpdateResult>[];
+    final updates = LegadoUpdates(service: _engine((_) async => response));
+    Future<void> check() => updates.check(
+      [item],
+      cache: disk,
+      isCurrent: (_) => visible,
+      onUpdated: (_, _) {},
+      onResult: rows.add,
+    );
+    await check();
+    response = _chapters('ABC');
+    disk.afterSave = (_) async {
+      disk.clear();
+      visible = false;
+    };
+    await check();
+    expect(disk.catalogs, isEmpty);
+    disk.afterSave = null;
+    visible = true;
+    await check();
+    expect(rows.last.baselineMissing, isTrue);
+    expect(rows.last.added, isEmpty);
+
+    response = _chapters('ABCD');
+    disk.afterSave = (_) async {
+      visible = false;
+    };
+    await check();
+    disk.afterSave = null;
+    // Replacing the source invalidates its pending report even when the book
+    // locator and catalogue IDs are unchanged.
+    await store.upsertAll([_source.copyWith(bookSourceName: '替换后的书源')]);
+    visible = true;
+    await check();
+    expect(rows.last.added, isEmpty);
   });
 
   test('仅比较同一书源的可读章节 ID，改名、移动和分卷不算新增', () async {

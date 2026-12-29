@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:js_interpreter/js_interpreter.dart' show JSInterpreter;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
@@ -247,6 +248,39 @@ void main() {
           ctx: LegadoJsContext(source: _source, baseUrl: _base),
         ),
         '<1>',
+      );
+    }
+  });
+
+  test('WebView 完整 IIFE 保留返回值，多句脚本按函数体且只执行一次', () {
+    for (final expression in [
+      '(function(){ document.calls++; return document.title.trim(); })();',
+      '(() => { document.calls++; return document.title.trim(); })();',
+      '(() => (document.calls++, document.title.trim()))();',
+      '(function(){ document.calls++; return document.title.trim(); })(); // end',
+    ]) {
+      final js = JSInterpreter();
+      js.eval('var document = {title: " 正文 ", calls: 0};');
+      final script = LegadoWebViewClient.scriptForEvaluation(expression);
+      expect(script, expression);
+      expect(js.eval('document.calls').toString(), '0');
+      expect(js.eval(script).toString(), '正文');
+      expect(js.eval('document.calls').toString(), '1');
+    }
+    for (final body in [
+      '(function(){ document.title = "正文"; })(); return document.title.trim();',
+      '(function(){ document.calls++; })(); return document.title.trim();',
+      '(() => { document.calls++; })(); return document.title.trim();',
+    ]) {
+      final js = JSInterpreter();
+      js.eval('var document = {title: " 正文 ", calls: 0};');
+      final script = LegadoWebViewClient.scriptForEvaluation(body);
+      expect(script, '(function(){\n$body\n})()');
+      expect(js.eval('document.calls').toString(), '0');
+      expect(js.eval(script).toString(), '正文');
+      expect(
+        js.eval('document.calls').toString(),
+        body.contains('calls++') ? '1' : '0',
       );
     }
   });

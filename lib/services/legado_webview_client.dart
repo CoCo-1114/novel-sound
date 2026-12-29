@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:js_interpreter/js_interpreter.dart' show JSParser;
 
 import '../models/legado_book_source.dart';
 import 'legado_source_store.dart';
@@ -277,10 +278,15 @@ class LegadoWebViewClient {
   @visibleForTesting
   static String scriptForEvaluation(String? raw) {
     final script = raw?.trim() ?? '';
-    // A self-invoking expression already returns its value. Wrapping it in a
-    // second function body discards the value of its nested return.
-    if (script.startsWith('(') && RegExp(r'\)\s*;?$').hasMatch(script)) {
-      return script;
+    // A complete IIFE already returns its value. Check syntax without running
+    // it: an IIFE followed by a top-level return instead needs a function body.
+    if (script.startsWith('(')) {
+      try {
+        JSParser.parseString(script);
+        return script;
+      } catch (_) {
+        // Function-body scripts can contain return outside the initial IIFE.
+      }
     }
     return RegExp(r'\breturn\b').hasMatch(script)
         ? '(function(){\n$script\n})()'

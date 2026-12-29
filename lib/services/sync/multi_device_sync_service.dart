@@ -1309,7 +1309,11 @@ class MultiDeviceSyncService extends ChangeNotifier
       // Rolling back then would discard edits made after the backup.
       if (shelfValidated && snapshot != null) {
         try {
-          await BackupSnapshotStore.instance.rollback(snapshot.id);
+          // Community sources are local-only and may have changed during sync.
+          await BackupSnapshotStore.instance.rollback(
+            snapshot.id,
+            restoreLegado: false,
+          );
         } catch (_) {}
       }
       rethrow;

@@ -744,6 +744,23 @@ extension _ReaderPageNavigation on _ReaderPageState {
     }
   }
 
+  Future<void> _openBookCache() async {
+    final action = widget.onCacheBook;
+    if (action == null) return _showCache();
+    if (_chapters.isEmpty) return;
+    _pauseAutoTurn();
+    await action(context, _chapter);
+  }
+
+  Future<void> _switchBookSource() async {
+    if (widget.onSwitchBookSource == null || _chapters.isEmpty) return;
+    _pauseAutoTurn();
+    await _persistProgress();
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    final index = _joined ? _joinedKey.currentState?.position?.index : null;
+    await widget.onSwitchBookSource!(context, _chapters[index ?? _index]);
+  }
+
   Future<void> _showClassicMore() async {
     if (_moreChapterReady != null) return;
     _pauseAutoTurn();
@@ -794,6 +811,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
                     canFind: chapterReady,
                     canDetails: _canOpenReaderDetails,
                     canRefreshChapter: _canRefreshCurrentOnlineChapter,
+                    canSwitchSource: widget.onSwitchBookSource != null,
                     refreshingChapter: _refreshingCurrentChapter,
                   ),
                 ),
@@ -838,6 +856,8 @@ extension _ReaderPageNavigation on _ReaderPageState {
         await _showFind();
       case 'refresh-chapter':
         await _refreshCurrentOnlineChapter();
+      case 'switch-source':
+        await _switchBookSource();
     }
   }
 

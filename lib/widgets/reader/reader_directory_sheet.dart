@@ -27,6 +27,7 @@ import '../../services/reader_menu_settings.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/app_style_tokens.dart';
 import '../system_insets_scope.dart';
+import '../../services/book_replacement_context.dart';
 import '../../services/text_replacement_engine.dart';
 import '../../services/text_replacement_store.dart';
 import '../app_ui/app_ui_scope.dart';
@@ -467,7 +468,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     });
     if (!_preferences.useReplace) return;
     final snapshot = _replacementStore.snapshot;
-    final bookContext = TextReplacementContext(
+    final bookContext = bookReplacementContext(
       bookId: widget.bookId,
       bookTitle: widget.title,
       bookAuthor: widget.author,

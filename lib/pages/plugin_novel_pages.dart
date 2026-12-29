@@ -308,7 +308,21 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
             child: Row(
               children: [
                 HomePressable(
-                  onTap: () => showBookSourceSwitcherSheet(context),
+                  onTap: () => showBookSourceSwitcherSheet(
+                    context,
+                    searchQuery: _ctrl.text.trim(),
+                    onSourceChanged: () {
+                      if (!mounted) return;
+                      _searchRevision++;
+                      unawaited(
+                        openBookSourceSearch(
+                          context,
+                          initialQuery: _ctrl.text.trim(),
+                          replace: true,
+                        ),
+                      );
+                    },
+                  ),
                   borderRadius: BorderRadius.circular(999),
                   child: Container(
                     padding: const EdgeInsets.symmetric(

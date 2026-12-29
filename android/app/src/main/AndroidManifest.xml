@@ -72,6 +72,32 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="true"/>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="legado"/>
+                <data android:scheme="yuedu"/>
+                <data android:host="import"/>
+                <data android:path="/booksource"/>
+                <data android:path="/booksource/"/>
+                <data android:path="/bookSource"/>
+                <data android:path="/bookSource/"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="legado"/>
+                <data android:scheme="yuedu"/>
+                <data android:host="booksource"/>
+                <data android:host="bookSource"/>
+                <data android:path="/importonline"/>
+                <data android:path="/importonline/"/>
+                <data android:path="/importOnline"/>
+                <data android:path="/importOnline/"/>
+            </intent-filter>
         </activity>
         <activity-alias
             android:name=".LauncherDefault"

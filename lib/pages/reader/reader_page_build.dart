@@ -1599,7 +1599,9 @@ extension _ReaderPageBuild on _ReaderPageState {
       valueListenable: ShelfStore.instance.listenable,
       builder: (context, _, _) => ReaderClassicToolbar(
         preset: preset,
-        showCache: !widget.localOnly && !_readerBookIsImported,
+        showCache:
+            widget.onCacheBook != null ||
+            (!widget.localOnly && !_readerBookIsImported),
         showComments:
             !_readerBookIsImported &&
             !_loading &&
@@ -1608,7 +1610,7 @@ extension _ReaderPageBuild on _ReaderPageState {
         commentsEnabled: _paragraphCommentsEnabled,
         inShelf: inShelf(_shelfEntry),
         onBack: () => Navigator.of(context).pop(),
-        onCache: () => unawaited(_showCache()),
+        onCache: () => unawaited(_openBookCache()),
         onToggleComments: _toggleParagraphComments,
         onShelf: () => unawaited(
           toggleShelf(context, _shelfEntry, onMessage: _showMessage),
@@ -1654,7 +1656,15 @@ extension _ReaderPageBuild on _ReaderPageState {
                 ? CrossAxisAlignment.stretch
                 : CrossAxisAlignment.center,
             children: [
-              if (!widget.localOnly && !_readerBookIsImported)
+              if (widget.onSwitchBookSource != null)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-switch-source'),
+                  icon: Icons.swap_horiz,
+                  label: '换源',
+                  onPressed: () => Navigator.pop(menu, 'switch-source'),
+                ),
+              if (widget.onCacheBook != null ||
+                  (!widget.localOnly && !_readerBookIsImported))
                 GlassMenuItem(
                   key: ValueKey('${keyPrefix}reader-cache'),
                   icon: CupertinoIcons.tray_arrow_down,
@@ -1735,7 +1745,9 @@ extension _ReaderPageBuild on _ReaderPageState {
     if (!mounted) return;
     switch (action) {
       case 'cache':
-        await _showCache();
+        await _openBookCache();
+      case 'switch-source':
+        await _switchBookSource();
       case 'comments':
         await _showIdeas(focusParaIndex: _chapterEndParagraph());
       case 'refresh-chapter':

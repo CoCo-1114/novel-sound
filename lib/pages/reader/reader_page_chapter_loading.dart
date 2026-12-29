@@ -18,7 +18,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     return view;
   }
 
-  TextReplacementContext get _replacementContext => TextReplacementContext(
+  TextReplacementContext get _replacementContext => bookReplacementContext(
     bookId: widget.bookId,
     bookTitle: widget.title,
     bookSource: _shelfEntry.source,

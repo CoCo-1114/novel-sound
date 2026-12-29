@@ -187,6 +187,61 @@ void main() {
     expect(find.byType(DetailedSearchResult), findsNWidgets(2));
   });
 
+  testWidgets('M3 更多书源带回输入中的关键词并保留首页书源', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 800);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    const source = LegadoBookSource(
+      bookSourceUrl: 'https://home.example.test',
+      bookSourceName: '首页社区源',
+    );
+    final store = LegadoSourceStore.instance;
+    await store.upsertAll(const [source]);
+    await store.setActiveSource(source.sourceId);
+    final observer = _SearchRouteObserver();
+    await t.pumpWidget(
+      _host(
+        AppThemeStyle.expressive,
+        Navigator(
+          observers: [observer],
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => SearchPage(
+              fromAggregate: true,
+              initialQuery: '旧关键词',
+              searchLoader: _loader(
+                (query, {required tabType, required offset}) => const [],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), '  雾港夜航  ');
+    await t.tap(find.byKey(const Key('search-source-menu')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('更多书源'));
+    await t.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, '内置默认（番茄）'),
+        matching: find.text('当前'),
+      ),
+      findsOneWidget,
+    );
+
+    // 只检查路由参数，避免挂载聚合页后发起真实的多书源搜索。
+    final context = t.element(find.byType(SearchPage));
+    await t.tap(find.text('聚合搜索'));
+    await t.idle();
+    final page = (observer.lastRoute! as MaterialPageRoute).builder(context);
+    expect(page, isA<LegadoSearchPage>());
+    expect((page as LegadoSearchPage).initialQuery, '雾港夜航');
+    expect(store.activeSourceUrl, source.sourceId);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'M3 discovery moves source selection into the field and keeps history actions',
     (t) async {
@@ -1326,6 +1381,15 @@ Map<String, dynamic> _shuqiPayload(String title) => {
     },
   ],
 };
+
+class _SearchRouteObserver extends NavigatorObserver {
+  Route<dynamic>? lastRoute;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    lastRoute = route;
+  }
+}
 
 class _MemoryHistory implements SearchHistoryRepository {
   _MemoryHistory(List<String> initial) : items = [...initial];

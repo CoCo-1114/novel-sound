@@ -6,9 +6,11 @@ import 'package:http/http.dart' as http;
 import '../models/media_item.dart';
 import 'api_client.dart' show EmptyChapterException;
 import 'app_log.dart';
+import 'backend_transport.dart';
 import 'chapter_cache_store.dart';
 import 'chapter_illustration_download.dart';
 import 'chapter_text_formatter.dart';
+import 'request_gate.dart';
 import 'wic_heif_decoder.dart';
 
 typedef _ChapterPrefetch = ({ChapterContent? content, Object? error});
@@ -126,12 +128,17 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     required this.loader,
     this.onContentAvailable,
     this.readingOrder,
+    this.fetchGate,
+    this.sourceGate,
   }) : super(const ChapterDownloadState());
 
   final List<Chapter>? readingOrder;
   final ChapterCache cache;
   final CachedBook book;
   final Future<String> Function(Chapter chapter) loader;
+  final RequestGate? fetchGate;
+  final RequestGate? sourceGate;
+  BackendRequest? _queuedFetches;
   final void Function(Chapter chapter, String text)? onContentAvailable;
 
   static const _maxPrefetchedChapters = 3;
@@ -206,6 +213,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   void pause() {
     if (_disposed || !value.running) return;
     ++_job;
+    _queuedFetches?.cancel();
     _imageClient?.close();
     _imageClient = null;
     final state = value;
@@ -258,7 +266,11 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     );
     _running = operation;
     return operation.whenComplete(() {
-      if (identical(_running, operation)) _running = null;
+      if (identical(_running, operation)) {
+        _running = null;
+        _queuedFetches?.cancel();
+        _queuedFetches = null;
+      }
     });
   }
 
@@ -270,6 +282,9 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     required int? startOffset,
   }) async {
     final job = ++_job;
+    if (fetchGate != null || sourceGate != null) {
+      _queuedFetches = BackendRequest();
+    }
     _batchJob = job;
     final prior = startOffset == null ? null : value;
     final offset = startOffset ?? 0;
@@ -628,6 +643,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       // Fence already-started prefetches before reporting the ordered failure.
       // Their futures capture errors, so results no longer consumed are inert.
       ++_job;
+      _queuedFetches?.cancel();
       final reason = _downloadFailureReason(error);
       AppLog.e(
         'chapter-download',
@@ -653,6 +669,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   /// Stops the running or paused batch. Chapters already written stay on disk.
   void cancel() {
     ++_job;
+    _queuedFetches?.cancel();
     _imageClient?.close();
     _imageClient = null;
     final state = value;
@@ -677,6 +694,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   void dispose() {
     _disposed = true;
     ++_job;
+    _queuedFetches?.cancel();
     _imageClient?.close();
     _imageClient = null;
     super.dispose();
@@ -785,7 +803,37 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   }
 
   Future<ChapterContent> _fetch(Chapter chapter) async {
-    final text = await loader(chapter).timeout(const Duration(seconds: 30));
+    final request = _queuedFetches;
+    // Only time out the consumer. A loader can still be fetching pages after
+    // the deadline, so both gates must keep their slots until it settles.
+    final deadline = Completer<String>();
+    Timer? timer;
+    Future<String> load() {
+      if (request?.isCancelled == true) throw BackendRequestAborted('缓存已停止');
+      timer = Timer(const Duration(seconds: 30), () {
+        deadline.completeError(TimeoutException('请求超时'));
+      });
+      return loader(chapter);
+    }
+
+    Future<String> fetch() =>
+        fetchGate?.run(book.id, share: false, request: request, send: load) ??
+        load();
+    // Wait for a stateful source before taking a shared network slot.
+    late final String text;
+    try {
+      final flight =
+          sourceGate?.run(
+            book.id,
+            share: false,
+            request: request,
+            send: fetch,
+          ) ??
+          fetch();
+      text = await Future.any([flight, deadline.future]);
+    } finally {
+      timer?.cancel();
+    }
     final fetched = ChapterContent.isStructuredCache(text)
         ? ChapterContent.fromCacheText(text)
         : ChapterContent.fromPlainText(text, illustrationsChecked: false);
@@ -803,13 +851,16 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
 /// The batch outlives the page that asked for it: leaving the detail page must
 /// not silently kill a download the user started with one tap. A page that
 /// comes back attaches to the same batch instead of starting a second one, so
-/// at most one whole-book batch is ever in flight. A finished batch is kept
+/// at most one batch per book is ever in flight. A finished batch is kept
 /// until a page reports it or the next batch replaces it. An incomplete
 /// result remains available until the gaps are handled or replaced.
 class WholeBookDownload {
   WholeBookDownload._();
 
   static const _maxRetainedTasks = 20;
+  // Each book prefetches three chapters. Bound the total even when many
+  // different books are started together, without throttling reader loads.
+  static RequestGate _fetchGate = RequestGate(maxConcurrent: 6);
 
   static ChapterDownload? _active;
   static final List<ChapterDownload> _tasks = [];
@@ -819,9 +870,15 @@ class WholeBookDownload {
   /// finishes, fails, cancels, or is dismissed.
   static final ValueNotifier<int> changes = ValueNotifier<int>(0);
 
-  /// The batch in flight (or paused), or the one that finished most recently
-  /// before being released.
-  static ChapterDownload? get active => _active;
+  /// Legacy view of the most recent batch. Use [taskForBook] for actions.
+  static ChapterDownload? get active {
+    final latest = _active;
+    if (latest != null && (latest.value.running || latest.value.paused)) {
+      return latest;
+    }
+    return _tasks.where((t) => t.value.running || t.value.paused).firstOrNull ??
+        latest;
+  }
 
   /// Active, paused, and recent completed/failed whole-book batches (newest first).
   static List<ChapterDownload> get tasks => List.unmodifiable(_tasks);
@@ -840,6 +897,21 @@ class WholeBookDownload {
     if (listener != null) download.removeListener(listener);
   }
 
+  static void _trimFinished() {
+    while (_tasks.length > _maxRetainedTasks) {
+      final index = _tasks.lastIndexWhere(
+        (task) =>
+            !task.value.running &&
+            !task.value.paused &&
+            task.value.status != ChapterDownloadStatus.idle,
+      );
+      if (index < 0) break;
+      final removed = _tasks.removeAt(index);
+      if (identical(_active, removed)) _active = null;
+      _detach(removed);
+    }
+  }
+
   static void _track(ChapterDownload download) {
     for (var i = _tasks.length - 1; i >= 0; i--) {
       if (_tasks[i].book.id == download.book.id) {
@@ -854,54 +926,30 @@ class WholeBookDownload {
         if (_tasks.remove(download)) _detach(download);
         if (identical(_active, download)) _active = null;
       }
+      if (!download.value.running) _trimFinished();
       _notify();
     }
 
     _listeners[download] = listener;
     download.addListener(listener);
-    while (_tasks.length > _maxRetainedTasks) {
-      final evictIndex = _tasks.lastIndexWhere(
-        (task) => !task.value.running && !task.value.paused,
-      );
-      if (evictIndex < 0) break;
-      _detach(_tasks.removeAt(evictIndex));
-    }
-    _notify();
+    _trimFinished();
   }
 
   static Future<void> cancelAndWaitForBook(String bookId) async {
-    final matching = _tasks
-        .where((task) => task.book.id == bookId)
-        .toList(growable: false);
-    final active = _active;
-    if (active != null && active.book.id == bookId) {
-      await active.cancelAndWait();
-      if (identical(_active, active)) _active = null;
-    }
-    for (final task in matching) {
-      if (task.value.running || task.value.paused) {
-        await task.cancelAndWait();
-      }
-      _detach(task);
-      _tasks.remove(task);
-    }
+    final task = taskForBook(bookId);
+    if (task == null) return;
+    final stopped = task.cancelAndWait();
+    if (identical(_active, task)) _active = null;
+    _detach(task);
+    _tasks.remove(task);
     _notify();
+    await stopped;
   }
 
   static Future<void> cancelAndClearAll() async {
-    final active = _active;
-    if (active != null && (active.value.running || active.value.paused)) {
-      await active.cancelAndWait();
-    }
-    _active = null;
-    for (final task in _tasks.toList(growable: false)) {
-      if (task.value.running || task.value.paused) {
-        await task.cancelAndWait();
-      }
-      _detach(task);
-    }
-    _tasks.clear();
-    _notify();
+    // Signal every batch before awaiting any of their in-flight requests.
+    final books = _tasks.map((task) => task.book.id).toList(growable: false);
+    await Future.wait(books.map(cancelAndWaitForBook));
   }
 
   static ChapterDownload start({
@@ -911,22 +959,20 @@ class WholeBookDownload {
     required int startIndex,
     required int count,
     List<Chapter>? readingOrder,
+    RequestGate? sourceGate,
     bool includeIllustrations = false,
   }) {
-    // Only one whole-book batch at a time. The previous one is cancelled, not
-    // disposed: a page still listening to it (the stack keeps the book the user
-    // just left) has to be told the batch ended, or it would sit on a progress
-    // readout that no longer moves. Cancelling reports it through the usual
-    // terminal state, and the chapters it already wrote stay on disk.
-    final previous = _active;
+    final previous = taskForBook(book.id);
     if (previous != null && (previous.value.running || previous.value.paused)) {
-      previous.cancel();
+      return previous;
     }
     final download = ChapterDownload(
       cache: cache,
       book: book,
       loader: loader,
       readingOrder: readingOrder,
+      fetchGate: _fetchGate,
+      sourceGate: sourceGate,
     );
     _active = download;
     _track(download);
@@ -954,12 +1000,6 @@ class WholeBookDownload {
   static Future<void> resume(String bookId) async {
     final task = taskForBook(bookId);
     if (task == null || !task.value.paused) return;
-    final previous = _active;
-    if (previous != null &&
-        !identical(previous, task) &&
-        previous.value.running) {
-      previous.pause();
-    }
     _active = task;
     _notify();
     unawaited(task.resume());
@@ -980,12 +1020,6 @@ class WholeBookDownload {
         !state.incomplete &&
         state.missingIllustrationChapters.isEmpty) {
       return;
-    }
-    final previous = _active;
-    if (previous != null &&
-        !identical(previous, task) &&
-        previous.value.running) {
-      previous.pause();
     }
     _active = task;
     _notify();
@@ -1034,13 +1068,11 @@ class WholeBookDownload {
 
   @visibleForTesting
   static void resetForTest() {
-    final active = _active;
-    if (active != null && (active.value.running || active.value.paused)) {
-      active.cancel();
-    }
     _active = null;
+    _fetchGate = RequestGate(maxConcurrent: 6);
     for (final task in _tasks.toList(growable: false)) {
       _detach(task);
+      if (task.value.running || task.value.paused) task.cancel();
     }
     _tasks.clear();
     _notify();

@@ -68,6 +68,7 @@ import '../services/ai_reading/ai_coordinator.dart';
 import '../services/ai_reading/ai_feedback.dart';
 import '../services/ai_reading/ai_models.dart';
 import '../services/chapter_text_formatter.dart';
+import '../services/book_replacement_context.dart';
 import '../services/text_replacement_engine.dart';
 import '../services/text_replacement_store.dart';
 import '../services/imported_book_store.dart';
@@ -262,6 +263,10 @@ class ReaderPage extends StatefulWidget {
   final bool localOnly;
   final ChapterTextLoader? chapterLoader;
 
+  /// Source-specific actions, independent of the built-in catalogue.
+  final Future<void> Function(BuildContext, Chapter)? onSwitchBookSource;
+  final Future<void> Function(BuildContext, Chapter)? onCacheBook;
+
   /// Whether the current source loader can explicitly refetch online content.
   /// Defaults to the built-in online reader policy. Other online sources opt
   /// in independently from [localOnly], which controls Fanqie-only actions.
@@ -315,6 +320,8 @@ class ReaderPage extends StatefulWidget {
     this.localOnly = false,
     this.listenOnOpen = false,
     this.chapterLoader,
+    this.onSwitchBookSource,
+    this.onCacheBook,
     this.canRefreshChapter,
     this.readerStore,
     this.bookmarkStore,

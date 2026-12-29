@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/media_item.dart';
 import '../models/text_replacement_rule.dart';
+import 'book_replacement_context.dart';
 import 'text_replacement_engine.dart';
 import 'text_replacement_store.dart';
 import 'api_client.dart';
@@ -422,7 +423,7 @@ class SystemTtsBook {
       cancellation: cancellation,
       context:
           replacementContext ??
-          TextReplacementContext(bookId: bookId, bookTitle: title),
+          bookReplacementContext(bookId: bookId, bookTitle: title),
       target: TextReplacementTarget.tts,
       includeTitle: false,
     );

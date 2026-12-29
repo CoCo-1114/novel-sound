@@ -5,11 +5,15 @@ import 'package:material_ui/material_ui.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../services/aggregated_novel_search.dart';
+import '../services/app_log.dart';
+import '../services/chapter_cache_store.dart';
+import '../services/chapter_download.dart';
 import '../services/legado_book_service.dart';
 import '../services/legado_candidates.dart';
 import '../services/legado_reader_bridge.dart';
 import '../services/legado_source_store.dart';
 import '../services/legado_switch.dart';
+import '../services/legado_switch_editions.dart';
 import '../services/library_store.dart';
 import '../services/reader_history.dart';
 import '../services/reader_source_anchor.dart';
@@ -68,10 +72,12 @@ Future<void> showLegadoSwitchSheet(
       ModalRoute.isCurrentOf(context) == false) {
     return;
   }
+  final kept = coordinator.retainedBookmarks;
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
       content: Text(
-        '已切换至 ${target.source.bookSourceName} · ${target.chapters[target.index].title}',
+        '已切换至 ${target.source.bookSourceName} · ${target.chapters[target.index].title}'
+        '${kept == 0 ? "" : "\n$kept 个书签无法安全迁移，已保留在原书源"}',
       ),
     ),
   );
@@ -377,10 +383,66 @@ class _SwitchSheetState extends State<_SwitchSheet> {
   bool _loading = true, _saving = false;
   String? _error;
   int _completed = 0, _total = 0, _found = 0;
+  LegadoSwitchEditions _editions = const LegadoSwitchEditions();
+  Map<String, int> _counts = {};
+  Timer? _inventoryTimer;
+  int _inventoryRevision = 0;
+  String? _clearing;
+
+  Map<String, LegadoBookItem> get _choices => {
+    for (final item in _editions.books.entries)
+      if (item.key == _editions.previous || (_counts[item.key] ?? 0) > 0)
+        item.key: item.value,
+    ...matches,
+  };
+
+  bool _enabled(LegadoBookItem item) {
+    final source = LegadoSourceStore.instance.findByUrl(item.sourceUrl);
+    return source != null && LegadoCandidates.readable(source);
+  }
+
+  void _scheduleInventory() {
+    _inventoryTimer ??= Timer(const Duration(milliseconds: 350), () {
+      _inventoryTimer = null;
+      unawaited(_refreshInventory());
+    });
+  }
+
+  Future<void> _refreshInventory({bool loadEditions = false}) async {
+    if (!LibraryStore.instance.isInitialized) return;
+    if (loadEditions) {
+      try {
+        final editions = await LegadoSwitchEditions.load(widget.book);
+        if (!mounted) return;
+        setState(() => _editions = editions);
+      } catch (error, stack) {
+        AppLog.w('switch', '无法恢复上个书源', error: error, stack: stack);
+      }
+    }
+    if (!mounted) return;
+    final revision = ++_inventoryRevision;
+    try {
+      final counts = await _editions.counts(
+        widget.book.scopedBookId,
+        matches.keys,
+      );
+      if (mounted && revision == _inventoryRevision) {
+        setState(() => _counts = counts);
+      }
+    } catch (error, stack) {
+      // A missing inventory must not disable search or offer to delete data.
+      AppLog.w('switch', '无法读取各书源的缓存数量', error: error, stack: stack);
+      if (mounted && revision == _inventoryRevision) {
+        setState(() => _counts = {});
+      }
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    ChapterCacheStore.instance.changes.addListener(_scheduleInventory);
+    unawaited(_refreshInventory(loadEditions: true));
     unawaited(_load());
   }
 
@@ -391,6 +453,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
 
   @override
   void dispose() {
+    ChapterCacheStore.instance.changes.removeListener(_scheduleInventory);
+    _inventoryTimer?.cancel();
     _stopDiscovery();
     super.dispose();
   }
@@ -481,6 +545,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     } finally {
       if (mounted && !token.isCancelled) {
         setState(() => _loading = false);
+        unawaited(_refreshInventory());
         unawaited(_measure(token, refresh: refresh));
       }
     }
@@ -491,7 +556,13 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     required bool refresh,
   }) async {
     bool current() => mounted && !token.isCancelled;
-    final pending = matches.values.toList().iterator;
+    final pending = _choices.values
+        .where(
+          (item) =>
+              _enabled(item) && !LegadoCandidates.conflicts(widget.book, item),
+        )
+        .toList()
+        .iterator;
     setState(() {
       _measuring = true;
       _failed.clear();
@@ -542,6 +613,76 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       setState(() => _scores[item.sourceUrl] = score);
     } catch (error) {
       if (mounted) setState(() => _error = '保存评分失败，$error');
+    }
+  }
+
+  Future<void> _clearEdition(LegadoBookItem item) async {
+    final id = item.scopedBookId;
+    final count = _counts[id] ?? 0;
+    if (_saving ||
+        _clearing != null ||
+        count == 0 ||
+        widget.book.scopedBookId == id ||
+        !LegadoCandidates.sameWork(widget.book, item)) {
+      return;
+    }
+    final task = WholeBookDownload.taskForBook(id)?.value;
+    if (task?.running == true || task?.paused == true) {
+      setState(() => _error = '该版本有未完成的任务，请在下载管理中处理后再清除');
+      return;
+    }
+    final cache = ChapterCacheStore.instance;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('清除这个版本的缓存？'),
+        content: Text(
+          '只删除「${item.sourceName}」的《${item.name}》离线目录、$count 章正文及离线插图。'
+          '保留书签、阅读记录和其他来源的缓存。'
+          '${_enabled(item) ? "" : "\n此来源已停用或删除，可能无法重新下载。"}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            child: const Text('确认清除'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || accepted != true) return;
+    setState(() {
+      _clearing = id;
+      _error = null;
+    });
+    try {
+      // Downloads of unrelated books must not invalidate this confirmation.
+      final latest = (await cache.cachedChapterCounts([id]))[id];
+      if (!mounted) return;
+      if (latest != count ||
+          !identical(task, WholeBookDownload.taskForBook(id)?.value)) {
+        setState(() => _error = '缓存状态已变化，请重新确认');
+        await _refreshInventory();
+        return;
+      }
+      await cache.clear(bookId: id);
+      if (task != null &&
+          identical(task, WholeBookDownload.taskForBook(id)?.value)) {
+        WholeBookDownload.dismiss(id);
+      }
+      if (mounted) await _refreshInventory();
+    } catch (error, stack) {
+      AppLog.w('switch', '清除旧版缓存失败', error: error, stack: stack);
+      if (mounted) setState(() => _error = '清除缓存失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _clearing = null);
     }
   }
 
@@ -607,7 +748,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
           builder: (ctx) => AlertDialog(
             title: const Text('目标书源已有阅读记录'),
             content: Text(
-              '切换后将从「${target.chapters[target.index].title}」章首继续，替换该版本的阅读进度。',
+              '切换后将从「${target.chapters[target.index].title}」'
+              '${target.preview.matchedParagraph == null ? "章首" : "匹配的段落"}继续，替换该版本的阅读进度。',
             ),
             actions: [
               TextButton(
@@ -644,15 +786,21 @@ class _SwitchSheetState extends State<_SwitchSheet> {
   @override
   Widget build(BuildContext context) {
     final book = widget.book;
+    final candidates = _choices;
+    final previous = candidates[_editions.previous];
     final choices = LegadoCandidates.ranked(
       book,
-      matches.values,
+      candidates.values,
       order: _sort,
       scores: _scores,
       stats: _stats,
     );
+    if (previous != null && _sort == LegadoSwitchSort.score) {
+      choices.remove(previous);
+      choices.insert(0, previous);
+    }
     final inspected = _measuring
-        ? matches.keys
+        ? candidates.keys
               .where((id) => _stats.containsKey(id) || _failed.contains(id))
               .length
         : 0;
@@ -756,6 +904,10 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                     final colors = Theme.of(ctx).colorScheme;
                     final uncertain =
                         i > 0 && !LegadoCandidates.sameWork(book, item);
+                    final conflict = LegadoCandidates.conflicts(book, item);
+                    final enabled = i > 0 && _enabled(item) && !conflict;
+                    final id = item.scopedBookId;
+                    final cached = _counts[id];
                     final stats = _stats[item.scopedBookId];
                     final latest = stats != null && stats.latest.isNotEmpty
                         ? stats.latest
@@ -764,6 +916,9 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                     final elapsed = stats?.elapsedMs;
                     final details = [
                       if (item.author.isNotEmpty) item.author,
+                      if (id == _editions.previous)
+                        enabled ? '上个书源，点击切回' : '上个书源',
+                      if (i > 0 && !enabled && !conflict) '已停用或删除',
                       if (score > 0) '已推荐',
                       if (score < 0) '低优先级',
                       if (stats != null) '${stats.chapters} 章',
@@ -773,7 +928,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                         '目录缓存'
                       else if (_failed.contains(item.scopedBookId))
                         '目录检测失败'
-                      else if (i > 0 && _measuring)
+                      else if (enabled && _measuring)
                         '检测中…',
                     ].join(' · ');
                     return ListTile(
@@ -799,7 +954,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                         children: [
                           if (uncertain)
                             Text(
-                              '作者未核实，请确认章节',
+                              conflict ? '作者不一致，无法换源' : '作者未核实，请确认章节',
                               style: TextStyle(color: colors.error),
                             ),
                           if (latest.isNotEmpty)
@@ -809,6 +964,23 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           if (details.isNotEmpty) Text(details),
+                          if (cached != null)
+                            Wrap(
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text('已缓存 $cached 章'),
+                                if (i > 0 && !uncertain && cached > 0)
+                                  TextButton(
+                                    key: ValueKey('switch-clear-$id'),
+                                    onPressed: _saving || _clearing != null
+                                        ? null
+                                        : () => _clearEdition(item),
+                                    child: Text(
+                                      _clearing == id ? '清除中…' : '清除缓存',
+                                    ),
+                                  ),
+                              ],
+                            ),
                         ],
                       ),
                       trailing: i == 0
@@ -846,7 +1018,9 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                               ],
                               onSelected: (value) => _rate(item, value),
                             ),
-                      onTap: i == 0 || _saving ? null : () => _select(item),
+                      onTap: !enabled || _saving || _clearing != null
+                          ? null
+                          : () => _select(item),
                     );
                   },
                 ),

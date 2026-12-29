@@ -37,11 +37,15 @@ class LegadoJsContext {
     this.commentId = '',
     this.content = '',
     Map<String, String>? variables,
+    Map<String, String>? bookVariables,
     Map<String, dynamic>? book,
     Map<String, dynamic>? chapter,
   }) : variables = variables ?? <String, String>{},
        book = book ?? <String, dynamic>{},
-       chapter = chapter ?? <String, dynamic>{};
+       chapter = chapter ?? <String, dynamic>{} {
+    this.bookVariables =
+        bookVariables ?? (this.chapter.isEmpty ? this.variables : {});
+  }
 
   final LegadoBookSource source;
   String baseUrl;
@@ -52,10 +56,37 @@ class LegadoJsContext {
   String content;
   Map<String, String>? sourceHeaders;
   final Map<String, String> variables;
+  late final Map<String, String> bookVariables;
   final Map<String, dynamic> book;
   final Map<String, dynamic> chapter;
   String get chapterTitle => chapter['title']?.toString() ?? '';
   final List<String> logs = <String>[];
+
+  // AnalyzeRule.get checks chapter-local state before book defaults. Its
+  // reserved names always refer to the current book and chapter.
+  String getVariable(String key) {
+    if (key == 'bookName' && book.containsKey('name')) {
+      return book['name']?.toString() ?? '';
+    }
+    if (key == 'title' && chapter.containsKey('title')) return chapterTitle;
+    final local = variables[key];
+    if (local != null && local.isNotEmpty) return local;
+    return bookVariables[key] ?? '';
+  }
+
+  /// A list can set defaults for all rows. Each row gets its own mutable
+  /// values and document so a script cannot modify a sibling or page link.
+  LegadoJsContext row({bool isChapter = false}) => LegadoJsContext(
+    source: source,
+    baseUrl: baseUrl,
+    key: key,
+    page: page,
+    content: content,
+    book: isChapter ? book : {'name': '', 'author': ''},
+    chapter: isChapter ? {'title': '', 'url': ''} : null,
+    variables: isChapter ? {} : Map.of(variables),
+    bookVariables: isChapter ? bookVariables : null,
+  )..sourceHeaders = sourceHeaders;
 }
 
 /// Full-capability Legado JavaScript execution engine built on pure-Dart
@@ -731,7 +762,7 @@ class LegadoJsEngine {
 
     interpreter.onMessage('legado_get_var', (dynamic msg) {
       final k = (msg is List ? msg[0] : msg).toString();
-      return ctx.variables[k] ?? '';
+      return ctx.getVariable(k);
     });
 
     interpreter.onMessage('legado_set_content', (dynamic msg) {
@@ -1006,15 +1037,20 @@ class LegadoJsEngine {
       final op = args[0].toString();
       if (op == 'get') return ctx.book[args[1].toString()] ?? '';
       if (op == 'putVar') {
-        ctx.variables['book_${args[1]}'] = args[2]?.toString() ?? '';
+        ctx.bookVariables[args[1].toString()] = args[2]?.toString() ?? '';
         return true;
       }
-      if (op == 'getVar') return ctx.variables['book_${args[1]}'] ?? '';
+      if (op == 'getVar') return ctx.bookVariables[args[1].toString()] ?? '';
       return '';
     });
 
     interpreter.onMessage('legado_chapter_op', (dynamic msg) {
       final args = msg as List;
+      if (args[0] == 'putVar') {
+        ctx.variables[args[1].toString()] = args[2]?.toString() ?? '';
+        return true;
+      }
+      if (args[0] == 'getVar') return ctx.variables[args[1].toString()] ?? '';
       return ctx.chapter[args[0].toString()] ?? '';
     });
   }
@@ -1302,7 +1338,12 @@ var book = {
 var chapter = {
   get title() { return sendMessage('legado_chapter_op', 'title'); },
   get url() { return sendMessage('legado_chapter_op', 'url'); },
-  get index() { return Number(sendMessage('legado_chapter_op', 'index') || 0); }
+  get index() { return Number(sendMessage('legado_chapter_op', 'index') || 0); },
+  get isVolume() { return !!sendMessage('legado_chapter_op', 'isVolume'); },
+  get isVip() { return !!sendMessage('legado_chapter_op', 'isVip'); },
+  get isPay() { return !!sendMessage('legado_chapter_op', 'isPay'); },
+  putVariable: (k, v) => sendMessage('legado_chapter_op', 'putVar', String(k), v != null ? String(v) : ''),
+  getVariable: (k) => sendMessage('legado_chapter_op', 'getVar', String(k))
 };
 ''';
 }

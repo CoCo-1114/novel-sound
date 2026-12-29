@@ -416,19 +416,29 @@ class LibraryStore implements ReaderStore {
     }
   }
 
+  // A switched edition retains its own resume point for offline reading and
+  // switching back. Only the selected edition belongs in Recent / Continue.
+  Map<String, dynamic>? _visibleHistory(dynamic key) {
+    final record = _historyRecord(_histBox.get(key), id: key.toString());
+    if (key is String &&
+        key.startsWith('legado:') &&
+        record?['kind'] == 'book' &&
+        record?['legadoSwitchedTo'] is String) {
+      return null;
+    }
+    return record;
+  }
+
   /// A single readable record survives [historySnapshot]'s deduplication.
   bool get hasHistory =>
-      isInitialized &&
-      _histBox.keys.any(
-        (key) => _historyRecord(_histBox.get(key), id: key.toString()) != null,
-      );
+      isInitialized && _histBox.keys.any((key) => _visibleHistory(key) != null);
 
   List<Map<String, dynamic>> historySnapshot() {
     if (!isInitialized) return const [];
     historySnapshotBuilds++;
     final byIdentity = <(String, String, String), Map<String, dynamic>>{};
     for (final key in _histBox.keys) {
-      final record = _historyRecord(_histBox.get(key), id: key.toString());
+      final record = _visibleHistory(key);
       if (record == null) continue;
       final identity = _historyIdentity(record);
       final previous = byIdentity[identity];
@@ -801,6 +811,43 @@ class LibraryStore implements ReaderStore {
   Future<void> addHistory(Map<String, dynamic> entry) {
     return _serialize(() => _addHistoryInWrite(entry));
   }
+
+  /// Keep both editions under the history write lock until the shelf swap
+  /// succeeds. A concurrent progress save or clear wins over a stale preview.
+  Future<void> switchLegadoHistory({
+    required String from,
+    required String to,
+    required Map<String, dynamic>? expectedFrom,
+    required Map<String, dynamic>? expectedTo,
+    required Map<String, dynamic> progress,
+    required bool sameWork,
+    required Future<void> Function() commit,
+  }) => _serialize(() async {
+    if (from == to ||
+        !from.startsWith('legado:') ||
+        !to.startsWith('legado:')) {
+      throw StateError('无效的书源版本');
+    }
+    final original = _histBox.get(from);
+    final prior = _histBox.get(to);
+    if (!mapEquals(_historyRecord(original, id: from), expectedFrom) ||
+        !mapEquals(_historyRecord(prior, id: to), expectedTo)) {
+      throw StateError('阅读记录已变化，请重新换源');
+    }
+    final retire = sameWork && original is Map;
+    await _histBox.putAll({
+      if (retire) from: {...original, 'legadoSwitchedTo': to},
+      to: _historyRecord(progress, id: to),
+    });
+    _localHistoryCount = null;
+    try {
+      await commit();
+    } catch (_) {
+      await _histBox.putAll({if (retire) from: original, to: ?prior});
+      if (prior == null) await _histBox.delete(to);
+      rethrow;
+    }
+  });
 
   /// A source refresh only relocates an existing position. If the reader saved
   /// a newer one or the user cleared history, let the refresh roll back.

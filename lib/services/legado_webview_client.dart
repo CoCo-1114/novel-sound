@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:js_interpreter/js_interpreter.dart' show JSParser;
 
 import '../models/legado_book_source.dart';
 import 'legado_source_store.dart';
@@ -169,10 +170,11 @@ class LegadoWebViewClient {
     }
     final activeStore = store ?? LegadoSourceStore.instance;
     final targetUrl = (url ?? '').trim();
-    final initialCookie =
+    final useSourceState =
         source.enabledCookieJar &&
-            targetUrl.isNotEmpty &&
-            !isProtectedHost(targetUrl)
+        source.sharesOrigin(Uri.tryParse(targetUrl)) &&
+        !isProtectedHost(targetUrl);
+    final initialCookie = useSourceState
         ? await activeStore.getCookieHeader(source.sourceKey)
         : '';
 
@@ -201,10 +203,7 @@ class LegadoWebViewClient {
       }
       try {
         // Legado webJs accepts both a final JS expression and a function body.
-        final script = js?.trim() ?? '';
-        final evaluate = RegExp(r'\breturn\b').hasMatch(script)
-            ? '(function(){\n$script\n})()'
-            : script;
+        final evaluate = scriptForEvaluation(js);
         final raw = await _channel.invokeMapMethod<String, dynamic>('fetch', {
           'sourceName': source.bookSourceName,
           'sourceUrl': source.bookSourceUrl,
@@ -257,15 +256,40 @@ class LegadoWebViewClient {
     // Write back cookies strictly under this Legado source's isolated key,
     // never touching protected Fanqie/Bytedance domains.
     final resolvedHostUrl = result.url.isNotEmpty ? result.url : targetUrl;
-    if (source.enabledCookieJar &&
-        result.cookieHeader.trim().isNotEmpty &&
-        !isProtectedHost(resolvedHostUrl)) {
-      await activeStore.mergeCookiesFromHeader(
-        source.sourceKey,
-        result.cookieHeader,
+    if (result.cookieHeader.trim().isEmpty) return result;
+    if (!useSourceState ||
+        !source.sharesOrigin(Uri.tryParse(resolvedHostUrl)) ||
+        isProtectedHost(resolvedHostUrl)) {
+      return LegadoWebViewResult(
+        url: result.url,
+        html: result.html,
+        jsResult: result.jsResult,
+        overrideUrl: result.overrideUrl,
+        statusCode: result.statusCode,
       );
     }
-
+    await activeStore.mergeCookiesFromHeader(
+      source.sourceKey,
+      result.cookieHeader,
+    );
     return result;
+  }
+
+  @visibleForTesting
+  static String scriptForEvaluation(String? raw) {
+    final script = raw?.trim() ?? '';
+    // A complete IIFE already returns its value. Check syntax without running
+    // it: an IIFE followed by a top-level return instead needs a function body.
+    if (script.startsWith('(')) {
+      try {
+        JSParser.parseString(script);
+        return script;
+      } catch (_) {
+        // Function-body scripts can contain return outside the initial IIFE.
+      }
+    }
+    return RegExp(r'\breturn\b').hasMatch(script)
+        ? '(function(){\n$script\n})()'
+        : script;
   }
 }

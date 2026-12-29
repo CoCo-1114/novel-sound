@@ -44,12 +44,17 @@ class LegadoRuleEngine {
 
   final LegadoJsEngine _js;
 
-  static final _templateBracePattern = RegExp(r'\{\{([\s\S]*?)\}\}');
+  static final _templateBracePattern = RegExp(
+    r'\{\{(\s*@get:\{[^}]*\}\s*|[\s\S]*?)\}\}',
+  );
   static final _titleTemplate = RegExp(r'\{\{\s*(?:chapter\.)?title\s*\}\}');
   static final _replacementToken = RegExp(
     [r'\$(\d+)', _titleTemplate.pattern].join('|'),
   );
-  static final _putRulePattern = RegExp(r'@put:\{([^}]*)\}');
+  static final _putRulePattern = RegExp(
+    r'@put:\{((?:[^"}]|"(?:\\.|[^"\\])*")*)\}',
+    caseSensitive: false,
+  );
   static final _captureRef = RegExp(r'\$(\d{1,2})');
   static final _containsText = RegExp(
     r':contains\(([^()]*)\)$',
@@ -241,6 +246,7 @@ class LegadoRuleEngine {
           current,
           ctx.baseUrl,
           ctx.variables,
+          variable: ctx.getVariable,
           chapterTitle: ctx.chapterTitle,
           isUrl: isUrl && i == segments.length - 1,
         );
@@ -305,6 +311,7 @@ class LegadoRuleEngine {
           current,
           ctx.baseUrl,
           ctx.variables,
+          variable: ctx.getVariable,
           chapterTitle: ctx.chapterTitle,
           isUrl: isUrl && i == segments.length - 1,
         );
@@ -410,6 +417,35 @@ class LegadoRuleEngine {
     required dynamic content,
     required LegadoJsContext ctx,
   }) async {
+    // replaceRegex runs on the assembled chapter. A dynamic value in its
+    // suffix must not turn the rule itself into the returned chapter text.
+    if (template.startsWith('##')) {
+      final (_, op) = _splitRegexSuffix(
+        template,
+        chapterTitle: ctx.chapterTitle,
+      );
+      final text = content?.toString() ?? '';
+      if (op == null) return text;
+      final pattern = await _interpolate(op.pattern, content, ctx);
+      if (pattern.isEmpty) return text;
+      return _applyRegexOp(
+        text,
+        _RegexOp(
+          pattern: pattern,
+          replacement: await _interpolate(op.replacement, content, ctx),
+          firstOnly: op.firstOnly,
+          chapterTitle: op.chapterTitle,
+        ),
+      );
+    }
+    return _interpolate(template, content, ctx);
+  }
+
+  Future<String> _interpolate(
+    String template,
+    dynamic content,
+    LegadoJsContext ctx,
+  ) async {
     final matches = _templateBracePattern
         .allMatches(template)
         .toList(growable: false);
@@ -426,7 +462,7 @@ class LegadoRuleEngine {
             .trim()
             .replaceAll('{', '')
             .replaceAll('}', '');
-        replacement = ctx.variables[key] ?? '';
+        replacement = ctx.getVariable(key);
       } else if (inner.startsWith('@@')) {
         replacement = await evalString(
           inner.substring(2),
@@ -465,10 +501,27 @@ class LegadoRuleEngine {
   static (String remaining, Map<String, String> puts) _extractPutRules(
     String rule,
   ) {
-    if (!rule.contains('@put:')) return (rule.trim(), const {});
+    if (!rule.contains('@') || !rule.toLowerCase().contains('@put:')) {
+      return (rule.trim(), const {});
+    }
     final puts = <String, String>{};
     final out = rule.replaceAllMapped(_putRulePattern, (m) {
       final body = m.group(1) ?? '';
+      // AnalyzeRule first decodes a JSON object. Commas, colons, quotes and
+      // braces inside a selector or a JS expression are part of that value.
+      if (body.trimLeft().startsWith('"')) {
+        try {
+          final json = jsonDecode('{$body}') as Map<String, dynamic>;
+          for (final entry in json.entries) {
+            if (entry.key.isNotEmpty && entry.value is String) {
+              puts[entry.key] = entry.value as String;
+            }
+          }
+          return '';
+        } on FormatException {
+          // Older unquoted key/value pairs use the loose grammar below.
+        }
+      }
       for (final part in body.split(',')) {
         final idx = part.indexOf(':');
         if (idx > 0) {
@@ -667,6 +720,7 @@ class LegadoRuleEngine {
     dynamic content,
     String baseUrl,
     Map<String, String> variables, {
+    String Function(String)? variable,
     String? chapterTitle,
     bool isUrl = false,
   }) {
@@ -680,7 +734,7 @@ class LegadoRuleEngine {
             .trim()
             .replaceAll('{', '')
             .replaceAll('}', '');
-        final val = variables[key] ?? '';
+        final val = variable?.call(key) ?? variables[key] ?? '';
         return val.isEmpty ? const [] : [val];
       }
       return _evalStringListSingle(
@@ -1379,8 +1433,17 @@ class LegadoRuleEngine {
     if (idx < 0) return (rule, null);
     final main = rule.substring(0, idx).trim();
     final rest = rule.substring(idx + 2);
-    final replaceFirst = rest.endsWith('###');
-    final body = replaceFirst ? rest.substring(0, rest.length - 3) : rest;
+    // Kotlin's split("##") selects first-match mode on a fourth field,
+    // including an empty field. Both ##match##replacement## and the common
+    // ##match##replacement### form therefore select one match.
+    final separator = rest.indexOf('##');
+    final end = separator < 0 ? -1 : rest.indexOf('##', separator + 2);
+    final replaceFirst = end >= 0 || rest.endsWith('###');
+    final body = end >= 0
+        ? rest.substring(0, end)
+        : replaceFirst
+        ? rest.substring(0, rest.length - 3)
+        : rest;
     final sep = body.indexOf('##');
     var pattern = sep < 0 ? body : body.substring(0, sep);
     if (chapterTitle != null && _titleTemplate.hasMatch(pattern)) {

@@ -1103,6 +1103,21 @@ class ChapterCacheStore
         return record is Map ? _cachedIds(record).toSet() : <String>{};
       });
 
+  /// The switch list needs only counts for the displayed editions. Do not
+  /// decode every directory or enumerate the entire offline library per row.
+  Future<Map<String, int>> cachedChapterCounts(Iterable<String> bookIds) {
+    final ids = bookIds.toSet();
+    return _serializeCatalog((box) async {
+      await _ensureCatalogueCoverage(box);
+      final counts = <String, int>{};
+      for (final id in ids) {
+        final raw = await box.summary('book:$id');
+        counts[id] = raw == null ? 0 : _statsOf(raw).chapterCount;
+      }
+      return counts;
+    });
+  }
+
   Future<ChapterCacheStats> stats({String? bookId}) =>
       _serializeCatalog((box) async {
         await _ensureCatalogueCoverage(box);

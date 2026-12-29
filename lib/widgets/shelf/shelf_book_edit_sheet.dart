@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/media_item.dart';
 import '../../models/shelf_categories.dart';
 import '../../models/shelf_identity.dart';
+import '../../services/chapter_cache_store.dart';
 import '../../services/imported_book_store.dart';
 import '../../services/shelf_cover_store.dart';
 import '../../services/shelf_group_store.dart';
@@ -12,11 +13,14 @@ import '../../services/shelf_store.dart';
 import '../home/home_design.dart';
 import 'shelf_cover_image.dart';
 import 'shelf_design.dart';
+import 'shelf_legado_actions.dart';
 
 enum ShelfQuickAction {
   pinToggle,
   editInfo,
   switchSource,
+  cacheChapters,
+  checkUpdates,
   linkOriginalFile,
   moveCategory,
   exportEpub,
@@ -30,7 +34,10 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
   required MediaItem item,
   required bool pinned,
   String? groupName,
+  String? readingText,
+  ChapterCache? cache,
 }) {
+  final community = item.kind == 'book' && item.id.startsWith('legado:');
   return showModalBottomSheet<ShelfQuickAction>(
     context: context,
     isScrollControlled: true,
@@ -41,22 +48,38 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
           key: const ValueKey('shelf-book-quick-actions'),
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              title: Text(
-                item.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
+            if (community)
+              ShelfLegadoActions(
+                item: item,
+                readingText: readingText,
+                groupName: groupName,
+                cache: cache ?? ChapterCacheStore.instance,
+                onEdit: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.editInfo),
+                onCache: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.cacheChapters),
+                onSwitch: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.switchSource),
+                onCheck: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.checkUpdates),
+              )
+            else
+              ListTile(
+                title: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  [
+                    if (item.author.trim().isNotEmpty) item.author.trim(),
+                    if (groupName != null && groupName.isNotEmpty) groupName,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              subtitle: Text(
-                [
-                  if (item.author.trim().isNotEmpty) item.author.trim(),
-                  if (groupName != null && groupName.isNotEmpty) groupName,
-                ].join(' · '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
             const Divider(height: 1),
             ListTile(
               key: const Key('shelf-quick-pin'),
@@ -73,14 +96,6 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
               onTap: () =>
                   Navigator.pop(sheetContext, ShelfQuickAction.editInfo),
             ),
-            if (item.kind == 'book' && item.id.startsWith('legado:'))
-              ListTile(
-                key: const Key('shelf-quick-switch-source'),
-                leading: const Icon(Icons.swap_horiz),
-                title: const Text('换源'),
-                onTap: () =>
-                    Navigator.pop(sheetContext, ShelfQuickAction.switchSource),
-              ),
             if (defaultTargetPlatform == TargetPlatform.android &&
                 item.kind == 'book' &&
                 ImportedBookStore.isLocalBookId(item.id))

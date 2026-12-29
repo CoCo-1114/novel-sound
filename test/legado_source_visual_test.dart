@@ -233,6 +233,13 @@ void main() {
       await tester.tap(find.text('青竹书屋'));
       await _capture(tester, 'sources-select-$style');
       expect(find.text('已选 2 个'), findsOneWidget);
+      expect(
+        tester
+            .renderObject<RenderParagraph>(find.text('已选 2 个'))
+            .didExceedMaxLines,
+        isFalse,
+        reason: '批量操作前应完整显示选中的书源数量',
+      );
       expect(find.text('删除').hitTestable(), findsOneWidget);
       await tester.tap(find.byTooltip('取消多选'));
       await tester.pumpAndSettle();

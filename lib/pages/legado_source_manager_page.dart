@@ -1429,6 +1429,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     }
     final items = _filteredSources;
     final checking = _checking != null;
+    final showCount = checking || _selecting;
     final all = _selection.length == items.length;
     void cancel() {
       if (checking) {
@@ -1445,24 +1446,29 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       },
       child: Scaffold(
         appBar: AppBar(
-          leading: checking || _selecting
+          leading: showCount
               ? IconButton(
                   tooltip: checking ? '停止校验' : '取消多选',
                   onPressed: _saving ? null : cancel,
                   icon: const Icon(Icons.close),
                 )
               : null,
-          title: Text(
-            checking
-                ? '校验 ${_pendingChecks.length}/$_checkTotal'
-                : _selecting
-                ? '已选 ${_selection.length} 个'
-                : _compactHeader
-                ? '书源'
-                : 'Legado 书源',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+          titleSpacing: showCount ? 4 : null,
+          title: showCount
+              ? FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    checking
+                        ? '校验 ${_pendingChecks.length}/$_checkTotal'
+                        : '已选 ${_selection.length} 个',
+                    maxLines: 1,
+                  ),
+                )
+              : Text(
+                  _compactHeader ? '书源' : 'Legado 书源',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
           actions: [
             if (checking)
               TextButton(onPressed: cancel, child: const Text('停止'))

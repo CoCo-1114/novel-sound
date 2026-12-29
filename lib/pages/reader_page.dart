@@ -52,6 +52,7 @@ import '../widgets/reader/reader_listen_button.dart';
 import '../widgets/reader/txt_toc_resplit_sheet.dart';
 import 'player_page.dart';
 import '../services/api_client.dart';
+import '../services/aggregated_novel_search.dart' show novelSourceError;
 import '../services/user_facing_error.dart';
 import '../services/app_theme.dart';
 import '../services/app_locale_service.dart';
@@ -96,6 +97,7 @@ import '../services/reader_full_search.dart';
 import '../services/reader_search_options.dart';
 import '../services/book_resume.dart';
 import '../services/reader_history.dart';
+import '../services/reader_source_anchor.dart';
 import '../services/reader_chapter_order.dart';
 import '../services/audio_preferences.dart';
 import '../services/drama_feature_preferences.dart';
@@ -264,7 +266,8 @@ class ReaderPage extends StatefulWidget {
   final ChapterTextLoader? chapterLoader;
 
   /// Source-specific actions, independent of the built-in catalogue.
-  final Future<void> Function(BuildContext, Chapter)? onSwitchBookSource;
+  final Future<void> Function(BuildContext, Chapter, ReaderSourceAnchor?)?
+  onSwitchBookSource;
   final Future<void> Function(BuildContext, Chapter)? onCacheBook;
 
   /// Whether the current source loader can explicitly refetch online content.

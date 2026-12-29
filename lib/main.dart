@@ -99,6 +99,8 @@ import 'services/home_feed_cache.dart';
 import 'services/haptic_preferences.dart';
 import 'services/library_store.dart';
 import 'services/last_read_launcher.dart';
+import 'services/legado_cache_foreground.dart';
+import 'services/legado_cache_queue.dart';
 import 'services/legado_source_store.dart';
 import 'services/legacy_ui_notice.dart';
 import 'services/plugin_manager.dart';
@@ -395,6 +397,8 @@ Future<void> _loadLocalData() async {
     optional(() async => TabletPreferences.instance.load(await spFuture)),
     themeStyleFuture,
   ]);
+  LegadoCacheForeground.instance.install();
+  await optional(LegadoCacheQueue.instance.restore);
   unawaited(optional(AudioPreferences.instance.load));
   // Until the saved profile loads, retain history so a startup write cannot
   // turn old cloud records into deletions.

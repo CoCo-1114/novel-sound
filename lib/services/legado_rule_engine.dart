@@ -1113,11 +1113,17 @@ class LegadoRuleEngine {
       singleIndex = idx;
       matched = _queryAllIncludingSelf(root, '#${name.trim()}');
     } else if (step.startsWith('text.')) {
-      final needle = step.substring(5);
-      matched = root
-          .querySelectorAll('*')
-          .where((e) => e.text.contains(needle))
-          .toList(growable: false);
+      // Legado uses Jsoup getElementsContainingOwnText. The root itself
+      // can be the only link in a fragment, and a child's text must not
+      // make a wrapping link or container look like a match.
+      final (text, index) = _splitTrailingIndex(step.substring(5));
+      singleIndex = index;
+      final needle = text.toLowerCase();
+      matched = [
+        for (final element in [root, ...root.querySelectorAll('*')])
+          if (_jsoupText(element, own: true).toLowerCase().contains(needle))
+            element,
+      ];
     } else {
       // Standard CSS selector with optional trailing `.0` / `.-1` Legado index
       final (cssSel, idx) = _splitTrailingNumericIndex(step);

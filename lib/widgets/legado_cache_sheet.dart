@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:io' show SocketException;
 
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
-import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/legado_book_source.dart';
@@ -11,23 +9,13 @@ import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/legado_book_service.dart';
-import '../services/legado_http_client.dart';
+import '../services/legado_cache_foreground.dart';
+import '../services/legado_cache_queue.dart';
 import '../services/legado_reader_catalogue.dart';
 import '../services/legado_source_store.dart';
 import '../services/reader_chapter_order.dart';
 import 'home/home_sheet.dart';
 import 'missing_text_chapters.dart';
-
-// A single missing page need not prevent the next chapter from being saved.
-// Authentication, rate limits, invalid rules and disabled sources must stop.
-bool _canSkipFetchError(Object error) => switch (error) {
-  LegadoHttpStatusError(:final statusCode) =>
-    statusCode == 404 ||
-        statusCode == 408 ||
-        statusCode >= 500 && statusCode < 600,
-  TimeoutException() || SocketException() || http.ClientException() => true,
-  _ => false,
-};
 
 /// [currentIndex] is a zero-based index into the original TOC, including
 /// volume headings. The user's range follows the effective reading order.
@@ -37,6 +25,7 @@ Future<void> showLegadoCacheSheet(
   required LegadoBookItem book,
   required List<LegadoChapterItem> chapters,
   required int currentIndex,
+  bool fromReader = false,
   LegadoBookService? service,
   ChapterCache? cache,
 }) async {
@@ -77,6 +66,7 @@ Future<void> showLegadoCacheSheet(
         book: saved,
         ordered: ordered,
         start: start,
+        fromReader: fromReader,
         loader: load,
       ),
     ],
@@ -90,6 +80,7 @@ class _LegadoCachePanel extends StatefulWidget {
     required this.book,
     required this.ordered,
     required this.start,
+    required this.fromReader,
     required this.loader,
   });
 
@@ -98,6 +89,7 @@ class _LegadoCachePanel extends StatefulWidget {
   final CachedBook book;
   final List<Chapter> ordered;
   final int start;
+  final bool fromReader;
   final Future<String> Function(Chapter) loader;
 
   @override
@@ -270,16 +262,23 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
     }
     FocusScope.of(context).unfocus();
     _notice = null;
-    WholeBookDownload.start(
+    unawaited(LegadoCacheForeground.instance.requestNotifications());
+    final task = WholeBookDownload.start(
       cache: widget.cache,
       sourceGate: LegadoBookService.sessionGate(widget.source),
-      canSkipFetchError: _canSkipFetchError,
+      canSkipFetchError: canSkipLegadoFetchError,
       book: widget.book,
       readingOrder: widget.ordered,
       loader: widget.loader,
       startIndex: first,
       count: last - first + 1,
     );
+    if (_store != null) {
+      LegadoCacheQueue.instance.track(
+        task,
+        widget.ordered.getRange(first, last + 1),
+      );
+    }
   }
 
   Widget _field(TextEditingController controller, String key, String label) =>
@@ -378,6 +377,23 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
                 ),
               ),
             ],
+            if (task != null)
+              ValueListenableBuilder<String?>(
+                valueListenable: LegadoCacheForeground.instance.notice,
+                builder: (_, notice, _) => notice == null
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(notice),
+                      ),
+              ),
+            if (task != null)
+              ValueListenableBuilder<bool>(
+                valueListenable: LegadoCacheQueue.instance.unavailable,
+                builder: (_, unavailable, _) => unavailable
+                    ? const Text('任务记录未保存，重启后可能需要重新选择缓存范围')
+                    : const SizedBox.shrink(),
+              ),
             if (_notice != null) ...[const SizedBox(height: 8), Text(_notice!)],
           ],
         ),
@@ -388,6 +404,7 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
   @override
   Widget build(BuildContext context) {
     final total = widget.ordered.length;
+    final remaining = total - widget.start - 1;
     final state = _state;
     final ready = _enabled;
     final first = int.tryParse(_first.text) ?? 0;
@@ -455,6 +472,16 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
             spacing: 8,
             runSpacing: 8,
             children: [
+              if (widget.fromReader && remaining > 0)
+                for (final count in {
+                  for (final n in const [10, 20, 50])
+                    n > remaining ? remaining : n,
+                })
+                  OutlinedButton(
+                    onPressed: () =>
+                        _start(widget.start + 1, widget.start + count),
+                    child: Text('后续 $count 章'),
+                  ),
               OutlinedButton(
                 onPressed: () => _start(widget.start, total - 1),
                 child: const Text('从当前章到末章'),

@@ -762,7 +762,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _stopAutoTurn();
       _setState(() {
         _emptyChapter = e is EmptyChapterException;
-        _error = chapterLoadError(e);
+        _error = widget.onSwitchBookSource != null && e is StateError
+            ? novelSourceError(e)
+            : chapterLoadError(e);
         _loading = false;
         _chapterTurnRequest = null;
       });
@@ -1141,6 +1143,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
               ? '正文已获取，但当前页面未能完成更新'
               : error is ApiException
               ? error.message
+              : widget.onSwitchBookSource != null
+              ? '${novelSourceError(error)}，已保留原文和阅读进度'
               : '刷新本章失败，已保留原文和阅读进度',
         );
       }

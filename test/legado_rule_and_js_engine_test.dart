@@ -113,6 +113,34 @@ void main() {
     expect(await select('a[class~="now"]@text'), ['一']);
   });
 
+  test('text. 选择器匹配根节点自身文本，不将子元素文字归给外层链接', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final ctx = LegadoJsContext(
+      source: dummySource,
+      baseUrl: dummySource.bookSourceUrl,
+    );
+    final rules = service.ruleEngine;
+    expect(
+      await rules.evalString(
+        'text.查看目录@href',
+        content: '<a href="toc/1">查看目录</a>',
+        ctx: ctx,
+      ),
+      'toc/1',
+    );
+    const html =
+        '<a href="/wrong"><b>Next</b></a>'
+        '<a href="/one">NeXt   Page<b>尾</b></a>'
+        '<a href="/two">Next</a>';
+    Future<List<String>> select(String rule) =>
+        rules.evalStringList(rule, content: html, ctx: ctx);
+    expect(await select('text.next@href'), ['/one', '/two']);
+    expect(await select('text.next page@href'), ['/one']);
+    expect(await select('text.NEXT.-1@href'), ['/two']);
+    expect(await select('tag.a@text.next@href'), ['/one', '/two']);
+  });
+
   test('详情链接只取首个有效匹配，分页列表和普通多行文本保留全部结果', () async {
     final service = LegadoBookService();
     addTearDown(service.close);

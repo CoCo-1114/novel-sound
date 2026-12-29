@@ -211,6 +211,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(FairMemoryPlugin())
         flutterEngine.plugins.add(ApplicationExitInfoPlugin())
         flutterEngine.plugins.add(AiRequestPlugin())
+        flutterEngine.plugins.add(LegadoCachePlugin())
         // issue #466:bytevc2 分集转码(内置补丁 ffmpeg)的执行桥。
         flutterEngine.plugins.add(Bytevc2TranscodePlugin())
         flutterEngine.plugins.add(LauncherIconPlugin())

@@ -72,6 +72,7 @@ class LegadoRuleEngine {
     r':contains\(([^()]*)\)$',
     caseSensitive: false,
   );
+  static final _jsoupEq = RegExp(r':eq\(\s*(\d+)\s*\)$', caseSensitive: false);
   static final _nthChild = RegExp(
     r':nth-child\(\s*(?:(odd|even)|([+-]?\d*)n(?:\s*([+-])\s*(\d+))?|([+-]?\d+))\s*\)$',
     caseSensitive: false,
@@ -1204,7 +1205,12 @@ class LegadoRuleEngine {
       final rest = step.substring(4);
       final (name, idx) = _splitTrailingIndex(rest);
       singleIndex = idx;
-      matched = _queryAllIncludingSelf(root, name.trim());
+      final tag = name.trim();
+      // Jsoup getElementsByTag counts the context element before any
+      // matching descendants. Keep the original node for later steps.
+      matched = root.localName == tag.toLowerCase()
+          ? [root, ...root.querySelectorAll(root.localName!)]
+          : _queryAllIncludingSelf(root, tag);
     } else if (step.startsWith('id.')) {
       final rest = step.substring(3);
       final (name, idx) = _splitTrailingIndex(rest);
@@ -1266,6 +1272,32 @@ class LegadoRuleEngine {
   List<dom.Element> _queryAllIncludingSelf(dom.Element root, String selector) {
     final s = selector.trim();
     if (s.isEmpty) return const [];
+    // A trailing pseudo-class belongs only to its selector, not the entire
+    // comma-separated group. Jsoup returns each node once in document order.
+    if (s.contains(',') && s.contains(':')) {
+      final branches = _splitTopLevel(s, ',');
+      if (branches.length > 1) {
+        final matches = <dom.Element>{
+          for (final branch in branches)
+            ..._queryAllIncludingSelf(root, branch),
+        };
+        return [
+          if (matches.contains(root)) root,
+          ...root.querySelectorAll('*').where(matches.contains),
+        ];
+      }
+    }
+    // Jsoup :eq(n) uses the zero-based element sibling index, unlike
+    // Legado's .n, which indexes the filtered result list.
+    final eq = _jsoupEq.firstMatch(s);
+    if (eq != null) {
+      final index = int.tryParse(eq[1]!);
+      if (index == null) return const [];
+      return _queryAllIncludingSelf(
+        root,
+        '${s.substring(0, eq.start)}:nth-child(${index + 1})',
+      );
+    }
     // package:html lacks An+B and indexes all nodes for numeric nth-child.
     // CSS counts element siblings from one, before filtering by tag or class.
     final nth = _nthChild.firstMatch(s);
@@ -1333,8 +1365,10 @@ class LegadoRuleEngine {
     if (found.isNotEmpty) return found;
     // Also check if `root` itself matches (important when parsing an element
     // fragment like `<a href="/1">Ch1</a>` with `tag.a@href` or `a@href`).
-    final wrapper = dom.Element.tag('div')..append(root.clone(true));
-    return wrapper.querySelectorAll(s);
+    // Return the original node so its sibling index and identity survive.
+    final copy = root.clone(true);
+    final wrapper = dom.Element.tag('div')..append(copy);
+    return wrapper.querySelector(s) == copy ? [root] : const [];
   }
 
   static (String name, int? index) _splitTrailingIndex(String input) {

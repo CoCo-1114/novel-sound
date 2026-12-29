@@ -593,10 +593,15 @@ class LegadoSourceStore extends ChangeNotifier {
     final applied = <String, LegadoSourceCheckResult>{};
     final next = _sources.map((source) {
       final result = results[source];
-      if (result == null || result.sourceUrl != source.sourceId) {
+      if (result == null ||
+          result.sourceUrl != source.sourceId ||
+          result.issue == LegadoCheckIssue.cancelled) {
         return source;
       }
       applied[result.sourceUrl] = result;
+      if (result.canRetry && !result.failed) {
+        return source.copyWith(respondTime: result.elapsedMs);
+      }
       final groups = source.groups;
       final changed =
           result.failedGroups.any((g) => !groups.contains(g)) ||

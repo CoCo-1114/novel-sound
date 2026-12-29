@@ -179,6 +179,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   final Map<LegadoBookSource, LegadoSourceCheckResult> _pendingChecks = {};
   final _runningChecks = <LegadoBookSource>{};
   List<LegadoSourceCheckResult> _lastChecks = const [];
+  bool _lastQuick = false;
   int _checkTotal = 0;
   String? _statusBanner;
   bool get _busy => _checking != null || _saving;
@@ -630,8 +631,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
 
   // A check can change its own failure groups. Keep both banner actions tied
   // to the original batch until the user changes filters or a result is stale.
-  Iterable<LegadoSourceCheckResult> get _batchFailures => _lastChecks.where(
-    (r) => r.failed && identical(_store.checkResultOf(r.sourceUrl), r),
+  Iterable<LegadoSourceCheckResult> get _retryChecks => _lastChecks.where(
+    (r) => r.canRetry && identical(_store.checkResultOf(r.sourceUrl), r),
   );
 
   Future<void> _validate({
@@ -641,7 +642,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   }) async {
     if (_busy) return;
     final failedIds = retryFailed
-        ? _batchFailures.map((r) => r.sourceUrl).toSet()
+        ? _retryChecks.map((r) => r.sourceUrl).toSet()
         : null;
     final scope = failedIds == null
         ? (single == null ? _targets : [single])
@@ -698,17 +699,19 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   String _checkLabel(LegadoSourceCheckResult check, {bool brief = false}) {
     final elapsed = '${check.elapsedMs}ms';
     if (!check.ok) {
-      if (check.searchHitCount == 0) return '搜索未命中 · $elapsed';
+      if (check.searchMissed) return '搜索未命中 · $elapsed';
       final stage = check.stage.isEmpty ? '' : '（${check.stage}）';
       final reason = brief || check.message.isEmpty ? '' : '：${check.message}';
-      return '校验失败$stage$reason';
+      final label = check.failed ? '校验失败' : check.issue!.label;
+      return '$label$stage$reason';
     }
     return [
       check.stage.isEmpty ? '校验通过' : check.stage,
       elapsed,
       if (check.searchHitCount case final hits?)
         '找到 $hits 本'
-      else if (check.stage == '搜索校验' && check.message.isNotEmpty)
+      else if ((check.stage == '搜索校验' || check.stage == '域名校验') &&
+          check.message.isNotEmpty)
         check.message,
     ].join(' · ');
   }
@@ -734,33 +737,56 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           : await _store.recordCheckResults(results);
       if (!mounted) return;
       final passed = applied.where((result) => result.ok).length;
-      final empty = applied.where((r) => r.searchHitCount == 0).length;
-      final failed = applied.length - passed - empty;
-      final skipped = results.length - applied.length;
-      final changed = skipped == 0 ? '' : '，已跳过 $skipped 个已变更书源';
+      final empty = applied.where((r) => r.searchMissed).length;
+      final failed = applied.where((r) => r.failed).length;
+      final cancelled = results.values
+          .where((r) => r.issue == LegadoCheckIssue.cancelled)
+          .length;
+      final skipped = results.length - applied.length - cancelled;
+      final changed = [
+        if (cancelled > 0) '，已取消 $cancelled 个',
+        if (skipped > 0) '，已跳过 $skipped 个已变更书源',
+      ].join();
+      final uncertain = StringBuffer();
+      for (final issue in [
+        LegadoCheckIssue.network,
+        LegadoCheckIssue.verification,
+      ]) {
+        final count = applied.where((r) => r.issue == issue).length;
+        if (count > 0) uncertain.write('，${issue.label} $count 个');
+      }
       if (single != null) {
         // The selected row may be far below the banner or leave its group
         // after checking. Keep the outcome visible without moving the list.
-        final summary = applied.isEmpty
+        final summary = cancelled > 0
+            ? '已取消，保留原校验结果'
+            : applied.isEmpty
             ? '书源已变更，未保存校验结果'
             : _checkLabel(applied.single, brief: true);
         _snack('「${single.bookSourceName}」$summary');
       }
       setState(() {
         _resetScope();
-        if (!stopped && !quick) _lastChecks = applied;
+        if (!stopped) {
+          _lastChecks = applied;
+          _lastQuick = quick;
+        }
         if (single != null) {
-          if (_batchFailures.isNotEmpty) {
-            _statusBanner = '「${single.bookSourceName}」未通过校验';
+          if (_retryChecks.isNotEmpty) {
+            _statusBanner =
+                '「${single.bookSourceName}」${applied.single.issue!.label}';
           }
         } else if (stopped) {
           _statusBanner = '校验已停止，保留 ${applied.length} 个结果$changed';
-        } else if (quick || empty > 0) {
+        } else if (quick ||
+            (_options.steps.length == 1 &&
+                _options.steps.contains(LegadoCheckStep.search))) {
           _statusBanner =
-              '搜索校验完成：命中 $passed 个，未命中 $empty 个，失败 $failed 个$changed';
+              '搜索校验完成：命中 $passed 个，未命中 $empty 个$uncertain，失败 $failed 个$changed';
         } else {
+          final misses = empty == 0 ? '' : '，搜索未命中 $empty 个';
           _statusBanner =
-              '批量校验完成：共 ${applied.length} 个，可用 $passed 个，失效 $failed 个$changed';
+              '批量校验完成：共 ${applied.length} 个，可用 $passed 个$misses$uncertain，失效 $failed 个$changed';
         }
       });
     } catch (e) {
@@ -1362,18 +1388,21 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           Wrap(
             alignment: WrapAlignment.end,
             children: [
-              if (_batchFailures.isNotEmpty) ...[
-                TextButton(
-                  onPressed: _busy ? null : () => _validate(retryFailed: true),
-                  child: const Text('重试失败项'),
-                ),
+              if (_retryChecks.isNotEmpty)
                 TextButton(
                   onPressed: _busy
                       ? null
-                      : () => _disableFailed(_batchFailures),
+                      : () => _validate(quick: _lastQuick, retryFailed: true),
+                  child: const Text('重试失败项'),
+                ),
+              if (!_lastQuick && _retryChecks.any((r) => r.failed))
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () =>
+                            _disableFailed(_retryChecks.where((r) => r.failed)),
                   child: const Text('禁用失效源'),
                 ),
-              ],
               TextButton(
                 onPressed: () => setState(() => _statusBanner = null),
                 child: const Text('关闭'),
@@ -1392,7 +1421,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     final m3 = HomePalette.of(context).builtInExpressive;
     final running = _runningChecks.contains(source);
     final check = _pendingChecks[source] ?? _store.checkResultOf(url);
-    final noMatches = check?.searchHitCount == 0;
+    final neutral = check != null && !check.ok && !check.failed;
     final selected = _selection.contains(url);
     final host = Uri.tryParse(source.bookSourceUrl)?.host;
     final subtitle = [
@@ -1501,7 +1530,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                               : null,
                           decoration: m3
                               ? BoxDecoration(
-                                  color: noMatches
+                                  color: neutral
                                       ? colors.surfaceContainerHighest
                                       : check.ok
                                       ? colors.primaryContainer
@@ -1513,7 +1542,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                             _checkLabel(check),
                             style: theme.textTheme.labelMedium?.copyWith(
                               color: switch ((m3, check.ok)) {
-                                _ when noMatches => colors.onSurfaceVariant,
+                                _ when neutral => colors.onSurfaceVariant,
                                 (true, true) => colors.onPrimaryContainer,
                                 (true, false) => colors.onErrorContainer,
                                 (false, false) => colors.error,

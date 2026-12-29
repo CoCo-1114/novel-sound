@@ -382,9 +382,8 @@ class LegadoSwitch {
         'contentId': key,
         'title': after.title,
         'author': after.author,
-        'cover': old?.editedFields.contains('cover') == true
-            ? old!.item.cover
-            : after.cover,
+        // The shelf owns custom images. Keep history usable after a reset.
+        'cover': after.cover,
         'chapterId': ch.chapterId,
         'episode': index,
         'chapterCount': newChapters.length,

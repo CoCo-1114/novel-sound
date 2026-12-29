@@ -41,6 +41,7 @@ class LegadoJsContext {
     this.page = 1,
     this.commentId = '',
     this.content = '',
+    this.deferSourceVariable = false,
     Map<String, String>? variables,
     Map<String, String>? bookVariables,
     Map<String, dynamic>? book,
@@ -66,6 +67,10 @@ class LegadoJsContext {
   final Map<String, dynamic> chapter;
   String get chapterTitle => chapter['title']?.toString() ?? '';
   final List<String> logs = <String>[];
+  // When a search page might be a detail page, scripts can still read their
+  // own writes. Only publish the variable after the book has been confirmed.
+  final bool deferSourceVariable;
+  String? pendingSourceVariable;
 
   // AnalyzeRule.get checks chapter-local state before book defaults. Its
   // reserved names always refer to the current book and chapter.
@@ -472,6 +477,7 @@ class LegadoJsEngine {
     final code = _script(rawCode);
     if (code.isEmpty) return ctx.result;
 
+    LegadoHttpCancellation.current?.check();
     final sessionVersion = _store.sessionVersion(ctx.source.sourceKey);
     try {
       await _store.hydrateSourceSession(
@@ -482,6 +488,7 @@ class LegadoJsEngine {
       // Optional session hydration failure must not crash JS rule evaluation.
     }
 
+    LegadoHttpCancellation.current?.check();
     final interpreter = JSInterpreter();
     // The original row is the query scope, even after a selector has replaced
     // result with a single field. A request script still sees the full page.
@@ -588,6 +595,7 @@ class LegadoJsEngine {
     // A suspended script must not restore session state after the user has
     // cleared this source. Other scripts and other sources remain independent.
     bool sessionIsCurrent() =>
+        LegadoHttpCancellation.current?.isCancelled != true &&
         _store.sessionVersion(sourceKey) == sessionVersion;
 
     Future<LegadoHttpResponse> fetch(
@@ -656,6 +664,8 @@ class LegadoJsEngine {
       final resolvedUrl = rawUrl.isEmpty
           ? ctx.baseUrl
           : LegadoHttpClient.resolveUrl(ctx.baseUrl, rawUrl);
+      final headers = await resolveSourceHeaders(ctx);
+      LegadoHttpCancellation.current?.check();
       return LegadoWebViewClient.fetch(
         source: ctx.source,
         url: resolvedUrl,
@@ -663,7 +673,7 @@ class LegadoJsEngine {
         js: argument(2),
         sourceRegex: argument(3),
         webViewDelayTime: _milliseconds(args.elementAtOrNull(4)),
-        headers: await resolveSourceHeaders(ctx),
+        headers: headers,
         store: _store,
       );
     }
@@ -697,11 +707,13 @@ class LegadoJsEngine {
           ? args[1].toString()
           : '';
       final resolvedUrl = LegadoHttpClient.resolveUrl(ctx.baseUrl, rawUrl);
+      final headers = await resolveSourceHeaders(ctx);
+      LegadoHttpCancellation.current?.check();
       final wv = await LegadoWebViewClient.fetch(
         source: ctx.source,
         url: resolvedUrl,
         title: title,
-        headers: await resolveSourceHeaders(ctx),
+        headers: headers,
         interactive: true,
         store: _store,
       );
@@ -1032,13 +1044,18 @@ class LegadoJsEngine {
         'getBookSourceName' => ctx.source.bookSourceName,
         'getBookSourceGroup' => ctx.source.bookSourceGroup,
         'getBookSourceType' => ctx.source.bookSourceType,
-        'getVariable' => _store.getSourceVariableSync(sourceKey),
+        'getVariable' =>
+          ctx.pendingSourceVariable ?? _store.getSourceVariableSync(sourceKey),
         'setVariable' => () {
           if (!sessionIsCurrent()) return '';
           final v = args.length > 1 && args[1] != null
               ? args[1].toString()
               : '';
-          _store.setSourceVariable(sourceKey, v);
+          if (ctx.deferSourceVariable) {
+            ctx.pendingSourceVariable = v;
+          } else {
+            _store.setSourceVariable(sourceKey, v);
+          }
           return v;
         }(),
         'getLoginHeader' => _store.getLoginHeaderSync(sourceKey),

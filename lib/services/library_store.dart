@@ -11,6 +11,7 @@ import '../models/shuqi_book.dart';
 import 'pending_local_marks_store.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_underline_store.dart';
+import 'shelf_store.dart';
 import 'startup_failure.dart';
 
 part 'history_trim.dart';
@@ -433,7 +434,21 @@ class LibraryStore implements ReaderStore {
   bool get hasHistory =>
       isInitialized && _histBox.keys.any((key) => _visibleHistory(key) != null);
 
-  List<Map<String, dynamic>> historySnapshot() {
+  /// Include switched-away editions. They can be opened again offline even
+  /// though they are absent from the deduplicated recent history.
+  bool historyUsesCover(bool Function(String) matches) =>
+      isInitialized &&
+      _histBox.values.any((row) {
+        final cover = row is Map ? row['cover'] : null;
+        return cover is String && matches(cover);
+      });
+
+  /// Recent books reflect the current shelf edit. The stored resume record
+  /// and backups keep the source cover even when a local image is removed.
+  List<Map<String, dynamic>> historySnapshot() =>
+      _historySnapshot(withShelfCovers: true);
+
+  List<Map<String, dynamic>> _historySnapshot({bool withShelfCovers = false}) {
     if (!isInitialized) return const [];
     historySnapshotBuilds++;
     final byIdentity = <(String, String, String), Map<String, dynamic>>{};
@@ -449,6 +464,15 @@ class LibraryStore implements ReaderStore {
       if (previous == null ||
           (scoped && !previousScoped) ||
           (scoped == previousScoped && time > previousTime)) {
+        final (source, kind, contentId) = identity;
+        if (withShelfCovers &&
+            kind == 'book' &&
+            source.startsWith('legado_') &&
+            contentId.startsWith('legado:')) {
+          final shelfKey = ShelfStore.keyFor(kind, contentId, source: source);
+          final cover = ShelfStore.instance.editedCoverOfKey(shelfKey);
+          if (cover != null) record['cover'] = cover;
+        }
         byIdentity[identity] = record;
       }
     }
@@ -479,7 +503,7 @@ class LibraryStore implements ReaderStore {
       for (final key in _watchedBox.keys)
         key.toString(): _watchedRecord(_watchedBox.get(key)),
     };
-    if (!acceptsCurrent(historySnapshot(), oldWatched)) return false;
+    if (!acceptsCurrent(_historySnapshot(), oldWatched)) return false;
     final oldKeys = <dynamic>[];
     for (final key in _histBox.keys) {
       final record = _historyRecord(_histBox.get(key), id: key.toString());
@@ -532,7 +556,7 @@ class LibraryStore implements ReaderStore {
   >
   backupSnapshot() => _serializeResult(
     () async => (
-      history: historySnapshot(),
+      history: _historySnapshot(),
       watched: {
         for (final key in _watchedBox.keys)
           key.toString(): _watchedRecord(_watchedBox.get(key)),
@@ -553,7 +577,7 @@ class LibraryStore implements ReaderStore {
     final guard = ReadingDataWriteGuard(this);
     return _serializeResult(() async {
       if (!guard.canWriteHistory) throw StateError('历史已清理，请重新导入');
-      final identities = historySnapshot().map(_historyIdentity).toSet();
+      final identities = _historySnapshot().map(_historyIdentity).toSet();
       final historyWrites = <String, dynamic>{};
       var addedHistory = 0;
       for (final entry in history) {

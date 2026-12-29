@@ -181,8 +181,14 @@ void main() {
 
     await retryB();
     expect(find.textContaining('重试 0/1 个来源'), findsOneWidget);
+    final indicator = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(indicator.semanticsLabel, '重试进度，已完成 0 个，共 1 个来源');
+    expect(indicator.value, 0);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.textContaining('4/4 个来源  ·  失败 2'), findsOneWidget);
     await retryB();
     delayed.complete([_book(_b).copyWith(name: '迟到的结果')]);

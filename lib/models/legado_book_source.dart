@@ -145,6 +145,20 @@ class LegadoBookSource {
           // Some sources redirect an exact title straight to its detail page.
           (ruleBookInfo?.name.trim().isNotEmpty ?? false));
 
+  /// Legado also accepts debugger commands in checkKeyWord. Only ordinary
+  /// keywords are suitable for a batch search.
+  String checkKeyword([String fallback = '我的']) {
+    final value = ruleSearch?.checkKeyWord.trim() ?? '';
+    if (value.isNotEmpty &&
+        !value.toLowerCase().contains('http') &&
+        !value.contains('::') &&
+        !value.contains('++') &&
+        !value.contains('--')) {
+      return value;
+    }
+    return fallback.trim().isEmpty ? '我的' : fallback.trim();
+  }
+
   bool get supportsExplore =>
       enabledExplore &&
       exploreUrl.trim().isNotEmpty &&
@@ -323,7 +337,14 @@ class LegadoBookSource {
       }
     }
 
-    final re = _rule('ruleExplore', j['ruleExplore']);
+    // Some search-only exports use [] for the unused discovery rule.
+    // Keep rejecting arrays when a discovery URL actually needs the rule.
+    final exploreUrl = _asStr(j['exploreUrl']);
+    final exploreRule = j['ruleExplore'];
+    final re =
+        exploreRule is List && exploreRule.isEmpty && exploreUrl.trim().isEmpty
+        ? null
+        : _rule('ruleExplore', exploreRule);
     final rs = _rule('ruleSearch', j['ruleSearch']);
     final bi = _rule('ruleBookInfo', j['ruleBookInfo']);
     final rt = _rule('ruleToc', j['ruleToc']);
@@ -348,7 +369,7 @@ class LegadoBookSource {
       concurrentRate: _asStr(j['concurrentRate']),
       jsLib: _asStr(j['jsLib']),
       variableComment: _asStr(j['variableComment']),
-      exploreUrl: _asStr(j['exploreUrl']),
+      exploreUrl: exploreUrl,
       searchUrl: _asStr(j['searchUrl']),
       lastUpdateTime: _asInt(j['lastUpdateTime'], 0),
       respondTime: _asInt(j['respondTime'], 180000),
@@ -781,6 +802,16 @@ class LegadoContentRule {
   };
 }
 
+enum LegadoCheckIssue {
+  network('网络或站点异常'),
+  verification('需要登录或验证'),
+  rule('规则失效'),
+  cancelled('已停止');
+
+  const LegadoCheckIssue(this.label);
+  final String label;
+}
+
 /// Result of checking whether a Legado book source is reachable and healthy.
 class LegadoSourceCheckResult {
   const LegadoSourceCheckResult({
@@ -793,18 +824,25 @@ class LegadoSourceCheckResult {
     this.checkedAtMs = 0,
     this.checkedGroups = const {},
     this.failedGroups = const {},
-  });
+    LegadoCheckIssue? issue,
+  }) : issue = ok || searchHitCount == 0
+           ? null
+           : issue ?? LegadoCheckIssue.rule;
 
   final String sourceUrl;
   final bool ok;
   final int elapsedMs;
 
-  /// For a search-only check, zero means the request completed with no
-  /// matches. Errors and multi-stage checks have no standalone hit count.
+  /// Search-only checks report the count. Multi-stage checks report zero
+  /// only when search was empty and no other stage failed.
   final int? searchHitCount;
 
-  /// An empty search doesn't establish that the source is broken.
-  bool get failed => !ok && searchHitCount != 0;
+  final LegadoCheckIssue? issue;
+  bool get searchMissed => searchHitCount == 0;
+  bool get canRetry => issue != null && issue != LegadoCheckIssue.cancelled;
+
+  /// Only confirmed failures participate in the manual disable action.
+  bool get failed => issue == LegadoCheckIssue.rule;
 
   final String stage;
   final String message;

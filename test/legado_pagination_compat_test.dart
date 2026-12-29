@@ -132,6 +132,45 @@ void main() {
     expect((await service.search(withList, '7')).single.name, 'Detail');
   });
 
+  test('跳转后的搜索地址只匹配详情正则前缀时仍解析列表，空列表不冒充图书', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final base = 'http://127.0.0.1:${server.port}';
+    server.listen((request) async {
+      if (request.uri.path == '/find') {
+        await request.response.redirect(
+          Uri.parse('/results/?id=${request.uri.query}'),
+        );
+        return;
+      }
+      request.response.write('<h1>Search</h1>');
+      if (request.uri.queryParameters['id'] == 'one') {
+        request.response.write('<li><a href="/book/1/">First</a></li>');
+      }
+      await request.response.close();
+    });
+    final service = HttpOverrides.runWithHttpOverrides(
+      () => LegadoBookService(),
+      _LoopbackHttp(),
+    );
+    addTearDown(service.close);
+    final source = _source.copyWith(
+      bookSourceUrl: base,
+      searchUrl: '/find?{{key}}',
+      bookUrlPattern: '$base/.*/',
+      ruleSearch: const LegadoSearchRule(
+        bookList: 'li',
+        name: 'a@text',
+        bookUrl: 'a@href',
+      ),
+      ruleBookInfo: const LegadoBookInfoRule(name: 'h1@text'),
+    );
+    final one = (await service.search(source, 'one')).single;
+    expect(one.name, 'First');
+    expect(one.bookUrl, '$base/book/1/');
+    expect(await service.search(source, 'none'), isEmpty);
+  });
+
   test('无效可选地址正则不影响正常搜索，重复结果只返回一本', () async {
     final service = _service(
       (_) async => _json({

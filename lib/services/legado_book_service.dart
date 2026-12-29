@@ -694,9 +694,19 @@ class LegadoBookService {
 
     final pattern = source.bookUrlPattern.trim();
     var matchesDetail = false;
+    var hasDetailPattern = false;
     if (pattern.isNotEmpty) {
       try {
-        matchesDetail = RegExp(pattern).hasMatch(resp.url);
+        // Kotlin String.matches checks the entire address. A matching prefix
+        // of a search URL (before ?searchid=...) is not a detail page.
+        final matcher = RegExp('^(?:$pattern)\$');
+        hasDetailPattern = true;
+        // Keep existing path-only patterns, including query and fragment.
+        final relative = pattern.startsWith('/') || pattern.startsWith('^/');
+        final target = relative
+            ? resp.url.replaceFirst(RegExp(r'^https?://[^/?#]+'), '')
+            : resp.url;
+        matchesDetail = matcher.hasMatch(target);
       } on FormatException {
         // An invalid optional pattern must not break normal list searches.
       }
@@ -753,7 +763,7 @@ class LegadoBookService {
         ),
       );
     }
-    if (items.isEmpty && resp.redirected && !matchesDetail) {
+    if (items.isEmpty && resp.redirected && !hasDetailPattern) {
       return detailBooks();
     }
     return mergeLegadoSearchBooks(items);

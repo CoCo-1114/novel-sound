@@ -140,6 +140,29 @@ void main() {
     expect(await _bookService().search(_source(base), 'missing'), isEmpty);
   });
 
+  test('GET 搜索接受相对跳转，详情地址以跳转后的绝对链接为基准', () async {
+    final paths = <String>[];
+    final base = await _serve((request, _) {
+      paths.add(request.uri.path);
+      if (request.uri.path == '/search') {
+        _redirect(request, 302, '/result/list.html');
+      } else if (request.uri.path == '/result/list.html') {
+        request.response.write('{"rows":[{"name":"One","url":"book/1"}]}');
+      } else if (request.uri.path == '/result/book/1') {
+        request.response.write('{"name":"One","toc":"chapters"}');
+      } else {
+        request.response.statusCode = 404;
+      }
+    });
+    final source = _source(base);
+    final service = _bookService();
+    final item = (await service.search(source, 'book')).single;
+    expect(item.bookUrl, '$base/result/book/1');
+    final book = await service.bookInfo(source, item);
+    expect(book.tocUrl, '$base/result/book/chapters');
+    expect(paths, ['/search', '/result/list.html', '/result/book/1']);
+  });
+
   for (final code in [302, 303]) {
     test('POST $code 同源相对跳转只发 GET，复用最终详情地址解析目录', () async {
       final calls = <(String, String, String, String?)>[];

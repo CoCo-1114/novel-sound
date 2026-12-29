@@ -56,7 +56,12 @@ class LegadoRuleEngine {
   static final _simpleJsonPathPattern = RegExp(
     r'^\$\.([A-Za-z0-9_$]+(?:\.[A-Za-z0-9_$]+)*)$',
   );
-  static final _jsonKeyPattern = RegExp(r'^[a-zA-Z0-9_.\[\]]+$');
+  static final _jsonKeyPattern = RegExp(
+    r'^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+|\[(?:\*|\d+)\])*$',
+  );
+  static final _jsonPlaceholder = RegExp(
+    r'\{(\$\.[a-zA-Z0-9_$]+(?:\.[a-zA-Z0-9_$]+|\[(?:\*|\d+)\])*)\}',
+  );
   static final Map<String, JsonPath> _jsonPathCache = <String, JsonPath>{};
 
   static const _jsonCacheMaxLength = 8192;
@@ -67,9 +72,30 @@ class LegadoRuleEngine {
   // Limit retention to one small document. Selector chains never mutate it.
   String? _lastSource;
   dom.Document? _lastDocument;
+  static final _tableFragment = RegExp(
+    r'^\s*<(tr|td|th|thead|tbody|tfoot|caption|colgroup|col)(?:\s|>)',
+    caseSensitive: false,
+  );
+
   dom.Document _documentFor(String source) {
     if (source == _lastSource) return _lastDocument!;
-    final document = html_parser.parse(source);
+    // Book/TOC rows are passed between rules as outer HTML. A document
+    // parser outside a table silently drops tr/td tags and their attributes.
+    final tag = _tableFragment.firstMatch(source)?[1]?.toLowerCase();
+    final dom.Document document;
+    if (tag == null) {
+      document = html_parser.parse(source);
+    } else {
+      final container = switch (tag) {
+        'td' || 'th' => 'tr',
+        'tr' => 'tbody',
+        'col' => 'colgroup',
+        _ => 'table',
+      };
+      final fragment = html_parser.parseFragment(source, container: container);
+      document = html_parser.parse('');
+      document.body!.nodes.addAll(fragment.nodes.toList());
+    }
     if (source.length <= 256 * 1024) {
       _lastSource = source;
       _lastDocument = document;
@@ -142,7 +168,7 @@ class LegadoRuleEngine {
     if (_simpleJsonPathPattern.hasMatch(trimmed)) {
       final rawJson = content is String ? content : jsonEncode(content);
       final values = _evalJsonPath(rawJson, trimmed, asElements: false);
-      var out = values.join('\n').trim();
+      var out = _scalar(values, isUrl).trim();
       if (isUrl && out.isNotEmpty) {
         out = LegadoHttpClient.resolveUrl(ctx.baseUrl, out);
       }
@@ -199,7 +225,7 @@ class LegadoRuleEngine {
         final nextIsJs = i + 1 < segments.length && segments[i + 1].isJs;
         current = (nextIsJs && (list.length > 1 || seg.text.contains('&&')))
             ? list
-            : list.join('\n');
+            : _scalar(list, isUrl && i == segments.length - 1);
       }
     }
 
@@ -209,6 +235,11 @@ class LegadoRuleEngine {
     }
     return out;
   }
+
+  // Legado uses getString0 for a single link. A list page often links the
+  // cover and title separately. A newline between them is not a usable URL.
+  static String _scalar(List<String> values, bool isUrl) =>
+      isUrl ? values.firstOrNull ?? '' : values.join('\n');
 
   /// Evaluate a Legado rule returning a list of strings (used for
   /// `nextTocUrl`, `nextContentUrl`, `java.getStringList`, etc.).
@@ -300,7 +331,7 @@ class LegadoRuleEngine {
       variables: variables,
       isUrl: isUrl,
     );
-    final joined = list.join('\n').trim();
+    final joined = _scalar(list, isUrl).trim();
     return isUrl && joined.isNotEmpty
         ? LegadoHttpClient.resolveUrl(baseUrl, joined)
         : joined;
@@ -555,6 +586,12 @@ class LegadoRuleEngine {
       return _evalJsonPath(rawStr, normalized, asElements: true);
     }
 
+    // On JSON input, Legado also accepts unprefixed collection paths,
+    // including nested arrays such as volumes[*].chapters[*].
+    if (_looksLikeJsonKey(rawStr, r)) {
+      return _evalJsonPath(rawStr, '\$.$r', asElements: true);
+    }
+
     // 2. XPath (`//` / `@XPath:`)
     if (r.startsWith('/') || r.startsWith('@XPath:')) {
       final expr = r.startsWith('@XPath:') ? r.substring(7).trim() : r;
@@ -637,6 +674,22 @@ class LegadoRuleEngine {
           final index = int.parse(match[1]!);
           return index < groups.length ? groups[index] : '';
         }),
+      ];
+    } else if (mainRule.contains(r'{$.') &&
+        _jsonPlaceholder.hasMatch(mainRule) &&
+        (rawStr.trimLeft().startsWith('{') ||
+            rawStr.trimLeft().startsWith('['))) {
+      // JSONPath interpolation is scoped to this row. Preserve surrounding
+      // URL options and never interpret the substituted value as a selector.
+      final template = mainRule.startsWith('@Json:')
+          ? mainRule.substring(6).trim()
+          : mainRule;
+      rawValues = [
+        template.replaceAllMapped(
+          _jsonPlaceholder,
+          (match) =>
+              _evalJsonPath(rawStr, match[1]!, asElements: false).join('\n'),
+        ),
       ];
     } else if (mainRule.startsWith(r'$.') ||
         mainRule.startsWith(r'$[') ||
@@ -772,8 +825,22 @@ class LegadoRuleEngine {
     required bool asElements,
   }) {
     try {
-      final xp = HtmlXPath.html(rawHtml);
-      final query = xp.query(expr);
+      final xp = HtmlXPath.node(_documentFor(rawHtml).documentElement!);
+      // JsoupXpath supports a terminal html() extractor. Query only its
+      // parent elements, preserving tags for the chapter text formatter.
+      const suffix = '/html()';
+      final innerHtml = !asElements && expr.endsWith(suffix);
+      final query = xp.query(
+        innerHtml ? expr.substring(0, expr.length - suffix.length) : expr,
+      );
+      if (innerHtml) {
+        return query.nodes
+            .map((n) => n.node)
+            .whereType<dom.Element>()
+            .map((node) => node.innerHtml.trim())
+            .where((html) => html.isNotEmpty)
+            .toList(growable: false);
+      }
       if (asElements) {
         return query.nodes
             .map(
@@ -1006,11 +1073,8 @@ class LegadoRuleEngine {
     if (found.isNotEmpty) return found;
     // Also check if `root` itself matches (important when parsing an element
     // fragment like `<a href="/1">Ch1</a>` with `tag.a@href` or `a@href`).
-    final wrapper = html_parser.parse('<div>${root.outerHtml}</div>');
-    final selfMatch = wrapper.body?.firstChild is dom.Element
-        ? (wrapper.body!.firstChild! as dom.Element).querySelectorAll(s)
-        : const <dom.Element>[];
-    return selfMatch;
+    final wrapper = dom.Element.tag('div')..append(root.clone(true));
+    return wrapper.querySelectorAll(s);
   }
 
   static (String name, int? index) _splitTrailingIndex(String input) {

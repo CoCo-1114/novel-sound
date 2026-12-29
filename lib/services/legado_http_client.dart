@@ -762,10 +762,15 @@ class LegadoHttpClient {
       contentType: respHeaders['content-type'] ?? '',
     );
 
-    final finalUri = switch (streamed) {
+    // IOClient can report the last Location header verbatim. Resolve it
+    // before using it as the base for relative book and chapter links.
+    final responseUri = switch (streamed) {
       http.BaseResponseWithUrl(:final url) => url,
       _ => streamed.request?.url ?? uri,
     };
+    final finalUri = responseUri.hasScheme
+        ? responseUri
+        : uri.resolveUri(responseUri);
     return LegadoHttpResponse(
       url: finalUri.toString(),
       redirected: redirected || streamed.isRedirect || finalUri != uri,

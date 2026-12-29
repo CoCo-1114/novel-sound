@@ -548,6 +548,84 @@ result;
     expect((await service.probeToc(source, _book)).single.title, 'Row');
   });
 
+  test('JSON 列表允许省略根前缀，支持数组通配和单花括号拼接详情、章节链接', () async {
+    final paths = <String>[];
+    final service = _service((request) async {
+      paths.add(request.url.path);
+      switch (request.url.path) {
+        case '/find':
+          return _json({
+            'data': {
+              'list': [
+                {'id': 12, 'title': 'Book'},
+              ],
+            },
+          });
+        case '/directory':
+          expect(request.method, 'POST');
+          expect(request.body, 'bookId=12');
+          return _json({
+            'result': {
+              'volumes': [
+                {
+                  'chapters': [
+                    {'bookId': 12, 'id': 31, 'name': 'A'},
+                  ],
+                },
+                {
+                  'chapters': [
+                    {'bookId': 12, 'id': 32, 'name': 'B'},
+                  ],
+                },
+              ],
+            },
+          });
+        case '/read/12/31':
+          return _json({
+            'chapter': {'text': '首章内容'},
+          });
+        default:
+          fail('请求了非预期地址');
+      }
+    });
+    const source = LegadoBookSource(
+      bookSourceUrl: _base,
+      bookSourceName: '目录接口',
+      searchUrl: '/find?q={{key}}',
+      ruleSearch: LegadoSearchRule(
+        bookList: 'data.list',
+        name: 'title',
+        bookUrl: r'/directory,{"method":"POST","body":"bookId={$.id}"}',
+      ),
+      ruleToc: LegadoTocRule(
+        chapterList: 'result.volumes[*].chapters[*]',
+        chapterName: 'name',
+        chapterUrl: r'/read/{$.bookId}/{$.id}',
+      ),
+      ruleContent: LegadoContentRule(content: 'chapter.text'),
+    );
+    final book = (await service.search(source, 'book')).single;
+    final toc = await service.probeToc(source, book);
+    expect(toc.map((c) => c.url), ['$_base/read/12/31', '$_base/read/12/32']);
+    expect((await service.content(source, book, toc.first)).rawText, '首章内容');
+    expect(paths, ['/find', '/directory', '/read/12/31']);
+    final ctx = LegadoJsContext(source: source, baseUrl: _base);
+    final elements = await service.ruleEngine.evalElements(
+      'chapterList',
+      content: '{"chapterList":[{"id":7}]}',
+      ctx: ctx,
+    );
+    expect(elements, ['{"id":7}']);
+    expect(
+      await service.ruleEngine.evalString(
+        r'{$.id}',
+        content: elements.single,
+        ctx: ctx,
+      ),
+      '7',
+    );
+  });
+
   test('JSON 裸页码保留数值类型，字符串页码和搜索词分别编码', () async {
     final service = _service((request) async {
       expect(request.method, 'POST');

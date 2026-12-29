@@ -46,6 +46,18 @@ class LegadoRuleEngine {
   );
   static final _putRulePattern = RegExp(r'@put:\{([^}]*)\}');
   static final _captureRef = RegExp(r'\$(\d{1,2})');
+  static final _containsText = RegExp(
+    r':contains\(([^()]*)\)$',
+    caseSensitive: false,
+  );
+  static final _attributeRegex = RegExp(
+    r'''\[\s*([\w:-]+)\s*~=\s*(?![\s'"])((?:[^\[\]]|\[[^\]]*\])+)\]$''',
+  );
+  static final _htmlBreak = RegExp(
+    r'<(/?)(br|hr|p|div|article|dd|dl|h[1-6])(?=[\s/>])[^>]*>',
+    caseSensitive: false,
+  );
+  static final _documentPath = RegExp(r'^/(html|head|body)(?=/|\[|$)');
   static final _mode = RegExp(r'^@(css|json|xpath):', caseSensitive: false);
   static final _flags = RegExp(r'^\(\?([ims]+)\)');
   static final _jsPrefix = RegExp('@js:', caseSensitive: false);
@@ -716,6 +728,19 @@ class LegadoRuleEngine {
     }
 
     if (regexOp != null) {
+      // Jsoup pretty-prints block boundaries before applying ##. Keep a
+      // line-scoped replacement from consuming the rest of a minified page.
+      if (mainRule.toLowerCase().endsWith('@html')) {
+        rawValues = [
+          for (final html in rawValues)
+            html.replaceAllMapped(_htmlBreak, (m) {
+              if (m[1] == '/') return '${m[0]}\n';
+              final tag = m[2]!.toLowerCase();
+              if (tag == 'br' || tag == 'hr') return '\n${m[0]}\n';
+              return '\n${m[0]}';
+            }).trim(),
+        ];
+      }
       rawValues = rawValues
           .map((s) => _applyRegexOp(s, regexOp))
           .where((s) => s.isNotEmpty)
@@ -825,13 +850,37 @@ class LegadoRuleEngine {
     required bool asElements,
   }) {
     try {
-      final xp = HtmlXPath.node(_documentFor(rawHtml).documentElement!);
-      // JsoupXpath supports a terminal html() extractor. Query only its
-      // parent elements, preserving tags for the chapter text formatter.
-      const suffix = '/html()';
-      final innerHtml = !asElements && expr.endsWith(suffix);
+      final doc = _documentFor(rawHtml);
+      dom.Node root = doc.documentElement!;
+      if (expr.startsWith('/') && !expr.startsWith('//')) {
+        // Legado runs /child on the selected list row. Re-parsing its outer
+        // HTML adds html/body parents which are not part of that row.
+        final start = _documentPath.firstMatch(expr)?[1];
+        if (start == 'html') {
+          root = doc;
+        } else if (start == null && doc.body?.children.length == 1) {
+          root = doc.body!.children.first;
+        }
+      }
+      final xp = HtmlXPath.node(root);
+      // The Dart XPath adapter exposes element children only. Select the
+      // parent first so /text() can return individual direct text nodes.
+      const htmlSuffix = '/html()';
+      const textSuffix = '/text()';
+      if (expr.endsWith(textSuffix) && !expr.endsWith('//text()')) {
+        final path = expr.substring(0, expr.length - textSuffix.length);
+        final parents = path.isEmpty
+            ? [root]
+            : xp.query(path).nodes.map((n) => n.node);
+        return parents
+            .expand((node) => node.nodes.whereType<dom.Text>())
+            .map((node) => node.data.trim())
+            .where((text) => text.isNotEmpty)
+            .toList(growable: false);
+      }
+      final innerHtml = !asElements && expr.endsWith(htmlSuffix);
       final query = xp.query(
-        innerHtml ? expr.substring(0, expr.length - suffix.length) : expr,
+        innerHtml ? expr.substring(0, expr.length - htmlSuffix.length) : expr,
       );
       if (innerHtml) {
         return query.nodes
@@ -1069,6 +1118,30 @@ class LegadoRuleEngine {
   List<dom.Element> _queryAllIncludingSelf(dom.Element root, String selector) {
     final s = selector.trim();
     if (s.isEmpty) return const [];
+    // :contains is a Jsoup extension. Its argument is text, so punctuation
+    // such as a colon must not be parsed as another CSS pseudo-class.
+    final contains = _containsText.firstMatch(s);
+    if (contains != null) {
+      final css = s.substring(0, contains.start);
+      final needle = contains[1]!.toLowerCase();
+      return _queryAllIncludingSelf(root, css.isEmpty ? '*' : css)
+          .where((node) => node.text.toLowerCase().contains(needle))
+          .toList(growable: false);
+    }
+    // Jsoup treats an unquoted [attr~=pattern] as a regex search.
+    // Keep quoted CSS word matches in the standard selector engine.
+    final attribute = _attributeRegex.firstMatch(s);
+    if (attribute != null) {
+      final name = attribute[1]!.toLowerCase();
+      final pattern = _compile(attribute[2]!.trim());
+      final css = s.substring(0, attribute.start);
+      return _queryAllIncludingSelf(root, '$css[$name]')
+          .where((node) {
+            final value = node.attributes[name];
+            return value != null && pattern.hasMatch(value);
+          })
+          .toList(growable: false);
+    }
     final found = root.querySelectorAll(s);
     if (found.isNotEmpty) return found;
     // Also check if `root` itself matches (important when parsing an element
@@ -1113,7 +1186,15 @@ class LegadoRuleEngine {
             .where((s) => s.isNotEmpty)
             .join('\n');
       case 'html':
-        return el.innerHtml.trim();
+        // The document is cached and subsequent rules may still need scripts.
+        if (el.querySelector('script,style') == null) {
+          return el.innerHtml.trim();
+        }
+        final copy = el.clone(true);
+        for (final node in copy.querySelectorAll('script,style')) {
+          node.remove();
+        }
+        return copy.innerHtml.trim();
       case 'all':
         return el.outerHtml.trim();
       default:

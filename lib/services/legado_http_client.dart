@@ -149,8 +149,10 @@ class LegadoHttpClient {
       _ownsClient = client == null,
       _store = store ?? LegadoSourceStore.instance;
 
+  // Legado's default selects desktop markup. Mobile layouts often use
+  // different selectors. Source headers and URL options still take priority.
   static const defaultUserAgent =
-      'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
   final http.Client _client;
   final bool _ownsClient;
@@ -163,6 +165,9 @@ class LegadoHttpClient {
   }
 
   static final _pageToken = RegExp(r'\{\{\s*page\s*\}\}');
+  static final _searchTokens = RegExp(
+    r'\{\{(?:key|page|baseUrl)\}\}|\bsearch(?:Key|Page)\b(?!\s*=)',
+  );
 
   /// Resolve [rawUrl] against [baseUrl] according to RFC 3986.
   static String resolveUrl(String baseUrl, String rawUrl) {
@@ -305,12 +310,15 @@ class LegadoHttpClient {
     final encodedKey = encodeQueryComponent(key, charsetName: charsetName);
 
     String interpolate(String input, {required bool encodeKey}) {
-      var out = input;
-      out = out.replaceAll('{{key}}', encodeKey ? encodedKey : key);
-      out = out.replaceAll('{{page}}', '$page');
-      out = out.replaceAll('{{baseUrl}}', baseUrl);
-      out = out.replaceAll('searchKey', encodeKey ? encodedKey : key);
-      out = out.replaceAll('searchPage', '$page');
+      // Expand once, keeping query/form names like searchKey={{key}} and
+      // literal placeholder names inside the user's keyword intact.
+      var out = input.replaceAllMapped(_searchTokens, (match) {
+        return switch (match[0]) {
+          '{{key}}' || 'searchKey' => encodeKey ? encodedKey : key,
+          '{{page}}' || 'searchPage' => '$page',
+          _ => baseUrl,
+        };
+      });
       // Reuse the last alternative for later pages.
       out = out.replaceAllMapped(RegExp(r'<([^<>]*,[^<>]*)>'), (m) {
         final choices = m.group(1)!.split(',');

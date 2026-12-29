@@ -92,6 +92,56 @@ void main() {
     );
   });
 
+  test('分页提示与正文挤在同一行时，html 后缀正则仅清理对应段落', () async {
+    final client = MockClient((request) async {
+      final first = request.url.path == '/1';
+      final html = first
+          ? '<div id="main">标题(第1/2页)<br><br>首段<br>尾段<br>广告</div>'
+                '<a href="/2">下一页</a>'
+          : '<div id="main"><h1>小节</h1><script>脚本</script>'
+                '<style>.foo{}</style><div>说明内容</div>甲乙<br>丙丁</div>';
+      return http.Response(
+        html,
+        200,
+        headers: {'content-type': 'text/html; charset=utf-8'},
+      );
+    });
+    final service = LegadoBookService(client: client);
+    addTearDown(service.close);
+    final source = _source.copyWith(
+      ruleContent: const LegadoContentRule(
+        content: r'id.main@html##.*广告.*|.*\(第\d+/\d+页\)|说明.*',
+        nextContentUrl: 'a@href',
+      ),
+    );
+    final content = await service.content(
+      source,
+      const LegadoBookItem(
+        sourceName: '分页',
+        sourceUrl: _base,
+        bookUrl: '$_base/book',
+        name: '测试书',
+      ),
+      const LegadoChapterItem(index: 0, title: '标题', url: '$_base/1'),
+    );
+    expect(content.paragraphs, ['首段', '尾段', '小节', '甲乙', '丙丁']);
+  });
+
+  test('提取 html 去掉脚本样式，不改动后续 all 规则使用的文档', () async {
+    const markup =
+        '<div id="a"><p>甲<b>乙</b></p>'
+        '<script>run()</script><style>.a{}</style></div>';
+    final ctx = _context();
+    expect(
+      await rules.evalString('id.a@html', content: markup, ctx: ctx),
+      '<p>甲<b>乙</b></p>',
+    );
+    expect(
+      await rules.evalString('id.a@all', content: markup, ctx: ctx),
+      markup,
+    );
+  });
+
   test('正文服务按轻说百科规则选取首个卡片，去掉标题并保留段落', () async {
     const book = LegadoBookItem(
       sourceName: '轻说百科规则测试',

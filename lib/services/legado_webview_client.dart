@@ -3,9 +3,11 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:js_interpreter/js_interpreter.dart' show JSParser;
 
 import '../models/legado_book_source.dart';
+import 'backend_transport.dart' show BackendRequest;
 import 'legado_source_store.dart';
 
 /// Restrict one background operation, including requests from nested JS.
@@ -149,6 +151,7 @@ class LegadoWebViewClient {
 
   static Future<LegadoWebViewResult> fetch({
     required LegadoBookSource source,
+    BackendRequest? request,
     String? url,
     String? html,
     String method = 'GET',
@@ -161,6 +164,22 @@ class LegadoWebViewClient {
     bool interactive = false,
     LegadoSourceStore? store,
   }) async {
+    void checkCancelled() {
+      if (request?.isCancelled == true) throw http.RequestAbortedException();
+    }
+
+    // A native WebView may outlive the originating search. Stop waiting and
+    // discard its late cookies even when the platform cannot close the view.
+    Future<T> waitForPage<T>(Future<T> page) => request == null
+        ? page
+        : Future.any([
+            page,
+            request.whenCancelled.then<T>(
+              (_) => throw http.RequestAbortedException(),
+            ),
+          ]);
+
+    checkCancelled();
     final probe = LegadoBackgroundProbe.current;
     if (probe != null) {
       // Some optional JS rules catch platform errors. Keep this probe
@@ -178,6 +197,7 @@ class LegadoWebViewClient {
     final initialCookie = useSourceState
         ? await activeStore.getCookieHeader(source.sourceKey)
         : '';
+    checkCancelled();
     if (version != activeStore.sessionVersion(source.sourceKey)) {
       throw const LegadoWebViewUnavailableException('书源登录状态已清除，请重新打开页面');
     }
@@ -185,18 +205,20 @@ class LegadoWebViewClient {
     final override = debugHandler;
     LegadoWebViewResult result;
     if (override != null) {
-      result = await override(
-        source: source,
-        url: targetUrl.isEmpty ? null : targetUrl,
-        html: html,
-        method: method,
-        body: body,
-        js: js,
-        sourceRegex: sourceRegex,
-        title: title,
-        headers: headers,
-        initialCookie: initialCookie,
-        interactive: interactive,
+      result = await waitForPage(
+        override(
+          source: source,
+          url: targetUrl.isEmpty ? null : targetUrl,
+          html: html,
+          method: method,
+          body: body,
+          js: js,
+          sourceRegex: sourceRegex,
+          title: title,
+          headers: headers,
+          initialCookie: initialCookie,
+          interactive: interactive,
+        ),
       );
     } else {
       if (!isNativeSupportedPlatform) {
@@ -208,24 +230,26 @@ class LegadoWebViewClient {
       try {
         // Legado webJs accepts both a final JS expression and a function body.
         final evaluate = scriptForEvaluation(js);
-        final raw = await _channel.invokeMapMethod<String, dynamic>('fetch', {
-          'sourceName': source.bookSourceName,
-          'sourceUrl': source.bookSourceUrl,
-          'sourceKey': source.sourceKey,
-          'url': targetUrl,
-          'html': html ?? '',
-          'method': method.toUpperCase(),
-          'body': body ?? '',
-          'js': evaluate,
-          'sourceRegex': sourceRegex ?? '',
-          'webViewDelayTime': webViewDelayTime.clamp(0, 30000),
-          'title': (title != null && title.trim().isNotEmpty)
-              ? title.trim()
-              : '${source.bookSourceName} · WebView',
-          'headers': headers,
-          'initialCookie': initialCookie,
-          'interactive': interactive,
-        });
+        final raw = await waitForPage(
+          _channel.invokeMapMethod<String, dynamic>('fetch', {
+            'sourceName': source.bookSourceName,
+            'sourceUrl': source.bookSourceUrl,
+            'sourceKey': source.sourceKey,
+            'url': targetUrl,
+            'html': html ?? '',
+            'method': method.toUpperCase(),
+            'body': body ?? '',
+            'js': evaluate,
+            'sourceRegex': sourceRegex ?? '',
+            'webViewDelayTime': webViewDelayTime.clamp(0, 30000),
+            'title': (title != null && title.trim().isNotEmpty)
+                ? title.trim()
+                : '${source.bookSourceName} · WebView',
+            'headers': headers,
+            'initialCookie': initialCookie,
+            'interactive': interactive,
+          }),
+        );
         if (raw == null) {
           throw const LegadoWebViewUnavailableException(
             '用户取消了 WebView 验证抓取',
@@ -257,6 +281,7 @@ class LegadoWebViewClient {
       }
     }
 
+    checkCancelled();
     // Write back cookies strictly under this Legado source's isolated key,
     // never touching protected Fanqie/Bytedance domains.
     final resolvedHostUrl = result.url.isNotEmpty ? result.url : targetUrl;

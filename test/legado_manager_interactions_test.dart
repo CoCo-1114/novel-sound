@@ -49,6 +49,53 @@ void main() {
   });
   tearDown(store.resetForTest);
 
+  testWidgets('全部和带分组前缀的导入标签均可独立选择', (tester) async {
+    await store.upsertAll([
+      _source.copyWith(bookSourceGroup: '全部'),
+      _others.first.copyWith(bookSourceGroup: '分组 · 全部'),
+      _others.last,
+    ]);
+    await tester.pumpWidget(const MaterialApp(home: LegadoSourceManagerPage()));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.widgetWithText(ChoiceChip, '分组 · 全部'));
+    expect(find.text('海棠书屋'), findsOneWidget);
+    expect(find.text('春江书社'), findsNothing);
+    await _tap(tester, find.widgetWithText(ChoiceChip, '分组 · 「分组 · 全部」'));
+    expect(find.text('海棠书屋'), findsNothing);
+    expect(find.text('春江书社'), findsOneWidget);
+    await _tap(tester, find.widgetWithText(ChoiceChip, '全部'));
+    expect(find.text('海棠书屋'), findsOneWidget);
+    expect(find.text('春江书社'), findsOneWidget);
+    expect(find.text('山海文库'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('同名分组和启用状态分开筛选，批量禁用只修改分组内的书源', (tester) async {
+    await store.upsertAll([
+      _source.copyWith(bookSourceGroup: '已启用'),
+      ..._others,
+    ]);
+    await tester.pumpWidget(const MaterialApp(home: LegadoSourceManagerPage()));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('分组 · 已启用'));
+    expect(find.text('海棠书屋'), findsOneWidget);
+    expect(find.text('春江书社'), findsNothing);
+    await _tap(tester, find.text('多选'));
+    await _tap(tester, find.text('全选'));
+    await _tap(tester, find.text('禁用'));
+    expect(store.findByUrl(_source.sourceId)!.enabled, isFalse);
+    expect(
+      store.enabledSources.map((s) => s.sourceId),
+      _others.map((s) => s.sourceId),
+    );
+    expect(find.text('海棠书屋'), findsOneWidget);
+    await _tap(tester, find.widgetWithText(ChoiceChip, '已启用'));
+    expect(find.text('海棠书屋'), findsNothing);
+    expect(find.text('春江书社'), findsOneWidget);
+    expect(find.text('山海文库'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('快速校验分别显示命中、无匹配和请求错误，单源反馈带书源名', (tester) async {
     await store.upsertAll([_source, ..._others]);
     final requests = <String>[];

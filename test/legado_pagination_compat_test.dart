@@ -315,6 +315,176 @@ void main() {
     expect((await service.search(source, 'book')).single.name, 'First');
   });
 
+  test('按父节点分别取 children[0]，倒序章节合并后保留最后一条重复链接', () async {
+    final service = _service(
+      (_) async => http.Response('''
+<section class="full_chapters">
+  <div><a href="/b">B-old</a><a href="/a">A</a></div>
+  <div><a href="/ad">skip</a></div>
+</section>
+<section class="full_chapters">
+  <div><a href="/c">C</a><a href="/b">B</a></div>
+</section>''', 200),
+    );
+    final source = _source.copyWith(
+      ruleToc: const LegadoTocRule(
+        chapterList: 'class.full_chapters@children[0]@tag.a[-1:0]',
+        chapterName: 'text',
+        chapterUrl: 'href',
+      ),
+    );
+    final chapters = await service.probeToc(source, _book);
+    expect(chapters.map((c) => c.title), ['A', 'B', 'C']);
+    expect(chapters.map((c) => c.index), [0, 1, 2]);
+    expect(chapters.first.nextChapterUrl, '$_base/b');
+  });
+
+  test('单个点号索引与 children 点号索引逐个父节点选直接子元素', () async {
+    final service = _service(
+      (_) async => http.Response('''
+<section><a href="/a">A</a><a href="/b">B</a></section>
+<section><a href="/c">C</a><a href="/d">D</a></section>''', 200),
+    );
+    for (final prefix in ['', 'children']) {
+      Future<Iterable<String>> load(int index) async {
+        final source = _source.copyWith(
+          ruleToc: LegadoTocRule(
+            chapterList: 'section@$prefix.$index',
+            chapterName: 'text',
+            chapterUrl: 'href',
+          ),
+        );
+        return (await service.probeToc(source, _book)).map((c) => c.title);
+      }
+
+      expect(await load(0), ['A', 'C'], reason: '$prefix.0');
+      expect(await load(-1), ['B', 'D'], reason: '$prefix.-1');
+      expect(await load(2), isEmpty, reason: '$prefix.2');
+    }
+  });
+
+  test('非数字排除索引明确报错，备用规则和属性值中的叹号仍可用', () async {
+    final service = _service(
+      (_) async => http.Response(
+        '<section id="list"><dl><dd><a data-tag="!ok" href="/a">A</a></dd></dl></section>',
+        200,
+      ),
+    );
+    Future<List<LegadoChapterItem>> load(String list) => service.probeToc(
+      _source.copyWith(
+        ruleToc: LegadoTocRule(
+          chapterList: list,
+          chapterName: 'a@text',
+          chapterUrl: 'a@href',
+        ),
+      ),
+      _book,
+    );
+    await expectLater(
+      load('id.list@dl@dd!td'),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('数字索引'),
+        ),
+      ),
+    );
+    expect(await load('id.list@dl@dt'), isEmpty);
+    final rows = await load('id.list@dl@dd!td||dd a[data-tag="!ok"]');
+    expect(rows.single.title, 'A');
+  });
+
+  test('正文选取支持包含两端的索引区间、排除与按首次出现顺序去重', () async {
+    final service = _service(
+      (_) async => http.Response(
+        '<article><p>A</p><p>B</p><p>C</p><p>D</p><p>E</p></article>',
+        200,
+      ),
+    );
+    Future<List<String>> read(String indices) async {
+      final source = _source.copyWith(
+        ruleContent: LegadoContentRule(content: 'article@tag.p$indices@text'),
+      );
+      return (await service.content(source, _book, _chapter)).paragraphs;
+    }
+
+    expect(await read('[1:-1]'), ['B', 'C', 'D', 'E']);
+    expect(await read('[-1:-6:2]'), ['E', 'C', 'A']);
+    expect(await read('[0:4:2,3,0]'), ['A', 'C', 'E', 'D']);
+    expect(await read('[!1,-1]'), ['A', 'C', 'D']);
+    expect(await read('[!0:1]'), ['C', 'D', 'E']);
+    expect(await read('.2:0:-1:0'), ['C', 'A', 'E']);
+    expect(await read('!0:2'), ['B', 'D', 'E']);
+    expect(await read('[-9]'), isEmpty);
+  });
+
+  test('正文标题规则失败保留目录标题与正文，标题请求失败仍上报', () async {
+    final paths = <String>[];
+    final service = _service((request) async {
+      paths.add(request.url.path);
+      if (request.url.path == '/title') {
+        throw http.ClientException('offline', request.url);
+      }
+      return _json({'body': '正文'});
+    });
+    Future<LegadoChapterContent> read(String title) => service.content(
+      _source.copyWith(
+        ruleContent: LegadoContentRule(content: r'$.body', title: title),
+      ),
+      _book,
+      _chapter,
+    );
+    final result = await read('@js:throw new Error("bad title")');
+    expect(result.title, _chapter.title);
+    expect(result.rawText, '正文');
+    await expectLater(
+      read('@js:java.ajax("/title")'),
+      throwsA(predicate<Object>((e) => e.toString().contains('offline'))),
+    );
+    expect(paths, ['/ch/1', '/ch/1', '/title']);
+  });
+
+  test('逐页目录先过滤当前页再选续页，跨页去重后按真实链接设置章节边界', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final base = 'http://127.0.0.1:${server.port}';
+    final paths = <String>[];
+    server.listen((request) async {
+      final path = request.uri.path;
+      paths.add(path);
+      request.response.headers.contentType = ContentType.html;
+      request.response.write(switch (path) {
+        '/toc/1' => '<a href="/a">A</a><link href="1"><link href="2">',
+        '/toc/2' =>
+          '<a href="/b">B-old</a><link href="2"><link href="3"><link href="ad">',
+        '/toc/3' =>
+          '<a href="/b">B</a><a href="/c">C</a><link href="3"><link href="1">',
+        _ => '<a href="/unexpected">unexpected</a>',
+      });
+      await request.response.close();
+    });
+    final service = HttpOverrides.runWithHttpOverrides(
+      () => LegadoBookService(tocCacheDirectoryProvider: () async => null),
+      _LoopbackHttp(),
+    );
+    addTearDown(service.close);
+    final source = _source.copyWith(
+      bookSourceUrl: base,
+      ruleToc: const LegadoTocRule(
+        chapterList: 'tag.a',
+        chapterName: 'text',
+        chapterUrl: 'href',
+        nextTocUrl: 'link@href',
+      ),
+    );
+    final book = _book.copyWith(tocUrl: '$base/toc/1');
+    final rows = await service.probeToc(source, book);
+    expect(paths, ['/toc/1', '/toc/2', '/toc/3']);
+    expect(rows.map((c) => c.title), ['A', 'B', 'C']);
+    expect(rows[1].nextChapterUrl, '$base/c');
+  });
+
   test('最新章节置顶时按完整目录中的最后一次出现保留顺序和属性', () async {
     final source = _source.copyWith(
       ruleToc: const LegadoTocRule(

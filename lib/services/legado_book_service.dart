@@ -14,6 +14,7 @@ import '../models/chapter_ideas.dart';
 import '../models/comment_image.dart';
 import '../models/comment_reply.dart';
 import '../models/legado_book_source.dart';
+import 'app_log.dart';
 import 'backend_transport.dart' show BackendRequestAborted;
 import 'chapter_text_formatter.dart';
 import 'legado_check_error.dart';
@@ -1449,7 +1450,9 @@ class LegadoBookService {
           ctx: ctx,
           isUrl: true,
         );
-        pages.addAll(nextUrls.where((url) => !directPost || url != resp.url));
+        // BookChapterList removes the current page before choosing the first
+        // continuation. A pager may include the selected page as a link.
+        pages.addAll(nextUrls.where((url) => url != resp.url));
       }
       final controls = _TocControls(resp.url, body);
       for (final el in elements) {
@@ -1698,12 +1701,21 @@ class LegadoBookService {
       }
     }
     if (rule.title.trim().isNotEmpty) {
-      final title = await _rules.evalString(
-        rule.title,
-        content: firstContext.content,
-        ctx: firstContext,
-      );
-      if (title.isNotEmpty) resolvedTitle = title;
+      final version = _store.sessionVersion(source.sourceKey);
+      try {
+        final title = await _rules.evalString(
+          rule.title,
+          content: firstContext.content,
+          ctx: firstContext,
+        );
+        if (title.isNotEmpty) resolvedTitle = title;
+      } catch (error) {
+        // BookContent treats a title override as optional. A bad title rule
+        // must not discard chapter text that was already read successfully.
+        _checkSession(source, version);
+        if (classifyLegadoCheckError(error) != LegadoCheckIssue.rule) rethrow;
+        AppLog.w('legado', '正文标题规则出错，保留目录标题（${error.runtimeType}）');
+      }
     }
     if (contextChanged()) throw StateError('书源已切换书籍，请重新加载章节');
 

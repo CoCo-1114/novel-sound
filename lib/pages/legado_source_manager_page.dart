@@ -52,6 +52,25 @@ enum _Order {
   };
 }
 
+// Imported group names can also be "全部", "已启用" or "已禁用". Keep their
+// identities separate so a batch always acts on the intended filter.
+typedef _SourceFilter = ({String label, bool? enabled, String? tag});
+const _SourceFilter _allSources = (label: '全部', enabled: null, tag: null);
+const _statusFilters = <_SourceFilter>[
+  _allSources,
+  (label: '已启用', enabled: true, tag: null),
+  (label: '已禁用', enabled: false, tag: null),
+];
+
+String _groupLabel(String tag) {
+  const prefix = '分组 · ';
+  // Even the prefix may be part of an imported name. Keep labels stable
+  // across store changes so a selected group never depends on its siblings.
+  if (tag.startsWith(prefix)) return '$prefix「$tag」';
+  if (_statusFilters.any((filter) => filter.label == tag)) return '$prefix$tag';
+  return tag;
+}
+
 // Keep just the current ordering and filter for one store snapshot. Selection
 // and per-source check progress can rebuild the page many times per batch.
 class _SourceList {
@@ -66,17 +85,21 @@ class _SourceList {
         labels.addAll(tags);
       }
     }
-    groups = {'全部', '已启用', '已禁用', ...(labels.toList()..sort())}.toList();
+    groups = [
+      ..._statusFilters,
+      for (final tag in labels.toList()..sort())
+        (label: _groupLabel(tag), enabled: null, tag: tag),
+    ];
   }
 
   final List<LegadoBookSource> sources;
   final _tags = <String, List<String>>{};
-  late final List<String> groups;
+  late final List<_SourceFilter> groups;
   int enabledCount = 0;
 
   (_Order, bool)? _sortKey;
   late List<LegadoBookSource> _ordered;
-  String _group = '';
+  _SourceFilter _group = _allSources;
   String _query = '';
   List<LegadoBookSource>? _filtered;
 
@@ -96,7 +119,7 @@ class _SourceList {
   List<LegadoBookSource> visible(
     _Order order,
     bool descending,
-    String group,
+    _SourceFilter group,
     String text,
   ) {
     final sortKey = (order, descending);
@@ -112,17 +135,17 @@ class _SourceList {
     if (previous != null && query == _query) return previous;
     _group = group;
     _query = query;
-    if (group == '全部' && query.isEmpty) return _filtered = _ordered;
+    if (group == _allSources && query.isEmpty) return _filtered = _ordered;
     return _filtered = (previous ?? _ordered)
         .where((s) {
           if (previous == null) {
-            final inGroup = switch (group) {
-              '全部' => true,
-              '已启用' => s.enabled,
-              '已禁用' => !s.enabled,
-              _ => _tags[s.bookSourceGroup]!.contains(group),
-            };
-            if (!inGroup) return false;
+            if (group.enabled != null && group.enabled != s.enabled) {
+              return false;
+            }
+            if (group.tag != null &&
+                !_tags[s.bookSourceGroup]!.contains(group.tag)) {
+              return false;
+            }
           }
           return query.isEmpty ||
               s.bookSourceName.toLowerCase().contains(query) ||
@@ -163,7 +186,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   final _listScroll = ScrollController();
   final _groupsScroll = ScrollController();
 
-  String _selectedGroup = '全部';
+  _SourceFilter _selectedGroup = _allSources;
   bool _searching = false;
   final Set<String> _selection = {};
   int _selectedEnabled = 0;
@@ -317,7 +340,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     setState(() {
       _list = _SourceList(_store.sources);
       if (!_list.groups.contains(_selectedGroup)) {
-        _selectedGroup = '全部';
+        _selectedGroup = _allSources;
         // A disappearing group must not silently expand batch actions to all.
         if (_selecting) _resetScope();
       }
@@ -346,7 +369,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   void _resetFilters() {
     if (_groupsScroll.hasClients) _groupsScroll.jumpTo(0);
     _searchCtrl.clear();
-    _selectedGroup = '全部';
+    _selectedGroup = _allSources;
     _resetScope();
   }
 
@@ -1278,11 +1301,11 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     final scaler = MediaQuery.textScalerOf(context);
     final groupHeight = scaler.scale(20) + 28;
     final count = _list.sources.length;
-    void selectGroup(String group) {
+    void selectGroup(_SourceFilter group) {
       if (_listScroll.hasClients) _listScroll.jumpTo(0);
       setState(() {
         _resetScope();
-        _selectedGroup = _selectedGroup == group ? '全部' : group;
+        _selectedGroup = _selectedGroup == group ? _allSources : group;
       });
     }
 
@@ -1305,14 +1328,14 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                 final group = groupList[index];
                 if (useHomeChips) {
                   return HomeChip(
-                    label: group,
+                    label: group.label,
                     selected: _selectedGroup == group,
                     style: HomeChipStyle.inlineAccent,
                     onTap: _busy ? null : () => selectGroup(group),
                   );
                 }
                 return ChoiceChip(
-                  label: Text(group),
+                  label: Text(group.label),
                   selected: _selectedGroup == group,
                   onSelected: _busy ? null : (_) => selectGroup(group),
                 );

@@ -1103,16 +1103,19 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     if (candidateGroups.length > 1) {
       final q = _searchedQuery.toLowerCase();
       int score(AggregatedNovelSearchCandidateGroup g) {
-        final name = g.title.toLowerCase();
+        final name = g.title.trim().toLowerCase();
+        final author = g.author.trim().toLowerCase();
         return name == q
             ? 5
-            : g.author.toLowerCase() == q
+            : author == q
             ? 4
             : name.startsWith(q)
             ? 3
             : name.contains(q)
             ? 2
-            : 1;
+            : author.contains(q)
+            ? 1
+            : 0;
       }
 
       final order = _pinnedOrder;
@@ -1381,11 +1384,17 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                           group.candidates.every((e) => e.legadoBook != null);
                       final groupKey = group.key;
                       final expanded = _expanded.contains(groupKey);
-                      final cover = first.coverUrl.isEmpty
+                      final item = _shelfItemFor(first);
+                      final cover = first.coverUrl.trim().isEmpty
                           ? group.coverUrl
                           : first.coverUrl;
+                      final showCover =
+                          cover.isNotEmpty ||
+                          ShelfStore.instance.editedCoverOf(item) != null;
                       final intro =
-                          (first.intro.isEmpty ? group.intro : first.intro)
+                          (first.intro.trim().isEmpty
+                                  ? group.intro
+                                  : first.intro)
                               .trim()
                               .replaceAll(RegExp(r'[\r\n]+'), ' ');
                       // Borrow missing display metadata only. Opening a
@@ -1429,11 +1438,9 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                                 ),
                                 child: Row(
                                   children: [
-                                    if (cover.isNotEmpty) ...[
+                                    if (showCover) ...[
                                       ShelfCoverImage(
-                                        item: _shelfItemFor(
-                                          first,
-                                        ).copyWith(cover: cover),
+                                        item: item.copyWith(cover: cover),
                                         width: 58,
                                         height: 80,
                                         radius: 6,
@@ -1505,7 +1512,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                                   }
                                 }),
                                 label: Text(
-                                  '${group.candidates.length} 个书源 · ${first.sourceLabel}${ShelfStore.instance.containsItem(_shelfItemFor(first)) ? " · 已在书架" : ""}',
+                                  '${group.candidates.length} 个书源 · ${first.sourceLabel}${ShelfStore.instance.containsItem(item) ? " · 已在书架" : ""}',
                                 ),
                               ),
                             if (!compact || expanded)

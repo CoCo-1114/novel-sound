@@ -254,9 +254,10 @@ class _ChapterPickerState extends State<_ChapterPicker> {
 /// Preview only the verified sample. Dismissing this sheet never commits a
 /// switch or modifies the destination's history and offline chapters.
 class _ChapterPreview extends StatelessWidget {
-  const _ChapterPreview(this.target, {required this.overwrite});
+  const _ChapterPreview(this.target, {required this.overwrite, this.host});
   final LegadoSwitchTarget target;
   final bool overwrite;
+  final String? host;
 
   @override
   Widget build(BuildContext context) {
@@ -277,73 +278,91 @@ class _ChapterPreview extends StatelessWidget {
       ),
     );
 
+    final content = Column(
+      children: [
+        ListTile(
+          title: Text(
+            '试读 · ${target.chapters[target.index].title}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            [
+              target.source.bookSourceName,
+              ?host,
+              match == null ? '从章首继续' : '已定位到原文段落',
+            ].join(' · '),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: CustomScrollView(
+            key: const ValueKey('legado-chapter-preview'),
+            primary: false,
+            center: center,
+            slivers: [
+              if (start > 0)
+                SliverList.builder(
+                  itemCount: start,
+                  itemBuilder: (_, i) => paragraph(start - i - 1),
+                ),
+              SliverList.builder(
+                key: center,
+                itemCount: preview.paragraphs.length - start,
+                itemBuilder: (_, i) => paragraph(start + i),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        if (overwrite)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              '将替换目标书源已有的阅读记录',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: OverflowBar(
+            spacing: 8,
+            alignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('返回选源'),
+              ),
+              FilledButton(
+                key: const ValueKey('legado-confirm-switch'),
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('确认换源'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
     return SafeArea(
       top: false,
       child: FractionallySizedBox(
         heightFactor: .85,
-        child: Column(
-          children: [
-            ListTile(
-              title: Text(
-                '试读 · ${target.chapters[target.index].title}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                '${target.source.bookSourceName} · ${match == null ? "从章首继续" : "已定位到原文段落"}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: CustomScrollView(
-                key: const ValueKey('legado-chapter-preview'),
-                center: center,
-                slivers: [
-                  if (start > 0)
-                    SliverList.builder(
-                      itemCount: start,
-                      itemBuilder: (_, i) => paragraph(start - i - 1),
-                    ),
-                  SliverList.builder(
-                    key: center,
-                    itemCount: preview.paragraphs.length - start,
-                    itemBuilder: (_, i) => paragraph(start + i),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            if (overwrite)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Text(
-                  '将替换目标书源已有的阅读记录',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.error,
-                  ),
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: OverflowBar(
-                spacing: 8,
-                alignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    child: const Text('返回选源'),
-                  ),
-                  FilledButton(
-                    key: const ValueKey('legado-confirm-switch'),
-                    onPressed: () => Navigator.pop(context, true),
-                    child: const Text('确认换源'),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // Keep the warning and actions reachable when large type or a
+            // short landscape window leave no room for the chapter itself.
+            final minimum = MediaQuery.textScalerOf(
+              context,
+            ).scale(overwrite ? 280 : 220);
+            if (constraints.maxHeight >= minimum) return content;
+            return SingleChildScrollView(
+              child: SizedBox(height: minimum, child: content),
+            );
+          },
         ),
       ),
     );
@@ -383,7 +402,9 @@ class _SwitchSheetState extends State<_SwitchSheet> {
   bool _measuring = false;
   int _inspectionTotal = 0, _inspected = 0;
   AggregatedNovelSearchCancellation? _cancel;
-  bool _loading = true, _saving = false;
+  bool _loading = true;
+  String? _switchingId;
+  bool get _saving => _switchingId != null;
   String? _error;
   int _completed = 0, _total = 0, _found = 0;
   LegadoSwitchEditions _editions = const LegadoSwitchEditions();
@@ -759,7 +780,11 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     );
   }
 
-  Future<void> _select(LegadoBookItem candidate) async {
+  Future<void> _select(
+    LegadoBookItem candidate, {
+    bool preview = false,
+    String? host,
+  }) async {
     if (_saving) return;
     final resume = _loading || _measuring;
     // Keep streaming search results while the trial covers the sheet. Pause
@@ -767,7 +792,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     if (_measuring) _stopDiscovery();
     var committed = false;
     setState(() {
-      _saving = true;
+      _switchingId = candidate.scopedBookId;
       _measuring = false;
       _error = null;
     });
@@ -790,12 +815,13 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       }
       final prior = await ReaderHistory(LibraryStore.instance).load(item.id);
       if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
-      if (widget.fromReader) {
+      if (widget.fromReader || preview) {
         final accepted = await showModalBottomSheet<bool>(
           context: context,
           isScrollControlled: true,
           useSafeArea: true,
-          builder: (_) => _ChapterPreview(target, overwrite: prior != null),
+          builder: (_) =>
+              _ChapterPreview(target, overwrite: prior != null, host: host),
         );
         if (!mounted || accepted != true) return;
       } else if (prior != null) {
@@ -837,7 +863,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       }
     } finally {
       if (mounted) {
-        setState(() => _saving = false);
+        setState(() => _switchingId = null);
         if (resume &&
             !_loading &&
             !committed &&
@@ -865,6 +891,11 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       choices.remove(previous);
       choices.insert(0, previous);
     }
+    final seenNames = {book.sourceName};
+    final duplicateNames = {
+      for (final choice in choices)
+        if (!seenNames.add(choice.sourceName)) choice.sourceName,
+    };
     final showEmpty =
         choices.isEmpty &&
         !_loading &&
@@ -963,6 +994,11 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     final scrollHeader =
         MediaQuery.sizeOf(context).height <
         MediaQuery.textScalerOf(context).scale(390);
+    // A separate button row pushes later candidates below the fold. Place
+    // the trial next to the rating when the sheet has room for both.
+    final previewAtEnd =
+        MediaQuery.sizeOf(context).width.clamp(0, 640) >=
+        MediaQuery.textScalerOf(context).scale(500);
     return PopScope(
       canPop: !_saving,
       onPopInvokedWithResult: (popped, _) {
@@ -1002,7 +1038,25 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                         i > 0 && !LegadoCandidates.sameWork(book, item);
                     final conflict = LegadoCandidates.conflicts(book, item);
                     final enabled = i > 0 && _enabled(item) && !conflict;
+                    final canPreview = enabled && !widget.fromReader;
+                    final host = duplicateNames.contains(item.sourceName)
+                        ? legadoSourceHost(item.sourceUrl)
+                        : null;
                     final id = item.scopedBookId;
+                    final preview = canPreview
+                        ? TextButton(
+                            key: ValueKey('switch-preview-$id'),
+                            onPressed: _saving || _clearing != null
+                                ? null
+                                : () =>
+                                      _select(item, preview: true, host: host),
+                            child: Text(
+                              '试读',
+                              semanticsLabel:
+                                  '试读${item.sourceName}${host == null ? "" : "（$host）"}',
+                            ),
+                          )
+                        : null;
                     final cached = _counts[id];
                     final stats = _stats[item.scopedBookId];
                     final latest = stats != null && stats.latest.isNotEmpty
@@ -1011,6 +1065,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                     final score = _scores[item.sourceUrl] ?? 0;
                     final elapsed = stats?.elapsedMs;
                     final details = [
+                      if (_switchingId == id) '正在校验目标章节…',
+                      ?host,
                       if (item.author.isNotEmpty) item.author,
                       if (id == _editions.previous)
                         enabled ? '上个书源，点击切回' : '上个书源',
@@ -1059,32 +1115,33 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
-                          if (details.isNotEmpty) Text(details),
-                          if (enabled && _failed.containsKey(id))
-                            TextButton(
-                              key: ValueKey('switch-retry-directory-$id'),
-                              onPressed: _saving || _loading || _measuring
-                                  ? null
-                                  : () => _retryDirectory(id),
-                              child: const Text('重试目录'),
-                            ),
-                          if (cached != null)
-                            Wrap(
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text('已缓存 $cached 章'),
-                                if (i > 0 && !uncertain && cached > 0)
-                                  TextButton(
-                                    key: ValueKey('switch-clear-$id'),
-                                    onPressed: _saving || _clearing != null
-                                        ? null
-                                        : () => _clearEdition(item),
-                                    child: Text(
-                                      _clearing == id ? '清除中…' : '清除缓存',
-                                    ),
+                          Wrap(
+                            spacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (details.isNotEmpty) Text(details),
+                              if (cached != null) Text('已缓存 $cached 章'),
+                              if (enabled && _failed.containsKey(id))
+                                TextButton(
+                                  key: ValueKey('switch-retry-directory-$id'),
+                                  onPressed: _saving || _loading || _measuring
+                                      ? null
+                                      : () => _retryDirectory(id),
+                                  child: const Text('重试目录'),
+                                ),
+                              if (!previewAtEnd && preview != null) preview,
+                              if (i > 0 && !uncertain && (cached ?? 0) > 0)
+                                TextButton(
+                                  key: ValueKey('switch-clear-$id'),
+                                  onPressed: _saving || _clearing != null
+                                      ? null
+                                      : () => _clearEdition(item),
+                                  child: Text(
+                                    _clearing == id ? '清除中…' : '清除缓存',
                                   ),
-                              ],
-                            ),
+                                ),
+                            ],
+                          ),
                         ],
                       ),
                       trailing: i == 0
@@ -1096,35 +1153,41 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                                 Text('当前'),
                               ],
                             )
-                          : PopupMenuButton<int>(
-                              key: ValueKey(
-                                'switch-score-${item.scopedBookId}',
-                              ),
-                              tooltip: '为本书的${item.sourceName}评分',
-                              enabled: !_saving,
-                              icon: Icon(switch (score) {
-                                1 => Icons.thumb_up,
-                                -1 => Icons.thumb_down,
-                                _ => Icons.thumbs_up_down_outlined,
-                              }),
-                              initialValue: score,
-                              itemBuilder: (_) => [
-                                for (final (value, label) in const [
-                                  (1, '优先推荐'),
-                                  (0, '取消评分'),
-                                  (-1, '排在后面'),
-                                ])
-                                  CheckedPopupMenuItem(
-                                    value: value,
-                                    checked: score == value,
-                                    child: Text(label),
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (previewAtEnd && preview != null) preview,
+                                PopupMenuButton<int>(
+                                  key: ValueKey(
+                                    'switch-score-${item.scopedBookId}',
                                   ),
+                                  tooltip: '为本书的${item.sourceName}评分',
+                                  enabled: !_saving,
+                                  icon: Icon(switch (score) {
+                                    1 => Icons.thumb_up,
+                                    -1 => Icons.thumb_down,
+                                    _ => Icons.thumbs_up_down_outlined,
+                                  }),
+                                  initialValue: score,
+                                  itemBuilder: (_) => [
+                                    for (final (value, label) in const [
+                                      (1, '优先推荐'),
+                                      (0, '取消评分'),
+                                      (-1, '排在后面'),
+                                    ])
+                                      CheckedPopupMenuItem(
+                                        value: value,
+                                        checked: score == value,
+                                        child: Text(label),
+                                      ),
+                                  ],
+                                  onSelected: (value) => _rate(item, value),
+                                ),
                               ],
-                              onSelected: (value) => _rate(item, value),
                             ),
                       onTap: !enabled || _saving || _clearing != null
                           ? null
-                          : () => _select(item),
+                          : () => _select(item, host: host),
                     );
                   },
                 ),

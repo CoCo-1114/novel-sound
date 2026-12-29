@@ -817,6 +817,7 @@ class LegadoHttpClient {
     }
     if (spec.useWebView && source != null) {
       final wv = await LegadoWebViewClient.fetch(
+        request: cancellation,
         source: source,
         url: spec.url,
         method: spec.method,

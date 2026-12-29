@@ -6,6 +6,11 @@ import '../services/legado_source_store.dart';
 String? _failureHost(NovelSearchTarget? target) {
   final id = target?.id;
   if (id == null || target?.provider != NovelSearchProvider.legado) return null;
+  return legadoSourceHost(id);
+}
+
+/// Distinguish sources with the same display name without exposing URL paths.
+String? legadoSourceHost(String id) {
   final host = Uri.tryParse(id)?.host;
   if (host != null && host.isNotEmpty) return host;
   // A locally retained sibling uses an opaque ID instead of a URL.

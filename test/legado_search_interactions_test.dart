@@ -12,10 +12,12 @@ import 'package:fqapp/services/aggregated_novel_search.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_candidates.dart';
+import 'package:fqapp/services/legado_reader_bridge.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/legado_switch_sheet.dart';
+import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
 
 import 'support/fakes.dart' show completeReaderIo;
 
@@ -137,6 +139,48 @@ void main() {
     await store.upsertAll([_original, _b, _c, _d]);
   });
   tearDown(store.resetForTest);
+
+  testWidgets('作者部分命中优先于无关多源结果，源站无封面仍显示书架自选封面', (tester) async {
+    await _prepareSwitchStorage(tester);
+    final match = _book(_original).copyWith(name: '海风');
+    final item = LegadoReaderBridge.toShelfMediaItem(_original, match);
+    final cover = File('assets/branding/app_icon_source.png').absolute.path;
+    await completeReaderIo(
+      tester,
+      () => ShelfStore.instance.updateRecord(
+        ShelfRecord(
+          item: item.copyWith(cover: cover),
+          addedAt: DateTime.now(),
+          editedFields: const {'cover'},
+        ),
+      ),
+    );
+    final engine = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [],
+      shuqiSearchLoader: (_) async => {'data': []},
+      legadoCatalogLoader: () async => [_b, _c, _original],
+      legadoSearchLoader: (source, _) async => [
+        source == _original
+            ? match
+            : _book(source).copyWith(name: '星河', author: '远山'),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(initialQuery: '林', searchService: engine),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 个书源'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('海风')).dy,
+      lessThan(tester.getTopLeft(find.text('星河')).dy),
+    );
+    final image = tester.widget<ShelfCoverImage>(find.byType(ShelfCoverImage));
+    expect(image.item.id, item.id);
+    expect(ShelfStore.instance.editedCoverOf(image.item), cover);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('同名失败来源按域名单独重试，取消保留原记录，重试其余来源不重复查询', (tester) async {
     final calls = <String>[];
@@ -272,6 +316,61 @@ void main() {
   });
 
   group('试读返回', () {
+    testWidgets('非阅读器入口可按同名来源的域名选试读，取消不写章节和进度', (tester) async {
+      await _prepareSwitchStorage(tester);
+      final service = _Books();
+      addTearDown(service.close);
+      await tester.pumpWidget(
+        MaterialApp(theme: ThemeData.dark(), home: const Scaffold()),
+      );
+      final closed = showLegadoSwitchSheet(
+        tester.element(find.byType(Scaffold)),
+        source: _original,
+        book: _book(_original),
+        service: service,
+        search: AggregatedNovelSearchService(
+          legadoCatalogLoader: () async => [_b, _c],
+          legadoSearchLoader: (source, _) async => [_book(source)],
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final host in ['b.test', 'c.test']) {
+        expect(find.textContaining('$host · 林一'), findsOneWidget);
+      }
+      await tester.binding.setSurfaceSize(const Size(320, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      final id = _book(_b).scopedBookId;
+      final preview = find.byKey(ValueKey('switch-preview-$id'));
+      await tester.ensureVisible(preview);
+      await tester.pumpAndSettle();
+      await tester.tap(preview);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('同名书库 · b.test'), findsOneWidget);
+      expect(find.text('江上起了大雾。'), findsOneWidget);
+      expect(find.text('确认换源').hitTestable(), findsOneWidget);
+      await tester.binding.setSurfaceSize(const Size(568, 280));
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('返回选源'));
+      await tester.pumpAndSettle();
+      expect(find.text('返回选源').hitTestable(), findsOneWidget);
+      await tester.binding.setSurfaceSize(const Size(320, 700));
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('返回选源'));
+      await tester.pumpAndSettle();
+      expect(preview, findsOneWidget);
+      expect(await LibraryStore.instance.historyEntry(id), isNull);
+      await _verifyNoChapterWrite(tester);
+      expect(tester.takeException(), isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await closed;
+    });
+
     for (final duringSearch in [true, false]) {
       testWidgets(duringSearch ? '试读时继续接收迟到候选' : '仅恢复未完成的目录检测', (tester) async {
         await _prepareSwitchStorage(tester);

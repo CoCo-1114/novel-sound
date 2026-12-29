@@ -674,12 +674,18 @@ class LegadoRuleEngine {
       final branches = _splitTopLevel(expression, op);
       if (branches.length < 2) continue;
       if (op == '||') {
+        _InvalidElementIndex? invalid;
         for (final branch in branches) {
-          final values = _combine(branch, evaluate);
-          if (values.any((v) => v is! String || v.trim().isNotEmpty)) {
-            return values;
+          try {
+            final values = _combine(branch, evaluate);
+            if (values.any((v) => v is! String || v.trim().isNotEmpty)) {
+              return values;
+            }
+          } on _InvalidElementIndex catch (error) {
+            invalid = error;
           }
         }
+        if (invalid != null) throw invalid;
         return <T>[];
       }
       final groups = branches.map((b) => _combine(b, evaluate));
@@ -1160,41 +1166,69 @@ class LegadoRuleEngine {
     return current;
   }
 
+  static final _bracketIndices = RegExp(r'\[\s*(!?)\s*([-\d,: ]+)\]$');
+  static final _legacyIndices = RegExp(r'\.(-?\d+(?::-?\d+)*)$');
+  static final _excludedIndices = RegExp(r'!(-?\d+(?:[:,]-?\d+)*)$');
+
+  // AnalyzeByJSoup indexes each parent separately. Ranges include both
+  // endpoints, run in either direction and preserve the first occurrence
+  // when a list names the same element more than once.
+  static List<dom.Element> _selectIndices(
+    List<dom.Element> items,
+    String expression, {
+    required bool exclude,
+  }) {
+    final count = items.length;
+    if (count == 0) return const [];
+    int offset(int value) => value < 0 ? count + value : value;
+    final selected = <int>{};
+    for (final entry in expression.split(',')) {
+      final fields = entry.trim().split(':');
+      if (fields.length == 1) {
+        final value = int.tryParse(fields.first);
+        if (value == null) return const [];
+        final index = offset(value);
+        if (index >= 0 && index < count) selected.add(index);
+        continue;
+      }
+      if (fields.length > 3) return const [];
+      final start = offset(int.tryParse(fields.first) ?? 0);
+      final end = offset(int.tryParse(fields[1]) ?? -1);
+      if ((start < 0 && end < 0) || (start >= count && end >= count)) continue;
+      final first = start.clamp(0, count - 1);
+      final last = end.clamp(0, count - 1);
+      var step = fields.length == 3 ? int.tryParse(fields[2]) ?? 1 : 1;
+      if (step <= 0) step = step <= -count ? 1 : count + step;
+      final direction = first <= last ? 1 : -1;
+      for (var i = 0; i <= (last - first).abs(); i += step) {
+        selected.add(first + direction * i);
+      }
+    }
+    return exclude
+        ? [
+            for (var i = 0; i < count; i++)
+              if (!selected.contains(i)) items[i],
+          ]
+        : [for (final i in selected) items[i]];
+  }
+
   List<dom.Element> _selectStepFromRoot(dom.Element root, String rawStep) {
-    // Handle index exclusions (`!0:1`) and index slices (`.0`, `.-1`, `[0:5]`).
     var step = rawStep.trim();
-    Set<int>? excludeIdx;
-    int? singleIndex;
-    (int start, int end)? sliceRange;
-
-    final sliceMatch = RegExp(r'\[(-?\d*):(-?\d*)\]$').firstMatch(step);
-    if (sliceMatch != null) {
-      step = step.substring(0, sliceMatch.start).trim();
-      final s = int.tryParse(sliceMatch.group(1) ?? '') ?? 0;
-      final e = int.tryParse(sliceMatch.group(2) ?? '') ?? 999999;
-      sliceRange = (s, e);
-    }
-
-    final exclMatch = RegExp(r'!([0-9:,-]+)$').firstMatch(step);
-    if (exclMatch != null) {
-      step = step.substring(0, exclMatch.start).trim();
-      excludeIdx = exclMatch
-          .group(1)!
-          .split(RegExp(r'[:,]'))
-          .map(int.tryParse)
-          .whereType<int>()
-          .toSet();
-    }
+    final bracket = _bracketIndices.firstMatch(step);
+    if (bracket != null) step = step.substring(0, bracket.start).trim();
+    // Strip the index before dispatch so .0 and children.0 both select
+    // the first direct child, just like children[0].
+    final suffix =
+        _legacyIndices.firstMatch(step) ?? _excludedIndices.firstMatch(step);
+    if (suffix != null) step = step.substring(0, suffix.start).trim();
 
     // Legado shorthand prefixes: `class.foo.0`, `tag.div.0`, `id.main`, `children`, `text.xxx`
     List<dom.Element> matched;
-    if (step == 'children') {
-      matched = root.children;
+    if (step == 'children' || step.isEmpty) {
+      matched = root.children.toList(growable: false);
     } else if (step.startsWith('class.')) {
-      final rest = step.substring(6);
-      final (name, idx) = _splitTrailingIndex(rest);
-      singleIndex = idx;
-      final clsSelector = name
+      final clsSelector = step
+          .substring(6)
           .trim()
           .split(RegExp(r'\s+'))
           .where((c) => c.isNotEmpty)
@@ -1202,70 +1236,52 @@ class LegadoRuleEngine {
           .join();
       matched = _queryAllIncludingSelf(root, clsSelector);
     } else if (step.startsWith('tag.')) {
-      final rest = step.substring(4);
-      final (name, idx) = _splitTrailingIndex(rest);
-      singleIndex = idx;
-      final tag = name.trim();
+      final tag = step.substring(4).trim();
       // Jsoup getElementsByTag counts the context element before any
       // matching descendants. Keep the original node for later steps.
       matched = root.localName == tag.toLowerCase()
           ? [root, ...root.querySelectorAll(root.localName!)]
           : _queryAllIncludingSelf(root, tag);
     } else if (step.startsWith('id.')) {
-      final rest = step.substring(3);
-      final (name, idx) = _splitTrailingIndex(rest);
-      singleIndex = idx;
-      matched = _queryAllIncludingSelf(root, '#${name.trim()}');
+      matched = _queryAllIncludingSelf(root, '#${step.substring(3).trim()}');
     } else if (step.startsWith('text.')) {
       // Legado uses Jsoup getElementsContainingOwnText. The root itself
       // can be the only link in a fragment, and a child's text must not
       // make a wrapping link or container look like a match.
-      final (text, index) = _splitTrailingIndex(step.substring(5));
-      singleIndex = index;
-      final needle = text.toLowerCase();
+      final needle = step.substring(5).trim().toLowerCase();
       matched = [
         for (final element in [root, ...root.querySelectorAll('*')])
           if (_jsoupText(element, own: true).toLowerCase().contains(needle))
             element,
       ];
     } else {
-      // Standard CSS selector with optional trailing `.0` / `.-1` Legado index
-      final (cssSel, idx) = _splitTrailingNumericIndex(step);
-      singleIndex = idx;
+      // An unescaped top-level ! is an index exclusion. The numeric form
+      // was consumed above. Don't report a malformed rule as an empty page.
+      if (step.contains('!') && _splitTopLevel(step, '!').length > 1) {
+        throw const _InvalidElementIndex();
+      }
       try {
-        matched = _queryAllIncludingSelf(root, cssSel);
+        matched = _queryAllIncludingSelf(root, step);
       } catch (_) {
         matched = const [];
       }
     }
 
-    if (excludeIdx != null && excludeIdx.isNotEmpty) {
-      final len = matched.length;
-      final normalizedExcl = excludeIdx.map((i) => i < 0 ? len + i : i).toSet();
-      matched = [
-        for (var i = 0; i < len; i++)
-          if (!normalizedExcl.contains(i)) matched[i],
-      ];
-    }
-
-    if (sliceRange != null && matched.isNotEmpty) {
-      final len = matched.length;
-      final s = (sliceRange.$1 < 0 ? len + sliceRange.$1 : sliceRange.$1).clamp(
-        0,
-        len,
+    if (suffix != null) {
+      matched = _selectIndices(
+        matched,
+        suffix[1]!.replaceAll(':', ','),
+        exclude: suffix[0]!.startsWith('!'),
       );
-      final e = (sliceRange.$2 < 0 ? len + sliceRange.$2 : sliceRange.$2 + 1)
-          .clamp(s, len);
-      matched = matched.sublist(s, e);
+    }
+    if (bracket != null) {
+      matched = _selectIndices(
+        matched,
+        bracket[2]!,
+        exclude: bracket[1] == '!',
+      );
     }
 
-    if (singleIndex != null) {
-      final idx = singleIndex < 0 ? matched.length + singleIndex : singleIndex;
-      if (idx >= 0 && idx < matched.length) {
-        return [matched[idx]];
-      }
-      return const [];
-    }
     return matched;
   }
 
@@ -1369,24 +1385,6 @@ class LegadoRuleEngine {
     final copy = root.clone(true);
     final wrapper = dom.Element.tag('div')..append(copy);
     return wrapper.querySelector(s) == copy ? [root] : const [];
-  }
-
-  static (String name, int? index) _splitTrailingIndex(String input) {
-    final m = RegExp(r'^(.+?)\.(-?\d+)$').firstMatch(input.trim());
-    if (m != null) {
-      return (m.group(1)!, int.tryParse(m.group(2)!));
-    }
-    return (input.trim(), null);
-  }
-
-  static (String selector, int? index) _splitTrailingNumericIndex(
-    String input,
-  ) {
-    final m = RegExp(r'^(.+?)\.(-?\d+)$').firstMatch(input.trim());
-    if (m != null) {
-      return (m.group(1)!, int.tryParse(m.group(2)!));
-    }
-    return (input.trim(), null);
   }
 
   static final _textSpace = RegExp(r'[ \t\r\n\f\u00a0]+');
@@ -1630,6 +1628,10 @@ class LegadoRuleEngine {
     }
     return out;
   }
+}
+
+class _InvalidElementIndex extends FormatException {
+  const _InvalidElementIndex() : super('选择器的 ! 后应为排除的数字索引，例如 !0:2');
 }
 
 class _RegexOp {

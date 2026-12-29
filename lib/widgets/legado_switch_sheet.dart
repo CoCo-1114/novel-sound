@@ -84,6 +84,162 @@ Future<void> showLegadoSwitchSheet(
   }
 }
 
+class _ChapterPicker extends StatefulWidget {
+  const _ChapterPicker({
+    required this.chapters,
+    required this.original,
+    required this.suggested,
+  });
+
+  final List<LegadoChapterItem> chapters;
+  final String? original;
+  final int suggested;
+
+  @override
+  State<_ChapterPicker> createState() => _ChapterPickerState();
+}
+
+class _ChapterPickerState extends State<_ChapterPicker> {
+  final _search = TextEditingController();
+  // The initial position is only a suggestion. A switch still needs a tap.
+  late final _directory = ScrollController(
+    keepScrollOffset: false,
+    initialScrollOffset: widget.suggested > 1
+        ? (widget.suggested - 1) * _rowHeight
+        : 0,
+  );
+  double get _rowHeight => 36 + MediaQuery.textScalerOf(context).scale(20);
+  List<({int index, int number, String volume})>? _hits;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _directory.dispose();
+    super.dispose();
+  }
+
+  void _filter(String value) {
+    final query = value.trim().toLowerCase();
+    if (query.isEmpty) {
+      setState(() => _hits = null);
+      return;
+    }
+    final ordinal = int.tryParse(query);
+    final hits = <({int index, int number, String volume})>[];
+    var volume = '';
+    var number = 0;
+    // The reader counts readable chapters. The switch service expects the
+    // position in the full directory, including volume headings.
+    for (final (index, chapter) in widget.chapters.indexed) {
+      if (chapter.isVolume) {
+        volume = chapter.title;
+        continue;
+      }
+      number++;
+      if (ordinal == null
+          ? chapter.title.toLowerCase().contains(query)
+          : number == ordinal) {
+        hits.add((index: index, number: number, volume: volume));
+      }
+    }
+    setState(() => _hits = hits);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hits = _hits;
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(bottom: inset),
+        child: FractionallySizedBox(
+          heightFactor: inset > 0 ? 1 : 0.82,
+          child: LayoutBuilder(
+            builder: (context, size) => Column(
+              children: [
+                if (size.maxHeight > _rowHeight * 3 + 64)
+                  ListTile(
+                    title: const Text('确认切换后的章节'),
+                    subtitle: Text(
+                      widget.original == null
+                          ? '请选择起始章节'
+                          : '原章节 · ${widget.original}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: TextField(
+                    controller: _search,
+                    onChanged: _filter,
+                    textInputAction: TextInputAction.search,
+                    decoration: InputDecoration(
+                      hintText: '搜索章名或章序',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: '清空搜索',
+                              icon: const Icon(Icons.clear),
+                              onPressed: () {
+                                _search.clear();
+                                _filter('');
+                              },
+                            ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: hits != null && hits.isEmpty
+                      ? const Center(child: Text('没有匹配的章节'))
+                      : ListView.builder(
+                          key: ValueKey(_search.text.trim()),
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          primary: false,
+                          controller: hits == null ? _directory : null,
+                          itemExtent: hits == null ? _rowHeight : null,
+                          itemCount: hits?.length ?? widget.chapters.length,
+                          itemBuilder: (_, row) {
+                            final hit = hits?[row];
+                            final index = hit?.index ?? row;
+                            final chapter = widget.chapters[index];
+                            return ListTile(
+                              selected: index == widget.suggested,
+                              enabled: !chapter.isVolume,
+                              title: Text(
+                                chapter.title,
+                                maxLines: hit == null ? 1 : 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: hit == null
+                                  ? null
+                                  : Text(
+                                      [
+                                        '章序 ${hit.number}',
+                                        if (hit.volume.isNotEmpty) hit.volume,
+                                      ].join(' · '),
+                                    ),
+                              onTap: chapter.isVolume
+                                  ? null
+                                  : () => Navigator.pop(context, index),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SwitchSheet extends StatefulWidget {
   const _SwitchSheet({
     required this.source,
@@ -262,50 +418,19 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     String? title,
     int suggested,
   ) {
-    if (!mounted) return Future.value(null);
-    // The suggested index is just a starting point, never an automatic fallback.
-    final list = ScrollController(
-      initialScrollOffset: suggested > 1 ? (suggested - 1) * 56.0 : 0,
-    );
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) {
+      return Future.value(null);
+    }
     return showModalBottomSheet<int>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (ctx) => SafeArea(
-        child: FractionallySizedBox(
-          heightFactor: 0.8,
-          child: Column(
-            children: [
-              ListTile(
-                title: const Text('确认切换后的章节'),
-                subtitle: Text(
-                  title == null ? '请选择起始章节' : '原章节 · $title',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              Expanded(
-                child: ListView.builder(
-                  controller: list,
-                  itemExtent: 56,
-                  itemCount: chapters.length,
-                  itemBuilder: (_, i) => ListTile(
-                    selected: i == suggested,
-                    enabled: !chapters[i].isVolume,
-                    title: Text(
-                      chapters[i].title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onTap: () => Navigator.pop(ctx, i),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+      builder: (_) => _ChapterPicker(
+        chapters: chapters,
+        original: title,
+        suggested: suggested,
       ),
-    ).whenComplete(list.dispose);
+    );
   }
 
   Future<void> _select(LegadoBookItem candidate) async {
@@ -472,9 +597,11 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                 ),
               Expanded(
                 child: ListView.builder(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   itemCount: choices.length + 1,
                   itemBuilder: (ctx, i) {
                     final item = i == 0 ? book : choices[i - 1];
+                    final colors = Theme.of(ctx).colorScheme;
                     final uncertain =
                         i > 0 && !LegadoCandidates.sameWork(book, item);
                     final stats = _stats[item.scopedBookId];
@@ -483,9 +610,32 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                         : item.lastChapter;
                     final score = _scores[item.sourceUrl] ?? 0;
                     final elapsed = stats?.elapsedMs;
+                    final details = [
+                      if (item.author.isNotEmpty) item.author,
+                      if (score > 0) '已推荐',
+                      if (score < 0) '低优先级',
+                      if (stats != null) '${stats.chapters} 章',
+                      if (elapsed != null)
+                        elapsed == 0 ? '<1 ms' : '$elapsed ms'
+                      else if (stats != null && i > 0)
+                        '目录缓存'
+                      else if (_failed.contains(item.scopedBookId))
+                        '目录检测失败'
+                      else if (i > 0 && _measuring)
+                        '检测中…',
+                    ].join(' · ');
                     return ListTile(
                       key: ValueKey('switch-${item.scopedBookId}'),
+                      contentPadding: const EdgeInsetsDirectional.only(
+                        start: 12,
+                        end: 8,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                       selected: i == 0,
+                      selectedColor: colors.onPrimaryContainer,
+                      selectedTileColor: colors.primaryContainer,
                       title: Text(
                         item.sourceName,
                         maxLines: 2,
@@ -495,33 +645,29 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (uncertain) const Text('作者未核实，请确认章节'),
-                          Text(
-                            [
-                              if (item.author.isNotEmpty) item.author,
-                              if (score > 0) '已推荐',
-                              if (score < 0) '低优先级',
-                              if (stats != null) '${stats.chapters} 章',
-                              if (elapsed != null)
-                                elapsed == 0 ? '<1 ms' : '$elapsed ms'
-                              else if (stats != null && i > 0)
-                                '目录缓存'
-                              else if (_failed.contains(item.scopedBookId))
-                                '目录检测失败'
-                              else if (i > 0 && _measuring)
-                                '检测中…',
-                            ].join(' · '),
-                          ),
+                          if (uncertain)
+                            Text(
+                              '作者未核实，请确认章节',
+                              style: TextStyle(color: colors.error),
+                            ),
                           if (latest.isNotEmpty)
                             Text(
                               '最新：$latest',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
+                          if (details.isNotEmpty) Text(details),
                         ],
                       ),
                       trailing: i == 0
-                          ? const Text('当前')
+                          ? const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.check_rounded, size: 18),
+                                SizedBox(width: 4),
+                                Text('当前'),
+                              ],
+                            )
                           : PopupMenuButton<int>(
                               key: ValueKey(
                                 'switch-score-${item.scopedBookId}',

@@ -242,6 +242,44 @@ void main() {
     await t.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('从更多书源进入聚合搜索清空历史后，返回内置搜索不再显示旧记录', (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(390, 800);
+    addTearDown(t.view.reset);
+    final history = SearchHistoryStore.instance;
+    await history.add('雾港');
+    await t.pumpWidget(
+      _host(
+        AppThemeStyle.expressive,
+        SearchPage(
+          searchLoader: _loader(
+            (query, {required tabType, required offset}) => const [],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byTooltip('删除 雾港'), findsOneWidget);
+    await t.tap(find.byKey(const Key('search-source-menu')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('更多书源'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('聚合搜索'));
+    await t.pumpAndSettle();
+    expect(find.byType(LegadoSearchPage), findsOneWidget);
+    await t.tap(find.byTooltip('清空最近搜索'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('清空'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('返回'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
+    expect(find.byTooltip('删除 雾港'), findsNothing);
+    expect(find.text('雾港'), findsNothing);
+    expect(await history.load(), isEmpty);
+  });
+
   testWidgets(
     'M3 discovery moves source selection into the field and keeps history actions',
     (t) async {

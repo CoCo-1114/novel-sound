@@ -17,6 +17,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_source_store.dart';
+import 'package:fqapp/services/search_history_store.dart';
 import 'package:fqapp/widgets/legado_switch_sheet.dart';
 
 import 'legado_source_switch_test.dart' show source, book;
@@ -228,6 +229,15 @@ void main() {
       );
       await _capture(tester, 'sources-manager-$style');
       expect(find.text('松风书院').hitTestable(), findsOneWidget);
+      await tester.tap(find.byTooltip('搜索书源'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '常用');
+      await _capture(tester, 'sources-filter-$style');
+      expect(find.text('松风书院').hitTestable(), findsOneWidget);
+      expect(find.text('墨池读书').hitTestable(), findsOneWidget);
+      expect(find.text('青竹书屋'), findsNothing);
+      await tester.tap(find.byTooltip('关闭搜索'));
+      await tester.pumpAndSettle();
       await tester.longPress(find.text('松风书院'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('青竹书屋'));
@@ -252,18 +262,31 @@ void main() {
       await tester.tap(find.text('星河书社'));
       await _capture(tester, 'sources-import-$style');
       expect(find.text('导入 (4)').hitTestable(), findsOneWidget);
+      expect(find.text('新增 3').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('新增 3'));
+      await _capture(tester, 'sources-selection-$style');
+      expect(find.text('其他分类已选 2 个，将一起导入'), findsOneWidget);
+      expect(find.text('全选当前').hitTestable(), findsOneWidget);
+      expect(find.text('导入 (4)').hitTestable(), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
       expect(store.sources, hasLength(6));
 
+      for (final query in ['边城', '林一', '河西走廊', '南星', '山河故人', '归舟', '山河']) {
+        await SearchHistoryStore.instance.add(query);
+      }
       unawaited(
         navigator.currentState!.pushReplacement<void, void>(
           MaterialPageRoute(
-            builder: (_) =>
-                LegadoSearchPage(initialQuery: '山河', searchService: _search()),
+            builder: (_) => LegadoSearchPage(searchService: _search()),
           ),
         ),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('展开搜索历史'));
+      await _capture(tester, 'sources-history-$style');
+      expect(find.text('边城').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('山河'));
       await _capture(tester, 'sources-search-$style');
       expect(find.text('山河录'), findsOneWidget);
       expect(find.textContaining('5 个书源'), findsOneWidget);

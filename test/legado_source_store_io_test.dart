@@ -273,6 +273,8 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('精选'));
       await t.pumpAndSettle();
+      await t.tap(find.byTooltip('搜索书源'));
+      await t.pumpAndSettle();
       await t.enterText(find.byType(TextField), '不存在');
       await t.pumpAndSettle();
       expect(find.text('没有符合筛选条件的书源'), findsOneWidget);

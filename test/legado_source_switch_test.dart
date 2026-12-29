@@ -321,6 +321,113 @@ void main() {
     }, _LocalIO());
   });
 
+  testWidgets('手动换源按章名和章序查找，重名章节显示分卷，试读原目录并保存可读序号', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 740);
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final original = book(first);
+    final target = book(second);
+    await completeReaderIo(tester, () async {
+      await store.upsertAll([
+        second.copyWith(
+          ruleToc: const LegadoTocRule(
+            chapterList: '.chapter a',
+            chapterName: 'text',
+            chapterUrl: 'href',
+            isVolume: 'data-volume',
+          ),
+        ),
+      ]);
+      await LegadoCandidates.save(original, [target]);
+    });
+    final reads = <String>[];
+    final service = LegadoBookService(
+      tocCacheDirectoryProvider: () async => null,
+      client: MockClient((request) async {
+        final path = request.url.path;
+        if (path != '/book' && path != '/toc') reads.add(path);
+        final html = switch (path) {
+          '/book' => '<h1>山河录</h1><a class="toc" href="/toc">目录</a>',
+          '/toc' =>
+            '<div class="chapter"><a data-volume="1">第一卷</a>'
+                '<a href="/1">相逢</a><a href="/2">别离</a>'
+                '<a data-volume="1">第二卷</a><a href="/3">相逢</a></div>',
+          '/3' => '<div id="content">第二卷的正文。</div>',
+          _ => fail('误读了 $path'),
+        };
+        return http.Response(
+          html,
+          200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        );
+      }),
+    );
+    addTearDown(service.close);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final closed = showLegadoSwitchSheet(
+      tester.element(find.byType(Scaffold)),
+      source: first,
+      book: original,
+      currentChapter: Chapter(itemId: 'old', title: '相逢', volumeName: ''),
+      service: service,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('switch-${target.scopedBookId}')));
+    // The first sheet keeps animating until the chapter is confirmed.
+    final search = find.byType(TextField);
+    final timer = Stopwatch()..start();
+    while (search.evaluate().isEmpty &&
+        timer.elapsed < const Duration(seconds: 5)) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('原章节 · 相逢'), findsOneWidget);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+    await tester.enterText(search, '不存在');
+    await tester.pump();
+    expect(find.text('没有匹配的章节'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pump();
+    expect(
+      tester.widget<ListTile>(find.widgetWithText(ListTile, '第一卷')).enabled,
+      isFalse,
+    );
+    await tester.enterText(search, '3');
+    await tester.pump();
+    expect(find.text('相逢'), findsOneWidget);
+    expect(find.text('章序 3 · 第二卷'), findsOneWidget);
+    await tester.enterText(search, '相逢');
+    await tester.pump();
+    expect(find.text('章序 1 · 第一卷'), findsOneWidget);
+    expect(reads, isEmpty);
+    await tester.tap(find.text('章序 3 · 第二卷'));
+    tester.view.resetViewInsets();
+    final sheet = find.text('换源 · 山河录');
+    timer.reset();
+    while (sheet.evaluate().isNotEmpty &&
+        timer.elapsed < const Duration(seconds: 5)) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(sheet, findsNothing);
+    await tester.pumpAndSettle();
+    await closed;
+    final entry = await library.historyEntry(target.scopedBookId);
+    // Both the chapter and history boxes were written from the widget clock.
+    // Keep that clock running while Hive flushes the real file handles.
+    await completeReaderIo(tester, () async {
+      await cache.closeForTesting();
+      await Hive.close();
+    });
+    expect(entry!['episode'], 2);
+    expect(reads, ['/3']);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('换源时取消覆盖已有进度，保留目标版本的离线目录和下载正文', (tester) async {
     final original = book(first);
     final target = book(second);

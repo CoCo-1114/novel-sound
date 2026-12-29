@@ -21,10 +21,12 @@ import '../widgets/app_refresh_indicator.dart';
 import '../widgets/book_export_dialog.dart';
 import '../widgets/book_source_switcher.dart';
 import '../widgets/detail/detail_reviews_sheet.dart';
+import '../widgets/expressive/expressive_feedback.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/legado_cache_sheet.dart';
 import '../widgets/legado_switch_sheet.dart';
+import '../widgets/search/expressive_search.dart' show DetailedSearchSkeleton;
 import '../widgets/shelf/shelf_cover_image.dart';
 import 'legado_source_manager_page.dart';
 import 'plugin_novel_pages.dart';
@@ -499,6 +501,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   AggregatedNovelSearchCancellation? _cancellation;
   int _searchGeneration = 0;
   String _searchedQuery = '';
+  RegExp? _highlightPattern;
   bool _exactOnly = false;
   bool _searching = false;
   bool _hasSearched = false;
@@ -509,15 +512,46 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   late LegadoBookSource? _source = widget.initialSource;
   int _parallelism = 6;
   List<String> _history = const [];
+  int _historyGeneration = 0;
 
-  Future<void> _updateHistory([String? query]) async {
-    final store = SearchHistoryStore.instance;
+  Future<void> _updateHistory(Future<List<String>> operation) async {
+    final generation = ++_historyGeneration;
     try {
-      final items = await (query == null ? store.load() : store.add(query));
-      if (mounted) setState(() => _history = items);
+      final items = await operation;
+      if (mounted && generation == _historyGeneration) {
+        setState(() => _history = items);
+      }
     } catch (error) {
       debugPrint('搜索历史不可用，$error');
+      if (mounted && generation == _historyGeneration) {
+        showAppNotice(context, '搜索历史暂不可用');
+      }
     }
+  }
+
+  Future<void> _confirmClearHistory() async {
+    FocusScope.of(context).unfocus();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AppConfirmDialog(
+        title: '清空搜索历史',
+        content: const Text('将清空搜索页和聚合搜索共用的全部记录。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _updateHistory(
+      SearchHistoryStore.instance.clear().then((_) => const <String>[]),
+    );
   }
 
   void _changeScope(String scope) {
@@ -558,7 +592,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         if (mounted) _doSearch();
       });
     } else {
-      unawaited(_updateHistory());
+      unawaited(_updateHistory(SearchHistoryStore.instance.load()));
     }
   }
 
@@ -579,6 +613,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       _searching = false;
       _hasSearched = false;
       _searchedQuery = '';
+      _highlightPattern = null;
       _total = _completed = _failed = 0;
       _results = const [];
       _degradedSources.clear();
@@ -589,7 +624,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     final kw = _ctrl.text.trim();
     if (kw.isEmpty || !mounted) return;
     FocusScope.of(context).unfocus();
-    unawaited(_updateHistory(kw));
+    unawaited(_updateHistory(SearchHistoryStore.instance.add(kw)));
     _cancellation?.cancel();
     final cancellation = AggregatedNovelSearchCancellation();
     _cancellation = cancellation;
@@ -599,6 +634,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       _searching = true;
       _hasSearched = true;
       _searchedQuery = kw;
+      _highlightPattern = RegExp(
+        RegExp.escape(kw),
+        caseSensitive: false,
+        unicode: true,
+      );
       _results = [];
       _expanded.clear();
       _openedDuringSearch.clear();
@@ -739,6 +779,96 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         ),
       };
 
+  Widget _emptyResults(BuildContext context) {
+    if (_searching) {
+      return ListView.builder(
+        itemCount: 4,
+        primary: false,
+        physics: const NeverScrollableScrollPhysics(),
+        itemBuilder: (_, _) => const DetailedSearchSkeleton(),
+      );
+    }
+    if (!_hasSearched && _ctrl.text.trim().isEmpty) {
+      if (_history.isNotEmpty) {
+        return _NovelSearchHistory(
+          history: _history,
+          onClear: _confirmClearHistory,
+          onRemove: (word) =>
+              _updateHistory(SearchHistoryStore.instance.remove(word)),
+          onPick: (word) {
+            _ctrl.value = TextEditingValue(
+              text: word,
+              selection: TextSelection.collapsed(offset: word.length),
+            );
+            _doSearch();
+          },
+        );
+      }
+      final source = _source;
+      final sources = source == null
+          ? LegadoSourceStore.instance.enabledSources
+          : [source];
+      final count = sources
+          .where(
+            (s) =>
+                s.enabled &&
+                s.bookSourceType == 0 &&
+                s.supportsSearch &&
+                (_group == null || s.groups.contains(_group)),
+          )
+          .length;
+      final theme = Theme.of(context);
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.menu_book_outlined,
+                size: 38,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(height: 12),
+              Text('搜书名或作者', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(
+                '当前范围内有 $count 个可搜索的社区书源',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Center(
+      child: Text(
+        !_hasSearched
+            ? '搜索词已变化，请重新搜索'
+            : _exactOnly
+            ? '没有标题或作者与搜索词完全一致的结果'
+            : '未搜索到匹配书籍',
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
+
+  TextSpan _highlight(String text, Color accent) {
+    final match = _highlightPattern?.firstMatch(text);
+    if (match == null) return TextSpan(text: text);
+    return TextSpan(
+      children: [
+        TextSpan(text: text.substring(0, match.start)),
+        TextSpan(
+          text: match.group(0),
+          style: TextStyle(color: accent, fontWeight: FontWeight.bold),
+        ),
+        TextSpan(text: text.substring(match.end)),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: DramaFeaturePreferences.visibility,
@@ -817,7 +947,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
               isDense: true,
               hintText: _source != null
                   ? '在「${_source!.bookSourceName}」中搜索'
-                  : '多源聚合搜索：书名或作者',
+                  : '书名或作者',
               hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 16,
@@ -983,51 +1113,8 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
               ),
             ),
           Expanded(
-            child:
-                !_hasSearched &&
-                    _ctrl.text.trim().isEmpty &&
-                    _history.isNotEmpty
-                ? ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      Text(
-                        "最近搜索",
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          for (final word in _history)
-                            ActionChip(
-                              label: Text(
-                                word,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              onPressed: () {
-                                _ctrl.text = word;
-                                _doSearch();
-                              },
-                            ),
-                        ],
-                      ),
-                    ],
-                  )
-                : candidateGroups.isEmpty
-                ? Center(
-                    child: Text(
-                      !_hasSearched
-                          ? (_ctrl.text.trim().isEmpty
-                                ? '输入关键词开始搜索多个小说书源'
-                                : '搜索词已变化，请重新搜索')
-                          : (_searching
-                                ? '正在搜索多个书源…'
-                                : (_exactOnly
-                                      ? '没有标题或作者与搜索词完全一致的结果'
-                                      : '未搜索到匹配书籍')),
-                    ),
-                  )
+            child: candidateGroups.isEmpty
+                ? _emptyResults(context)
                 : ValueListenableBuilder<int>(
                     valueListenable: ShelfStore.instance.listenable,
                     builder: (context, _, _) => ListView.separated(
@@ -1050,9 +1137,17 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                         final cover = first.coverUrl.isEmpty
                             ? group.coverUrl
                             : first.coverUrl;
-                        final intro = first.intro.isEmpty
-                            ? group.intro
-                            : first.intro;
+                        final intro =
+                            (first.intro.isEmpty ? group.intro : first.intro)
+                                .trim()
+                                .replaceAll(RegExp(r'[\r\n]+'), ' ');
+                        final words = first.legadoBook?.wordCount.trim() ?? '';
+                        final meta = [
+                          if (group.author.isNotEmpty) group.author,
+                          if (compact && first.category.isNotEmpty)
+                            first.category,
+                          if (words.isNotEmpty) words,
+                        ].join(' · ');
                         return Card(
                           margin: EdgeInsets.zero,
                           child: Column(
@@ -1085,18 +1180,24 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            Text(
-                                              group.title,
+                                            Text.rich(
+                                              _highlight(
+                                                group.title,
+                                                palette.accentText,
+                                              ),
                                               maxLines: 2,
                                               overflow: TextOverflow.ellipsis,
                                               style: Theme.of(
                                                 context,
                                               ).textTheme.titleMedium,
                                             ),
-                                            if (group.author.isNotEmpty) ...[
+                                            if (meta.isNotEmpty) ...[
                                               const SizedBox(height: 2),
-                                              Text(
-                                                group.author,
+                                              Text.rich(
+                                                _highlight(
+                                                  meta,
+                                                  palette.accentText,
+                                                ),
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: Theme.of(
@@ -1164,6 +1265,118 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _NovelSearchHistory extends StatefulWidget {
+  const _NovelSearchHistory({
+    required this.history,
+    required this.onPick,
+    required this.onRemove,
+    required this.onClear,
+  });
+
+  final List<String> history;
+  final ValueChanged<String> onPick;
+  final ValueChanged<String> onRemove;
+  final VoidCallback onClear;
+
+  @override
+  State<_NovelSearchHistory> createState() => _NovelSearchHistoryState();
+}
+
+class _NovelSearchHistoryState extends State<_NovelSearchHistory> {
+  bool _expanded = false;
+  bool _overflows = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    return ListView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: EdgeInsets.fromLTRB(
+        16,
+        4,
+        16,
+        16 + MediaQuery.paddingOf(context).bottom,
+      ),
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '最近搜索',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ),
+            if (widget.history.length > 1 && (_expanded || _overflows))
+              IconButton(
+                tooltip: _expanded ? '收起搜索历史' : '展开搜索历史',
+                onPressed: () => setState(() => _expanded = !_expanded),
+                icon: Icon(_expanded ? Icons.expand_less : Icons.expand_more),
+              ),
+            IconButton(
+              tooltip: '清空最近搜索',
+              onPressed: widget.onClear,
+              icon: const Icon(Icons.delete_outline, size: 20),
+            ),
+          ],
+        ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final chips = [
+              for (final word in widget.history)
+                Semantics(
+                  onLongPressHint: '删除这条搜索记录',
+                  child: Material(
+                    color: palette.soft,
+                    shape: const StadiumBorder(),
+                    child: InkWell(
+                      customBorder: const StadiumBorder(),
+                      onTap: () => widget.onPick(word),
+                      onLongPress: () => widget.onRemove(word),
+                      child: Container(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth,
+                          minHeight: 44,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Center(
+                          widthFactor: 1,
+                          child: Text(
+                            word,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ];
+            if (_expanded) {
+              return Wrap(spacing: 8, runSpacing: 6, children: chips);
+            }
+            return NotificationListener<ScrollMetricsNotification>(
+              onNotification: (notification) {
+                final overflow = notification.metrics.maxScrollExtent > 0;
+                if (_overflows != overflow) {
+                  setState(() => _overflows = overflow);
+                }
+                return false;
+              },
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(spacing: 8, children: chips),
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 }

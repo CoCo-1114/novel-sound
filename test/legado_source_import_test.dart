@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/services/legado_source_io.dart';
 import 'package:fqapp/services/legado_source_store.dart';
+import 'package:fqapp/widgets/legado_import_preview.dart';
 
 const _book = LegadoBookSource(
   bookSourceUrl: 'https://book.test/#a',
@@ -24,6 +26,135 @@ void main() {
   setUp(() {
     store.resetForTest();
     SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('预览按状态筛选，全选只影响当前分类，确认保留原顺序和其他分类的勾选', (t) async {
+    LegadoBookSource source(String name, int time) => _book.copyWith(
+      bookSourceName: name,
+      bookSourceUrl: 'https://book.test/$name',
+      lastUpdateTime: time,
+    );
+    await store.upsertAll([source('甲', 2), source('乙', 2), source('丙', 2)]);
+    final data = jsonEncode([
+      source('甲', 1).toJson(),
+      source('乙', 2).toJson(),
+      source('丙', 3).toJson(),
+      source('丁', 2).toJson(),
+    ]);
+    await t.pumpWidget(const MaterialApp(home: Scaffold()));
+    final selection = showLegadoImportPreview(
+      t.element(find.byType(Scaffold)),
+      read: () async => data,
+    );
+    await t.pumpAndSettle();
+    Future<void> tap(String label) async {
+      final target = find.text(label);
+      await t.ensureVisible(target);
+      await t.pumpAndSettle();
+      await t.tap(target);
+      await t.pumpAndSettle();
+    }
+
+    expect(find.text('导入 (2)'), findsOneWidget);
+    expect(find.text('较旧 1'), findsOneWidget);
+    expect(find.text('更新 1'), findsOneWidget);
+    await tap('同版本 1');
+    expect(find.text('乙'), findsOneWidget);
+    expect(find.text('丁'), findsNothing);
+    expect(find.text('其他分类已选 2 个，将一起导入'), findsOneWidget);
+    await tap('全选当前');
+    expect(find.text('导入 (3)'), findsOneWidget);
+    await tap('新增 1');
+    await tap('全选当前');
+    await tap('全部 4');
+    expect(find.text('全选'), findsOneWidget);
+    expect(find.textContaining('其他分类已选'), findsNothing);
+    await tap('同版本 1');
+    await tap('导入 (2)');
+    final result = (await selection)!;
+    expect(result.rows.map((row) => row.incoming.bookSourceName), ['乙', '丙']);
+    expect(store.sources.last.lastUpdateTime, 2);
+    await store.importSelected(result.rows, result.options);
+    expect(store.sources.map((s) => s.lastUpdateTime), [2, 2, 3]);
+  });
+
+  testWidgets('订阅预览只显示域名，失败重试重新读取，取消不导入', (t) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold()));
+    var attempts = 0;
+    final requests = <Uri>[];
+    final selection = http.runWithClient(
+      () => showLegadoImportPreview(
+        t.element(find.byType(Scaffold)),
+        read: () async => ++attempts == 1
+            ? 'legado://import/bookSource?src=https://catalogue.test/list?key=private'
+            : jsonEncode(_book.toJson()),
+      ),
+      () => MockClient((request) async {
+        requests.add(request.url);
+        return http.Response('', 503);
+      }),
+    );
+    await t.pump();
+    // The HTTP error cancels the response stream. Allow real asynchronous
+    // callbacks to run while the loading indicator is still animating.
+    final retry = find.text('重试');
+    final clock = Stopwatch()..start();
+    while (retry.evaluate().isEmpty &&
+        clock.elapsed < const Duration(seconds: 3)) {
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(requests.single.host, 'catalogue.test');
+    expect(find.textContaining('HTTP 503'), findsOneWidget);
+    expect(find.text('catalogue.test'), findsOneWidget);
+    expect(find.textContaining('private'), findsNothing);
+    await t.pump(const Duration(milliseconds: 400));
+    await t.tap(retry);
+    await t.pumpAndSettle();
+    expect(find.text('catalogue.test'), findsNothing);
+    expect(find.text('导入 (1)'), findsOneWidget);
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(await selection, isNull);
+    expect(store.sources, isEmpty);
+  });
+
+  testWidgets('窄屏大字输入统一分组时仍可从底部全选和确认', (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 560);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: const Scaffold(),
+      ),
+    );
+    final selection = showLegadoImportPreview(
+      t.element(find.byType(Scaffold)),
+      read: () async => jsonEncode(_book.toJson()),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('导入设置'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextFormField), '书单');
+    t.view.viewInsets = const FakeViewPadding(bottom: 230);
+    await t.pumpAndSettle();
+    for (final count in [0, 1]) {
+      await t.tap(find.text('全选').hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('导入 ($count)').hitTestable(), findsOneWidget);
+    }
+    await t.tap(find.text('导入 (1)'));
+    await t.pumpAndSettle();
+    expect((await selection)!.options.group, '书单');
+    expect(t.takeException(), isNull);
   });
 
   test('分组内可有空格，按中英文逗号分号拆分、去空、去重', () {

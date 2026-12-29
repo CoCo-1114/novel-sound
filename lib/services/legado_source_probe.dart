@@ -322,6 +322,7 @@ class LegadoCheckBatch {
   Future<void> run(
     List<LegadoBookSource> targets,
     LegadoCheckOptions options, {
+    void Function(LegadoBookSource)? onStart,
     required void Function(LegadoBookSource, LegadoSourceCheckResult) onResult,
     Future<LegadoSourceCheckResult> Function(LegadoBookSource)? validator,
   }) async {
@@ -329,6 +330,7 @@ class LegadoCheckBatch {
     Future<void> worker() async {
       while (!_closed && index < targets.length) {
         final source = targets[index++];
+        onStart?.call(source);
         final timer = Stopwatch()..start();
         LegadoSourceCheckResult result;
         LegadoSourceProbe? probe;

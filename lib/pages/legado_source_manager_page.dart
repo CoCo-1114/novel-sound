@@ -76,9 +76,12 @@ class LegadoSourceManagerPage extends StatefulWidget {
 class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   final _store = LegadoSourceStore.instance;
   final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
+  final _listScroll = ScrollController();
   final _groupsScroll = ScrollController();
 
   String _selectedGroup = '全部';
+  bool _searching = false;
   final Set<String> _selection = {};
   bool _selecting = false;
   bool _saving = false;
@@ -90,6 +93,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   _Order _order = _Order.imported;
   bool _descending = false;
   final Map<LegadoBookSource, LegadoSourceCheckResult> _pendingChecks = {};
+  final _runningChecks = <LegadoBookSource>{};
   List<LegadoSourceCheckResult> _lastChecks = const [];
   int _checkTotal = 0;
   String? _statusBanner;
@@ -137,6 +141,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     _checking = null;
     _store.removeListener(_onChanged);
     _groupsScroll.dispose();
+    _listScroll.dispose();
+    _searchFocus.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -225,6 +231,11 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     if (!mounted) return;
     setState(() {
       if (!_groups.contains(_selectedGroup)) _selectedGroup = '全部';
+      if (_store.sources.isEmpty) {
+        _searchCtrl.clear();
+        _searching = false;
+        _resetScope();
+      }
       if (_selecting) {
         _selection.retainAll(_filteredSources.map((s) => s.sourceId));
       }
@@ -248,8 +259,21 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     _resetScope();
   }
 
+  void _toggleSearch() {
+    final opening = !_searching;
+    if (_listScroll.hasClients) _listScroll.jumpTo(0);
+    setState(() {
+      _searching = opening;
+      if (!opening) {
+        _searchCtrl.clear();
+        _resetScope();
+      }
+    });
+    if (opening) _searchFocus.requestFocus();
+  }
+
   void _toggle([String? url]) {
-    FocusScope.of(context).unfocus();
+    if (_searchFocus.hasFocus) _searchFocus.unfocus();
     setState(() {
       if (!_selecting) _resetScope();
       _selecting = true;
@@ -358,6 +382,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
               ('file', LucideIcons.folder_open, '本地文件导入'),
               ('url', LucideIcons.link, '网络 URL 导入'),
               ('paste', LucideIcons.clipboard_paste, '粘贴书源内容'),
+              ('input', LucideIcons.pencil, '手动输入书源内容'),
               ('qr', LucideIcons.qr_code, '二维码图片导入'),
             ])
               ListTile(
@@ -380,6 +405,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         await _importFromUrlDialog();
       case 'paste':
         await _importFromClipboard();
+      case 'input':
+        await _importFromUrlDialog(manual: true);
     }
   }
 
@@ -424,38 +451,13 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     return text;
   });
 
-  Future<void> _importFromUrlDialog() async {
-    var input = '';
-    final url = await showDialog<String>(
+  Future<void> _importFromUrlDialog({bool manual = false}) async {
+    final text = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('网络导入'),
-        scrollable: true,
-        content: TextFormField(
-          onChanged: (value) => input = value,
-          autofocus: true,
-          keyboardType: TextInputType.url,
-          decoration: const InputDecoration(
-            hintText: '输入书源链接',
-            helperText: '支持 HTTP、HTTPS、legado 和 yuedu 链接',
-            helperMaxLines: 2,
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, input.trim()),
-            child: const Text('预览'),
-          ),
-        ],
-      ),
+      builder: (_) => _ImportTextDialog(manual: manual),
     );
-    if (url == null || url.isEmpty || !mounted) return;
-    await _previewImport(() async => url);
+    if (text == null || text.isEmpty || !mounted) return;
+    await _previewImport(() async => text);
   }
 
   Future<void> _copy(List<LegadoBookSource> targets) async {
@@ -551,9 +553,25 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     if (options != null && mounted) setState(() => _options = options);
   }
 
-  Future<void> _validate({bool quick = false, LegadoBookSource? single}) async {
+  // A check can change its own failure groups. Keep both banner actions tied
+  // to the original batch until the user changes filters or a result is stale.
+  Iterable<LegadoSourceCheckResult> get _batchFailures => _lastChecks.where(
+    (r) => !r.ok && identical(_store.checkResultOf(r.sourceUrl), r),
+  );
+
+  Future<void> _validate({
+    bool quick = false,
+    LegadoBookSource? single,
+    bool retryFailed = false,
+  }) async {
     if (_busy) return;
-    final targets = (single == null ? _targets : [single])
+    final failedIds = retryFailed
+        ? _batchFailures.map((r) => r.sourceUrl).toSet()
+        : null;
+    final scope = failedIds == null
+        ? (single == null ? _targets : [single])
+        : _store.sources.where((s) => failedIds.contains(s.sourceId));
+    final targets = scope
         .where((s) => !quick || s.supportsSearch)
         .toList(growable: false);
     if (targets.isEmpty) {
@@ -561,6 +579,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       return;
     }
     FocusScope.of(context).unfocus();
+    if (single == null && _listScroll.hasClients) _listScroll.jumpTo(0);
     final service = LegadoCheckBatch();
     setState(() {
       _checking = service;
@@ -582,9 +601,17 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       targets,
       options,
       validator: quick ? null : widget.validator,
+      onStart: (source) {
+        if (mounted && _checking == service) {
+          setState(() => _runningChecks.add(source));
+        }
+      },
       onResult: (source, result) {
         if (mounted && _checking == service) {
-          setState(() => _pendingChecks[source] = result);
+          setState(() {
+            _runningChecks.remove(source);
+            _pendingChecks[source] = result;
+          });
         }
       },
     );
@@ -600,6 +627,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     setState(() {
       _saving = true;
       _pendingChecks.clear();
+      _runningChecks.clear();
     });
     try {
       final applied = results.isEmpty
@@ -1055,11 +1083,51 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       MediaQuery.sizeOf(context).width <
       220 + MediaQuery.textScalerOf(context).scale(18) * 7;
 
+  Widget _searchField() {
+    final palette = HomePalette.of(context);
+    return TextField(
+      controller: _searchCtrl,
+      focusNode: _searchFocus,
+      enabled: !_busy,
+      textInputAction: TextInputAction.search,
+      onChanged: (_) {
+        if (_listScroll.hasClients) _listScroll.jumpTo(0);
+        setState(_resetScope);
+      },
+      decoration: InputDecoration(
+        prefixIcon: const Icon(Icons.search, size: 20),
+        hintText: _compactHeader ? '搜索书源' : '搜索书源、域名、分组或备注',
+        isDense: true,
+        filled: true,
+        fillColor: palette.builtInExpressive
+            ? palette.searchBar
+            : Theme.of(context).colorScheme.surfaceContainer,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(24),
+          borderSide: BorderSide.none,
+        ),
+        suffixIcon: _searchCtrl.text.isEmpty
+            ? null
+            : IconButton(
+                tooltip: '清空搜索',
+                icon: const Icon(Icons.clear, size: 18),
+                onPressed: () {
+                  _searchCtrl.clear();
+                  _searchFocus.requestFocus();
+                  setState(_resetScope);
+                },
+              ),
+      ),
+    );
+  }
+
   Widget _header(List<LegadoBookSource> items) {
+    if (_selecting || _checking != null || _store.sources.isEmpty) {
+      return const SizedBox(height: 8);
+    }
     final groupList = _groups;
     final theme = Theme.of(context);
     final palette = HomePalette.of(context);
-    final m3 = palette.builtInExpressive;
     final useHomeChips = palette.useExpressiveLayout(context);
     final groupHeight = MediaQuery.textScalerOf(context).scale(20) + 28;
     final count = _store.sources.length;
@@ -1075,82 +1143,62 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(
-            controller: _searchCtrl,
-            enabled: !_busy,
-            decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.search, size: 20),
-              hintText: _compactHeader ? '搜索书源' : '搜索书源、域名、分组或备注',
-              isDense: true,
-              filled: true,
-              fillColor: m3
-                  ? palette.searchBar
-                  : theme.colorScheme.surfaceContainer,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(m3 ? 16 : 24),
-                borderSide: BorderSide.none,
-              ),
-              suffixIcon: _searchCtrl.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: '清空搜索',
-                      icon: const Icon(Icons.clear, size: 18),
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        setState(_resetScope);
-                      },
-                    ),
-            ),
-            onChanged: (_) => setState(_resetScope),
-          ),
-          if (count > 0) ...[
-            const SizedBox(height: 8),
-            SizedBox(
-              height: groupHeight < HomeChip.minTapTarget
-                  ? HomeChip.minTapTarget
-                  : groupHeight,
-              child: ListView.separated(
-                controller: _groupsScroll,
-                scrollDirection: Axis.horizontal,
-                itemCount: groupList.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (_, index) {
-                  final group = groupList[index];
-                  if (useHomeChips) {
-                    return HomeChip(
-                      label: group,
-                      selected: _selectedGroup == group,
-                      style: HomeChipStyle.inlineAccent,
-                      onTap: _busy ? null : () => selectGroup(group),
-                    );
-                  }
-                  return ChoiceChip(
-                    label: Text(group),
+          SizedBox(
+            height: groupHeight < HomeChip.minTapTarget
+                ? HomeChip.minTapTarget
+                : groupHeight,
+            child: ListView.separated(
+              key: const PageStorageKey('legado-manager-groups'),
+              controller: _groupsScroll,
+              scrollDirection: Axis.horizontal,
+              itemCount: groupList.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, index) {
+                final group = groupList[index];
+                if (useHomeChips) {
+                  return HomeChip(
+                    label: group,
                     selected: _selectedGroup == group,
-                    onSelected: _busy ? null : (_) => selectGroup(group),
+                    style: HomeChipStyle.inlineAccent,
+                    onTap: _busy ? null : () => selectGroup(group),
                   );
-                },
-              ),
+                }
+                return ChoiceChip(
+                  label: Text(group),
+                  selected: _selectedGroup == group,
+                  onSelected: _busy ? null : (_) => selectGroup(group),
+                );
+              },
             ),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '已启用 ${_store.enabledSources.length} / $count${count == items.length ? '' : ' · 筛选 ${items.length}'}',
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: DefaultTextStyle.merge(
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  child: Wrap(
+                    spacing: 10,
+                    children: [
+                      Text('已启用 ${_store.enabledSources.length} / $count'),
+                      if (count != items.length) Text('筛选 ${items.length}'),
+                    ],
                   ),
                 ),
-                if (!_selecting && _checking == null)
-                  TextButton.icon(
-                    onPressed: items.isEmpty || _saving ? null : _toggle,
-                    icon: const Icon(Icons.checklist, size: 18),
-                    label: const Text('多选'),
-                  ),
-              ],
-            ),
-          ],
+              ),
+              IconButton(
+                tooltip: '批量校验失效源',
+                onPressed: items.isEmpty || _saving ? null : () => _validate(),
+                icon: const Icon(Icons.fact_check_outlined),
+              ),
+              TextButton.icon(
+                onPressed: items.isEmpty || _saving ? null : _toggle,
+                icon: const Icon(Icons.checklist, size: 18),
+                label: const Text('多选'),
+              ),
+            ],
+          ),
           if (_statusBanner != null)
             Container(
               margin: const EdgeInsets.only(bottom: 10),
@@ -1171,13 +1219,20 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                   Wrap(
                     alignment: WrapAlignment.end,
                     children: [
-                      if (_lastChecks.any((r) => !r.ok))
+                      if (_batchFailures.isNotEmpty) ...[
                         TextButton(
                           onPressed: _busy
                               ? null
-                              : () => _disableFailed(_lastChecks),
+                              : () => _validate(retryFailed: true),
+                          child: const Text('重试失败项'),
+                        ),
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _disableFailed(_batchFailures),
                           child: const Text('禁用失效源'),
                         ),
+                      ],
                       TextButton(
                         onPressed: () => setState(() => _statusBanner = null),
                         child: const Text('关闭'),
@@ -1197,6 +1252,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final m3 = HomePalette.of(context).builtInExpressive;
+    final running = _runningChecks.contains(source);
     final check = _pendingChecks[source] ?? _store.checkResultOf(url);
     final selected = _selection.contains(url);
     final host = Uri.tryParse(source.bookSourceUrl)?.host;
@@ -1240,21 +1296,20 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                 },
           onLongPress: _busy ? null : () => _toggle(url),
           child: Padding(
-            padding: EdgeInsets.fromLTRB(_selecting ? 4 : 16, 10, 4, 10),
+            padding: const EdgeInsets.fromLTRB(16, 10, 4, 10),
             child: Row(
               children: [
-                if (_selecting)
-                  Checkbox(
-                    value: selected,
-                    onChanged: _busy ? null : (_) => _toggle(url),
-                  ),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         source.bookSourceName,
-                        style: theme.textTheme.titleMedium,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: source.enabled
+                              ? colors.onSurface
+                              : colors.onSurfaceVariant,
+                        ),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -1274,7 +1329,9 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                      if (source.bookSourceGroup.isEmpty && !_selecting)
+                      if (source.bookSourceGroup.isEmpty &&
+                          !_selecting &&
+                          _checking == null)
                         TextButton.icon(
                           onPressed: _busy ? null : () => _editGroup([source]),
                           style: TextButton.styleFrom(
@@ -1284,7 +1341,17 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                           icon: const Icon(Icons.label_outline, size: 16),
                           label: const Text('分组'),
                         ),
-                      if (check != null)
+                      if (running)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            '正在校验',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: colors.primary,
+                            ),
+                          ),
+                        )
+                      else if (check != null)
                         Container(
                           margin: const EdgeInsets.only(top: 4),
                           padding: m3
@@ -1323,7 +1390,20 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                     ],
                   ),
                 ),
-                if (!_selecting) ...[
+                if (running)
+                  const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                else if (_selecting)
+                  Checkbox(
+                    value: selected,
+                    onChanged: _busy ? null : (_) => _toggle(url),
+                  )
+                else ...[
                   Switch(
                     value: source.enabled,
                     onChanged: _busy
@@ -1430,17 +1510,20 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     final items = _filteredSources;
     final checking = _checking != null;
     final showCount = checking || _selecting;
+    final showSearch = _searching && !showCount;
     final all = _selection.length == items.length;
     void cancel() {
       if (checking) {
         _finishChecks(stopped: true);
+      } else if (showSearch) {
+        _toggleSearch();
       } else {
         setState(_resetScope);
       }
     }
 
     return PopScope<Object?>(
-      canPop: !_selecting && !checking,
+      canPop: !showCount && !showSearch,
       onPopInvokedWithResult: (popped, _) {
         if (!popped && !_saving) cancel();
       },
@@ -1452,8 +1535,14 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                   onPressed: _saving ? null : cancel,
                   icon: const Icon(Icons.close),
                 )
+              : showSearch
+              ? IconButton(
+                  tooltip: '关闭搜索',
+                  onPressed: _saving ? null : _toggleSearch,
+                  icon: const Icon(Icons.arrow_back),
+                )
               : null,
-          titleSpacing: showCount ? 4 : null,
+          titleSpacing: showCount || showSearch ? 4 : null,
           title: showCount
               ? FittedBox(
                   fit: BoxFit.scaleDown,
@@ -1464,6 +1553,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                     maxLines: 1,
                   ),
                 )
+              : showSearch
+              ? _searchField()
               : Text(
                   _compactHeader ? '书源' : 'Legado 书源',
                   maxLines: 1,
@@ -1498,17 +1589,18 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                 child: const Text('反选'),
               ),
             ] else ...[
-              if (items.isNotEmpty)
+              if (!showSearch && _store.sources.isNotEmpty)
                 IconButton(
-                  tooltip: '批量校验失效源',
-                  onPressed: _saving ? null : () => _validate(),
-                  icon: const Icon(Icons.fact_check_outlined),
+                  tooltip: '搜索书源',
+                  onPressed: _saving ? null : _toggleSearch,
+                  icon: const Icon(Icons.search),
                 ),
-              IconButton(
-                tooltip: '导入书源',
-                onPressed: _saving ? null : _showImportMenu,
-                icon: const Icon(Icons.add),
-              ),
+              if (!showSearch)
+                IconButton(
+                  tooltip: '导入书源',
+                  onPressed: _saving ? null : _showImportMenu,
+                  icon: const Icon(Icons.add),
+                ),
               _topMenu(),
             ],
           ],
@@ -1529,6 +1621,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 840),
               child: CustomScrollView(
+                controller: _listScroll,
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
@@ -1552,6 +1645,106 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         ),
         bottomNavigationBar: _selecting && !checking ? _batchBar(items) : null,
       ),
+    );
+  }
+}
+
+class _ImportTextDialog extends StatefulWidget {
+  const _ImportTextDialog({required this.manual});
+
+  final bool manual;
+
+  @override
+  State<_ImportTextDialog> createState() => _ImportTextDialogState();
+}
+
+class _ImportTextDialogState extends State<_ImportTextDialog> {
+  final _input = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _paste() async {
+    final previous = _input.value;
+    try {
+      final clip = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted || _input.value != previous) return;
+      final text = clip?.text?.trim() ?? '';
+      if (text.isEmpty) {
+        setState(() => _error = '剪贴板里没有文字');
+        return;
+      }
+      final range = previous.selection.isValid
+          ? previous.selection
+          : TextSelection.collapsed(offset: previous.text.length);
+      _input.value = TextEditingValue(
+        text: previous.text.replaceRange(range.start, range.end, text),
+        selection: TextSelection.collapsed(offset: range.start + text.length),
+      );
+      setState(() => _error = null);
+    } on PlatformException {
+      if (mounted) setState(() => _error = '无法读取剪贴板，请手动粘贴');
+    }
+  }
+
+  void _submit() {
+    final text = _input.text.trim();
+    if (text.isEmpty) {
+      setState(() => _error = widget.manual ? '请输入书源内容' : '请输入书源链接');
+      return;
+    }
+    Navigator.pop(context, text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.manual ? '手动输入书源内容' : '网络导入'),
+      scrollable: true,
+      content: TextField(
+        controller: _input,
+        autofocus: true,
+        autocorrect: false,
+        enableSuggestions: false,
+        minLines: widget.manual ? 4 : 1,
+        maxLines: widget.manual ? 8 : 1,
+        keyboardType: widget.manual
+            ? TextInputType.multiline
+            : TextInputType.url,
+        textInputAction: widget.manual
+            ? TextInputAction.newline
+            : TextInputAction.done,
+        onSubmitted: widget.manual ? null : (_) => _submit(),
+        onChanged: (_) {
+          if (_error != null) setState(() => _error = null);
+        },
+        decoration: InputDecoration(
+          hintText: widget.manual ? '书源 JSON 或链接' : '输入书源链接',
+          helperText: widget.manual
+              ? '可在预览前修改粘贴的内容'
+              : '支持 HTTP、HTTPS、legado 和 yuedu 链接',
+          helperMaxLines: 3,
+          errorText: _error,
+          errorMaxLines: 2,
+          border: const OutlineInputBorder(),
+          suffixIcon: IconButton(
+            tooltip: '从剪贴板粘贴',
+            onPressed: _paste,
+            icon: const Icon(Icons.content_paste),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('预览')),
+      ],
     );
   }
 }

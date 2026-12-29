@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
+import 'package:fqapp/pages/legado_source_debug_page.dart';
 import 'package:fqapp/pages/legado_source_manager_page.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_source_editor.dart';
@@ -156,6 +157,59 @@ void main() {
     expect(log.last, contains('山高水长。'));
   });
 
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('调试显示当前步骤和失败阶段，筛选失败不丢日志，清空后保留输入', (tester) async {
+    final pending = Completer<http.Response>();
+    final paths = <String>[];
+    await tester.pumpWidget(
+      const MaterialApp(home: LegadoSourceDebugPage(source: _source)),
+    );
+    await tester.enterText(find.byType(TextField), '山河');
+    await tester.pumpAndSettle();
+    final start = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, '开始调试'),
+    );
+    http.runWithClient(
+      start.onPressed!,
+      () => MockClient((request) async {
+        final path = request.url.path;
+        paths.add(path);
+        if (path == '/search') {
+          return http.Response.bytes(
+            utf8.encode('<a href="/detail">山河</a>'),
+            200,
+          );
+        }
+        return pending.future;
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(paths, ['/search', '/detail']);
+    expect(find.text('正在调试 · 搜索详情'), findsOneWidget);
+    pending.complete(http.Response.bytes(utf8.encode('<h1>山河</h1>'), 200));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('搜索目录失败 ·'), findsOneWidget);
+    expect(find.textContaining('通过 · 搜索详情'), findsOneWidget);
+    await tap(tester, find.text('只看失败'));
+    expect(find.textContaining('通过 · 搜索详情'), findsNothing);
+    expect(find.textContaining('失败 · 搜索目录'), findsOneWidget);
+    await tap(tester, find.text('只看失败'));
+    expect(find.textContaining('通过 · 搜索详情'), findsOneWidget);
+    await tap(tester, find.byTooltip('清空调试结果'));
+    expect(find.textContaining('失败 · 搜索目录'), findsNothing);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '山河',
+    );
+  });
+
   test('超时明确归属具体步骤，无成功误报', () async {
     final pending = Completer<http.Response>();
     final client = MockClient((_) => pending.future);
@@ -218,13 +272,6 @@ void main() {
     expect(done, hasLength(3));
     expect(started.last, 'third');
   });
-
-  Future<void> tap(WidgetTester tester, Finder finder) async {
-    await tester.ensureVisible(finder);
-    await tester.pumpAndSettle();
-    await tester.tap(finder);
-    await tester.pumpAndSettle();
-  }
 
   testWidgets('管理页创建书源，拒绝损坏 JSON 后可修复，复制另存并调试', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: LegadoSourceManagerPage()));

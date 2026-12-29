@@ -74,31 +74,30 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
   @override
   void didUpdateWidget(covariant LegadoSourceHomeBody oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.source.sourceId != widget.source.sourceId) {
-      _channels = const [];
-      _selectedChannel = 0;
-      _hasResult = false;
-      _books = const [];
-      _error = null;
+    final previous = oldWidget.source;
+    final source = widget.source;
+    if (previous.sourceId != source.sourceId ||
+        previous.exploreUrl != source.exploreUrl ||
+        previous.supportsExplore != source.supportsExplore ||
+        previous.ruleExplore != source.ruleExplore ||
+        previous.ruleSearch != source.ruleSearch) {
       _initExplore();
     }
   }
 
   Future<void> _initExplore() async {
     final request = ++_request;
-    if (!widget.source.supportsExplore) {
-      setState(() {
-        _channels = const [];
-        _books = const [];
-        _loading = false;
-        _error = null;
-      });
-      return;
-    }
+    // Verification or a same-address edit can replace the channel list.
+    // Never show a previous channel's content under new rules.
     setState(() {
-      _loading = true;
+      _channels = const [];
+      _selectedChannel = 0;
+      _hasResult = false;
+      _books = const [];
+      _loading = widget.source.supportsExplore;
       _error = null;
     });
+    if (!_loading) return;
     try {
       final ch = await LegadoBookService.instance.parseExploreChannels(
         widget.source,
@@ -156,8 +155,92 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     final src = widget.source;
+    final page = CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        SliverToBoxAdapter(child: _header(context, src)),
+        if (_channels.isNotEmpty)
+          PinnedHeaderSliver(child: _channelBar(context)),
+        if (_hasResult)
+          _booksSliver(src)
+        else
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: _status(context, src),
+          ),
+      ],
+    );
+    if (_channels.isEmpty) return page;
+    return AppRefreshIndicator(
+      key: ValueKey((src.sourceId, _selectedChannel)),
+      loading: _loading,
+      onRefresh: () => _loadChannel(_selectedChannel),
+      child: page,
+    );
+  }
+
+  Widget _channelBar(BuildContext context) {
+    final channels = _channels;
+    final theme = Theme.of(context);
+    void select(int index) {
+      if (!mounted || !identical(channels, _channels)) return;
+      if (_loading && _selectedChannel == index) return;
+      _loadChannel(index);
+    }
+
+    return Material(
+      color: theme.scaffoldBackgroundColor,
+      child: Row(
+        children: [
+          Expanded(
+            child: DefaultTabController(
+              length: channels.length,
+              initialIndex: _selectedChannel,
+              child: TabBar(
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                onTap: select,
+                tabs: [
+                  for (final channel in channels)
+                    Tab(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: MediaQuery.sizeOf(context).width * .6,
+                        ),
+                        child: Text(
+                          channel.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (channels.length > 1)
+            PopupMenuButton<int>(
+              tooltip: '全部发现频道',
+              icon: const Icon(Icons.grid_view_rounded),
+              initialValue: _selectedChannel,
+              onSelected: select,
+              itemBuilder: (_) => [
+                for (final (index, channel) in channels.indexed)
+                  CheckedPopupMenuItem(
+                    value: index,
+                    checked: index == _selectedChannel,
+                    child: Text(channel.title),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _header(BuildContext context, LegadoBookSource src) {
+    final cs = Theme.of(context).colorScheme;
     final check = LegadoSourceStore.instance.checkResultOf(src.sourceId);
 
     return Column(
@@ -200,19 +283,20 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    ActionChip(
-                      avatar: const Icon(Icons.search, size: 16),
-                      label: Text(src.supportsSearch ? '搜索本书源' : '搜索(未支持)'),
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute<void>(
-                            builder: (_) =>
-                                LegadoSearchPage(initialSource: src),
-                          ),
-                        );
-                      },
-                    ),
+                    if (src.supportsSearch)
+                      ActionChip(
+                        avatar: const Icon(Icons.search, size: 16),
+                        label: const Text('搜索本书源'),
+                        onPressed: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  LegadoSearchPage(initialSource: src),
+                            ),
+                          );
+                        },
+                      ),
                     ActionChip(
                       avatar: const Icon(Icons.manage_search, size: 16),
                       label: const Text('聚合搜索'),
@@ -298,29 +382,11 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
               ),
             ),
           ),
-        if (_channels.isNotEmpty)
-          SizedBox(
-            height: 44,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              scrollDirection: Axis.horizontal,
-              itemCount: _channels.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (_, i) => ChoiceChip(
-                label: Text(_channels[i].title),
-                selected: _selectedChannel == i,
-                onSelected: _loading && _selectedChannel == i
-                    ? null
-                    : (_) => _loadChannel(i),
-              ),
-            ),
-          ),
-        Expanded(child: _buildBody(context, src)),
       ],
     );
   }
 
-  Widget _buildBody(BuildContext context, LegadoBookSource src) {
+  Widget _status(BuildContext context, LegadoBookSource src) {
     final cs = Theme.of(context).colorScheme;
     if (!src.supportsExplore ||
         (_channels.isEmpty && !_loading && _error == null)) {
@@ -343,7 +409,9 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
               ),
               const SizedBox(height: 6),
               Text(
-                '「${src.bookSourceName}」仅声明了${src.supportsSearch ? '搜索/目录/正文' : '部分'}规则，已明确降级。可直接使用关键词搜索或切换其他书源。',
+                src.supportsSearch
+                    ? '可以直接搜索「${src.bookSourceName}」，或切换其他书源。'
+                    : '可以使用聚合搜索，或切换其他书源。',
                 style: Theme.of(
                   context,
                 ).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
@@ -382,59 +450,57 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
         ),
       );
     }
-    if (_loading && !_hasResult) {
+    if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_error != null && !_hasResult) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 24, 24, 110),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.cloud_off, size: 44, color: Colors.red.shade400),
-              const SizedBox(height: 10),
-              Text(
-                '书源「${src.bookSourceName}」加载失败（已降级）',
-                style: Theme.of(context).textTheme.titleSmall,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                _error!,
-                style: Theme.of(context).textTheme.bodySmall,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 10,
-                children: [
-                  FilledButton.tonal(
-                    onPressed: () => _loadChannel(_selectedChannel),
-                    child: const Text('重试'),
-                  ),
-                  OutlinedButton(
-                    onPressed: () =>
-                        LegadoSourceStore.instance.setActiveSource(null),
-                    child: const Text('切回默认书源'),
-                  ),
-                ],
-              ),
-            ],
-          ),
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 110),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cloud_off, size: 44, color: Colors.red.shade400),
+            const SizedBox(height: 10),
+            Text(
+              '书源「${src.bookSourceName}」加载失败（已降级）',
+              style: Theme.of(context).textTheme.titleSmall,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _error!,
+              style: Theme.of(context).textTheme.bodySmall,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 10,
+              children: [
+                FilledButton.tonal(
+                  onPressed: _channels.isEmpty
+                      ? _initExplore
+                      : () => _loadChannel(_selectedChannel),
+                  child: const Text('重试'),
+                ),
+                OutlinedButton(
+                  onPressed: () =>
+                      LegadoSourceStore.instance.setActiveSource(null),
+                  child: const Text('切回默认书源'),
+                ),
+              ],
+            ),
+          ],
         ),
-      );
-    }
+      ),
+    );
+  }
 
-    return AppRefreshIndicator(
-      key: ValueKey((src.sourceId, _selectedChannel)),
-      loading: _loading,
-      onRefresh: () => _loadChannel(_selectedChannel),
-      child: ListView.separated(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+  Widget _booksSliver(LegadoBookSource src) {
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+      sliver: SliverList.separated(
         itemCount: _books.isEmpty ? 1 : _books.length,
         separatorBuilder: (_, _) => const SizedBox(height: 8),
         itemBuilder: (ctx, i) {
@@ -583,6 +649,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
 
   final _expanded = <String>{};
   final _openedDuringSearch = <String, LegadoBookItem>{};
+  Map<String, int>? _pinnedOrder;
 
   @override
   void initState() {
@@ -615,6 +682,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       _searchedQuery = '';
       _highlightPattern = null;
       _total = _completed = _failed = 0;
+      _pinnedOrder = null;
       _results = const [];
       _degradedSources.clear();
     });
@@ -640,6 +708,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         unicode: true,
       );
       _results = [];
+      _pinnedOrder = null;
       _expanded.clear();
       _openedDuringSearch.clear();
       _total = _completed = _failed = 0;
@@ -672,6 +741,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
             _total = count;
             _failed = failed;
             _results.addAll(rows);
+            if (_pinnedOrder case final order?) {
+              for (final group in groupNovelSearchCandidates(rows)) {
+                order.putIfAbsent(group.key, () => order.length);
+              }
+            }
           });
         },
       );
@@ -869,6 +943,42 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     );
   }
 
+  Widget _resultList(
+    List<AggregatedNovelSearchCandidateGroup> groups, {
+    required IndexedWidgetBuilder itemBuilder,
+  }) {
+    final indices = {
+      for (final (index, group) in groups.indexed) ValueKey(group.key): index,
+    };
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (notification.depth != 0) return false;
+        // Keep new matches below the rows being read until the list is idle
+        // at the top, even if the final provider finishes during the drag.
+        if (notification is ScrollStartNotification && _searching) {
+          _pinnedOrder ??= indices.map(
+            (key, index) => MapEntry(key.value, index),
+          );
+        } else if (notification is ScrollEndNotification &&
+            notification.metrics.extentBefore == 0 &&
+            _pinnedOrder != null) {
+          setState(() => _pinnedOrder = null);
+        }
+        return false;
+      },
+      child: ValueListenableBuilder<int>(
+        valueListenable: ShelfStore.instance.listenable,
+        builder: (context, _, _) => ListView.separated(
+          padding: const EdgeInsets.all(12),
+          itemCount: groups.length,
+          findItemIndexCallback: (key) => indices[key],
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
+          itemBuilder: itemBuilder,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: DramaFeaturePreferences.visibility,
@@ -888,9 +998,9 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         })
         .toList(growable: false);
     final candidateGroups = groupNovelSearchCandidates(visibleResults).toList();
-    if (!_searching) {
+    if (candidateGroups.length > 1) {
+      final q = _searchedQuery.toLowerCase();
       int score(AggregatedNovelSearchCandidateGroup g) {
-        final q = _searchedQuery.toLowerCase();
         final name = g.title.toLowerCase();
         return name == q
             ? 5
@@ -903,12 +1013,24 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
             : 1;
       }
 
-      final original = candidateGroups.asMap().map((i, g) => MapEntry(g, i));
+      final order = _pinnedOrder;
+      final ranks = {
+        for (final (index, group) in candidateGroups.indexed)
+          group: (
+            position: order?[group.key] ?? order?.length ?? 0,
+            score: score(group),
+            index: index,
+          ),
+      };
       candidateGroups.sort((a, b) {
-        final byScore = score(b).compareTo(score(a));
+        final left = ranks[a]!;
+        final right = ranks[b]!;
+        final position = left.position.compareTo(right.position);
+        if (position != 0) return position;
+        final byScore = right.score.compareTo(left.score);
         if (byScore != 0) return byScore;
         final count = b.candidates.length.compareTo(a.candidates.length);
-        return count != 0 ? count : original[a]!.compareTo(original[b]!);
+        return count != 0 ? count : left.index.compareTo(right.index);
       });
     }
     final groups = LegadoSourceStore.instance.allGroups;
@@ -1055,7 +1177,10 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                     key: const Key('novel-search-exact-only-mode'),
                     label: const Text('精确匹配'),
                     selected: _exactOnly,
-                    onSelected: (value) => setState(() => _exactOnly = value),
+                    onSelected: (value) => setState(() {
+                      _pinnedOrder = null;
+                      _exactOnly = value;
+                    }),
                   ),
                 ),
                 if (_source == null)
@@ -1115,152 +1240,163 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
           Expanded(
             child: candidateGroups.isEmpty
                 ? _emptyResults(context)
-                : ValueListenableBuilder<int>(
-                    valueListenable: ShelfStore.instance.listenable,
-                    builder: (context, _, _) => ListView.separated(
-                      padding: const EdgeInsets.all(12),
-                      itemCount: candidateGroups.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 8),
-                      itemBuilder: (ctx, i) {
-                        final group = candidateGroups[i];
-                        final first = group.candidates.firstWhere(
-                          (e) => ShelfStore.instance.containsItem(
-                            _shelfItemFor(e),
-                          ),
-                          orElse: () => group.candidates.first,
-                        );
-                        final compact =
-                            group.candidates.length > 1 &&
-                            group.candidates.every((e) => e.legadoBook != null);
-                        final groupKey = group.key;
-                        final expanded = _expanded.contains(groupKey);
-                        final cover = first.coverUrl.isEmpty
-                            ? group.coverUrl
-                            : first.coverUrl;
-                        final intro =
-                            (first.intro.isEmpty ? group.intro : first.intro)
-                                .trim()
-                                .replaceAll(RegExp(r'[\r\n]+'), ' ');
-                        final words = first.legadoBook?.wordCount.trim() ?? '';
-                        final meta = [
-                          if (group.author.isNotEmpty) group.author,
-                          if (compact && first.category.isNotEmpty)
-                            first.category,
-                          if (words.isNotEmpty) words,
-                        ].join(' · ');
-                        return Card(
-                          margin: EdgeInsets.zero,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              InkWell(
-                                onTap: () => _openResult(ctx, first),
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    16,
-                                    14,
-                                    16,
-                                    8,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      if (cover.isNotEmpty) ...[
-                                        ShelfCoverImage(
-                                          item: _shelfItemFor(
-                                            first,
-                                          ).copyWith(cover: cover),
-                                          width: 58,
-                                          height: 80,
-                                          radius: 6,
-                                        ),
-                                        const SizedBox(width: 12),
-                                      ],
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
+                : _resultList(
+                    candidateGroups,
+                    itemBuilder: (ctx, i) {
+                      final group = candidateGroups[i];
+                      final first = group.candidates.firstWhere(
+                        (e) =>
+                            ShelfStore.instance.containsItem(_shelfItemFor(e)),
+                        orElse: () => group.candidates.first,
+                      );
+                      final compact =
+                          group.candidates.length > 1 &&
+                          group.candidates.every((e) => e.legadoBook != null);
+                      final groupKey = group.key;
+                      final expanded = _expanded.contains(groupKey);
+                      final cover = first.coverUrl.isEmpty
+                          ? group.coverUrl
+                          : first.coverUrl;
+                      final intro =
+                          (first.intro.isEmpty ? group.intro : first.intro)
+                              .trim()
+                              .replaceAll(RegExp(r'[\r\n]+'), ' ');
+                      // Borrow missing display metadata only. Opening a
+                      // card still uses the selected edition's identity.
+                      String summary(
+                        String Function(AggregatedNovelSearchEntry) read,
+                      ) {
+                        final preferred = read(first).trim();
+                        if (!compact || preferred.isNotEmpty) return preferred;
+                        for (final entry in group.candidates) {
+                          final value = read(entry).trim();
+                          if (value.isNotEmpty) return value;
+                        }
+                        return '';
+                      }
+
+                      final words = summary(
+                        (e) => e.legadoBook?.wordCount ?? '',
+                      );
+                      final category = summary((e) => e.category);
+                      final latest = summary((e) => e.latestChapter);
+                      final meta = [
+                        if (group.author.isNotEmpty) group.author,
+                        if (compact && category.isNotEmpty) category,
+                        if (words.isNotEmpty) words,
+                      ].join(' · ');
+                      return Card(
+                        key: ValueKey(groupKey),
+                        margin: EdgeInsets.zero,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            InkWell(
+                              onTap: () => _openResult(ctx, first),
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  14,
+                                  16,
+                                  8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    if (cover.isNotEmpty) ...[
+                                      ShelfCoverImage(
+                                        item: _shelfItemFor(
+                                          first,
+                                        ).copyWith(cover: cover),
+                                        width: 58,
+                                        height: 80,
+                                        radius: 6,
+                                      ),
+                                      const SizedBox(width: 12),
+                                    ],
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text.rich(
+                                            _highlight(
+                                              group.title,
+                                              palette.accentText,
+                                            ),
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(
+                                              context,
+                                            ).textTheme.titleMedium,
+                                          ),
+                                          if (meta.isNotEmpty) ...[
+                                            const SizedBox(height: 2),
                                             Text.rich(
                                               _highlight(
-                                                group.title,
+                                                meta,
                                                 palette.accentText,
                                               ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: Theme.of(
+                                                context,
+                                              ).textTheme.bodySmall,
+                                            ),
+                                          ],
+                                          if (intro.isNotEmpty)
+                                            Text(
+                                              intro,
                                               maxLines: 2,
                                               overflow: TextOverflow.ellipsis,
                                               style: Theme.of(
                                                 context,
-                                              ).textTheme.titleMedium,
+                                              ).textTheme.bodySmall,
                                             ),
-                                            if (meta.isNotEmpty) ...[
-                                              const SizedBox(height: 2),
-                                              Text.rich(
-                                                _highlight(
-                                                  meta,
-                                                  palette.accentText,
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: Theme.of(
-                                                  context,
-                                                ).textTheme.bodySmall,
-                                              ),
-                                            ],
-                                            if (intro.isNotEmpty)
-                                              Text(
-                                                intro,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: Theme.of(
-                                                  context,
-                                                ).textTheme.bodySmall,
-                                              ),
-                                            if (compact &&
-                                                first.latestChapter.isNotEmpty)
-                                              Text(
-                                                first.latestChapter,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                          ],
-                                        ),
+                                          if (compact && latest.isNotEmpty)
+                                            Text(
+                                              latest,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                        ],
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              if (compact)
-                                TextButton.icon(
-                                  icon: Icon(
-                                    expanded
-                                        ? Icons.expand_less
-                                        : Icons.expand_more,
-                                  ),
-                                  onPressed: () => setState(() {
-                                    if (!_expanded.remove(groupKey)) {
-                                      _expanded.add(groupKey);
-                                    }
-                                  }),
-                                  label: Text(
-                                    '${group.candidates.length} 个书源 · ${first.sourceLabel}${ShelfStore.instance.containsItem(_shelfItemFor(first)) ? " · 已在书架" : ""}',
-                                  ),
+                            ),
+                            if (compact)
+                              TextButton.icon(
+                                icon: Icon(
+                                  expanded
+                                      ? Icons.expand_less
+                                      : Icons.expand_more,
                                 ),
-                              if (!compact || expanded)
-                                for (final entry in group.candidates)
-                                  _NovelSearchCandidateRow(
-                                    entry: entry,
-                                    exactField: entry.exactMatchField(
-                                      _searchedQuery,
-                                    ),
-                                    inShelf: ShelfStore.instance.containsItem(
-                                      _shelfItemFor(entry),
-                                    ),
-                                    onTap: () => _openResult(ctx, entry),
+                                onPressed: () => setState(() {
+                                  if (!_expanded.remove(groupKey)) {
+                                    _expanded.add(groupKey);
+                                  }
+                                }),
+                                label: Text(
+                                  '${group.candidates.length} 个书源 · ${first.sourceLabel}${ShelfStore.instance.containsItem(_shelfItemFor(first)) ? " · 已在书架" : ""}',
+                                ),
+                              ),
+                            if (!compact || expanded)
+                              for (final entry in group.candidates)
+                                _NovelSearchCandidateRow(
+                                  entry: entry,
+                                  exactField: entry.exactMatchField(
+                                    _searchedQuery,
                                   ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
+                                  inShelf: ShelfStore.instance.containsItem(
+                                    _shelfItemFor(entry),
+                                  ),
+                                  onTap: () => _openResult(ctx, entry),
+                                ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
           ),
         ],

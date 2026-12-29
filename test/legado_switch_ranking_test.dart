@@ -47,6 +47,7 @@ class _PreviewService extends LegadoBookService {
   bool cached = false;
   final first = Completer<void>();
   Completer<void>? hold;
+  String? holdSource;
 
   @override
   Future<LegadoBookItem> bookInfo(
@@ -61,7 +62,9 @@ class _PreviewService extends LegadoBookService {
     if (probe != null) {
       unawaited(probe.abortTrigger.then((_) => stopped++));
     }
-    await hold?.future;
+    if (holdSource == null || holdSource == source.sourceId) {
+      await hold?.future;
+    }
     active--;
     return book;
   }
@@ -87,6 +90,12 @@ class _PreviewService extends LegadoBookService {
     if (source.bookSourceName == '书源d') throw StateError('无法获取目录');
     return _toc(source.bookSourceName == '书源b' ? 2 : 3);
   }
+
+  @override
+  Future<List<LegadoChapterItem>> refreshToc(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) => toc(source, book);
 
   @override
   Future<LegadoChapterContent> content(
@@ -254,6 +263,94 @@ void main() {
     expect(service.tocRequests, 0);
   });
 
+  testWidgets('刷新中关闭时合并已核实候选，保留旧记录并忽略迟到响应', (tester) async {
+    final original = _book(0);
+    await LegadoCandidates.save(original, [_book(1)]);
+    final slow = Completer<List<LegadoBookItem>>();
+    final engine = AggregatedNovelSearchService(
+      legadoCatalogLoader: () async => _sources.skip(1).toList(),
+      legadoSearchLoader: (source, _) async {
+        if (source == _sources[3]) return slow.future;
+        return source == _sources[2] ? [_book(2)] : [];
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final closed = showLegadoSwitchSheet(
+      tester.element(find.byType(Scaffold)),
+      source: _sources.first,
+      book: original,
+      service: service,
+      search: engine,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('刷新书源列表'));
+    await tester.pumpAndSettle();
+    expect(find.text('正在搜索 2/3 · 本次匹配 1 个'), findsOneWidget);
+    expect(find.text('书源b'), findsOneWidget);
+    expect(find.text('书源c'), findsOneWidget);
+    expect(await LegadoCandidates.load(original), hasLength(2));
+    // A result opened before aggregate search completes can still receive
+    // additional metadata while this sheet is open.
+    await LegadoCandidates.save(original, [
+      _book(1).copyWith(lastChapter: '后台更新的章节'),
+    ]);
+    await tester.binding.handlePopRoute();
+    slow.complete([_book(3)]);
+    await tester.pumpAndSettle();
+    await closed;
+    final saved = await LegadoCandidates.load(original);
+    expect(saved.map((e) => e.sourceName), ['书源a', '书源b', '书源c']);
+    expect(saved[1].lastChapter, '后台更新的章节');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('只有作者未核实或部分来源失败时保留原候选，完整刷新才替换', (tester) async {
+    final original = _book(0);
+    await LegadoCandidates.save(original, [_book(1)]);
+    var round = 0;
+    final engine = AggregatedNovelSearchService(
+      legadoCatalogLoader: () async => [_sources[2], _sources[3]],
+      legadoSearchLoader: (source, _) async {
+        if (source == _sources[3]) {
+          if (round == 2) throw StateError('来源未响应');
+          return [];
+        }
+        return [round == 1 ? _book(2).copyWith(author: '其他作者') : _book(2)];
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final closed = showLegadoSwitchSheet(
+      context,
+      source: _sources.first,
+      book: original,
+      service: service,
+      search: engine,
+    );
+    await tester.pumpAndSettle();
+    Future<List<String>> refresh() async {
+      round++;
+      await tester.tap(find.byTooltip('刷新书源列表'));
+      await tester.pumpAndSettle();
+      return (await LegadoCandidates.load(
+        original,
+      )).map((item) => item.sourceName).toList();
+    }
+
+    expect(await refresh(), ['书源a', '书源b']);
+    expect(find.text('作者未核实，请确认章节'), findsOneWidget);
+    expect(find.text('书源b'), findsOneWidget);
+    expect(await refresh(), ['书源a', '书源b', '书源c']);
+    expect(find.textContaining('1 个来源未响应'), findsOneWidget);
+    expect(find.text('书源b'), findsOneWidget);
+    expect(await refresh(), ['书源a', '书源c']);
+    expect(find.text('书源b'), findsNothing);
+    expect(find.text('书源c'), findsOneWidget);
+    Navigator.of(context).pop();
+    await tester.pumpAndSettle();
+    await closed;
+  });
+
   testWidgets('换源面板尺寸变化后关闭，挂起的目录检测会被取消并清除超时计时器', (tester) async {
     service.hold = Completer<void>();
     await LegadoCandidates.save(_book(0), [_book(1)]);
@@ -281,6 +378,8 @@ void main() {
     final original = _book(0);
     final b = _book(1);
     final c = _book(2);
+    service.hold = Completer<void>();
+    service.holdSource = c.sourceUrl;
     await LegadoCandidates.save(original, [b, c, _book(3)]);
     await tester.binding.setSurfaceSize(const Size(412, 960));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -303,6 +402,11 @@ void main() {
     );
     await tester.tap(find.text('打开换源'));
     await tester.pumpAndSettle();
+    expect(find.text('目录检测 2/3'), findsOneWidget);
+    expect(find.textContaining('检测中…'), findsOneWidget);
+    service.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('目录响应耗时'), findsOneWidget);
     expect(find.textContaining('2 章 · '), findsOneWidget);
     expect(find.textContaining(' ms'), findsNWidgets(2));
     expect(find.text('最新：第3章 风'), findsOneWidget);

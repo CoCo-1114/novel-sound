@@ -178,6 +178,118 @@ void main() {
     }
   });
 
+  testWidgets('慢源尚未完成时优先显示精确匹配，同书补齐元数据并保留原来源', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final a = _legado('https://a.test', '甲站');
+    final b = _legado('https://b.test', '乙站');
+    final slow = _legado('https://slow.test', '慢站');
+    final second = Completer<List<LegadoBookItem>>();
+    final pending = Completer<List<LegadoBookItem>>();
+    final service = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [],
+      shuqiSearchLoader: (_) async => {'data': []},
+      legadoCatalogLoader: () async => [a, b, slow],
+      legadoSearchLoader: (source, _) async {
+        if (source == b) return second.future;
+        if (source == slow) return pending.future;
+        return [_legadoBook(a, '1', '山河有信'), _legadoBook(a, '2', '山河')];
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(initialQuery: '山河', searchService: service),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final exact = find.descendant(
+      of: find.byType(Card),
+      matching: find.text('山河'),
+    );
+    expect(
+      tester.getTopLeft(exact).dy,
+      lessThan(tester.getTopLeft(find.text('山河有信')).dy),
+    );
+    second.complete([
+      _legadoBook(
+        b,
+        '2',
+        '山河',
+      ).copyWith(kind: '历史', wordCount: '32 万字', lastChapter: '第十章 新雨'),
+    ]);
+    // Deliver the second provider's future, then render its merged group.
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('取消'), findsOneWidget);
+    expect(find.text('2 个书源 · 甲站'), findsOneWidget);
+    expect(find.text('Author · 历史 · 32 万字'), findsOneWidget);
+    expect(find.text('第十章 新雨'), findsOneWidget);
+    await tester.tap(find.text('2 个书源 · 甲站'));
+    await tester.pump();
+    pending.complete([]);
+    await tester.pumpAndSettle();
+    final expanded = find.ancestor(of: exact, matching: find.byType(Card));
+    for (final label in ['甲站', '乙站', '历史 · 第十章 新雨']) {
+      expect(
+        find.descendant(of: expanded, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    expect(
+      find.descendant(
+        of: find.widgetWithText(Card, '山河有信'),
+        matching: find.text('甲站'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('取消'), findsNothing);
+  });
+
+  testWidgets('浏览结果时晚到的精确匹配不挤走当前书，回到顶部恢复排序', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final a = _legado('https://a.test', '甲站');
+    final b = _legado('https://b.test', '乙站');
+    final pending = Completer<List<LegadoBookItem>>();
+    final service = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [],
+      shuqiSearchLoader: (_) async => {'data': []},
+      legadoCatalogLoader: () async => [a, b],
+      legadoSearchLoader: (source, _) async {
+        if (source == b) return pending.future;
+        return [for (var i = 0; i < 10; i++) _legadoBook(a, '$i', '远行 $i')];
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(initialQuery: '远行', searchService: service),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final list = find.byType(ListView);
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(of: list, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    position.jumpTo(120);
+    await tester.pump();
+    double rowOffset() =>
+        tester.getTopLeft(find.text('远行 1')).dy - tester.getTopLeft(list).dy;
+    final before = rowOffset();
+    pending.complete([_legadoBook(b, 'exact', '远行')]);
+    await tester.pumpAndSettle();
+    expect(find.text('取消'), findsNothing);
+    expect(rowOffset(), before);
+    position.jumpTo(0);
+    await tester.pumpAndSettle();
+    final exact = find.descendant(of: list, matching: find.text('远行'));
+    expect(
+      tester.getTopLeft(exact).dy,
+      lessThan(tester.getTopLeft(find.text('远行 0')).dy),
+    );
+  });
+
   test('按搜索选择并发数，并受已有来源上限约束', () async {
     int active = 0, peak = 0;
     final service = AggregatedNovelSearchService(

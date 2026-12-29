@@ -1121,24 +1121,26 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     );
   }
 
-  Widget _header(List<LegadoBookSource> items) {
+  Widget _controlsSliver(List<LegadoBookSource> items) {
     if (_selecting || _checking != null || _store.sources.isEmpty) {
-      return const SizedBox(height: 8);
+      return const SliverToBoxAdapter(child: SizedBox(height: 8));
     }
     final groupList = _groups;
     final theme = Theme.of(context);
     final palette = HomePalette.of(context);
     final useHomeChips = palette.useExpressiveLayout(context);
-    final groupHeight = MediaQuery.textScalerOf(context).scale(20) + 28;
+    final scaler = MediaQuery.textScalerOf(context);
+    final groupHeight = scaler.scale(20) + 28;
     final count = _store.sources.length;
     void selectGroup(String group) {
+      if (_listScroll.hasClients) _listScroll.jumpTo(0);
       setState(() {
         _resetScope();
         _selectedGroup = _selectedGroup == group ? '全部' : group;
       });
     }
 
-    return Padding(
+    final controls = Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1199,49 +1201,65 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
               ),
             ],
           ),
-          if (_statusBanner != null)
-            Container(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.fromLTRB(14, 12, 6, 2),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    _statusBanner!,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSecondaryContainer,
-                    ),
-                  ),
-                  Wrap(
-                    alignment: WrapAlignment.end,
-                    children: [
-                      if (_batchFailures.isNotEmpty) ...[
-                        TextButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _validate(retryFailed: true),
-                          child: const Text('重试失败项'),
-                        ),
-                        TextButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _disableFailed(_batchFailures),
-                          child: const Text('禁用失效源'),
-                        ),
-                      ],
-                      TextButton(
-                        onPressed: () => setState(() => _statusBanner = null),
-                        child: const Text('关闭'),
-                      ),
-                    ],
-                  ),
-                ],
+        ],
+      ),
+    );
+    // Leave space for rows when a landscape keyboard or large text leaves
+    // the scroll view too short to keep the controls on screen.
+    final minHeight =
+        groupHeight + 2 * kMinInteractiveDimension + scaler.scale(96);
+    return SliverLayoutBuilder(
+      builder: (_, constraints) =>
+          constraints.viewportMainAxisExtent < minHeight
+          ? SliverToBoxAdapter(child: controls)
+          : PinnedHeaderSliver(
+              child: Material(
+                color: theme.scaffoldBackgroundColor,
+                child: controls,
               ),
             ),
+    );
+  }
+
+  Widget _checkBanner(String message) {
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      padding: const EdgeInsets.fromLTRB(14, 12, 6, 2),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            message,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSecondaryContainer,
+            ),
+          ),
+          Wrap(
+            alignment: WrapAlignment.end,
+            children: [
+              if (_batchFailures.isNotEmpty) ...[
+                TextButton(
+                  onPressed: _busy ? null : () => _validate(retryFailed: true),
+                  child: const Text('重试失败项'),
+                ),
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _disableFailed(_batchFailures),
+                  child: const Text('禁用失效源'),
+                ),
+              ],
+              TextButton(
+                onPressed: () => setState(() => _statusBanner = null),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -1625,7 +1643,9 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
-                  SliverToBoxAdapter(child: _header(items)),
+                  _controlsSliver(items),
+                  if (_statusBanner case final message?)
+                    SliverToBoxAdapter(child: _checkBanner(message)),
                   if (items.isEmpty)
                     SliverToBoxAdapter(child: _empty())
                   else

@@ -531,6 +531,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('长列表可直接换组和多选，换组回到首条并保留搜索范围', (tester) async {
+    await store.upsertAll([
+      for (var i = 0; i < 60; i++)
+        LegadoBookSource(
+          bookSourceName: '候选站$i',
+          bookSourceUrl: 'https://source-$i.test',
+          bookSourceGroup: i.isEven ? '备用' : '常用',
+        ),
+      _gamma,
+    ]);
+    await open(tester, validator: (source) async => _failed(source));
+    await tap(tester, find.byTooltip('搜索书源'));
+    await tester.enterText(find.byType(TextField), '候选');
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('批量校验失效源'));
+    expect(find.text('重试失败项').hitTestable(), findsOneWidget);
+    Future<void> scrollDown() async {
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -650));
+      await tester.pumpAndSettle();
+      expect(find.text('候选站0').hitTestable(), findsNothing);
+    }
+
+    await scrollDown();
+    expect(find.text('重试失败项').hitTestable(), findsNothing);
+    // Do not call ensureVisible here. Both controls must remain reachable
+    // after scrolling well past the summary and the first row.
+    final group = find.widgetWithText(ChoiceChip, '备用').hitTestable();
+    expect(group, findsOneWidget);
+    await tester.tap(group);
+    await tester.pumpAndSettle();
+    expect(find.text('候选站0').hitTestable(), findsOneWidget);
+    expect(find.text('筛选 30'), findsOneWidget);
+    expect(find.text('重试失败项'), findsNothing);
+    await scrollDown();
+    await tester.tap(find.text('多选').hitTestable());
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('全选'));
+    expect(find.text('已选 30 个'), findsOneWidget);
+    await tap(tester, find.text('禁用'));
+    expect(store.enabledSources, hasLength(31));
+    expect(store.findByUrl(_gamma.sourceId)!.enabled, isTrue);
+    expect(
+      store.enabledSources.every(
+        (s) => s.sourceId == _gamma.sourceId || s.groups.contains('常用'),
+      ),
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('横屏键盘挤压列表时分组栏可滚出，收起键盘后恢复固定', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(640, 360);
+    addTearDown(tester.view.reset);
+    await store.upsertAll([
+      for (var i = 0; i < 20; i++)
+        _alpha.copyWith(bookSourceUrl: 'https://source-$i.test'),
+    ]);
+    await open(tester);
+    await tap(tester, find.byTooltip('搜索书源'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 140);
+    await tester.pumpAndSettle();
+    expect(find.text('多选').hitTestable(), findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -280));
+    await tester.pumpAndSettle();
+    expect(find.text('多选').hitTestable(), findsNothing);
+    expect(find.text('甲站').hitTestable(), findsWidgets);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.text('多选').hitTestable(), findsOneWidget);
+    expect(find.text('甲站').hitTestable(), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('编辑名称分组和备注后可按备注搜索，删除需要确认', (tester) async {
     await store.upsertAll([_alpha, _beta]);
     await open(tester);

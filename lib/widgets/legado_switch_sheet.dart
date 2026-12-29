@@ -269,7 +269,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
   AggregatedNovelSearchCancellation? _cancel;
   bool _loading = true, _saving = false;
   String? _error;
-  int _completed = 0, _total = 0;
+  int _completed = 0, _total = 0, _found = 0;
 
   @override
   void initState() {
@@ -277,22 +277,25 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     unawaited(_load());
   }
 
-  @override
-  void dispose() {
+  void _stopDiscovery() {
     _cancel?.cancel();
     widget.service.cancelInspections();
+  }
+
+  @override
+  void dispose() {
+    _stopDiscovery();
     super.dispose();
   }
 
   Future<void> _load({bool refresh = false}) async {
     final current = widget.book;
-    _cancel?.cancel();
-    widget.service.cancelInspections();
+    _stopDiscovery();
     setState(() {
       _loading = true;
       _measuring = false;
       _error = null;
-      _completed = _total = 0;
+      _completed = _total = _found = 0;
     });
     final token = _cancel = AggregatedNovelSearchCancellation();
     try {
@@ -309,6 +312,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         }
         if (matches.isNotEmpty) return;
       }
+      final hadPrevious = matches.isNotEmpty;
       final fresh = <String, LegadoBookItem>{};
       final response = await widget.search.search(
         current.name,
@@ -327,22 +331,47 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                   novelTitleKey(item.name) != novelTitleKey(current.name)) {
                 continue;
               }
-              fresh[item.scopedBookId] = item;
-              matches[item.scopedBookId] = item;
+              final id = item.scopedBookId;
+              final prior = matches[id];
+              if (prior != null &&
+                  LegadoCandidates.sameWork(current, prior) &&
+                  !LegadoCandidates.sameWork(current, item)) {
+                continue;
+              }
+              fresh[id] = item;
+              matches[id] = item;
             }
+            _found = fresh.length;
           });
         },
       );
+      if (!identical(token, _cancel)) return;
+      final verified = fresh.values.any(
+        (item) => LegadoCandidates.sameWork(current, item),
+      );
+      if (verified) {
+        if (!token.isCancelled && response.failures.isEmpty) {
+          matches
+            ..clear()
+            ..addAll(fresh);
+          await LegadoCandidates.save(current, fresh.values);
+        } else {
+          // Cancellation also completes search(). Merge once with the latest
+          // cache, since a background search can have added other editions.
+          final saved = await LegadoCandidates.load(current);
+          if (!identical(token, _cancel)) return;
+          await LegadoCandidates.save(current, [
+            for (final item in saved)
+              if (item.scopedBookId != current.scopedBookId) item,
+            ...fresh.values,
+          ]);
+        }
+      }
       if (!mounted || token.isCancelled) return;
-      if (fresh.isNotEmpty) {
-        matches
-          ..clear()
-          ..addAll(fresh);
-        await LegadoCandidates.save(current, fresh.values);
-      } else if (response.failures.isNotEmpty) {
+      if (response.failures.isNotEmpty) {
         _error = '有 ${response.failures.length} 个来源未响应，请稍后刷新';
-      } else if (refresh && matches.isNotEmpty) {
-        _error = '本次未找到匹配书源，已保留上次结果';
+      } else if (refresh && hadPrevious && !verified) {
+        _error = fresh.isEmpty ? '本次未找到匹配书源，已保留上次结果' : '新候选作者未核实，已保留上次结果';
       }
     } catch (e) {
       if (mounted && !token.isCancelled) _error = '查找书源失败，$e';
@@ -435,8 +464,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
 
   Future<void> _select(LegadoBookItem candidate) async {
     if (_saving) return;
-    _cancel?.cancel();
-    widget.service.cancelInspections();
+    _stopDiscovery();
     setState(() {
       _saving = true;
       _loading = false;
@@ -510,8 +538,16 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       scores: _scores,
       stats: _stats,
     );
+    final inspected = _measuring
+        ? matches.keys
+              .where((id) => _stats.containsKey(id) || _failed.contains(id))
+              .length
+        : 0;
     return PopScope(
       canPop: !_saving,
+      onPopInvokedWithResult: (popped, _) {
+        if (popped) _stopDiscovery();
+      },
       child: SafeArea(
         child: FractionallySizedBox(
           heightFactor: 0.72,
@@ -527,7 +563,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                   _saving
                       ? '正在校验目标章节…'
                       : _loading
-                      ? '正在搜索 $_completed/$_total 个来源'
+                      ? '正在搜索 $_completed/$_total · 本次匹配 $_found 个'
                       : '${choices.length} 个候选来源',
                 ),
                 trailing: IconButton(
@@ -549,7 +585,9 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                     children: [
                       Expanded(
                         child: Text(
-                          _measuring ? '正在检测目录…' : '目录响应耗时',
+                          _measuring
+                              ? '目录检测 $inspected/${choices.length}'
+                              : '目录响应耗时',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall,

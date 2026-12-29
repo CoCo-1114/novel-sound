@@ -12,6 +12,7 @@ import '../services/legado_source_store.dart';
 import '../services/legado_switch.dart';
 import '../services/library_store.dart';
 import '../services/reader_history.dart';
+import '../services/reader_source_anchor.dart';
 import '../services/shelf_store.dart';
 
 Future<void> switchLegadoShelfBook(BuildContext context, MediaItem item) async {
@@ -39,6 +40,7 @@ Future<void> showLegadoSwitchSheet(
   required LegadoBookItem book,
   Chapter? currentChapter,
   List<LegadoChapterItem>? currentToc,
+  ReaderSourceAnchor? anchor,
   bool fromReader = false,
   LegadoBookService? service,
   AggregatedNovelSearchService? search,
@@ -55,6 +57,8 @@ Future<void> showLegadoSwitchSheet(
       book: book,
       chapter: currentChapter,
       currentToc: currentToc,
+      fromReader: fromReader,
+      anchor: anchor,
       service: coordinator,
       search: searchService,
     ),
@@ -240,12 +244,113 @@ class _ChapterPickerState extends State<_ChapterPicker> {
   }
 }
 
+/// Preview only the verified sample. Dismissing this sheet never commits a
+/// switch or modifies the destination's history and offline chapters.
+class _ChapterPreview extends StatelessWidget {
+  const _ChapterPreview(this.target, {required this.overwrite});
+  final LegadoSwitchTarget target;
+  final bool overwrite;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final preview = target.preview;
+    final match = preview.matchedParagraph;
+    final start = match ?? 0;
+    const center = ValueKey('legado-preview-start');
+    Widget paragraph(int index) => Container(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+      color: index == match ? theme.colorScheme.secondaryContainer : null,
+      child: Text(
+        preview.paragraphs[index],
+        style: theme.textTheme.bodyLarge?.copyWith(
+          height: 1.65,
+          color: index == match ? theme.colorScheme.onSecondaryContainer : null,
+        ),
+      ),
+    );
+
+    return SafeArea(
+      top: false,
+      child: FractionallySizedBox(
+        heightFactor: .85,
+        child: Column(
+          children: [
+            ListTile(
+              title: Text(
+                '试读 · ${target.chapters[target.index].title}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(
+                '${target.source.bookSourceName} · ${match == null ? "从章首继续" : "已定位到原文段落"}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: CustomScrollView(
+                key: const ValueKey('legado-chapter-preview'),
+                center: center,
+                slivers: [
+                  if (start > 0)
+                    SliverList.builder(
+                      itemCount: start,
+                      itemBuilder: (_, i) => paragraph(start - i - 1),
+                    ),
+                  SliverList.builder(
+                    key: center,
+                    itemCount: preview.paragraphs.length - start,
+                    itemBuilder: (_, i) => paragraph(start + i),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            if (overwrite)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(
+                  '将替换目标书源已有的阅读记录',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: OverflowBar(
+                spacing: 8,
+                alignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('返回选源'),
+                  ),
+                  FilledButton(
+                    key: const ValueKey('legado-confirm-switch'),
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('确认换源'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _SwitchSheet extends StatefulWidget {
   const _SwitchSheet({
     required this.source,
     required this.book,
     required this.chapter,
     required this.currentToc,
+    required this.fromReader,
+    required this.anchor,
     required this.service,
     required this.search,
   });
@@ -253,6 +358,8 @@ class _SwitchSheet extends StatefulWidget {
   final LegadoBookItem book;
   final Chapter? chapter;
   final List<LegadoChapterItem>? currentToc;
+  final bool fromReader;
+  final ReaderSourceAnchor? anchor;
   final LegadoSwitch service;
   final AggregatedNovelSearchService search;
   @override
@@ -472,6 +579,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         current: widget.book,
         candidate: candidate,
         currentChapter: widget.chapter,
+        currentToc: widget.currentToc,
+        anchor: widget.anchor,
         choose: _choose,
       );
       if (!mounted || target == null) return;
@@ -483,8 +592,16 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         throw StateError('此版本已在书架中，请直接打开，原进度已保留');
       }
       final prior = await ReaderHistory(LibraryStore.instance).load(item.id);
-      if (!mounted) return;
-      if (prior != null) {
+      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+      if (widget.fromReader) {
+        final accepted = await showModalBottomSheet<bool>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          builder: (_) => _ChapterPreview(target, overwrite: prior != null),
+        );
+        if (!mounted || accepted != true) return;
+      } else if (prior != null) {
         final ok = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -516,7 +633,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       if (mounted) Navigator.pop(context, target);
     } catch (e) {
       if (mounted) {
-        final reason = e is StateError ? e.message : e.toString();
+        final reason = novelSourceError(e);
         setState(() => _error = '换源未完成，$reason');
       }
     } finally {
@@ -570,7 +687,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                       : () => _load(refresh: true),
                 ),
               ),
-              if (_loading || _saving)
+              if ((_loading || _saving) &&
+                  ModalRoute.isCurrentOf(context) == true)
                 LinearProgressIndicator(
                   value: _saving || _total == 0 ? null : _completed / _total,
                 ),

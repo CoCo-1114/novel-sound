@@ -749,7 +749,8 @@ extension _ReaderPageNavigation on _ReaderPageState {
     if (action == null) return _showCache();
     if (_chapters.isEmpty) return;
     _pauseAutoTurn();
-    await action(context, _chapter);
+    final index = _joined ? _joinedKey.currentState?.position?.index : null;
+    await action(context, _chapters[index ?? _index]);
   }
 
   Future<void> _switchBookSource() async {
@@ -757,8 +758,30 @@ extension _ReaderPageNavigation on _ReaderPageState {
     _pauseAutoTurn();
     await _persistProgress();
     if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
-    final index = _joined ? _joinedKey.currentState?.position?.index : null;
-    await widget.onSwitchBookSource!(context, _chapters[index ?? _index]);
+    final joined = _joined ? _joinedKey.currentState?.position : null;
+    final chapter = _chapters[joined?.index ?? _index];
+    final layout = joined?.chapter.layout ?? _chapterLayout;
+    ReaderSourceAnchor? anchor;
+    if (_progressReady && !_loading && _error == null && layout != null) {
+      final offset = layout.sourceOffsetForDisplay(
+        joined == null ? _textOffset : layout.textOffsetAtScroll(joined.scroll),
+      );
+      final bodyStart = chapter.title.isEmpty ? 0 : chapter.title.length + 1;
+      if (offset >= bodyStart) {
+        anchor = (
+          before: layout.sourceTextInRange(
+            math.max(bodyStart, offset - 48),
+            offset,
+          ),
+          after: layout.sourceTextInRange(offset, offset + 48),
+          removeSameTitle: layout.spec.preferences.style.flag(
+            '_removeSameTitle',
+            true,
+          ),
+        );
+      }
+    }
+    await widget.onSwitchBookSource!(context, chapter, anchor);
   }
 
   Future<void> _showClassicMore() async {

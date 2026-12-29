@@ -17,6 +17,7 @@ import 'package:fqapp/services/chapter_download.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/download_manager.dart';
 import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/legado_cache_queue.dart';
 import 'package:fqapp/services/legado_http_client.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
 import 'package:fqapp/services/legado_reader_catalogue.dart';
@@ -103,6 +104,7 @@ Future<void> _openSheet(
   _Service service,
   ChapterCache cache, {
   List<LegadoChapterItem> chapters = _toc,
+  bool fromReader = false,
 }) async {
   await tester.binding.setSurfaceSize(const Size(412, 900));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -117,6 +119,7 @@ Future<void> _openSheet(
               book: _book,
               chapters: chapters,
               currentIndex: 3,
+              fromReader: fromReader,
               service: service,
               cache: cache,
             ),
@@ -134,6 +137,7 @@ void main() {
   final sources = LegadoSourceStore.instance;
   final id = _book.scopedBookId;
   final cache = ChapterCacheStore.instance;
+  final queue = LegadoCacheQueue.instance;
   late Directory root;
   late _Service service;
   setUp(() async {
@@ -146,10 +150,88 @@ void main() {
   });
   tearDown(() async {
     await WholeBookDownload.cancelAndClearAll();
+    await queue.closeForTesting();
     service.close();
     await cache.closeForTesting();
     await Hive.close();
     await root.delete(recursive: true);
+  });
+
+  Future<void> restartQueue() async {
+    await queue.closeForTesting();
+    WholeBookDownload.resetForTest();
+    await cache.closeForTesting();
+    await queue.restore(service: service);
+  }
+
+  Future<void> createInterruptedTask() async {
+    await queue.restore(service: service);
+    expect(await LegadoReaderBridge.rememberBook(_source, _book), isTrue);
+    final saved = LegadoReaderCatalogue(_toc).cachedBook(_book);
+    await cache.saveBook(saved);
+    final reversed = saved.chapters.reversed.take(2).toList();
+    final task = WholeBookDownload.start(
+      cache: cache,
+      book: saved,
+      loader: (_) async => fail('暂停后不应再请求章节'),
+      readingOrder: reversed,
+      startIndex: 0,
+      count: reversed.length,
+    );
+    queue.track(task, reversed);
+    WholeBookDownload.pause(id);
+    expect(task.value.paused, isTrue);
+    await cache.drainWritesForTesting();
+  }
+
+  test('重开 Hive 恢复倒序范围，按实际缓存补前面的缺章，完成后任务不再出现', () async {
+    await createInterruptedTask();
+    await cache.write(
+      bookId: id,
+      chapterId: _toc[3].chapterId,
+      title: _toc[3].title,
+      text: ChapterContent.fromPlainText(
+        '已保存的第二章正文',
+        illustrationsChecked: true,
+      ).toCacheText(),
+      pinned: true,
+    );
+    await restartQueue();
+    final task = WholeBookDownload.taskForBook(id)!;
+    expect(task.value.paused, isTrue);
+    expect(task.value.completed, 1);
+    expect(task.value.total, 2);
+    expect(service.requests, isEmpty);
+    await task.resume();
+    expect(service.requests, [4]);
+    expect(task.value.isCompleted, isTrue);
+    expect(await cache.cachedChapterIds(id), {
+      _toc[3].chapterId,
+      _toc[4].chapterId,
+    });
+    await restartQueue();
+    expect(WholeBookDownload.taskForBook(id), isNull);
+  });
+
+  test('停用书源时恢复不发请求，显式取消后重启不会复活', () async {
+    await createInterruptedTask();
+    await sources.setEnabled(_source.sourceId, false);
+    await restartQueue();
+    final task = WholeBookDownload.taskForBook(id)!;
+    await task.resume();
+    expect(service.requests, isEmpty);
+    expect(task.value.failed, isTrue);
+    await WholeBookDownload.cancel(id);
+    await restartQueue();
+    expect(WholeBookDownload.taskForBook(id), isNull);
+  });
+
+  testWidgets('从阅读器缓存后续章节，按实际剩余章数截断且不重复缓存当前章', (tester) async {
+    await _openSheet(tester, service, MemoryChapterCache(), fromReader: true);
+    expect(find.text('后续 1 章'), findsOneWidget);
+    await _press(tester, '后续 1 章');
+    expect(service.requests, [4]);
+    expect(WholeBookDownload.taskForBook(id)!.value.total, 1);
   });
 
   test('分卷标题保留在目录中，正文请求使用原始章节和分页边界', () async {

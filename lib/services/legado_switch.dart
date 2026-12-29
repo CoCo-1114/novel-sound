@@ -12,6 +12,7 @@ import 'legado_source_store.dart';
 import 'legado_webview_client.dart';
 import 'library_store.dart';
 import 'reader_history.dart';
+import 'reader_source_anchor.dart';
 import 'shelf_group_store.dart';
 import 'shelf_store.dart';
 
@@ -66,11 +67,13 @@ class LegadoSwitchTarget {
     this.index,
     this._sample,
     this._cacheToken,
+    this.preview,
   );
   final LegadoBookSource source;
   final LegadoBookItem book;
   final List<LegadoChapterItem> chapters;
   final int index;
+  final ReaderSourcePreview preview;
   // A switch can still be declined after the trial request. Keep the original
   // write fence so a cache clear during confirmation also wins.
   final String _sample;
@@ -167,6 +170,8 @@ class LegadoSwitch {
     required LegadoBookItem current,
     required LegadoBookItem candidate,
     Chapter? currentChapter,
+    List<LegadoChapterItem>? currentToc,
+    ReaderSourceAnchor? anchor,
     required Future<int?> Function(
       List<LegadoChapterItem> chapters,
       String? title,
@@ -192,10 +197,14 @@ class LegadoSwitch {
     int fallback = (history?['episode'] as num?)?.toInt() ?? 0;
     String? previous, next;
     if (id != null) {
-      final old = await ChapterCacheStore.instance.savedCatalogue(
-        current.scopedBookId,
-      );
-      final list = old?.chapters ?? const <Chapter>[];
+      // A failed first load may not have written a catalogue yet. The live
+      // directory still disambiguates repeated headings by their neighbours.
+      final list = currentToc != null
+          ? LegadoReaderBridge.readerChaptersOf(currentToc)
+          : (await ChapterCacheStore.instance.savedCatalogue(
+                  current.scopedBookId,
+                ))?.chapters ??
+                const <Chapter>[];
       final i = list.indexWhere((c) => c.itemId == id);
       // Some sources reuse a URL when a directory changes. Neighbours of
       // the old heading are not evidence for the chapter currently on screen.
@@ -225,6 +234,7 @@ class LegadoSwitch {
     int? index = same && title != null
         ? matchingLegadoChapter(chapters, title, previous: previous, next: next)
         : null;
+    final matchedChapter = index != null && currentChapter != null;
     if (same && history == null && currentChapter == null) index = first;
     final positions = [
       for (var i = 0; i < chapters.length; i++)
@@ -255,6 +265,11 @@ class LegadoSwitch {
       index,
       text.rawText,
       token,
+      ReaderSourcePreview(
+        selected.title,
+        text.rawText,
+        anchor: matchedChapter ? anchor : null,
+      ),
     );
   }
 
@@ -312,7 +327,14 @@ class LegadoSwitch {
         await groups.assignMany([after], group);
         wroteGroup = true;
       }
-      if (sourcePosition != null || oldProgress != null || index > 0) {
+      final preview = target.preview;
+      if (sourcePosition != null ||
+          oldProgress != null ||
+          index > 0 ||
+          preview.matchedParagraph != null) {
+        final fraction = preview.sourceTextLength == 0
+            ? 0.0
+            : preview.textOffset / preview.sourceTextLength;
         await history.save({
           'id': key,
           'bookId': key,
@@ -327,8 +349,10 @@ class LegadoSwitch {
           'position': 0.0,
           'positionVersion': 2,
           'maxScroll': 0.0,
-          'textOffset': 0,
-          'progress': index / newChapters.length,
+          'textOffset': preview.textOffset,
+          if (preview.matchedParagraph != null)
+            'sourceTextLength': preview.sourceTextLength,
+          'progress': (index + fraction) / newChapters.length,
           'time': DateTime.now().millisecondsSinceEpoch,
         }, requireWrite: true);
         wroteProgress = true;

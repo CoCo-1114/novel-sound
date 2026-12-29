@@ -265,16 +265,19 @@ class LegadoReaderBridge {
       canRefreshChapter: LegadoReaderCatalogue.isEnabled(source),
       shelfItem: shelfItem,
       ordinalParagraphIdeas: hasCommentRules,
-      onSwitchBookSource: (ctx, chapter) => showLegadoSwitchSheet(
+      onSwitchBookSource: (ctx, chapter, anchor) => showLegadoSwitchSheet(
         ctx,
         source: source,
         book: book,
         currentChapter: chapter,
+        currentToc: chapters,
+        anchor: anchor,
         fromReader: true,
         service: bookService,
       ),
       onCacheBook: (ctx, chapter) => showLegadoCacheSheet(
         ctx,
+        fromReader: true,
         source: source,
         book: book,
         chapters: chapters,

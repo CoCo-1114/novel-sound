@@ -1352,10 +1352,14 @@ extension _ReaderPageBuild on _ReaderPageState {
                     // style switch, so the pager/menu subtree is never recreated.
                     else
                       const SizedBox.shrink(),
-                    if (!desktop)
+                    if (!desktop || widget.onSwitchBookSource != null)
                       _menuEdge(
                         top: true,
-                        child: _buildToolbar(preset, classic: classic),
+                        child: _buildSourceToolbar(
+                          preset,
+                          classic: classic,
+                          desktop: desktop,
+                        ),
                       ),
                     if (_searchHighlight != null || _bookFindSession != null)
                       Positioned(
@@ -1511,6 +1515,38 @@ extension _ReaderPageBuild on _ReaderPageState {
       child: child,
     ),
   );
+
+  Widget _buildSourceToolbar(
+    ReaderThemePreset preset, {
+    required bool classic,
+    required bool desktop,
+  }) {
+    // Desktops have their own window caption, but share the source actions.
+    final toolbar = desktop
+        ? const SizedBox.shrink()
+        : _buildToolbar(preset, classic: classic);
+    if (widget.onSwitchBookSource == null || _chapters.isEmpty) return toolbar;
+    final index = _joined ? _joinedKey.currentState?.position?.index : null;
+    final chapter = _chapters[index ?? _index];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        toolbar,
+        if (_controlsVisible &&
+            !_loading &&
+            _error == null &&
+            ModalRoute.isCurrentOf(context) == true)
+          _ReaderSourceStrip(
+            key: ValueKey((widget.bookId, chapter.itemId, _loadGeneration)),
+            source: _shelfEntry.badge,
+            preset: preset,
+            isCached: () async => await _readChapterDiskCache(chapter) != null,
+            onSwitch: _switchBookSource,
+            onCache: _openBookCache,
+          ),
+      ],
+    );
+  }
 
   /// Wenku8's transparent header rides above the progressive edge; fqapp-only
   /// actions move to a real overflow menu instead of squeezing the book title.
@@ -1950,6 +1986,18 @@ extension _ReaderPageBuild on _ReaderPageState {
               ),
             ),
             const SizedBox(height: 8),
+            if (widget.onSwitchBookSource != null &&
+                _shelfEntry.badge.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  '当前书源 · ${_shelfEntry.badge}',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: textColor),
+                  textAlign: TextAlign.center,
+                ),
+              ),
           ],
           Text(
             _canSkipEmpty
@@ -1977,6 +2025,13 @@ extension _ReaderPageBuild on _ReaderPageState {
             alignment: WrapAlignment.center,
             spacing: 12,
             children: [
+              if (_chapters.isNotEmpty && widget.onSwitchBookSource != null)
+                TextButton.icon(
+                  key: const ValueKey('reader-error-switch-source'),
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('换源'),
+                  onPressed: _switchBookSource,
+                ),
               if (_index > 0)
                 TextButton(onPressed: _prev, child: const Text('上一章')),
               if (_canSkipEmpty)
@@ -1993,6 +2048,88 @@ extension _ReaderPageBuild on _ReaderPageState {
       ),
     ),
   );
+}
+
+/// Read the disk cache once when the controls open. A chapter still in the
+/// reader's memory may already have been removed from offline storage.
+class _ReaderSourceStrip extends StatefulWidget {
+  const _ReaderSourceStrip({
+    super.key,
+    required this.source,
+    required this.preset,
+    required this.isCached,
+    required this.onSwitch,
+    required this.onCache,
+  });
+  final String source;
+  final ReaderThemePreset preset;
+  final Future<bool> Function() isCached;
+  final VoidCallback onSwitch;
+  final VoidCallback onCache;
+
+  @override
+  State<_ReaderSourceStrip> createState() => _ReaderSourceStripState();
+}
+
+class _ReaderSourceStripState extends State<_ReaderSourceStrip> {
+  late final _cached = widget.isCached();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.preset.paletteOf(context);
+    final style = TextButton.styleFrom(foregroundColor: palette.textColor);
+    return Material(
+      color: palette.panelColor,
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        minimum: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextButton.icon(
+                key: const ValueKey('reader-source-name'),
+                style: style,
+                icon: const Icon(Icons.swap_horiz, size: 18),
+                label: Text(
+                  widget.source.isEmpty ? '换源' : widget.source,
+                  semanticsLabel: '当前书源 ${widget.source}，点击换源',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onPressed: widget.onSwitch,
+              ),
+            ),
+            Expanded(
+              child: FutureBuilder<bool>(
+                future: _cached,
+                builder: (context, state) => TextButton.icon(
+                  key: const ValueKey('reader-source-cache'),
+                  style: style,
+                  icon: Icon(
+                    state.data == true
+                        ? Icons.offline_pin_outlined
+                        : Icons.download_outlined,
+                    size: 18,
+                  ),
+                  label: Text(
+                    switch (state.data) {
+                      true => '本章已缓存',
+                      false => '本章未缓存',
+                      _ => '离线缓存',
+                    },
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onPressed: widget.onCache,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _ReaderBackgroundCrop extends FlowDelegate {

@@ -183,6 +183,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   int _batchJob = 0;
   // A skipped chapter advances the cursor but never counts as a saved chapter.
   int _batchCursor = 0;
+  bool _recheckOnResume = false;
 
   bool get includeIllustrations => _batchIncludeIllustrations;
 
@@ -263,8 +264,17 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     startOffset: _batchCursor,
   );
 
-  Future<void> resume() =>
-      value.paused ? _continueBatch() : Future<void>.value();
+  Future<void> resume() {
+    if (!value.paused) return Future<void>.value();
+    if (_recheckOnResume) {
+      // The persisted count is for display. Validate the actual contents and
+      // pin cache hits before deciding what to fetch, including gaps in front
+      // of the last successfully written chapter.
+      _recheckOnResume = false;
+      return _launch(_batchChapters, pin: true, includeIllustrations: false);
+    }
+    return _continueBatch();
+  }
 
   Future<void> retry() {
     if (value.failed) return _continueBatch();
@@ -1063,6 +1073,37 @@ class WholeBookDownload {
       ),
     );
     return download;
+  }
+
+  /// Recreate a user-initiated text batch without starting any network work.
+  static ChapterDownload? restorePaused({
+    required ChapterCache cache,
+    required CachedBook book,
+    required List<Chapter> targets,
+    required int cachedCount,
+    required Future<String> Function(Chapter chapter) loader,
+    required bool Function(Object error) canSkipFetchError,
+  }) {
+    if (targets.isEmpty || taskForBook(book.id) != null) return null;
+    final task =
+        ChapterDownload(
+            cache: cache,
+            book: book,
+            loader: loader,
+            fetchGate: _fetchGate,
+            canSkipFetchError: canSkipFetchError,
+          )
+          .._batchChapters = List.unmodifiable(targets)
+          .._recheckOnResume = true
+          ..value = ChapterDownloadState(
+            status: ChapterDownloadStatus.paused,
+            completed: cachedCount,
+            total: targets.length,
+            message: '已恢复上次任务，已缓存 $cachedCount/${targets.length} 章，点击继续',
+          );
+    _track(task);
+    _notify();
+    return task;
   }
 
   static void pause(String bookId) {

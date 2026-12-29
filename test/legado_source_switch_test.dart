@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
@@ -23,6 +26,7 @@ import 'package:fqapp/services/legado_switch.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/reader_characters.dart';
+import 'package:fqapp/services/reader_source_anchor.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/legado_switch_sheet.dart';
@@ -59,6 +63,20 @@ LegadoBookItem book(LegadoBookSource s) => LegadoBookItem(
 final first = source('甲书库', 'https://first.test');
 final second = source('乙书库', 'https://second.test');
 
+// A route can be idle while history or chapter data is being saved to Hive.
+Future<void> _waitFor(WidgetTester tester, Finder finder) async {
+  final timer = Stopwatch()..start();
+  while (finder.evaluate().isEmpty &&
+      timer.elapsed < const Duration(seconds: 10)) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  await pumpReaderAndSettle(tester);
+  expect(finder, findsOneWidget);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final store = LegadoSourceStore.instance;
@@ -82,6 +100,33 @@ void main() {
     await Hive.close();
     await root.delete(recursive: true);
   });
+  test('原文跨段匹配，跳过重复标题并按新版段落分隔符定位', () {
+    const title = '第二章 风';
+    const visible = '他伸手接过信笺，转身向山上走去。';
+    const anchor = (before: '旧版的开头', after: visible, removeSameTitle: true);
+    final preview = ReaderSourcePreview(
+      title,
+      '$title\n新版的开头\n他伸手接过信笺，\n转身向山上走去。',
+      anchor: anchor,
+    );
+    expect(preview.matchedParagraph, 1);
+    expect(preview.textOffset, '$title\n新版的开头\n'.length);
+    expect(
+      preview.sourceTextLength,
+      '$title\n新版的开头\n他伸手接过信笺，\n转身向山上走去。'.length,
+    );
+    final repeated = ReaderSourcePreview(
+      title,
+      '$visible\n$visible',
+      anchor: anchor,
+    );
+    expect(repeated.matchedParagraph, isNull);
+    expect(repeated.textOffset, 0);
+    final absent = ReaderSourcePreview(title, '完全不同的版本。', anchor: anchor);
+    expect(absent.matchedParagraph, isNull);
+    expect(absent.textOffset, 0);
+  });
+
   test('同名章节用邻章确认，分卷和不可靠位置不自动选中', () {
     final chapters = [
       for (final (i, t) in ['序', '第２章 风', '第三章 雨', '第二章 风', '又一章'].indexed)
@@ -158,7 +203,7 @@ void main() {
                 '<a href="/1">第一章 起</a><a href="/2">第二章 风</a><a href="/3">尾声</a>'
                 '<a href="/4">第一章 起</a><a data-volume="1">第二卷</a>'
                 '<a href="/5">第２章 风</a><a href="/6">第三章 雨</a></div>',
-          '/5' => '<div id="content">目标章正文</div>',
+          '/5' => '<div id="content">目标章正文，他伸手接过信笺，转身向山上走去。</div>',
           _ => fail('不可试读错误的同名章'),
         };
         return http.Response(
@@ -175,6 +220,11 @@ void main() {
       current: current,
       candidate: candidate,
       currentChapter: chapter,
+      anchor: (
+        before: '目标章正文，',
+        after: '他伸手接过信笺，转身向山上走去。',
+        removeSameTitle: true,
+      ),
       choose: (_, _, _) async {
         confirmations++;
         return null;
@@ -193,6 +243,12 @@ void main() {
     final selected = target.chapters[target.index].chapterId;
     expect(progress['chapterId'], selected);
     expect(progress['episode'], 4);
+    expect(progress['textOffset'], '第２章 风\n目标章正文，'.length);
+    expect(
+      progress['sourceTextLength'],
+      '第２章 风\n目标章正文，他伸手接过信笺，转身向山上走去。'.length,
+    );
+    expect(progress['progress'], greaterThan(4 / 6));
     expect(await cache.cachedChapterIds(candidate.scopedBookId), {selected});
   });
 
@@ -532,6 +588,133 @@ void main() {
     expect(await LegadoCandidates.load(book(first)), isEmpty);
   });
 
+  testWidgets('桌面阅读器显示书源与磁盘缓存状态，按钮传递当前章节', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() async {
+      debugDefaultTargetPlatformOverride = null;
+      await tester.binding.setSurfaceSize(null);
+    });
+    await tester.binding.setSurfaceSize(const Size(1280, 840));
+    setSingleChapterPrefs({
+      'reader_page_mode': 'paged',
+      'reader_desktop_sidebar_open': true,
+    });
+    final original = book(first);
+    final actions = <String>[];
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: ReaderPage(
+          bookId: original.scopedBookId,
+          title: original.name,
+          shelfItem: LegadoReaderBridge.toShelfMediaItem(first, original),
+          chapters: [Chapter(itemId: 'current', title: '第一章', volumeName: '')],
+          startIndex: 0,
+          localOnly: true,
+          readerStore: MemoryReaderStore(),
+          chapterCache: MemoryChapterCache(),
+          chapterLoader: (_) async => '山中起了大雾。',
+          onCacheBook: (_, chapter) async =>
+              actions.add('cache-${chapter.itemId}'),
+          onSwitchBookSource: (_, chapter, anchor) async =>
+              actions.add('switch-${chapter.itemId}'),
+        ),
+      ),
+    );
+    final surface = find.byKey(const Key('reader-page-surface'));
+    await _waitFor(tester, surface);
+    // The first click dismisses the unpinned desktop directory.
+    final directory = find.byKey(const Key('reader-desktop-chapter-sidebar'));
+    expect(directory, findsOneWidget);
+    await tester.tap(surface, kind: PointerDeviceKind.mouse);
+    await pumpReaderAndSettle(tester);
+    expect(directory, findsNothing);
+    await tester.tap(surface, kind: PointerDeviceKind.mouse);
+    await _waitFor(tester, find.text('本章已缓存'));
+    await tester.tap(find.byKey(const Key('reader-source-cache')));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const Key('reader-source-name')));
+    await pumpReaderAndSettle(tester);
+    expect(actions, ['cache-current', 'switch-current']);
+  });
+
+  testWidgets('正文 503 可直接换源，取消试读不写目标缓存或进度', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 740);
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.45;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final original = book(first);
+    final target = book(second);
+    final service = LegadoBookService(
+      tocCacheDirectoryProvider: () async => null,
+      client: MockClient((request) async {
+        if (request.url.host == 'first.test') {
+          return http.Response('private', 503);
+        }
+        final body = switch (request.url.path) {
+          '/book' => '<h1>山河录</h1><a class="toc" href="/toc">目录</a>',
+          '/toc' => '<div class="chapter"><a href="/1">第一章</a></div>',
+          '/1' => '<div id="content">新书源的试读正文。</div>',
+          _ => fail('意外请求 ${request.url}'),
+        };
+        return http.Response(
+          body,
+          200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        );
+      }),
+    );
+    addTearDown(service.close);
+    await completeReaderIo(
+      tester,
+      () => LegadoCandidates.save(original, [target]),
+    );
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(theme: ThemeData.dark(), home: const Scaffold()),
+    );
+    unawaited(
+      LegadoReaderBridge.openInMainReader(
+        tester.element(find.byType(Scaffold)),
+        source: first,
+        book: original,
+        chapters: const [
+          LegadoChapterItem(
+            index: 0,
+            title: '第一章',
+            url: 'https://first.test/1',
+          ),
+        ],
+        service: service,
+      ),
+    );
+    final action = find.byKey(const ValueKey('reader-error-switch-source'));
+    await _waitFor(tester, action);
+    expect(find.textContaining('HTTP 503'), findsOneWidget);
+    expect(find.textContaining('Bad state'), findsNothing);
+    expect(find.textContaining('当前书源 · 甲书库'), findsOneWidget);
+    await tester.tap(action);
+    final candidate = find.byKey(ValueKey('switch-${target.scopedBookId}'));
+    await _waitFor(tester, candidate);
+    await tester.ensureVisible(candidate);
+    await tester.tap(candidate);
+    await _waitFor(tester, find.text('新书源的试读正文。'));
+    await tester.tap(find.text('返回选源'));
+    await pumpReaderAndSettle(tester);
+    expect(candidate, findsOneWidget);
+    late final CachedBook? saved;
+    late final Map<String, dynamic>? progress;
+    await completeReaderIo(tester, () async {
+      saved = await cache.savedCatalogue(target.scopedBookId);
+      progress = await library.historyEntry(target.scopedBookId);
+    });
+    expect(saved, isNull);
+    expect(progress, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final fromReader in [false, true]) {
     testWidgets(
       fromReader
@@ -542,33 +725,27 @@ void main() {
         await preferences.setString('reader_page_mode', 'paged');
         await tester.binding.setSurfaceSize(const Size(400, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        // A route can be idle while history or chapter data is being saved to Hive.
-        Future<void> waitFor(Finder finder) async {
-          final timer = Stopwatch()..start();
-          while (finder.evaluate().isEmpty &&
-              timer.elapsed < const Duration(seconds: 10)) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 10)),
-            );
-            await tester.pump(const Duration(milliseconds: 50));
-          }
-          await pumpReaderAndSettle(tester);
-          expect(finder, findsOneWidget);
-        }
+        Future<void> waitFor(Finder finder) => _waitFor(tester, finder);
 
         final original = book(first);
         final target = book(second);
+        const firstPrefix = '天还没有亮，夜色渐渐褪去。';
+        const otherPrefix = '乙书库的风吹过山河。';
+        const sharedText = '他独自走过曲折的山路，在溪流边停了下来。';
+        var targetReads = 0;
         final service = LegadoBookService(
           tocCacheDirectoryProvider: () async => null,
           client: MockClient((request) async {
             final isTarget = request.url.host == 'second.test';
+            if (isTarget && request.url.path == '/2') targetReads++;
             final html = switch (request.url.path) {
               '/book' => '<h1>山河录</h1><a class="toc" href="/toc">目录</a>',
               '/toc' =>
                 '<div class="chapter">'
                     '${isTarget ? '<a href="/0">序言</a>' : ''}'
                     '<a href="/1">第一章 起</a><a href="/2">第二章 风</a></div>',
-              '/2' when isTarget => '<div id="content">乙书库的风吹过山河。</div>',
+              '/2' =>
+                '<div id="content">${isTarget ? otherPrefix : firstPrefix}$sharedText</div>',
               _ => '<div id="content">其他章节。</div>',
             };
             return http.Response(
@@ -595,6 +772,10 @@ void main() {
             ).chapterId,
             'episode': 1,
             'chapterCount': 2,
+            if (fromReader) ...{
+              'positionVersion': 2,
+              'textOffset': '第二章 风\n$firstPrefix'.length,
+            },
             'time': 1,
             'progress': 0.6,
           });
@@ -621,6 +802,11 @@ void main() {
           );
           await tester.tapAt(tester.getRect(surface).center);
           await pumpReaderAndSettle(tester);
+          await waitFor(find.text('本章已缓存'));
+          expect(
+            find.byKey(const ValueKey('reader-source-name')),
+            findsOneWidget,
+          );
           await tester.tap(find.byKey(const ValueKey('reader-header-more')));
           await pumpReaderAndSettle(tester);
           await tester.tap(find.byKey(const ValueKey('reader-switch-source')));
@@ -629,7 +815,13 @@ void main() {
         }
         await waitFor(find.text('1 个候选来源'));
         await tester.tap(find.byKey(ValueKey('switch-${target.scopedBookId}')));
-        if (!fromReader) {
+        if (fromReader) {
+          await waitFor(find.byKey(const ValueKey('legado-chapter-preview')));
+          expect(find.text('$otherPrefix$sharedText'), findsOneWidget);
+          expect(find.textContaining('已定位到原文段落'), findsOneWidget);
+          expect(targetReads, 1);
+          await tester.tap(find.byKey(const ValueKey('legado-confirm-switch')));
+        } else {
           await waitFor(find.text('继续阅读 · 第3章'));
           expect(find.text('换源 · 山河录'), findsNothing);
           expect(find.textContaining('书源：乙书库'), findsOneWidget);
@@ -637,10 +829,12 @@ void main() {
         }
         await waitFor(find.textContaining('乙书库的风吹过山河。', findRichText: true));
         expect(find.text('换源 · 山河录'), findsNothing);
-        expect(
-          (await library.historyEntry(target.scopedBookId))!['episode'],
-          2,
-        );
+        expect(targetReads, 1);
+        final migrated = (await library.historyEntry(target.scopedBookId))!;
+        expect(migrated['episode'], 2);
+        if (fromReader) {
+          expect(migrated['textOffset'], '第二章 风\n$otherPrefix'.length);
+        }
         final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
         expect(reader.bookId, target.scopedBookId);
         expect(reader.startIndex, 2);

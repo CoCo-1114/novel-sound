@@ -290,7 +290,7 @@ void main() {
     );
   });
 
-  testWidgets('同名书源仅重试失败的一个，保留已有书籍，取消时可继续重试', (tester) async {
+  testWidgets('同名书源仅重试失败的一个，修改并发保留重试，取消时可继续重试', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final a = _legado('https://a.test', '同名书源');
     final b = _legado('https://b.test', '同名书源');
@@ -333,6 +333,23 @@ void main() {
     await tester.tap(find.text('仅重试失败项'));
     await tester.pump();
     expect(find.text('山河旧书'), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索并发数'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<int>, '同时搜索 2 个来源'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(calls, [b.sourceId]);
+    expect(find.text('山河旧书'), findsOneWidget);
+    expect(find.textContaining('重试 0/1 个来源'), findsOneWidget);
+    expect(
+      tester
+          .widget<PopupMenuButton<int>>(find.byType(PopupMenuButton<int>))
+          .initialValue,
+      2,
+    );
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('仅重试失败项'));

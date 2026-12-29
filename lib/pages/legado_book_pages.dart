@@ -1309,7 +1309,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                     onSelected: (value) {
                       if (value == _parallelism) return;
                       setState(() => _parallelism = value);
-                      if (_searching) unawaited(_doSearch());
+                      // Keep an in-flight retry scoped to its failed sources.
+                      // The new limit applies to the next search or retry.
+                      if (_searching && _retryOriginalTotal == null) {
+                        unawaited(_doSearch());
+                      }
                     },
                   ),
               ],

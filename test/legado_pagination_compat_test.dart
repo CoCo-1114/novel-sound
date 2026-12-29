@@ -192,6 +192,43 @@ void main() {
     expect((await service.search(source, 'book')).single.name, 'First');
   });
 
+  test('最新章节置顶时按完整目录中的最后一次出现保留顺序和属性', () async {
+    final source = _source.copyWith(
+      ruleToc: const LegadoTocRule(
+        chapterList: r'$.rows',
+        chapterName: r'$.title',
+        chapterUrl: r'$.url',
+        isVip: r'$.vip',
+        nextTocUrl: r'$.next',
+        formatJs: 'index + "." + title',
+      ),
+    );
+    final service = _service((request) async {
+      if (request.url.path == '/toc/1') {
+        return _json({
+          'rows': [
+            {'title': '最新 C', 'url': '/c'},
+            {'title': '最新 B', 'url': '/b'},
+            {'title': 'A', 'url': '/a'},
+            {'title': 'B', 'url': '/b'},
+          ],
+          'next': '/toc/2',
+        });
+      }
+      return _json({
+        'rows': [
+          {'title': 'C', 'url': '$_base/c', 'vip': true},
+        ],
+      });
+    });
+    final chapters = await service.probeToc(source, _book);
+    expect(chapters.map((c) => c.title), ['1.A', '2.B', '3.C']);
+    expect(chapters.first.url, '$_base/a');
+    expect(chapters.first.nextChapterUrl, '$_base/b');
+    expect(chapters.last.isVip, isTrue);
+    expect(chapters.last.nextChapterUrl, isEmpty);
+  });
+
   test('跨页目录合并去重后整本反转，分卷、VIP 与下一章边界可从磁盘恢复', () async {
     final dir = await Directory.systemTemp.createTemp('legado-toc-pages-');
     addTearDown(() => dir.delete(recursive: true));

@@ -1028,17 +1028,13 @@ class LegadoBookService {
 
   // Assign indices and deterministic IDs only after merging all pages.
   // Use the same pass on disk restore to retain next-chapter boundaries.
-  static List<LegadoChapterItem> _orderedChapters(
-    List<_TocRow> rows, {
-    bool reverse = false,
-  }) {
+  static List<LegadoChapterItem> _orderedChapters(List<_TocRow> ordered) {
     final seen = <String>{};
     final shared = <String>{};
-    for (final row in rows) {
+    for (final row in ordered) {
       if (!row.isVolume && !seen.add(row.url)) shared.add(row.url);
     }
     final occurrences = <(String, String), int>{};
-    final ordered = reverse ? rows.reversed.toList(growable: false) : rows;
     var next = 0;
     return List.generate(ordered.length, (index) {
       final row = ordered[index];
@@ -1096,7 +1092,7 @@ class LegadoBookService {
     final listRule = (reverse ? rawList.substring(1).trim() : rawList)
         .replaceFirst(RegExp(r'^\+'), '');
     final rows = <_TocRow>[];
-    final chapterUrls = <String>{};
+    final hasChapterUrl = rule.chapterUrl.trim().isNotEmpty;
     final pages = _PageQueue(startUrl, '目录');
     final wasEnabled = _enabledInStore(source);
     final variables = <String, String>{};
@@ -1179,11 +1175,7 @@ class LegadoBookService {
           ctx: ctx,
           isUrl: true,
         );
-        // Sources without chapterUrl can use the chapter index in their
-        // scripts. Their fallback page URL is not a unique chapter key.
-        if (!volume && rule.chapterUrl.trim().isNotEmpty) {
-          if (url.isEmpty || !chapterUrls.add(url)) continue;
-        }
+        if (!volume && hasChapterUrl && url.isEmpty) continue;
         final vip =
             rule.isVip.isNotEmpty &&
             _enabledFlag(
@@ -1210,10 +1202,18 @@ class LegadoBookService {
       }
     }
 
-    if (rule.formatJs.trim().isEmpty || rows.isEmpty) {
-      return _orderedChapters(rows, reverse: reverse);
+    // Legado keeps the last occurrence in reading order. A list of recent
+    // updates often precedes the complete catalogue, even across pages.
+    // A volume or an index-based chapter has no unique chapter URL.
+    final seen = <String>{};
+    final unique = [
+      for (final row in reverse ? rows : rows.reversed)
+        if (row.isVolume || !hasChapterUrl || seen.add(row.url)) row,
+    ];
+    final ordered = unique.reversed.toList(growable: false);
+    if (rule.formatJs.trim().isEmpty || ordered.isEmpty) {
+      return _orderedChapters(ordered);
     }
-    final ordered = reverse ? rows.reversed.toList() : rows;
     final titles = await _js.formatChapterTitles(rule.formatJs, [
       for (var i = 0; i < ordered.length; i++)
         {

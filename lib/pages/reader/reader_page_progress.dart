@@ -620,20 +620,28 @@ extension _ReaderPageProgress on _ReaderPageState {
     }
   }
 
-  Future<void> _maybeAiPrefetch() async {
-    if (!_progressReady || _loading || _error != null) return;
-    final controller = AiReadingController.instance;
-    final effective = controller.settings.resolve(widget.bookId);
+  Future<void>? _maybeAiPrefetch() {
+    // Scrolling calls this on every pixel update. Reject ineligible devices
+    // before allocating a Future or resolving the per-book settings map.
+    if (!_progressReady ||
+        _loading ||
+        _error != null ||
+        _index + 1 >= _chapters.length) {
+      return null;
+    }
+    final device = AiReadingController.instance.settings.device;
+    if (!device.hasCloudConsent || device.deviceDisabled) return null;
+    return _prefetchUpcomingChapters();
+  }
+
+  Future<void> _prefetchUpcomingChapters() async {
+    final effective = AiReadingController.instance.settings.resolve(
+      widget.bookId,
+    );
     if (!effective.enabled || !effective.prefetchEnabled) return;
     // Turning AI display off is also a signal to stop spending on chapters
     // the reader may never display in optimized mode.
     if (effective.displayMode != AiDisplayMode.aiOptimized) return;
-    // 与 maybePrefetch 保持同一门槛：未同意/本机停用时不拉评论也不预取。
-    if (!controller.settings.device.hasCloudConsent ||
-        controller.settings.device.deviceDisabled) {
-      return;
-    }
-    if (_index + 1 >= _chapters.length) return;
     final progress = _paged
         ? ((_readerPageCount ?? 1) > 1
               ? _pageIndex / ((_readerPageCount ?? 1) - 1)
@@ -778,8 +786,14 @@ extension _ReaderPageProgress on _ReaderPageState {
       }
     }
     final listeningTime = _listeningCheckpoint?.time;
+    final author = [widget.bookDetail?.author.name, item?.author, _bookAuthor]
+        .whereType<String>()
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .firstOrNull;
     final entry = {
       'id': widget.bookId,
+      'author': ?author,
       'kind': 'book',
       'title': widget.title,
       'bookId': widget.bookId,

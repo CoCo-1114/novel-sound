@@ -36,7 +36,10 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
         regionToolbar: _toolbar(content.bookCount),
         carousel: mode.hasShelf ? _carousel(content.books) : null,
         itemBuilder: (context, index) => switch (entries[index]) {
-          _ShelfFolder folder => _folderTile(folder, grid: mode.isGrid),
+          _ShelfFolder folder => _folderTile(
+            folder,
+            mode.isGrid ? _FolderLayout.grid : _FolderLayout.list,
+          ),
           _ShelfEntry book => _tile(book, mode, index),
         },
         emptyBuilder: (context) => _emptyState(context),
@@ -86,10 +89,10 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
     );
   }
 
-  Widget _folderTile(_ShelfFolder folder, {required bool grid}) => _FolderTile(
+  Widget _folderTile(_ShelfFolder folder, _FolderLayout layout) => _FolderTile(
     key: ValueKey('shelf-folder-${folder.id}'),
     folder: folder,
-    grid: grid,
+    layout: layout,
     onOpen: _editing ? null : () => _selectCategory(folder.id),
     onPin: _editing
         ? null

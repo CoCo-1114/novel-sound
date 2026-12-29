@@ -74,6 +74,24 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('外观与显示可预览和选择书架文件夹样式', (tester) async {
+    final view = ShelfViewStore.instance..resetForTest();
+    addTearDown(view.resetForTest);
+    await mountSettings(tester);
+    await openCategory(tester, '外观与显示');
+    final item = find.text('书架文件夹样式');
+    await tester.ensureVisible(item);
+    await tester.pumpAndSettle();
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+    expect(find.text('四宫格'), findsOneWidget);
+    expect(find.text('极简四宫格'), findsOneWidget);
+    await tester.tap(find.text('书籍堆叠'));
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(ShelfViewStore.folderStyleKey), 'stacked');
+  });
+
   testWidgets('unread count toggle writes the shelf preference', (
     tester,
   ) async {

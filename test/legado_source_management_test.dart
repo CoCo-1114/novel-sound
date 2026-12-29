@@ -342,7 +342,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tester.drag(find.byType(ListView), const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    final group = find.widgetWithText(ChoiceChip, '常用').hitTestable();
+    expect(group, findsOneWidget);
+    await tester.tap(group);
+    await tester.pumpAndSettle();
     await tester.longPress(find.text('甲站'));
     await tester.pumpAndSettle();
     await tap(tester, find.text('反选'));

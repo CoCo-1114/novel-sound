@@ -76,6 +76,7 @@ class PlayerPage extends StatelessWidget {
   final String bookId;
   final String kind;
   final String title;
+  final String author;
   final String cover;
   final List<Chapter> eps;
   final int startIndex;
@@ -127,6 +128,7 @@ class PlayerPage extends StatelessWidget {
     required this.bookId,
     this.kind = 'video',
     required this.title,
+    this.author = '',
     this.cover = '',
     required this.eps,
     required this.startIndex,

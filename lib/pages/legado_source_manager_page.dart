@@ -9,6 +9,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/app_popup_menu.dart';
+import '../widgets/home/home_chip.dart';
+import '../widgets/home/home_design.dart';
 import '../widgets/expressive/expressive_status.dart';
 import '../widgets/expressive/expressive_slide.dart';
 import '../widgets/legado_import_preview.dart';
@@ -74,6 +76,7 @@ class LegadoSourceManagerPage extends StatefulWidget {
 class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   final _store = LegadoSourceStore.instance;
   final _searchCtrl = TextEditingController();
+  final _groupsScroll = ScrollController();
 
   String _selectedGroup = '全部';
   final Set<String> _selection = {};
@@ -133,6 +136,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     _checking?.close();
     _checking = null;
     _store.removeListener(_onChanged);
+    _groupsScroll.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -213,11 +217,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       ),
     );
     if (!mounted || saved != true) return;
-    setState(() {
-      _resetScope();
-      _searchCtrl.clear();
-      _selectedGroup = '全部';
-    });
+    setState(_resetFilters);
     _snack('书源已保存');
   }
 
@@ -239,6 +239,13 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     _selection.clear();
     _statusBanner = null;
     _lastChecks = const [];
+  }
+
+  void _resetFilters() {
+    if (_groupsScroll.hasClients) _groupsScroll.jumpTo(0);
+    _searchCtrl.clear();
+    _selectedGroup = '全部';
+    _resetScope();
   }
 
   void _toggle([String? url]) {
@@ -322,8 +329,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           selected.options,
         );
         if (!mounted) return;
-        _searchCtrl.clear();
-        _selectedGroup = '全部';
+        _resetFilters();
         _snack(
           '已导入 ${selected.rows.length} 个书源，新增 ${result.added} 个，更新 ${result.updated} 个',
         );
@@ -1052,7 +1058,18 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   Widget _header(List<LegadoBookSource> items) {
     final groupList = _groups;
     final theme = Theme.of(context);
+    final palette = HomePalette.of(context);
+    final m3 = palette.builtInExpressive;
+    final useHomeChips = palette.useExpressiveLayout(context);
+    final groupHeight = MediaQuery.textScalerOf(context).scale(20) + 28;
     final count = _store.sources.length;
+    void selectGroup(String group) {
+      setState(() {
+        _resetScope();
+        _selectedGroup = _selectedGroup == group ? '全部' : group;
+      });
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Column(
@@ -1066,9 +1083,11 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
               hintText: _compactHeader ? '搜索书源' : '搜索书源、域名、分组或备注',
               isDense: true,
               filled: true,
-              fillColor: theme.colorScheme.surfaceContainer,
+              fillColor: m3
+                  ? palette.searchBar
+                  : theme.colorScheme.surfaceContainer,
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: BorderRadius.circular(m3 ? 16 : 24),
                 borderSide: BorderSide.none,
               ),
               suffixIcon: _searchCtrl.text.isEmpty
@@ -1086,25 +1105,31 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           ),
           if (count > 0) ...[
             const SizedBox(height: 8),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final group in groupList)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(group),
-                        selected: _selectedGroup == group,
-                        onSelected: _busy
-                            ? null
-                            : (checked) => setState(() {
-                                _resetScope();
-                                _selectedGroup = checked ? group : '全部';
-                              }),
-                      ),
-                    ),
-                ],
+            SizedBox(
+              height: groupHeight < HomeChip.minTapTarget
+                  ? HomeChip.minTapTarget
+                  : groupHeight,
+              child: ListView.separated(
+                controller: _groupsScroll,
+                scrollDirection: Axis.horizontal,
+                itemCount: groupList.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, index) {
+                  final group = groupList[index];
+                  if (useHomeChips) {
+                    return HomeChip(
+                      label: group,
+                      selected: _selectedGroup == group,
+                      style: HomeChipStyle.inlineAccent,
+                      onTap: _busy ? null : () => selectGroup(group),
+                    );
+                  }
+                  return ChoiceChip(
+                    label: Text(group),
+                    selected: _selectedGroup == group,
+                    onSelected: _busy ? null : (_) => selectGroup(group),
+                  );
+                },
               ),
             ),
             Row(
@@ -1171,6 +1196,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     final url = source.sourceId;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final m3 = HomePalette.of(context).builtInExpressive;
     final check = _pendingChecks[source] ?? _store.checkResultOf(url);
     final selected = _selection.contains(url);
     final host = Uri.tryParse(source.bookSourceUrl)?.host;
@@ -1259,18 +1285,36 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                           label: const Text('分组'),
                         ),
                       if (check != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
+                        Container(
+                          margin: const EdgeInsets.only(top: 4),
+                          padding: m3
+                              ? const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                )
+                              : null,
+                          decoration: m3
+                              ? BoxDecoration(
+                                  color: check.ok
+                                      ? colors.primaryContainer
+                                      : colors.errorContainer,
+                                  borderRadius: BorderRadius.circular(8),
+                                )
+                              : null,
                           child: Text(
                             check.ok
                                 ? '${check.stage} · ${check.elapsedMs}ms${check.stage == '搜索校验' ? ' · ${check.message}' : ''}'
                                 : '校验失败（${check.stage}）：${check.message}',
                             style: theme.textTheme.labelMedium?.copyWith(
-                              color: !check.ok
-                                  ? colors.error
-                                  : theme.brightness == Brightness.dark
-                                  ? Colors.teal.shade200
-                                  : Colors.teal.shade800,
+                              color: switch ((m3, check.ok)) {
+                                (true, true) => colors.onPrimaryContainer,
+                                (true, false) => colors.onErrorContainer,
+                                (false, false) => colors.error,
+                                (false, true) =>
+                                  theme.brightness == Brightness.dark
+                                      ? Colors.teal.shade200
+                                      : Colors.teal.shade800,
+                              },
                             ),
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
@@ -1298,6 +1342,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
 
   Widget _empty() {
     final empty = _store.sources.isEmpty;
+    final m3 = HomePalette.of(context).builtInExpressive;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
       child: Column(
@@ -1310,7 +1355,12 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           ),
           const SizedBox(height: 12),
           Text(
-            empty ? '还没有书源' : '没有匹配的书源',
+            empty
+                ? '还没有书源'
+                : m3
+                ? '没有符合筛选条件的书源'
+                : '没有匹配的书源',
+            textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.titleMedium,
           ),
           if (empty) ...[
@@ -1339,12 +1389,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             ),
           ] else
             TextButton(
-              onPressed: () => setState(() {
-                _searchCtrl.clear();
-                _selectedGroup = '全部';
-                _resetScope();
-              }),
-              child: const Text('清除筛选'),
+              onPressed: _busy ? null : () => setState(_resetFilters),
+              child: Text(m3 ? '重置筛选' : '清除筛选'),
             ),
         ],
       ),

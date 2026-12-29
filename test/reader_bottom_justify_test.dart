@@ -41,6 +41,31 @@ Object _positions(ReaderTextPage p) => [
   for (final f in p.fragments) (f.top, f.lineGap, f.displayHeight),
 ];
 
+Future<List<Symbol>> _paintPage(
+  WidgetTester tester,
+  ReaderChapterLayout layout,
+  int index,
+) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Align(
+        child: SizedBox.fromSize(
+          size: layout.spec.viewport,
+          child: ReaderPageContent(
+            page: layout.pages[index],
+            spec: layout.spec,
+          ),
+        ),
+      ),
+    ),
+  );
+  final canvas = TestRecordingCanvas();
+  tester
+      .renderObject(find.byType(ReaderPageContent))
+      .paint(TestRecordingPaintingContext(canvas), Offset.zero);
+  return canvas.invocations.map((call) => call.invocation.memberName).toList();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test('旧设置默认开启，关闭后独立保存并可随样式导入', () async {
@@ -141,6 +166,126 @@ void main() {
     );
     expect(styled.pages.map(_positions), layout.pages.map(_positions));
   });
+  testWidgets('多段正文优先用段距填满，保留原文字行和分页断点', (tester) async {
+    final content = ChapterContent(
+      blocks: List.generate(48, (_) => ChapterParagraph('分页对齐测试' * 4)),
+    );
+    ReaderChapterLayout layout(ReaderPreferences prefs) =>
+        ReaderChapterLayout(title: '', content: content, spec: _spec(prefs));
+    final base = layout(_prefs.withBottomJustify(false));
+    final adjusted = layout(_prefs);
+    expect(adjusted.pages.map(_breaks), base.pages.map(_breaks));
+    final before = base.pages.first.fragments;
+    final after = adjusted.pages.first.fragments;
+    final slack = adjusted.spec.pageHeight - base.pages.first.height;
+    expect(slack, greaterThan(0));
+    expect(after.where((f) => f.lastLine > f.firstLine).length, greaterThan(2));
+    final extra = slack / (after.length - 1);
+    for (var i = 0; i < after.length; i++) {
+      expect(after[i].lineGap, 0);
+      expect(after[i].top, closeTo(before[i].top + extra * i, .001));
+    }
+    expect(
+      adjusted.pages.first.height,
+      closeTo(adjusted.spec.pageHeight, .001),
+    );
+    final calls = await _paintPage(tester, adjusted, 0);
+    expect(calls, contains(#drawParagraph));
+    expect(calls, isNot(contains(#drawPicture)));
+  });
+
+  for (final spacing in [0.0, 2.0]) {
+    test('段距 $spacing：零段距保持均分，段距达到上限后只分配剩余空间', () {
+      final prefs = _prefs.copyWith(paragraphSpacing: spacing);
+      final spec = _spec(prefs);
+      final content = ChapterContent(
+        blocks: List.generate(8, (_) => ChapterParagraph('分页对齐测试' * 4)),
+      );
+      // Fit exactly two multi-line paragraphs with more than 20% of one
+      // line left over, regardless of the font's measured line height.
+      final sample = ReaderChapterLayout(
+        title: '',
+        content: content,
+        spec: spec,
+      );
+      final h = sample.pages.first.fragments.first.height;
+      final slack = spec.scaledLineHeight * .36;
+      ReaderChapterLayout layout(bool enabled) => ReaderChapterLayout(
+        title: '',
+        content: content,
+        spec: ReaderLayoutSpec(
+          viewport: Size(
+            spec.viewport.width,
+            spec.pagePadding +
+                2 * h +
+                spec.paragraphSpacing +
+                slack +
+                spec.pagePaddingBottom,
+          ),
+          textScaler: spec.textScaler,
+          preferences: prefs.withBottomJustify(enabled),
+          fontFamily: null,
+        ),
+      );
+      final original = layout(false);
+      final adjusted = layout(true);
+      expect(adjusted.pages.map(_breaks), original.pages.map(_breaks));
+      final page = adjusted.pages.first;
+      expect(page.fragments, hasLength(2));
+      final first = page.fragments.first;
+      final last = page.fragments.last;
+      final intervals =
+          first.lastLine - first.firstLine + last.lastLine - last.firstLine;
+      expect(intervals, greaterThan(0));
+      final extra = spacing == 0
+          ? slack / (intervals + 1)
+          : spec.scaledLineHeight * .2;
+      expect(
+        last.top - first.top - first.displayHeight,
+        closeTo(spec.paragraphSpacing + extra, .001),
+      );
+      expect(first.lineGap, closeTo((slack - extra) / intervals, .001));
+      expect(last.lineGap, closeTo(first.lineGap, .001));
+      expect(page.height, closeTo(adjusted.spec.pageHeight, .001));
+    });
+  }
+
+  testWidgets('跨页长段合并同位移的连续行，行中心和间隙的触摸坐标可逆', (tester) async {
+    final layout = ReaderChapterLayout(
+      title: '',
+      spec: _spec(_prefs),
+      content: ChapterContent(blocks: [ChapterParagraph('连续正文' * 800)]),
+    );
+    final fragment = layout.pages[1].fragments.single;
+    expect(fragment.firstLine, greaterThan(0));
+    expect(fragment.lineGap, inExclusiveRange(0, 1));
+    final shifts = <double>{};
+    for (var i = fragment.firstLine; i <= fragment.lastLine; i++) {
+      final line = fragment.block.lines[i];
+      final shift = fragment.shiftForLine(i);
+      shifts.add(shift);
+      final center = line.top + line.height / 2;
+      expect(fragment.displayY(center), closeTo(center + shift, .001));
+      expect(fragment.sourceY(center + shift), closeTo(center, .001));
+      if (i == fragment.lastLine) break;
+      final next = fragment.shiftForLine(i + 1);
+      expect(next - shift, inInclusiveRange(0, 1));
+      final split = line.bottom + (shift + next) / 2;
+      expect(fragment.sourceY(split - .01), lessThan(line.bottom));
+      expect(fragment.sourceY(split + .01), greaterThanOrEqualTo(line.bottom));
+    }
+    expect(shifts.length, lessThan(fragment.lastLine - fragment.firstLine + 1));
+    expect(
+      fragment.top + fragment.displayHeight,
+      closeTo(layout.spec.pageHeight, .001),
+    );
+    final calls = await _paintPage(tester, layout, 1);
+    expect(
+      calls.where((name) => name == #drawPicture),
+      hasLength(shifts.length),
+    );
+  });
+
   testWidgets('跨页长段只挂载一个选区层，末行选字、手柄与朗读底色跟随文字', (tester) async {
     final spec = _spec(_prefs);
     final layout = ReaderChapterLayout(
@@ -226,7 +371,13 @@ void main() {
     }
 
     expect(lastRow(1), closeTo(bottom, 5));
-    expect(lastRow(0), closeTo(bottom - line.height - f.lineGap, 5));
+    final prevBottom =
+        spec.pagePadding +
+        f.top +
+        prev.bottom -
+        f.sourceTop +
+        f.shiftForLine(f.lastLine - 1);
+    expect(lastRow(0), closeTo(prevBottom, 5));
   });
 
   test('负行距保留原始字形和布局', () {

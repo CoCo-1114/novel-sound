@@ -135,6 +135,7 @@ import '../widgets/reader/reader_appearance_sheet.dart';
 import '../widgets/reader/reader_bubble.dart';
 import '../widgets/reader/reader_chapter_layout.dart';
 import '../widgets/reader/reader_joined_scroll.dart';
+import '../widgets/reader/reader_scroll_controller.dart';
 import '../widgets/reader/cue_index.dart';
 import '../widgets/reader/reader_bookmarks_panel.dart';
 import '../widgets/reader/reader_book_notes.dart';
@@ -388,6 +389,7 @@ class _ReaderPageState extends State<ReaderPage>
     vsync: this,
     viewportHeight: _autoReadViewportHeight,
     canAdvance: _canAutoReadAdvance,
+    preciseScroll: () => !_nativeEpub && !_paged,
     onAdvance: _advanceAutoRead,
     onDiscretePage: _autoReadDiscretePage,
   )..addListener(_autoReadChangedListener);

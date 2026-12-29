@@ -612,8 +612,8 @@ class ReaderPageFragment {
   final double top;
   final int column;
 
-  /// Added space between *visible* lines. Source metrics stay unchanged for
-  /// scroll layout, text offsets, hit testing and reusing the block painter.
+  /// Average extra leading between visible lines. Source metrics stay
+  /// unchanged for scrolling, text offsets and the shared paragraph painter.
   final double lineGap;
 
   const ReaderPageFragment({
@@ -627,7 +627,18 @@ class ReaderPageFragment {
 
   double get displayHeight => height + (lastLine - firstLine) * lineGap;
 
-  double shiftForLine(int index) => (index - firstLine) * lineGap;
+  double shiftForLine(int index) {
+    final offset = index - firstLine;
+    if (offset == 0 || lineGap == 0 || lineGap >= 1) return offset * lineGap;
+    // Spread subpixel leading over the fragment in steps of at most one
+    // logical pixel. Lines at the same offset can be painted in one clip.
+    // Use the cumulative position so the last line still lands exactly.
+    final intervals = lastLine - firstLine;
+    final extra = intervals * lineGap;
+    final steps = extra.ceil();
+    final step = (offset * steps / intervals).round();
+    return extra * (step / steps);
+  }
 
   // Map a point in the expanded window back to the original paragraph.
   // Split added whitespace at the midpoint between the two adjacent lines.
@@ -636,7 +647,8 @@ class ReaderPageFragment {
     int low = firstLine, high = lastLine;
     while (low < high) {
       final mid = (low + high) ~/ 2;
-      if (y < block.lines[mid].bottom + shiftForLine(mid) + lineGap / 2) {
+      final midpoint = (shiftForLine(mid) + shiftForLine(mid + 1)) / 2;
+      if (y < block.lines[mid].bottom + midpoint) {
         high = mid;
       } else {
         low = mid + 1;
@@ -2500,24 +2512,36 @@ class ReaderChapterLayout {
     if (count < 2) return;
     final gap = slack / (count - 1);
     final lineHeight = spec.scaledLineHeight;
+    final maxGap = lineHeight * .2;
     // A tall embed or a huge font in a shallow window can leave an
     // unusually large remainder. Avoid opening conspicuous gaps.
-    if (slack > lineHeight + spec.paragraphSpacing + 1 ||
-        gap > lineHeight * .2) {
+    if (slack > lineHeight + spec.paragraphSpacing + 1 || gap > maxGap) {
       return;
     }
-    var preceding = 0;
+    // Prefer moving intact paragraphs. A bounded increase in paragraph
+    // spacing usually fills the column without clipping any individual line.
+    // Keep continuous text (zero paragraph spacing) evenly spaced.
+    final paragraphGaps = fragments.length - start - 1;
+    final lineGaps = count - 1 - paragraphGaps;
+    var paragraphExtra = gap;
+    var lineExtra = gap;
+    if (paragraphGaps > 0 && spec.paragraphSpacing > 0) {
+      paragraphExtra = math.min(slack / paragraphGaps, maxGap);
+      final remaining = math.max(0.0, slack - maxGap * paragraphGaps);
+      lineExtra = lineGaps == 0 ? 0 : remaining / lineGaps;
+    }
+    var shift = 0.0;
     for (var i = start; i < fragments.length; i++) {
       final f = fragments[i];
       fragments[i] = ReaderPageFragment(
         block: f.block,
         firstLine: f.firstLine,
         lastLine: f.lastLine,
-        top: f.top + gap * preceding,
+        top: f.top + shift,
         column: f.column,
-        lineGap: f.firstLine == f.lastLine ? 0 : gap,
+        lineGap: f.firstLine == f.lastLine ? 0 : lineExtra,
       );
-      preceding += f.lastLine - f.firstLine + 1;
+      shift += paragraphExtra + (f.lastLine - f.firstLine) * lineExtra;
     }
   }
 

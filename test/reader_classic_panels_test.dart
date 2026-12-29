@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:material_3_expressive/material_3_expressive.dart'
-    show M3ETabs, M3ESwitch, M3EProgressIndicator;
+    show M3ESlider, M3ESliderThumb, M3ETabs, M3ESwitch, M3EProgressIndicator;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart'
@@ -32,6 +32,7 @@ import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/reader/reader_appearance_sheet.dart';
+import 'package:fqapp/widgets/reader/reader_value_slider.dart';
 import 'package:fqapp/widgets/reader/reader_bookmarks_panel.dart';
 import 'package:fqapp/widgets/reader/reader_classic_chrome.dart';
 import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
@@ -63,6 +64,52 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     resetAppUiTestDiagnostics();
   });
+
+  testWidgets(
+    'Expressive slider respects system and performance motion settings',
+    (tester) async {
+      for (final (system, lite) in [
+        (true, false),
+        (false, true),
+        (false, false),
+      ]) {
+        double? committed;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(disableAnimations: system),
+              child: PerformanceScope(
+                preferences: PerformancePreferences(enabled: lite),
+                child: Scaffold(
+                  body: ReaderExpressiveSlider(
+                    value: 0.5,
+                    min: 0,
+                    max: 1,
+                    divisions: 10,
+                    format: (v) => v.toString(),
+                    onChanged: (_) {},
+                    onChangeEnd: (v) => committed = v,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final slider = find.byType(M3ESlider);
+        final gesture = await tester.startGesture(tester.getCenter(slider));
+        await gesture.moveBy(const Offset(24, 0));
+        await gesture.moveBy(const Offset(80, 0));
+        await tester.pump();
+        expect(
+          tester.widget<M3ESliderThumb>(find.byType(M3ESliderThumb)).pressed,
+          !system && !lite,
+        );
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(committed, greaterThan(0.5));
+      }
+    },
+  );
 
   group('目录', () {
     testWidgets('目录菜单位于工具栏下方，整行切换字数并反映当前状态', (tester) async {

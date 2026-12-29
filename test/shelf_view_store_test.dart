@@ -29,6 +29,21 @@ void main() {
   });
 
   group('load', () {
+    test('文件夹样式独立保存，未知值回退四宫格', () async {
+      SharedPreferences.setMockInitialValues({
+        ShelfViewStore.folderStyleKey: 'unknown',
+      });
+      await store.load();
+      expect(store.state.folderStyle, ShelfFolderStyle.grid);
+      for (final style in ShelfFolderStyle.values.reversed) {
+        await store.setFolderStyle(style);
+        store.resetForTest();
+        await store.load();
+        expect(store.state.folderStyle, style);
+        expect(store.state.showFolders, isFalse);
+      }
+    });
+
     test('作品状态与阅读状态分别持久化，旧值和无效值回退到全部', () async {
       SharedPreferences.setMockInitialValues({
         ShelfViewStore.creationKey: 'bad',
@@ -341,6 +356,21 @@ void main() {
       expect(notifications, 1);
       await store.setSort(ShelfSort.recentAdded);
       expect(notifications, 1);
+    });
+
+    test('文件夹样式保存失败后可重试同一选项', () async {
+      final platform = _FlakyWriteStore();
+      _installPlatform(platform);
+      await expectLater(
+        store.setFolderStyle(ShelfFolderStyle.stacked),
+        throwsFormatException,
+      );
+      expect(store.state.folderStyle, ShelfFolderStyle.stacked);
+      await store.setFolderStyle(ShelfFolderStyle.stacked);
+      expect(
+        (await platform.getAll())['flutter.${ShelfViewStore.folderStyleKey}'],
+        'stacked',
+      );
     });
 
     test(

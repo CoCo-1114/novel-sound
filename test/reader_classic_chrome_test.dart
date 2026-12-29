@@ -151,6 +151,40 @@ void main() {
     expect(enabled.bottomTools, legacy.bottomTools);
   });
 
+  testWidgets(
+    'Expressive chrome follows the reader brightness and leaves e-ink monochrome',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(400, 840));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      for (final preset in [ReaderThemePreset.dark, ReaderThemePreset.eink]) {
+        await t.pumpWidget(
+          _chromeHarness(
+            const Size(400, 840),
+            [],
+            preset: preset,
+            style: AppThemeStyle.expressive,
+          ),
+        );
+        await t.pumpAndSettle();
+        final button = t.widget<TextButton>(
+          find.byKey(const ValueKey('reader-shelf-button')),
+        );
+        final tint = button.style?.backgroundColor?.resolve({});
+        final slider = SliderTheme.of(
+          t.element(find.byKey(const ValueKey('reader-chapter-seek'))),
+        );
+        if (preset == ReaderThemePreset.dark) {
+          final colors = AppTheme.expressiveScheme(Brightness.dark);
+          expect(tint, colors.primaryContainer);
+          expect(slider.activeTrackColor, colors.primary);
+        } else {
+          expect(tint, isNull);
+          expect(slider.trackHeight, 20);
+        }
+      }
+    },
+  );
+
   for (final style in AppThemeStyle.values) {
     testWidgets('$style 默认完整八工具四列两行且正文无侧栏', (tester) async {
       final store = AppThemeStyleStore();
@@ -2322,8 +2356,9 @@ Widget _chromeHarness(
   Size size,
   List<String> fired, {
   ReaderThemePreset preset = ReaderThemePreset.light,
+  AppThemeStyle style = AppThemeStyle.classic,
 }) => MaterialApp(
-  theme: AppTheme.createTheme(Brightness.light, style: AppThemeStyle.classic),
+  theme: AppTheme.createTheme(Brightness.light, style: style),
   home: MediaQuery(
     data: MediaQueryData(size: size, textScaler: const TextScaler.linear(2)),
     child: Scaffold(

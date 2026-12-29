@@ -31,6 +31,7 @@ import '../services/quality_memory.dart';
 import '../services/book_open_preferences.dart';
 import '../services/classic_shelf_header_preferences.dart';
 import '../services/shelf_view_store.dart';
+import '../widgets/shelf/shelf_folder_preview.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
@@ -340,6 +341,14 @@ class _SettingsPageState extends State<SettingsPage> {
               _themeTransitionItem(),
               if (!AppStyleTokens.of(context).isArchive)
                 _shelfHeaderStyleItem(),
+              SettingsItem(
+                id: SettingsItemId.folderStyle,
+                icon: Icons.folder_outlined,
+                title: '书架文件夹样式',
+                subtitle: '在书架分类中开启文件夹后，应用于宫格和双列',
+                keywords: const ['四宫格', '极简', '书籍堆叠', '分组'],
+                onTap: (context, _) => showShelfFolderStyles(context),
+              ),
               _shelfUnreadCountItem(
                 isMaterialSettings(HomePalette.of(context)),
               ),
@@ -348,6 +357,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 systemBrightness: MediaQuery.platformBrightnessOf(context),
               ))
                 _oledModeItem(),
+              if (isAndroidPlatform)
+                SettingsItem(
+                  id: SettingsItemId.rendererCompatibility,
+                  icon: Icons.display_settings_outlined,
+                  title: '兼容渲染模式',
+                  subtitle: '遇到花屏或闪烁时可开启',
+                  keywords: const ['竖纹', '黑线', '图形', 'GPU', 'Impeller'],
+                  rowBuilder: (_) => const _RendererCompatibilityRow(),
+                ),
             ],
           ),
         ],
@@ -1441,7 +1459,9 @@ class _SettingsPageState extends State<SettingsPage> {
     id: SettingsItemId.startupTab,
     icon: CupertinoIcons.home,
     title: '启动默认页',
-    subtitle: '应用启动时默认进入首页、书架或短剧；入口隐藏时自动回退书架',
+    subtitle: isWindowsDesktop
+        ? '选择首页、沉浸首页、短剧或书架，重启后生效'
+        : '应用启动时默认进入首页、书架或短剧；入口隐藏时自动回退书架',
     rowBuilder: (context) => ListenableBuilder(
       listenable: Listenable.merge([
         StartupPreferences.instance.defaultPage,
@@ -1461,6 +1481,8 @@ class _SettingsPageState extends State<SettingsPage> {
           valueLabel: effective.label,
           options: {
             if (tabs.contains(0)) StartupPage.home: StartupPage.home.label,
+            if (isWindowsDesktop)
+              StartupPage.immersive: StartupPage.immersive.label,
             StartupPage.shelf: StartupPage.shelf.label,
             if (tabs.contains(1)) StartupPage.drama: StartupPage.drama.label,
           },
@@ -1868,6 +1890,97 @@ class _MediaSettingTrailing extends StatelessWidget {
         const SizedBox(width: 4),
         Icon(LucideIcons.chevron_right, size: 18, color: palette.muted),
       ],
+    );
+  }
+}
+
+class _RendererCompatibilityRow extends StatefulWidget {
+  const _RendererCompatibilityRow();
+
+  @override
+  State<_RendererCompatibilityRow> createState() =>
+      _RendererCompatibilityRowState();
+}
+
+class _RendererCompatibilityRowState extends State<_RendererCompatibilityRow> {
+  RendererCompatibility? _setting;
+  Timer? _readTimeout;
+  bool _readFailed = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _readTimeout?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (_readTimeout?.isActive ?? false) return;
+    if (_readFailed) setState(() => _readFailed = false);
+    // Each attempt owns its timer. Ignore replies after a timeout or disposal,
+    // even if a retry has already started.
+    final timeout = _readTimeout = Timer(rendererProbeTimeout, () {
+      setState(() => _readFailed = true);
+    });
+    try {
+      final setting = await getRendererCompatibility();
+      if (timeout.isActive) setState(() => _setting = setting);
+    } catch (_) {
+      if (timeout.isActive) setState(() => _readFailed = true);
+    } finally {
+      timeout.cancel();
+    }
+  }
+
+  void _notify(String message) {
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _save(bool enabled) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await setRendererCompatibility(enabled);
+      if (!mounted) return;
+      setState(() => _setting = (enabled: enabled, automatic: false));
+      _notify('完全退出应用再打开后，将${enabled ? '开启' : '关闭'}兼容渲染模式');
+    } catch (_) {
+      if (mounted) _notify('未能保存兼容渲染设置，请重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final setting = _setting;
+    if (setting == null) {
+      return SettingsRow(
+        title: '兼容渲染模式',
+        icon: Icons.display_settings_outlined,
+        subtitle: _readFailed ? '未能读取设置，点按重试' : '正在读取设置…',
+        onTap: _readFailed ? _load : null,
+        showChevron: false,
+      );
+    }
+    return SettingsToggleRow(
+      key: const ValueKey('settings-renderer-compatibility'),
+      icon: Icons.display_settings_outlined,
+      title: '兼容渲染模式',
+      description: setting.automatic
+          ? '此设备已自动开启兼容渲染，无法关闭'
+          : '遇到花屏或闪烁时可开启，可能影响流畅度。更改后请完全退出应用再打开。',
+      value: setting.automatic || setting.enabled,
+      optimistic: false,
+      onChanged: setting.automatic || _saving ? null : _save,
     );
   }
 }

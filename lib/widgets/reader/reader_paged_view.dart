@@ -1574,7 +1574,9 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       progress: progress,
       accentColor:
           widget.autoReadAccentColor ?? Theme.of(context).colorScheme.primary,
-      current: RepaintBoundary(child: current),
+      // PageView's viewport already isolates the current page from the
+      // moving auto-read cover. Only the standalone preview needs a boundary.
+      current: current,
       next: next == null
           ? const SizedBox.shrink()
           : RepaintBoundary(child: next),
@@ -2230,14 +2232,17 @@ class _RenderSpacedLines extends RenderProxyBox {
         ? null
         : _ParagraphRecording.capture(child!, size);
     try {
-      for (var i = f.firstLine; i <= f.lastLine; i++) {
-        final line = f.block.lines[i];
+      for (var i = f.firstLine; i <= f.lastLine;) {
+        final top = f.block.lines[i].top;
         final shift = f.shiftForLine(i);
+        do {
+          i++;
+        } while (i <= f.lastLine && f.shiftForLine(i) == shift);
         final rect = Rect.fromLTWH(
           0,
-          line.top - f.sourceTop + shift,
+          top - f.sourceTop + shift,
           size.width,
-          line.height,
+          f.block.lines[i - 1].bottom - top,
         );
         context.pushClipRect(needsCompositing, offset, rect, (context, origin) {
           if (picture == null) {

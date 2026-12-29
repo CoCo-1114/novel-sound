@@ -837,6 +837,16 @@ class LibraryStore implements ReaderStore {
     }
 
     final existing = _histBox.get(id);
+    // Progress-only writes can lack metadata, especially during offline playback.
+    if ((record['author']?.toString().trim() ?? '').isEmpty &&
+        existing is Map &&
+        existing['author'] is String) {
+      final saved = _historyRecord(existing, id: id);
+      if (saved != null &&
+          _historyIdentity(saved) == _historyIdentity(record)) {
+        record['author'] = saved['author'];
+      }
+    }
     if (record['kind'] == 'audio') mergeListeningHistory(record, existing);
     if (existing is Map && existing['fanqieImported'] == true) {
       record['fanqieImported'] = true;

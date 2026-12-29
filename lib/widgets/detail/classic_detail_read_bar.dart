@@ -1,5 +1,6 @@
 import 'package:material_3_expressive/material_3_expressive.dart'
     show
+        M3EButtonSize,
         M3ETheme,
         M3EToolbar,
         M3EToolbarWidget,
@@ -50,7 +51,10 @@ class ClassicDetailReadBar extends StatelessWidget {
   /// Running whole-book batch: its progress replaces the static download icon.
   final ({int completed, int total})? download;
 
+  final bool expressiveBook;
+
   const ClassicDetailReadBar({
+    this.expressiveBook = false,
     super.key,
     this.readButtonKey = const Key('detail_read_button'),
     required this.label,
@@ -93,7 +97,9 @@ class ClassicDetailReadBar extends StatelessWidget {
         onStart != null &&
         MediaQuery.sizeOf(context).width >= 350 &&
         MediaQuery.textScalerOf(context).scale(14) <= 16) {
+      final roomy = expressiveBook && MediaQuery.sizeOf(context).width >= 380;
       Widget readButton = M3ESplitButton<bool>(
+        size: roomy ? M3EButtonSize.md : M3EButtonSize.sm,
         key: readButtonKey,
         enabled: active,
         label: opening ? '正在打开' : label.split(' · ').first,
@@ -123,7 +129,7 @@ class ClassicDetailReadBar extends StatelessWidget {
           child: M3EToolbar.floating(
             screenOffset: 0,
             backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: EdgeInsets.symmetric(horizontal: roomy ? 16 : 8),
             actions: [
               for (final action in secondary)
                 M3EToolbarWidget(

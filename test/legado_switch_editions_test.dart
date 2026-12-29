@@ -15,6 +15,7 @@ import 'package:fqapp/services/legado_reader_catalogue.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/legado_switch.dart';
 import 'package:fqapp/services/legado_switch_editions.dart';
+import 'package:fqapp/services/legado_switch_journal.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
@@ -159,6 +160,7 @@ void main() {
     });
   });
   tearDown(() async {
+    LegadoSwitchJournal.checkpoint = null;
     service.close();
     await cache.closeForTesting();
     await bookmarks.drainWritesForTesting();
@@ -208,6 +210,148 @@ void main() {
       before.id: 1,
       after.id: 1,
     });
+  });
+
+  test('试读前后都没有历史时，期间的清空仍阻止换源重建进度', () async {
+    await history.clearHistory();
+    final target = (await coordinator.prepare(
+      current: _a,
+      candidate: _b,
+      currentChapter: LegadoReaderBridge.readerChaptersOf(
+        await service.toc(_first, _a),
+      )[1],
+      currentToc: await service.toc(_first, _a),
+      choose: (_, _, _) async => 1,
+    ))!;
+    await history.clearHistory();
+    await expectLater(coordinator.commit(_first, _a, target), throwsStateError);
+    expect(shelf.containsItem(before), isTrue);
+    expect(history.historySnapshot(), isEmpty);
+    expect(await cache.cachedChapterIds(after.id), isEmpty);
+  });
+
+  test('换源写入期间追加的分组修改获胜，旧版本和进度保留', () async {
+    final target = await prepare();
+    final newer = await groups.addGroup('后来修改');
+    LegadoSwitchJournal.checkpoint = (step) async {
+      if (step == 'marks') await groups.assignMany([after], newer);
+    };
+    await expectLater(coordinator.commit(_first, _a, target), throwsStateError);
+    expect(groups.groupOf(after), newer);
+    expect(shelf.containsItem(before), isTrue);
+    expect(history.historySnapshot().single['id'], before.id);
+    expect((await bookmarks.loadBook(before.id)).single.toMap(), mark.toMap());
+  });
+
+  test('已写入试读正文后又清理目标缓存，书架和书签不跟随失效试读', () async {
+    final target = await prepare();
+    var cleared = false;
+    LegadoSwitchJournal.checkpoint = (step) async {
+      if (step != 'both') return;
+      expect(await cache.cachedChapterIds(after.id), isNotEmpty);
+      await cache.clear(bookId: after.id);
+      cleared = true;
+    };
+    await expectLater(coordinator.commit(_first, _a, target), throwsStateError);
+    expect(cleared, isTrue);
+    expect(await cache.cachedChapterIds(after.id), isEmpty);
+    expect(await cache.cachedChapterIds(before.id), {mark.chapterId});
+    expect(shelf.records().single.item.id, before.id);
+    expect(history.historySnapshot().single['id'], before.id);
+    expect((await bookmarks.loadBook(before.id)).single.note, mark.note);
+    expect((await LegadoSwitchEditions.load(_b)).previous, isNull);
+  });
+
+  test('未入架书籍恢复时不复活已清空的进度、不覆盖后续保存的笔记', () async {
+    await shelf.toggle(before);
+    final target = await prepare();
+    LegadoSwitchJournal.checkpoint = (step) async {
+      if (step == 'swapped') throw StateError('模拟确认写入前退出');
+    };
+    await expectLater(coordinator.commit(_first, _a, target), throwsStateError);
+    LegadoSwitchJournal.checkpoint = null;
+    final moved = (await bookmarks.loadBook(after.id)).single;
+    await bookmarks.add(
+      ReaderBookmark.fromMap({...moved.toMap(), 'note': '重开后修改'})!,
+    );
+    await history.clearHistory();
+    await LegadoSwitchJournal.recover();
+    expect(history.historySnapshot(), isEmpty);
+    expect(await history.historyEntry(before.id), isNull);
+    expect((await bookmarks.loadBook(after.id)).single.note, '重开后修改');
+    expect(await bookmarks.loadBook(before.id), isEmpty);
+    expect(shelf.records(), isEmpty);
+    expect((await LegadoSwitchEditions.load(_b)).previous, isNull);
+  });
+
+  test('新旧书架记录并存时退出，冷启动恢复原版；移除原版后保留新版', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final checkpoints = <String, Map<String, Object>>{};
+    LegadoSwitchJournal.checkpoint = (step) async {
+      final copy = await Directory('${root.path}/$step').create();
+      // Snapshot the actual Hive files while the transaction is still in
+      // progress. No rollback/finally block can edit this copy afterwards.
+      await for (final file in root.list()) {
+        if (file is File && file.path.endsWith('.hive')) {
+          await file.copy('${copy.path}/${file.uri.pathSegments.last}');
+        }
+      }
+      checkpoints[step] = {
+        for (final key in prefs.getKeys()) key: prefs.get(key)!,
+      };
+    };
+    await coordinator.commit(_first, _a, await prepare());
+    expect(checkpoints.keys, [
+      'prepared',
+      'group',
+      'marks',
+      'history',
+      'previous',
+      'both',
+      'swapped',
+    ]);
+    LegadoSwitchJournal.checkpoint = null;
+    for (final step in checkpoints.keys) {
+      await cache.closeForTesting();
+      await bookmarks.drainWritesForTesting();
+      await Hive.close();
+      Hive.init('${root.path}/$step');
+      SharedPreferences.setMockInitialValues(checkpoints[step]!);
+      await history.init();
+      await shelf.init();
+      await groups.init();
+      if (step == 'both') {
+        expect(shelf.containsItem(before), isTrue);
+        expect(shelf.containsItem(after), isTrue);
+      }
+      final committed = step == 'swapped';
+      await LegadoSwitchJournal.recover();
+      await LegadoSwitchJournal.recover();
+      final current = committed ? after : before;
+      expect(shelf.records().single.item.id, current.id, reason: step);
+      expect(shelf.recordOf(current)!.item.cover, 'custom.png', reason: step);
+      expect(history.historySnapshot().single['id'], current.id, reason: step);
+      expect(
+        groups.groupOf(after),
+        committed ? group : ShelfGroupStore.unfiled,
+        reason: step,
+      );
+      expect(
+        (await bookmarks.loadBook(current.id)).single.note,
+        '渡口',
+        reason: step,
+      );
+      expect(
+        await bookmarks.loadBook(committed ? before.id : after.id),
+        isEmpty,
+        reason: step,
+      );
+      expect(
+        (await LegadoSwitchEditions.load(_b)).previous,
+        committed ? before.id : null,
+        reason: step,
+      );
+    }
   });
 
   test('同名异作者在搜索和详情两个阶段都不可换源', () async {

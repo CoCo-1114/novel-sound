@@ -819,7 +819,7 @@ class LibraryStore implements ReaderStore {
     required String to,
     required Map<String, dynamic>? expectedFrom,
     required Map<String, dynamic>? expectedTo,
-    required Map<String, dynamic> progress,
+    required Map<String, dynamic>? progress,
     required bool sameWork,
     required Future<void> Function() commit,
   }) => _serialize(() async {
@@ -834,19 +834,59 @@ class LibraryStore implements ReaderStore {
         !mapEquals(_historyRecord(prior, id: to), expectedTo)) {
       throw StateError('阅读记录已变化，请重新换源');
     }
+    if (progress == null) return commit();
     final retire = sameWork && original is Map;
-    await _histBox.putAll({
-      if (retire) from: {...original, 'legadoSwitchedTo': to},
-      to: _historyRecord(progress, id: to),
-    });
-    _localHistoryCount = null;
     try {
+      await _histBox.putAll({
+        if (retire) from: {...original, 'legadoSwitchedTo': to},
+        to: _historyRecord(progress, id: to),
+      });
+      _localHistoryCount = null;
+      await _histBox.flush();
       await commit();
     } catch (_) {
       await _histBox.putAll({if (retire) from: original, to: ?prior});
       if (prior == null) await _histBox.delete(to);
       rethrow;
     }
+  });
+
+  /// Undo only rows still carrying this switch's writes. A later save or
+  /// history clear must not be overwritten when recovery is retried.
+  Future<void> recoverLegadoHistory({
+    required String from,
+    required String to,
+    required Map<String, dynamic>? original,
+    required Map<String, dynamic>? prior,
+    required Map<String, dynamic> progress,
+  }) => _serialize(() async {
+    if (from == to ||
+        !from.startsWith('legado:') ||
+        !to.startsWith('legado:') ||
+        progress['id'] != to ||
+        (prior != null && prior['id'] != to) ||
+        (original != null && original['id'] != from)) {
+      throw const FormatException('换源恢复记录的版本不一致');
+    }
+    if (original != null &&
+        mapEquals(_historyRecord(_histBox.get(from), id: from), {
+          ...original,
+          'legadoSwitchedTo': to,
+        })) {
+      await _histBox.put(from, original);
+    }
+    if (mapEquals(
+      _historyRecord(_histBox.get(to), id: to),
+      _historyRecord(progress, id: to),
+    )) {
+      if (prior == null) {
+        await _histBox.delete(to);
+      } else {
+        await _histBox.put(to, prior);
+      }
+    }
+    _localHistoryCount = null;
+    await _histBox.flush();
   });
 
   /// A source refresh only relocates an existing position. If the reader saved

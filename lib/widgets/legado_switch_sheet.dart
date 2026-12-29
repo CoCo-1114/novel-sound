@@ -632,6 +632,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       return;
     }
     final cache = ChapterCacheStore.instance;
+    final token = cache.writeToken(id);
+    final wasEnabled = _enabled(item);
     final accepted = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -640,7 +642,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         content: Text(
           '只删除「${item.sourceName}」的《${item.name}》离线目录、$count 章正文及离线插图。'
           '保留书签、阅读记录和其他来源的缓存。'
-          '${_enabled(item) ? "" : "\n此来源已停用或删除，可能无法重新下载。"}',
+          '${wasEnabled ? "" : "\n此来源已停用或删除，可能无法重新下载。"}',
         ),
         actions: [
           TextButton(
@@ -663,16 +665,22 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       _error = null;
     });
     try {
-      // Downloads of unrelated books must not invalidate this confirmation.
-      final latest = (await cache.cachedChapterCounts([id]))[id];
-      if (!mounted) return;
-      if (latest != count ||
-          !identical(task, WholeBookDownload.taskForBook(id)?.value)) {
-        setState(() => _error = '缓存状态已变化，请重新确认');
+      final cleared = await cache.clearEditionIfUnchanged(
+        token: token,
+        expectedCount: count,
+        isCurrent: () =>
+            mounted &&
+            !_saving &&
+            widget.book.scopedBookId != id &&
+            _enabled(item) == wasEnabled &&
+            identical(task, WholeBookDownload.taskForBook(id)?.value),
+      );
+      if (!cleared) {
+        if (!mounted) return;
+        setState(() => _error = '缓存或书源状态已变化，请重新确认');
         await _refreshInventory();
         return;
       }
-      await cache.clear(bookId: id);
       if (task != null &&
           identical(task, WholeBookDownload.taskForBook(id)?.value)) {
         WholeBookDownload.dismiss(id);

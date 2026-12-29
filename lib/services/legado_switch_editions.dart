@@ -16,11 +16,26 @@ class LegadoSwitchEditions {
 
   static String _key(String id) => 'legado.switch.previous.v1.$id';
 
+  static Future<String?> previousId(String id) async =>
+      (await SharedPreferences.getInstance()).getString(_key(id));
+
+  static Future<void> restorePrevious(
+    String from,
+    String to,
+    String? prior,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _key(to);
+    if (prior == from || prefs.getString(key) != from) return;
+    final restored = prior == null
+        ? await prefs.remove(key)
+        : await prefs.setString(key, prior);
+    if (!restored) throw StateError('上个书源记录还原失败');
+  }
+
   static Future<LegadoSwitchEditions> load(LegadoBookItem current) async {
     final id = current.scopedBookId;
-    final previous = (await SharedPreferences.getInstance()).getString(
-      _key(id),
-    );
+    final previous = await previousId(id);
     final rows = await LegadoReaderBridge.savedBooksForBackup();
     final books = <String, LegadoBookItem>{};
     for (final entry in rows.entries) {
@@ -55,12 +70,7 @@ class LegadoSwitchEditions {
     try {
       await commit();
     } catch (_) {
-      if (prefs.getString(key) == from) {
-        final restored = prior == null
-            ? await prefs.remove(key)
-            : await prefs.setString(key, prior);
-        if (!restored) throw StateError('上个书源记录还原失败');
-      }
+      await restorePrevious(from, to, prior);
       rethrow;
     }
   }

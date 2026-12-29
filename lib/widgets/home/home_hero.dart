@@ -129,9 +129,7 @@ class _HomeHeroState extends State<HomeHero> {
     final largeExpressive =
         palette.isExpressive &&
         !palette.eink &&
-        (palette.dark ||
-            palette.custom != null ||
-            MediaQuery.highContrastOf(context));
+        !palette.useExpressiveLayout(context);
     final barHeight = largeExpressive ? 56.0 : HomeHero.searchBarHeight;
     final barRadius = largeExpressive ? 28.0 : HomeHero.searchBarRadius;
     final barBorder = largeExpressive

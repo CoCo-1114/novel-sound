@@ -7,7 +7,6 @@ import 'package:material_3_expressive/material_3_expressive.dart'
     show M3ESearchBar;
 import 'package:material_ui/material_ui.dart';
 import '../widgets/expressive/expressive_feedback.dart';
-import '../widgets/expressive/expressive_motion.dart';
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -1893,6 +1892,11 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  double _searchHeight(HomePalette palette) {
+    if (!palette.builtInExpressive) return HomeHero.searchBarHeight;
+    return MediaQuery.textScalerOf(context).scale(16) > 20 ? 56 : 48;
+  }
+
   /// 经典搜索页：AppBar 里的书源入口与实色搜索框 + 范围条 + 内容区。
   ///
   /// 数据仍然来自 [_SearchPageState]；这里只重排展示，不新建第二套请求、
@@ -1904,10 +1908,7 @@ class _SearchPageState extends State<SearchPage> {
       appBar: AppBar(
         titleSpacing: 0,
         toolbarHeight:
-            (useExpressiveControls(context, palette)
-                ? 56.0
-                : HomeHero.searchBarHeight) +
-            HomeHero.searchBarVerticalInsets.vertical,
+            _searchHeight(palette) + HomeHero.searchBarVerticalInsets.vertical,
         backgroundColor: palette.canvas,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -1982,40 +1983,50 @@ class _SearchPageState extends State<SearchPage> {
         onPressed: () => _search(_ctrl.text),
       ),
     ];
-    if (useExpressiveControls(context, palette)) {
-      return Padding(
+    if (palette.builtInExpressive) {
+      return Row(
         key: const ValueKey('expanded-search-bar'),
-        padding: const EdgeInsetsDirectional.only(end: homeGutter),
-        child: Row(
-          children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 100),
-              child: BookSourceSwitcherChip(
-                embedded: true,
-                onChanged: _handleBookSourceChanged,
-              ),
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 100),
+            child: BookSourceSwitcherChip(
+              embedded: true,
+              onChanged: _handleBookSourceChanged,
             ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _ctrl,
-                builder: (context, value, _) => M3ESearchBar(
-                  key: const Key('search-input'),
-                  constraints: const BoxConstraints.tightFor(height: 56),
-                  controller: _ctrl,
-                  focusNode: _searchFocus,
-                  textInputAction: TextInputAction.search,
-                  hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
-                  trailing: actions(value),
-                  margin: 4,
-                  focusedMargin: 0,
-                  onChanged: _onQueryChanged,
-                  onSubmitted: _search,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _ctrl,
+              builder: (context, value, _) => M3ESearchBar(
+                key: const Key('search-input'),
+                constraints: BoxConstraints.tightFor(
+                  height: _searchHeight(palette),
                 ),
+                backgroundColor: WidgetStatePropertyAll(palette.searchBar),
+                shape: const WidgetStatePropertyAll(
+                  RoundedRectangleBorder(
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(HomeHero.searchBarRadius),
+                    ),
+                  ),
+                ),
+                side: WidgetStatePropertyAll(
+                  BorderSide(color: palette.line, width: .8),
+                ),
+                controller: _ctrl,
+                focusNode: _searchFocus,
+                textInputAction: TextInputAction.search,
+                hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
+                trailing: actions(value),
+                margin: 0,
+                focusedMargin: 0,
+                onChanged: _onQueryChanged,
+                onSubmitted: _search,
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       );
     }
     final height = minimal ? 44.0 : HomeHero.searchBarHeight;

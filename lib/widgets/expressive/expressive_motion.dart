@@ -6,10 +6,7 @@ import '../home/home_design.dart';
 
 /// Keep custom theme packages and motion-sensitive modes on their existing controls.
 bool useExpressiveControls(BuildContext context, HomePalette palette) =>
-    palette.isExpressive &&
-    palette.custom == null &&
-    !palette.eink &&
-    expressiveMotionEnabled(context);
+    palette.builtInExpressive && expressiveMotionEnabled(context);
 
 bool expressiveControls(BuildContext context) =>
     useExpressiveControls(context, HomePalette.of(context));

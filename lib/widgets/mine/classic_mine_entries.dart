@@ -9,7 +9,6 @@ import '../../pages/about_page.dart';
 import '../../pages/cached_library_page.dart';
 import '../../pages/library_backup_page.dart';
 import '../../pages/rss_subscriptions_page.dart';
-import '../expressive/expressive_motion.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import '../settings/settings_widgets.dart';
@@ -99,7 +98,7 @@ class _MineTools extends StatelessWidget {
     Widget rows() => phone
         ? SettingsGroupCard(indent: 16, children: [cache, backup, rss])
         : Column(children: [rss, cache, backup]);
-    if (!useExpressiveControls(context, HomePalette.of(context))) return rows();
+    if (!HomePalette.of(context).builtInExpressive) return rows();
 
     final colors = Theme.of(context).colorScheme;
     return LayoutBuilder(

@@ -1,7 +1,11 @@
 import 'package:material_3_expressive/material_3_expressive.dart'
-    show M3EToolbar, M3EToolbarWidget, M3ESplitButton, M3ESplitButtonItem;
+    show
+        M3ETheme,
+        M3EToolbar,
+        M3EToolbarWidget,
+        M3ESplitButton,
+        M3ESplitButtonItem;
 import 'package:material_ui/material_ui.dart';
-import '../expressive/expressive_motion.dart';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -84,11 +88,33 @@ class ClassicDetailReadBar extends StatelessWidget {
           progress: download == null ? null : _fraction(download!),
         ),
     ];
-    if (useExpressiveControls(context, palette) &&
+    if (palette.builtInExpressive &&
         onDirectory != null &&
         onStart != null &&
         MediaQuery.sizeOf(context).width >= 350 &&
         MediaQuery.textScalerOf(context).scale(14) <= 16) {
+      Widget readButton = M3ESplitButton<bool>(
+        key: readButtonKey,
+        enabled: active,
+        label: opening ? '正在打开' : label.split(' · ').first,
+        leadingTooltip: label,
+        trailingTooltip: '更多打开方式',
+        onPressed: active ? onRead : null,
+        onSelected: (start) => start ? onStart!() : onDirectory!(),
+        items: const [
+          M3ESplitButtonItem(value: false, child: '打开目录'),
+          M3ESplitButtonItem(value: true, child: '从头开始'),
+        ],
+      );
+      if (MediaQuery.disableAnimationsOf(context)) {
+        final theme = M3ETheme.of(context);
+        readButton = M3ETheme(
+          data: theme.copyWith(
+            menuTheme: theme.menuTheme.copyWith(openInstantly: true),
+          ),
+          child: readButton,
+        );
+      }
       return SafeArea(
         minimum: const EdgeInsets.fromLTRB(8, 6, 8, 12),
         top: false,
@@ -111,21 +137,7 @@ class ClassicDetailReadBar extends StatelessWidget {
                     enabled: actionsEnabled,
                   ),
                 ),
-              M3EToolbarWidget(
-                child: M3ESplitButton<bool>(
-                  key: readButtonKey,
-                  enabled: active,
-                  label: opening ? '正在打开' : label.split(' · ').first,
-                  leadingTooltip: label,
-                  trailingTooltip: '更多打开方式',
-                  onPressed: active ? onRead : null,
-                  onSelected: (start) => start ? onStart!() : onDirectory!(),
-                  items: const [
-                    M3ESplitButtonItem(value: false, child: '打开目录'),
-                    M3ESplitButtonItem(value: true, child: '从头开始'),
-                  ],
-                ),
-              ),
+              M3EToolbarWidget(child: readButton),
             ],
           ),
         ),

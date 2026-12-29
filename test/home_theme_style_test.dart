@@ -97,7 +97,8 @@ void main() {
       ),
     );
     await mount(true);
-    expect(find.text('读到 第三章 · 已读 18%'), findsOneWidget);
+    expect(find.text('读到 第三章'), findsOneWidget);
+    expect(find.text(' · 18%'), findsOneWidget);
     await t.tap(find.text('继续阅读'));
     expect(opened, 1);
     await mount(false);
@@ -107,6 +108,102 @@ void main() {
     expect(dismissed, 1);
     expect(opened, 1);
     await t.pumpAndSettle();
+  });
+
+  testWidgets('narrow dark continue row retains progress at large text', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.dark,
+          style: AppThemeStyle.expressive,
+        ),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 720),
+            textScaler: TextScaler.linear(2),
+          ),
+          child: Scaffold(
+            body: SizedBox(
+              width: 320,
+              child: HomeContinueRow(
+                now: ReadingNow(
+                  item: _book(1),
+                  verb: '继续阅读',
+                  detail: '读到 第三百二十四章 风云再起',
+                  progress: .68,
+                ),
+                onOpen: () {},
+                onDismiss: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text(' · 68%'), findsOneWidget);
+    expect(find.byTooltip('隐藏继续阅读'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('navigation pills follow color and brightness changes', (
+    t,
+  ) async {
+    final theme = AppTheme.createTheme(
+      Brightness.light,
+      style: AppThemeStyle.expressive,
+    );
+    Color? fill(int index) {
+      final container = t.widget<AnimatedContainer>(
+        find.descendant(
+          of: find.byKey(ValueKey(index)),
+          matching: find.byType(AnimatedContainer),
+        ),
+      );
+      return (container.decoration! as BoxDecoration).color;
+    }
+
+    for (final (seed, brightness) in [
+      (Colors.blue, Brightness.light),
+      (Colors.green, Brightness.light),
+      (Colors.deepOrange, Brightness.light),
+      (Colors.deepOrange, Brightness.dark),
+    ]) {
+      final scheme = ColorScheme.fromSeed(
+        brightness: brightness,
+        seedColor: seed,
+        dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: theme.copyWith(colorScheme: scheme),
+          home: Scaffold(
+            body: ExpressiveButtonGroup(
+              lightPills: true,
+              segments: [
+                for (var i = 0; i < 2; i++)
+                  ExpressiveSegment(
+                    key: ValueKey(i),
+                    label: i == 0 ? '推荐' : '小说',
+                    width: 72,
+                    selected: i == 0,
+                    onTap: () {},
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(fill(0), scheme.primaryContainer);
+      expect(
+        t.widget<Text>(find.text('推荐')).style?.color,
+        scheme.onPrimaryContainer,
+      );
+      expect(fill(1), Colors.transparent);
+      expect(t.getSize(find.byKey(const ValueKey(0))), const Size(72, 48));
+    }
   });
 
   testWidgets(
@@ -211,37 +308,38 @@ void main() {
       addTearDown(() => t.binding.setSurfaceSize(null));
       var categories = 0;
       final opened = <String>[];
-      Future<void> mount({bool reduce = false}) => t.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.createTheme(
-            Brightness.light,
-            style: AppThemeStyle.expressive,
-          ),
-          home: MediaQuery(
-            data: MediaQueryData(
-              size: const Size(390, 820),
-              disableAnimations: reduce,
-            ),
-            child: Scaffold(
-              body: Column(
-                children: [
-                  HomeHero(onSearch: () {}, onCategory: () => categories++),
-                  ClassicHomeRankRail(
-                    title: '榜单',
-                    names: const ['热门', '完本'],
-                    selectedIndex: 0,
-                    books: [for (var i = 1; i <= 10; i++) _book(i)],
-                    loading: false,
-                    onSelect: (_) {},
-                    onOpen: (item) => opened.add(item.id),
-                    onMore: () {},
+      Future<void> mount({bool reduce = false, bool dark = false}) =>
+          t.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.createTheme(
+                dark ? Brightness.dark : Brightness.light,
+                style: AppThemeStyle.expressive,
+              ),
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: const Size(390, 820),
+                  disableAnimations: reduce,
+                ),
+                child: Scaffold(
+                  body: Column(
+                    children: [
+                      HomeHero(onSearch: () {}, onCategory: () => categories++),
+                      ClassicHomeRankRail(
+                        title: '榜单',
+                        names: const ['热门', '完本'],
+                        selectedIndex: 0,
+                        books: [for (var i = 1; i <= 10; i++) _book(i)],
+                        loading: false,
+                        onSelect: (_) {},
+                        onOpen: (item) => opened.add(item.id),
+                        onMore: () {},
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-        ),
-      );
+          );
       await mount();
       await t.pumpAndSettle();
       final board = t.element(find.text('热门'));
@@ -290,8 +388,22 @@ void main() {
       expect(opened, ['1', id]);
       await mount(reduce: true);
       await t.pumpAndSettle();
-      expect(rail, findsNothing);
-      expect(find.byKey(const Key('classic_home_rank_rail')), findsOneWidget);
+      expect(rail, findsOneWidget);
+      expect(
+        t
+            .widget<AnimatedSmoothIndicator>(
+              find.byType(AnimatedSmoothIndicator),
+            )
+            .duration,
+        Duration.zero,
+      );
+      await t.tap(category);
+      expect(categories, 2);
+      await mount(dark: true);
+      await t.pumpAndSettle();
+      expect(t.getRect(category), tile);
+      expect(t.getRect(find.byKey(const Key('home_search_button'))), search);
+      expect(rail, findsOneWidget);
     },
   );
 
@@ -422,6 +534,8 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(400, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
         final style = ValueNotifier(AppThemeStyle.archive);
+        final contrast = ValueNotifier(false);
+        addTearDown(contrast.dispose);
         final scroll = ScrollController();
         addTearDown(style.dispose);
         addTearDown(scroll.dispose);
@@ -463,7 +577,19 @@ void main() {
                 ),
               ),
             ],
-            child: _switchable(style, HomePage(scrollController: scroll)),
+            child: _switchable(
+              style,
+              ValueListenableBuilder<bool>(
+                valueListenable: contrast,
+                child: HomePage(scrollController: scroll),
+                builder: (context, highContrast, child) => MediaQuery(
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(highContrast: highContrast),
+                  child: child!,
+                ),
+              ),
+            ),
           ),
         );
         await tester.pumpAndSettle();
@@ -534,6 +660,19 @@ void main() {
         style.value = AppThemeStyle.expressive;
         await tester.pumpAndSettle();
         expect(find.byType(ExpressiveButtonGroup), findsWidgets);
+        double titleSize() => tester
+            .widget<HomeMediaCard>(find.byType(HomeMediaCard).first)
+            .titleSize;
+        final expressiveExtent = geometry().mainAxisExtent!;
+        expect(titleSize(), 14);
+        contrast.value = true;
+        await tester.pumpAndSettle();
+        expect(titleSize(), 15);
+        expect(geometry().mainAxisExtent, greaterThan(expressiveExtent));
+        contrast.value = false;
+        await tester.pumpAndSettle();
+        expect(titleSize(), 14);
+        expect(geometry().mainAxisExtent, expressiveExtent);
         expect(tester.state(find.byType(HomePage)), same(pageState));
         expect(scroll.offset, 100);
         expect(loads, initialLoads);

@@ -78,6 +78,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(M3ESearchBar), findsOneWidget);
+    expect(tester.getSize(find.byType(M3ESearchBar)).height, 48);
     expect(find.byType(M3ESegmentedButton<bool>), findsOneWidget);
     expect(find.byType(HomeMediaCard), findsNWidgets(2));
     await tester.tap(find.byKey(const Key('search-filter-toggle')));

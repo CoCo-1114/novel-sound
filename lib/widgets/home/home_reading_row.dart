@@ -114,12 +114,14 @@ class HomeContinueRow extends StatelessWidget {
     required this.onDismiss,
   });
 
-  Widget _lightContinueRow(HomePalette palette) {
+  Widget _expressiveContinueRow(BuildContext context, HomePalette palette) {
+    final compactAction =
+        MediaQuery.textScalerOf(context).scale(13) > 17 ||
+        MediaQuery.sizeOf(context).width < 320;
     final audio = now.item.kind == 'audio';
     final percent = (now.progress * 100).round();
-    final detail = percent > 0 && !now.detailIsProgress
-        ? '${now.detail} · ${progressVerbFor(now.item.kind)} $percent%'
-        : now.detail;
+    final showPercent = percent > 0 && !now.detailIsProgress;
+    final detailStyle = TextStyle(fontSize: 12, color: palette.muted);
     final radius = BorderRadius.circular(16);
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 6, 16, 0),
@@ -163,29 +165,44 @@ class HomeContinueRow extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 2),
-                          Text(
-                            detail,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12, color: palette.muted),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  now.detail,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: detailStyle,
+                                ),
+                              ),
+                              if (showPercent)
+                                Text(
+                                  ' · $percent%',
+                                  style: detailStyle,
+                                  maxLines: 1,
+                                ),
+                            ],
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(width: 8),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 90),
-                      child: Text(
-                        now.verb,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: palette.accentText,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                    if (compactAction)
+                      Icon(Icons.chevron_right, color: palette.accentText)
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 90),
+                        child: Text(
+                          now.verb,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.accentText,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -207,8 +224,8 @@ class HomeContinueRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    if (palette.useLightExpressive(context)) {
-      return _lightContinueRow(palette);
+    if (palette.useExpressiveLayout(context)) {
+      return _expressiveContinueRow(context, palette);
     }
     final tokens = AppStyleTokens.of(context);
     final minimal = tokens.isMinimal;

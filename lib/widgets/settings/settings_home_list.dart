@@ -344,7 +344,7 @@ class SettingsHomeList extends StatelessWidget {
     required List<SettingsCategoryRow> children,
   }) {
     // Keep the existing wrapping rows when readers request large type.
-    if (!useExpressiveControls(context, palette) ||
+    if (!palette.builtInExpressive ||
         MediaQuery.textScalerOf(context).scale(16) > 20 ||
         (children.any((row) => row.showValue) && _stackValues(context))) {
       return SettingsGroupCard(indent: indent, children: children);

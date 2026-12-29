@@ -80,10 +80,10 @@ class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final scheme = Theme.of(context).colorScheme;
     final motion = expressiveMotionEnabled(context);
     final contrast = palette.eink || MediaQuery.highContrastOf(context);
-    final pills =
-        widget.lightPills && !contrast && !palette.dark && palette.custom == null;
+    final pills = widget.lightPills && palette.useExpressiveLayout(context);
     // Inset only the paint, preserving the full tab hit area and scroll geometry.
     final inset = pills ? 7.0 : 0.0;
     final items = widget.segments;
@@ -100,7 +100,7 @@ class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup> {
       final pressed = _pressed == i && motion;
       final selected = item.selected;
       final (color, fill) = switch ((pills, selected)) {
-        (true, true) => (const Color(0xFF2456CE), const Color(0xFFDBE2FF)),
+        (true, true) => (scheme.onPrimaryContainer, scheme.primaryContainer),
         (true, false) => (palette.ink, Colors.transparent),
         (false, true) when contrast => (palette.surface, palette.ink),
         (false, true) => (palette.onAccent, palette.accentFill),

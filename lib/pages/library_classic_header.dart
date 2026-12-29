@@ -186,6 +186,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
       expanded: _classicFilterExpanded,
       child: _ClassicToolbarPill(
         key: const Key('classic-shelf-filter-toggle'),
+        active: selected && palette.useExpressiveLayout(context),
         palette: palette,
         onTap: _toggleClassicFilterPanel,
         child: Row(

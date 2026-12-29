@@ -57,6 +57,45 @@ const _classicDetailCaptureKey = Key('classic-detail-capture');
 /// sheet, 评论, 入架, 下载, and the kind-specific primary label.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'Expressive reduced motion opens and closes read options immediately',
+    (tester) async {
+      var started = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.expressive,
+          ),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(390, 800),
+              disableAnimations: true,
+            ),
+            child: Scaffold(
+              bottomNavigationBar: ClassicDetailReadBar(
+                label: '开始阅读',
+                opening: false,
+                onRead: () {},
+                onStart: () => started = true,
+                onDirectory: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      final bounds = tester.getRect(find.byType(M3ESplitButton<bool>));
+      await tester.tapAt(bounds.centerRight - const Offset(18, 0));
+      await tester.pump();
+      final option = find.text('从头开始').hitTestable();
+      expect(option, findsOneWidget);
+      await tester.tap(option);
+      await tester.pump();
+      expect(started, isTrue);
+      expect(find.text('从头开始'), findsNothing);
+    },
+  );
+
   setUpAll(() async {
     if (!_captureClassicDetail) return;
     final fonts =

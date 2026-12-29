@@ -170,8 +170,8 @@ class ClassicHomeRankRail extends StatelessWidget {
   }
 }
 
-/// One dot per viewport rather than per book. The last card can be
-/// fully visible without reaching the leading edge of a free-scrolling rail.
+/// Dots track the leading card. A tail shorter than half a card shares
+/// the final dot with the preceding full step.
 class _RankPages extends StatefulWidget {
   const _RankPages({super.key, required this.child});
   final Widget child;
@@ -186,11 +186,12 @@ class _RankPagesState extends State<_RankPages> {
         m.viewportDimension > 0 &&
         m.maxScrollExtent.isFinite) {
       final span = m.maxScrollExtent - m.minScrollExtent;
-      // Each dot marks a leading card position. The last step can be shorter.
       final extent = math.min(_carouselExtent, m.viewportDimension);
-      final steps = (span / extent).ceil();
+      final steps = (span / extent).round();
       final offset = (m.pixels - m.minScrollExtent).clamp(0.0, span);
-      final lastMidpoint = ((steps - 1) * extent + span) / 2;
+      // Move the last boundary earlier only for a shortened final step.
+      final lastStop = math.min(span, steps * extent);
+      final lastMidpoint = ((steps - 1) * extent + lastStop) / 2;
       _pages.value = (
         offset >= lastMidpoint ? steps : (offset / extent).round(),
         steps + 1,

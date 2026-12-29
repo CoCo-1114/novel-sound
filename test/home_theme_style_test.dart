@@ -20,6 +20,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/expressive/expressive_button_group.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/home_feed_cache.dart';
+import 'package:fqapp/services/theme_package.dart' show ThemeColors;
 import 'package:fqapp/widgets/home/classic_home_tab_bar.dart';
 import 'package:fqapp/widgets/home/home_archive.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
@@ -478,6 +479,123 @@ void main() {
       expect(t.getRect(category), tile);
       expect(t.getRect(find.byKey(const Key('home_search_button'))), search);
       expect(rail, findsOneWidget);
+    },
+  );
+
+  testWidgets('expressive rank dots merge a one pixel tail on resize', (
+    t,
+  ) async {
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.binding.setSurfaceSize(const Size(320, 820));
+    await t.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.light,
+          style: AppThemeStyle.expressive,
+        ),
+        home: Scaffold(
+          body: ClassicHomeRankRail(
+            title: '榜单',
+            names: const ['热门'],
+            selectedIndex: 0,
+            books: [for (var i = 1; i <= 10; i++) _book(i)],
+            loading: false,
+            onSelect: (_) {},
+            onOpen: (_) {},
+            onMore: () {},
+          ),
+        ),
+      ),
+    );
+    AnimatedSmoothIndicator dots() =>
+        t.widget<AnimatedSmoothIndicator>(find.byType(AnimatedSmoothIndicator));
+    for (final (width, count) in [
+      (320.0, 9),
+      (319.0, 9),
+      (468.0, 8),
+      (467.0, 8),
+      (390.0, 9),
+    ]) {
+      await t.binding.setSurfaceSize(Size(width, 820));
+      await t.pumpAndSettle();
+      final position = t
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(M3ECarousel),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      expect(dots().count, count, reason: 'width $width');
+      for (final offset in [
+        position.maxScrollExtent - 2,
+        position.maxScrollExtent,
+      ]) {
+        position.jumpTo(offset);
+        await t.pumpAndSettle();
+        expect(
+          dots().activeIndex,
+          count - 1,
+          reason: 'width $width offset $offset',
+        );
+      }
+    }
+  });
+
+  testWidgets(
+    'expressive high contrast category icon uses the strongest contrast on dynamic surfaces',
+    (t) async {
+      for (final brightness in Brightness.values) {
+        for (final seed in [
+          Colors.pink.shade100,
+          Colors.yellow.shade100,
+          Colors.green.shade900,
+          Colors.grey,
+        ]) {
+          final scheme = ColorScheme.fromSeed(
+            seedColor: seed,
+            brightness: brightness,
+            dynamicSchemeVariant: DynamicSchemeVariant.vibrant,
+          );
+          await t.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.createTheme(
+                brightness,
+                style: AppThemeStyle.expressive,
+              ).copyWith(colorScheme: scheme),
+              home: MediaQuery(
+                data: const MediaQueryData(highContrast: true),
+                child: Scaffold(
+                  body: HomeHero(onSearch: () {}, onCategory: () {}),
+                ),
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
+          final category = find.byKey(const Key('home_category_button'));
+          final icon = t.widget<Icon>(
+            find.descendant(of: category, matching: find.byType(Icon)),
+          );
+          final background = scheme.surfaceContainerHighest;
+          final ratio = ThemeColors.contrast(icon.color!, background);
+          expect(ratio, greaterThanOrEqualTo(7));
+          expect(
+            ratio,
+            greaterThanOrEqualTo(
+              ThemeColors.contrast(Colors.black, background),
+            ),
+          );
+          expect(
+            ratio,
+            greaterThanOrEqualTo(
+              ThemeColors.contrast(Colors.white, background),
+            ),
+          );
+          expect(icon.size, 18);
+        }
+      }
     },
   );
 

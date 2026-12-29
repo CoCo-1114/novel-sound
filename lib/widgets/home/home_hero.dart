@@ -127,6 +127,12 @@ class _HomeHeroState extends State<HomeHero> {
         palette.isExpressive && !palette.eink && !palette.builtInExpressive;
     final contrast =
         palette.builtInExpressive && MediaQuery.highContrastOf(context);
+    // Pick the higher contrast of black and white on the actual dynamic fill.
+    final categoryInk = contrast
+        ? (palette.searchBar.computeLuminance() > 0.179
+              ? Colors.black
+              : Colors.white)
+        : palette.ink;
     // Borrow space from the outer insets for 48dp targets around 44dp surfaces.
     final extra = palette.builtInExpressive ? 2.0 : 0.0;
     final trailing = widget.onCategory == null ? 0.0 : extra;
@@ -232,7 +238,7 @@ class _HomeHeroState extends State<HomeHero> {
                             size: 18,
                             color: largeExpressive
                                 ? palette.onAccent
-                                : palette.ink,
+                                : categoryInk,
                           ),
                         ),
                       ),

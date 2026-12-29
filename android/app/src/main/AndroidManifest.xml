@@ -53,6 +53,9 @@
             android:name=".AiRequestService"
             android:exported="false"
             android:foregroundServiceType="dataSync"/>
+        <receiver
+            android:name=".LegadoCacheActionReceiver"
+            android:exported="false"/>
         <service
             android:name=".LegadoCacheService"
             android:exported="false"

@@ -72,3 +72,109 @@ class LegadoCacheTest {
         assertFalse(controls.accepts("cancel", old))
     }
 }
+
+class LegadoCacheLifecycleTest {
+    private class Host : LegadoCacheLifecycle.Host {
+        val events = mutableListOf<String>()
+        override fun start() { events.add("start") }
+        override fun stop() { events.add("stop") }
+        override fun showPaused() { events.add("paused") }
+        override fun removePaused() { events.add("removePaused") }
+        override fun render(immediate: Boolean) { events.add("render:$immediate") }
+    }
+
+    private val host = Host()
+    private val lifecycle = LegadoCacheLifecycle(host)
+
+    @Test
+    fun pausingAllWorkStopsTheDataSyncLeaseAndResumeRequestsAFreshOne() {
+        lifecycle.update(true, true)
+        assertEquals(listOf("removePaused", "start"), host.events)
+        assertTrue(lifecycle.started())
+        host.events.clear()
+
+        lifecycle.update(false, true)
+        assertEquals(listOf("stop", "paused"), host.events)
+        host.events.clear()
+        lifecycle.update(true, true)
+        assertEquals(listOf("removePaused", "start"), host.events)
+        assertTrue(lifecycle.started())
+    }
+
+    @Test
+    fun chapterUpdatesAndPartiallyPausedQueuesKeepTheCurrentLease() {
+        lifecycle.update(true, true)
+        assertTrue(lifecycle.started())
+        host.events.clear()
+        lifecycle.update(true, false)
+        lifecycle.update(true, true)
+        assertEquals(
+            listOf("render:false", "render:true"),
+            host.events,
+        )
+    }
+
+    @Test
+    fun pauseBeforeAndroidStartDeliveryKeepsOnlyTheNormalNotification() {
+        lifecycle.update(true, true)
+        host.events.clear()
+        lifecycle.update(false, true)
+        assertEquals(listOf("stop", "paused"), host.events)
+        // The service must first acknowledge the already accepted Android START,
+        // then immediately stop rather than retain a paused dataSync lease.
+        assertFalse(lifecycle.started())
+        host.events.clear()
+        lifecycle.update(true, true)
+        assertEquals(listOf("removePaused", "start"), host.events)
+    }
+
+    @Test
+    fun rapidPauseAndResumeReuseTheAcceptedStartWithoutDuplicateLaunches() {
+        lifecycle.update(true, true)
+        host.events.clear()
+        lifecycle.update(false, true)
+        lifecycle.update(true, true)
+        assertEquals(listOf("stop", "paused", "removePaused"), host.events)
+        assertTrue(lifecycle.started())
+        host.events.clear()
+        lifecycle.update(true, false)
+        assertEquals(listOf("render:false"), host.events)
+    }
+
+    @Test
+    fun cancellationClearsBothSurfacesAndALateStartCannotRetainTheLease() {
+        lifecycle.update(true, true)
+        host.events.clear()
+        lifecycle.clear()
+        assertEquals(listOf("stop", "removePaused"), host.events)
+        assertFalse(lifecycle.started())
+        host.events.clear()
+        lifecycle.update(true, true)
+        assertEquals(listOf("removePaused", "start"), host.events)
+        assertTrue(lifecycle.started())
+        host.events.clear()
+        lifecycle.update(false, true)
+        lifecycle.clear()
+        assertEquals(listOf("stop", "paused", "stop", "removePaused"), host.events)
+    }
+
+    @Test
+    fun replacementWorkBeforeALateStartUsesTheExistingLaunch() {
+        lifecycle.update(true, true)
+        lifecycle.clear()
+        host.events.clear()
+        lifecycle.update(true, true)
+        assertEquals(listOf("removePaused"), host.events)
+        assertTrue(lifecycle.started())
+    }
+
+    @Test
+    fun startupFailureAllowsAnExplicitRetryToRequestAnotherService() {
+        lifecycle.update(true, true)
+        lifecycle.startFailed()
+        assertFalse(lifecycle.started())
+        host.events.clear()
+        lifecycle.update(true, true)
+        assertEquals(listOf("removePaused", "start"), host.events)
+    }
+}

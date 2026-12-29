@@ -19,6 +19,7 @@ class LegadoCachePlugin : FlutterPlugin, ActivityAware, PluginRegistry.RequestPe
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         val context = binding.applicationContext
+        LegadoCacheService.initialize(context)
         channel = MethodChannel(binding.binaryMessenger, "fqapp/legado_cache")
         channel.setMethodCallHandler { call, result ->
             when (call.method) {

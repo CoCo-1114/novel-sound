@@ -17,6 +17,7 @@ import 'home_loading_indicator.dart';
 import 'home_media_card.dart';
 import 'home_shelf.dart';
 
+const double _carouselExtent = 148;
 const double _rankCardWidth = 100;
 const double _rankCoverHeight = 140;
 const double _rankCardGap = 12;
@@ -124,7 +125,7 @@ class ClassicHomeRankRail extends StatelessWidget {
                   type: M3ECarouselType.uncontained,
                   height: railHeight,
                   freeScroll: true,
-                  uncontainedItemExtent: 148,
+                  uncontainedItemExtent: _carouselExtent,
                   uncontainedShrinkExtent: 54,
                   itemPadding: const EdgeInsets.symmetric(horizontal: 4),
                   childElementBorderRadius: 22,
@@ -185,16 +186,15 @@ class _RankPagesState extends State<_RankPages> {
         m.viewportDimension > 0 &&
         m.maxScrollExtent.isFinite) {
       final span = m.maxScrollExtent - m.minScrollExtent;
-      final steps = (span / m.viewportDimension).ceil();
-      _pages.value = steps <= 0
-          ? (0, 1)
-          : (
-              ((m.pixels - m.minScrollExtent) / span * steps).round().clamp(
-                0,
-                steps,
-              ),
-              steps + 1,
-            );
+      // Each dot marks a leading card position. The last step can be shorter.
+      final extent = math.min(_carouselExtent, m.viewportDimension);
+      final steps = (span / extent).ceil();
+      final offset = (m.pixels - m.minScrollExtent).clamp(0.0, span);
+      final lastMidpoint = ((steps - 1) * extent + span) / 2;
+      _pages.value = (
+        offset >= lastMidpoint ? steps : (offset / extent).round(),
+        steps + 1,
+      );
     }
     return false;
   }
@@ -454,10 +454,10 @@ class _ExpressiveRankCover extends StatelessWidget {
                     end: Alignment.bottomCenter,
                     colors: [
                       Colors.transparent,
-                      Color(0x26000000),
-                      Color(0xED000000),
+                      Color(0xB8000000),
+                      Color(0xF5000000),
                     ],
-                    stops: [0, .36, 1],
+                    stops: [.25, .55, 1],
                   ),
           ),
         ),
@@ -509,9 +509,7 @@ class _ExpressiveRankCover extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: tonal
-                        ? const Color(0xFFDADADA)
-                        : const Color(0xFFECECEC),
+                    color: tonal ? const Color(0xFFDADADA) : Colors.white,
                     fontSize: tonal ? 11 : 12,
                     height: 1.2,
                   ),

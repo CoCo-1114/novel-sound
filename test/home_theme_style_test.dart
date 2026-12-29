@@ -307,39 +307,47 @@ void main() {
       await t.binding.setSurfaceSize(const Size(390, 820));
       addTearDown(() => t.binding.setSurfaceSize(null));
       var categories = 0;
+      var searches = 0;
       final opened = <String>[];
-      Future<void> mount({bool reduce = false, bool dark = false}) =>
-          t.pumpWidget(
-            MaterialApp(
-              theme: AppTheme.createTheme(
-                dark ? Brightness.dark : Brightness.light,
-                style: AppThemeStyle.expressive,
-              ),
-              home: MediaQuery(
-                data: MediaQueryData(
-                  size: const Size(390, 820),
-                  disableAnimations: reduce,
-                ),
-                child: Scaffold(
-                  body: Column(
-                    children: [
-                      HomeHero(onSearch: () {}, onCategory: () => categories++),
-                      ClassicHomeRankRail(
-                        title: '榜单',
-                        names: const ['热门', '完本'],
-                        selectedIndex: 0,
-                        books: [for (var i = 1; i <= 10; i++) _book(i)],
-                        loading: false,
-                        onSelect: (_) {},
-                        onOpen: (item) => opened.add(item.id),
-                        onMore: () {},
-                      ),
-                    ],
+      Future<void> mount({
+        bool reduce = false,
+        bool dark = false,
+        bool contrast = false,
+      }) => t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            dark ? Brightness.dark : Brightness.light,
+            style: AppThemeStyle.expressive,
+          ),
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: const Size(390, 820),
+              disableAnimations: reduce,
+              highContrast: contrast,
+            ),
+            child: Scaffold(
+              body: Column(
+                children: [
+                  HomeHero(
+                    onSearch: () => searches++,
+                    onCategory: () => categories++,
                   ),
-                ),
+                  ClassicHomeRankRail(
+                    title: '榜单',
+                    names: const ['热门', '完本'],
+                    selectedIndex: 0,
+                    books: [for (var i = 1; i <= 10; i++) _book(i)],
+                    loading: false,
+                    onSelect: (_) {},
+                    onOpen: (item) => opened.add(item.id),
+                    onMore: () {},
+                  ),
+                ],
               ),
             ),
-          );
+          ),
+        ),
+      );
       await mount();
       await t.pumpAndSettle();
       final board = t.element(find.text('热门'));
@@ -350,11 +358,31 @@ void main() {
       final search = t.getRect(find.byKey(const Key('home_search_button')));
       final category = find.byKey(const Key('home_category_button'));
       final tile = t.getRect(category);
-      expect(search.height, 44);
-      expect(tile.size, const Size.square(44));
+      expect(search.height, 48);
+      expect(t.getSize(find.byType(HomeHero)).height, 62);
+      Finder surface(Finder target) => find
+          .descendant(
+            of: target,
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is DecoratedBox &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration as BoxDecoration).border != null,
+            ),
+          )
+          .first;
+      final searchButton = find.byKey(const Key('home_search_button'));
+      final searchFace = t.getRect(surface(searchButton));
+      final categoryFace = t.getRect(surface(category));
+      expect(searchFace.height, 44);
+      expect(categoryFace.size, const Size.square(44));
+      expect(categoryFace.left - searchFace.right, 8);
+      expect(categoryFace.right, 374);
+      await t.tapAt(search.topCenter + const Offset(0, 1));
+      expect(searches, 1);
+      expect(tile.size, const Size.square(48));
       expect(tile.top, search.top);
-      expect(tile.left - search.right, 8);
-      await t.tap(category);
+      await t.tapAt(tile.centerRight - const Offset(1, 0));
       await t.pumpAndSettle();
       expect(categories, 1);
       final rail = find.byType(M3ECarousel);
@@ -363,6 +391,23 @@ void main() {
       await t.tapAt(t.getCenter(find.text('小说 1')));
       await t.pumpAndSettle();
       expect(opened, ['1']);
+      final position = t
+          .state<ScrollableState>(
+            find.descendant(of: rail, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      AnimatedSmoothIndicator indicator() => t.widget<AnimatedSmoothIndicator>(
+        find.byType(AnimatedSmoothIndicator),
+      );
+      position.jumpTo(148);
+      await t.pumpAndSettle();
+      expect(indicator().activeIndex, 1);
+      position.jumpTo(position.maxScrollExtent);
+      await t.pumpAndSettle();
+      expect(indicator().activeIndex, indicator().count - 1);
+      position.jumpTo(0);
+      await t.pumpAndSettle();
+      expect(indicator().activeIndex, 0);
       await t.drag(rail, const Offset(-240, 0));
       await t.pumpAndSettle();
       expect(
@@ -399,6 +444,35 @@ void main() {
       );
       await t.tap(category);
       expect(categories, 2);
+      await mount(contrast: true);
+      await t.pumpAndSettle();
+      expect(t.getRect(surface(category)), categoryFace);
+      expect(t.getRect(surface(searchButton)), searchFace);
+      for (final target in [category, searchButton]) {
+        final box =
+            t.widget<DecoratedBox>(surface(target)).decoration as BoxDecoration;
+        expect(
+          (box.border! as Border).top.color,
+          HomePalette.of(t.element(target)).ink,
+        );
+      }
+      final gradients = t
+          .widgetList<DecoratedBox>(
+            find.descendant(of: rail, matching: find.byType(DecoratedBox)),
+          )
+          .map((box) => box.decoration)
+          .whereType<BoxDecoration>()
+          .map((box) => box.gradient)
+          .whereType<LinearGradient>();
+      expect(
+        gradients.any(
+          (g) =>
+              g.colors.first == Colors.transparent &&
+              g.colors[1].a >= 0.7 &&
+              g.stops![1] <= 0.55,
+        ),
+        isTrue,
+      );
       await mount(dark: true);
       await t.pumpAndSettle();
       expect(t.getRect(category), tile);

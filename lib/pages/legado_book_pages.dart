@@ -26,6 +26,7 @@ import '../widgets/expressive/expressive_feedback.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/legado_cache_sheet.dart';
+import '../widgets/legado_search_failures.dart';
 import '../widgets/legado_search_scope.dart';
 import '../widgets/legado_switch_sheet.dart';
 import '../widgets/search/expressive_search.dart' show DetailedSearchSkeleton;
@@ -357,7 +358,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
             ),
           ),
         ),
-        if (check != null && !check.ok)
+        if (check != null && check.failed)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
             child: Container(
@@ -579,6 +580,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   bool _exactOnly = false;
   bool _searching = false;
   bool _hasSearched = false;
+  bool _cancelled = false;
   int _completed = 0;
   int _total = 0;
   int _failed = 0;
@@ -707,9 +709,16 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     _indices = const {};
   }
 
-  Future<void> _doSearch({bool retry = false}) async {
+  Future<void> _doSearch({
+    bool retryAll = false,
+    AggregatedNovelSearchFailure? retryFailure,
+  }) async {
     final kw = _ctrl.text.trim();
     if (kw.isEmpty || !mounted) return;
+    final retried = retryFailure == null
+        ? (retryAll ? _failures : null)
+        : [retryFailure];
+    final retry = retried != null;
     if (retry && (_searching || kw != _searchedQuery || _failures.isEmpty)) {
       return;
     }
@@ -723,6 +732,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     setState(() {
       _searching = true;
       _hasSearched = true;
+      _cancelled = false;
       _searchedQuery = kw;
       _highlightPattern = RegExp(
         RegExp.escape(kw),
@@ -754,7 +764,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       final response = await engine.search(
         kw,
         cancellation: cancellation,
-        onlyFailures: retry ? _failures : null,
+        onlyFailures: retried,
         parallelism: _parallelism,
         legadoOnly: group != null || src != null,
         includeLegado: (item) =>
@@ -776,7 +786,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
         if (retry) {
-          final previousTasks = _failures
+          final previousTasks = retried
               .where((item) => item.target?.id != null)
               .length;
           _completed = _total =
@@ -786,7 +796,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         } else {
           _replaceResults(response.entries);
         }
-        _failures = response.failures;
+        _failures = [
+          if (retryFailure != null)
+            ..._failures.where((item) => item != retryFailure),
+          ...response.failures,
+        ];
         _failed = _failures.length;
         _searching = false;
       });
@@ -832,6 +846,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     _cancellation?.cancel();
     ++_searchGeneration;
     setState(() {
+      _cancelled = _retryOriginalTotal == null;
       _restoreRetry();
       _searching = false;
     });
@@ -974,13 +989,20 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       );
     }
     return Center(
-      child: Text(
-        !_hasSearched
-            ? '搜索词已变化，请重新搜索'
-            : _exactOnly
-            ? '没有标题或作者与搜索词完全一致的结果'
-            : '未搜索到匹配书籍',
-        textAlign: TextAlign.center,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Text(
+          !_hasSearched
+              ? '搜索词已变化，请重新搜索'
+              : _cancelled
+              ? '搜索已取消，点击「搜索」重新查找'
+              : _results.isEmpty && _failures.isNotEmpty
+              ? '暂无结果，可查看失败来源后重试'
+              : _exactOnly
+              ? '没有标题或作者与搜索词完全一致的结果'
+              : '未搜索到匹配书籍',
+          textAlign: TextAlign.center,
+        ),
       ),
     );
   }
@@ -1108,51 +1130,10 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   }
 
   Future<void> _showFailures() async {
-    final failures = _failures;
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      builder: (context) => SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              title: Text('搜索失败的来源（${failures.length}）'),
-              trailing: IconButton(
-                tooltip: '关闭',
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close),
-              ),
-            ),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: failures.length,
-                itemBuilder: (context, index) {
-                  final failure = failures[index];
-                  final id = failure.target?.id;
-                  final host =
-                      failure.target?.provider == NovelSearchProvider.legado &&
-                          id != null
-                      ? Uri.tryParse(id)?.host
-                      : null;
-                  return ListTile(
-                    title: Text(failure.sourceLabel),
-                    subtitle: Text(
-                      [
-                        if (host != null && host.isNotEmpty) host,
-                        failure.message,
-                      ].join('\n'),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+    final generation = _searchGeneration;
+    final selected = await showNovelSearchFailures(context, _failures);
+    if (!mounted || generation != _searchGeneration || selected == null) return;
+    await _doSearch(retryFailure: selected);
   }
 
   Widget _buildResults(BuildContext context) {
@@ -1347,7 +1328,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                   ),
                   if (_failures.any((item) => item.target != null))
                     TextButton.icon(
-                      onPressed: () => _doSearch(retry: true),
+                      onPressed: () => _doSearch(retryAll: true),
                       icon: const Icon(Icons.refresh, size: 18),
                       label: const Text('仅重试失败项'),
                     ),

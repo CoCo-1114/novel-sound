@@ -18,6 +18,7 @@ import '../services/library_store.dart';
 import '../services/reader_history.dart';
 import '../services/reader_source_anchor.dart';
 import '../services/shelf_store.dart';
+import 'legado_search_failures.dart';
 
 Future<void> switchLegadoShelfBook(BuildContext context, MediaItem item) async {
   final book = await LegadoReaderBridge.loadRememberedBook(item.id);
@@ -375,10 +376,12 @@ class _SwitchSheet extends StatefulWidget {
 class _SwitchSheetState extends State<_SwitchSheet> {
   final matches = <String, LegadoBookItem>{};
   final _stats = <String, LegadoCandidateStats>{};
-  final _failed = <String>{};
+  final _failed = <String, String>{};
+  List<AggregatedNovelSearchFailure> _searchFailures = const [];
   Map<String, int> _scores = {};
   LegadoSwitchSort _sort = LegadoSwitchSort.score;
   bool _measuring = false;
+  int _inspectionTotal = 0, _inspected = 0;
   AggregatedNovelSearchCancellation? _cancel;
   bool _loading = true, _saving = false;
   String? _error;
@@ -459,7 +462,16 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     super.dispose();
   }
 
-  Future<void> _load({bool refresh = false}) async {
+  Future<void> _showFailures() async {
+    final selected = await showNovelSearchFailures(context, _searchFailures);
+    if (selected == null || !mounted || _saving || _loading) return;
+    await _load(refresh: true, retryFailure: selected);
+  }
+
+  Future<void> _load({
+    bool refresh = false,
+    AggregatedNovelSearchFailure? retryFailure,
+  }) async {
     final current = widget.book;
     _stopDiscovery();
     setState(() {
@@ -488,6 +500,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       final response = await widget.search.search(
         current.name,
         legadoOnly: true,
+        onlyFailures: retryFailure == null ? null : [retryFailure],
         includeLegado: LegadoCandidates.readable,
         cancellation: token,
         onProgress: (done, total, rows, failed) {
@@ -511,6 +524,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
               }
               fresh[id] = item;
               matches[id] = item;
+              _stats.remove(id);
+              _failed.remove(id);
             }
             _found = fresh.length;
           });
@@ -521,32 +536,43 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         (item) => LegadoCandidates.sameWork(current, item),
       );
       if (verified) {
-        if (!token.isCancelled && response.failures.isEmpty) {
+        if (retryFailure == null &&
+            !token.isCancelled &&
+            response.failures.isEmpty) {
           matches
             ..clear()
             ..addAll(fresh);
           await LegadoCandidates.save(current, fresh.values);
         } else {
-          // Cancellation also completes search(). Merge once with the latest
-          // cache, since a background search can have added other editions.
+          // A partial refresh (including single-source retries) must merge
+          // with editions that arrived in the background.
           final saved = await LegadoCandidates.load(current);
           if (!identical(token, _cancel)) return;
           await LegadoCandidates.save(current, fresh.values, previous: saved);
         }
       }
       if (!mounted || token.isCancelled) return;
-      if (response.failures.isNotEmpty) {
-        _error = '有 ${response.failures.length} 个来源未响应，请稍后刷新';
-      } else if (refresh && hadPrevious && !verified) {
+      _searchFailures = [
+        if (retryFailure != null)
+          ..._searchFailures.where((item) => item != retryFailure),
+        ...response.failures,
+      ];
+      if (_searchFailures.isEmpty && refresh && hadPrevious && !verified) {
         _error = fresh.isEmpty ? '本次未找到匹配书源，已保留上次结果' : '新候选作者未核实，已保留上次结果';
       }
     } catch (e) {
-      if (mounted && !token.isCancelled) _error = '查找书源失败，$e';
+      if (mounted && !token.isCancelled) {
+        _error = '查找书源失败，${novelSourceError(e)}';
+      }
     } finally {
       if (mounted && !token.isCancelled) {
         setState(() => _loading = false);
         unawaited(_refreshInventory());
-        unawaited(_measure(token, refresh: refresh));
+        if (retryFailure == null) {
+          _failed.clear();
+          _stats.clear();
+        }
+        if (!_saving) unawaited(_measure(token, refresh: refresh));
       }
     }
   }
@@ -556,19 +582,28 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     required bool refresh,
   }) async {
     bool current() => mounted && !token.isCancelled;
-    final pending = _choices.values
+    final eligible = _choices.values
         .where(
           (item) =>
               _enabled(item) && !LegadoCandidates.conflicts(widget.book, item),
         )
-        .toList()
-        .iterator;
+        .toList();
+    final pending = eligible
+        .where(
+          (item) =>
+              !_stats.containsKey(item.scopedBookId) &&
+              !_failed.containsKey(item.scopedBookId),
+        )
+        .toList();
+    final queue = pending.iterator;
     setState(() {
       _measuring = true;
-      _failed.clear();
-      _stats.clear();
+      _inspectionTotal = eligible.length;
+      _inspected = eligible.length - pending.length;
     });
     Future<void> currentEdition() async {
+      final id = widget.book.scopedBookId;
+      if (_stats.containsKey(id) || _failed.containsKey(id)) return;
       try {
         final stats = await widget.service.currentStats(
           widget.source,
@@ -577,17 +612,17 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         );
         if (!current() || stats == null) return;
         setState(() {
-          _stats[widget.book.scopedBookId] = stats;
+          _stats[id] = stats;
         });
-      } catch (_) {
+      } catch (error) {
         // No directory on disk. The saved edition may still have a latest title.
-        if (current()) setState(() => _failed.add(widget.book.scopedBookId));
+        if (current()) setState(() => _failed[id] = novelSourceError(error));
       }
     }
 
     Future<void> worker() async {
-      while (current() && pending.moveNext()) {
-        final item = pending.current;
+      while (current() && queue.moveNext()) {
+        final item = queue.current;
         final id = item.scopedBookId;
         try {
           final stats = await widget.service.inspect(
@@ -595,10 +630,13 @@ class _SwitchSheetState extends State<_SwitchSheet> {
             isCurrent: current,
             refresh: refresh,
           );
-          if (current()) setState(() => _stats[id] = stats);
-        } catch (_) {
-          if (current()) setState(() => _failed.add(id));
+          if (!current()) return;
+          _stats[id] = stats;
+        } catch (error) {
+          if (!current()) return;
+          _failed[id] = novelSourceError(error);
         }
+        setState(() => _inspected++);
       }
     }
 
@@ -614,6 +652,13 @@ class _SwitchSheetState extends State<_SwitchSheet> {
     } catch (error) {
       if (mounted) setState(() => _error = '保存评分失败，$error');
     }
+  }
+
+  void _retryDirectory(String id) {
+    if (_saving || _loading || _measuring || !_failed.containsKey(id)) return;
+    _failed.remove(id);
+    final token = _cancel = AggregatedNovelSearchCancellation();
+    unawaited(_measure(token, refresh: true));
   }
 
   Future<void> _clearEdition(LegadoBookItem item) async {
@@ -716,10 +761,13 @@ class _SwitchSheetState extends State<_SwitchSheet> {
 
   Future<void> _select(LegadoBookItem candidate) async {
     if (_saving) return;
-    _stopDiscovery();
+    final resume = _loading || _measuring;
+    // Keep streaming search results while the trial covers the sheet. Pause
+    // directory probes to give the reader's foreground request priority.
+    if (_measuring) _stopDiscovery();
+    var committed = false;
     setState(() {
       _saving = true;
-      _loading = false;
       _measuring = false;
       _error = null;
     });
@@ -780,6 +828,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         target,
         expectedProgress: prior,
       );
+      committed = true;
       if (mounted) Navigator.pop(context, target);
     } catch (e) {
       if (mounted) {
@@ -787,7 +836,16 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         setState(() => _error = '换源未完成，$reason');
       }
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() => _saving = false);
+        if (resume &&
+            !_loading &&
+            !committed &&
+            ModalRoute.isCurrentOf(context) == true) {
+          final token = _cancel = AggregatedNovelSearchCancellation();
+          unawaited(_measure(token, refresh: false));
+        }
+      }
     }
   }
 
@@ -807,11 +865,104 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       choices.remove(previous);
       choices.insert(0, previous);
     }
-    final inspected = _measuring
-        ? candidates.keys
-              .where((id) => _stats.containsKey(id) || _failed.contains(id))
-              .length
-        : 0;
+    final showEmpty =
+        choices.isEmpty &&
+        !_loading &&
+        !_saving &&
+        _error == null &&
+        _searchFailures.isEmpty;
+    final header = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          title: Text(
+            '换源 · ${book.name}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            _saving
+                ? '正在校验目标章节…'
+                : _loading
+                ? '正在搜索 $_completed/$_total · 本次匹配 $_found 个'
+                : '${choices.length} 个候选来源',
+          ),
+          trailing: IconButton(
+            tooltip: '刷新书源列表',
+            icon: const Icon(Icons.refresh),
+            onPressed: _loading || _saving ? null : () => _load(refresh: true),
+          ),
+        ),
+        if ((_loading || _saving) && ModalRoute.isCurrentOf(context) == true)
+          LinearProgressIndicator(
+            value: _saving || _total == 0 ? null : _completed / _total,
+          ),
+        if (choices.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _measuring
+                        ? '目录检测 $_inspected/$_inspectionTotal'
+                        : '目录响应耗时',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                PopupMenuButton<LegadoSwitchSort>(
+                  key: const ValueKey('legado-switch-sort'),
+                  tooltip: '换源排序',
+                  enabled: !_saving,
+                  initialValue: _sort,
+                  onSelected: (value) => setState(() => _sort = value),
+                  itemBuilder: (_) => [
+                    for (final mode in LegadoSwitchSort.values)
+                      CheckedPopupMenuItem(
+                        value: mode,
+                        checked: _sort == mode,
+                        child: Text(mode.label),
+                      ),
+                  ],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_sort.label),
+                        const Icon(Icons.arrow_drop_down),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              _error!,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        if (!_loading && _searchFailures.isNotEmpty)
+          TextButton.icon(
+            onPressed: _saving ? null : _showFailures,
+            icon: const Icon(Icons.info_outline, size: 18),
+            label: Text('${_searchFailures.length} 个来源未响应 · 查看并重试'),
+          ),
+      ],
+    );
+    // In landscape or at large text sizes the alerts and sort controls
+    // should scroll with the list, leaving every candidate reachable.
+    final scrollHeader =
+        MediaQuery.sizeOf(context).height <
+        MediaQuery.textScalerOf(context).scale(390);
     return PopScope(
       canPop: !_saving,
       onPopInvokedWithResult: (popped, _) {
@@ -822,92 +973,29 @@ class _SwitchSheetState extends State<_SwitchSheet> {
           heightFactor: 0.72,
           child: Column(
             children: [
-              ListTile(
-                title: Text(
-                  '换源 · ${book.name}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  _saving
-                      ? '正在校验目标章节…'
-                      : _loading
-                      ? '正在搜索 $_completed/$_total · 本次匹配 $_found 个'
-                      : '${choices.length} 个候选来源',
-                ),
-                trailing: IconButton(
-                  tooltip: '刷新书源列表',
-                  icon: const Icon(Icons.refresh),
-                  onPressed: _loading || _saving
-                      ? null
-                      : () => _load(refresh: true),
-                ),
-              ),
-              if ((_loading || _saving) &&
-                  ModalRoute.isCurrentOf(context) == true)
-                LinearProgressIndicator(
-                  value: _saving || _total == 0 ? null : _completed / _total,
-                ),
-              if (choices.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _measuring
-                              ? '目录检测 $inspected/${choices.length}'
-                              : '目录响应耗时',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      PopupMenuButton<LegadoSwitchSort>(
-                        key: const ValueKey('legado-switch-sort'),
-                        tooltip: '换源排序',
-                        enabled: !_saving,
-                        initialValue: _sort,
-                        onSelected: (value) => setState(() => _sort = value),
-                        itemBuilder: (_) => [
-                          for (final mode in LegadoSwitchSort.values)
-                            CheckedPopupMenuItem(
-                              value: mode,
-                              checked: _sort == mode,
-                              child: Text(mode.label),
-                            ),
-                        ],
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(_sort.label),
-                              const Icon(Icons.arrow_drop_down),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Text(
-                    _error!,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
+              if (!scrollHeader) header,
               Expanded(
                 child: ListView.builder(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  itemCount: choices.length + 1,
-                  itemBuilder: (ctx, i) {
+                  itemCount:
+                      choices.length +
+                      1 +
+                      (showEmpty ? 1 : 0) +
+                      (scrollHeader ? 1 : 0),
+                  itemBuilder: (ctx, index) {
+                    if (scrollHeader && index == 0) return header;
+                    final i = scrollHeader ? index - 1 : index;
+                    if (i > choices.length) {
+                      return Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          _total == 0
+                              ? '暂无其他可用版本，请启用支持搜索、目录和正文的文本书源。'
+                              : '已搜索 $_total 个来源，未找到《${book.name}》的其他版本。',
+                          textAlign: TextAlign.center,
+                        ),
+                      );
+                    }
                     final item = i == 0 ? book : choices[i - 1];
                     final colors = Theme.of(ctx).colorScheme;
                     final uncertain =
@@ -934,8 +1022,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                         elapsed == 0 ? '<1 ms' : '$elapsed ms'
                       else if (stats != null && i > 0)
                         '目录缓存'
-                      else if (_failed.contains(item.scopedBookId))
-                        '目录检测失败'
+                      else if (_failed[id] case final reason?)
+                        '目录检测失败：$reason'
                       else if (enabled && _measuring)
                         '检测中…',
                     ].join(' · ');
@@ -972,6 +1060,14 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           if (details.isNotEmpty) Text(details),
+                          if (enabled && _failed.containsKey(id))
+                            TextButton(
+                              key: ValueKey('switch-retry-directory-$id'),
+                              onPressed: _saving || _loading || _measuring
+                                  ? null
+                                  : () => _retryDirectory(id),
+                              child: const Text('重试目录'),
+                            ),
                           if (cached != null)
                             Wrap(
                               crossAxisAlignment: WrapCrossAlignment.center,
@@ -1033,11 +1129,6 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                   },
                 ),
               ),
-              if (!_loading && !_saving && choices.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(20),
-                  child: Text('暂无其他可用版本，请启用支持搜索、目录和正文的文本书源。'),
-                ),
             ],
           ),
         ),

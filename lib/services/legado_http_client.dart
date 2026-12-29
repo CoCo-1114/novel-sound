@@ -502,14 +502,16 @@ class LegadoHttpClient {
     bool deferStatusCheck = false,
   }) async {
     final webView = spec.useWebView && source != null;
-    if (bookStage == null ||
-        !const {'GET', 'HEAD', 'POST'}.contains(spec.method) ||
-        webView) {
+    final version = source == null
+        ? null
+        : _store.sessionVersion(source.sourceKey);
+    if (!const {'GET', 'HEAD', 'POST'}.contains(spec.method) || webView) {
       final response = await _sendOnce(
         spec,
         source,
         timeout,
-        followRedirects: true,
+        version: version,
+        followRedirects: source == null,
       );
       if (bookStage != null && !deferStatusCheck) {
         checkStatus(response, bookStage, webView: webView);
@@ -525,7 +527,8 @@ class LegadoHttpClient {
     var sameOrigin = true;
     // Normal reads have one header timeout across the redirect chain.
     // Explicit retries keep their configured per-attempt timeout.
-    final readTimer = spec.method != 'POST' && spec.retry == 0
+    final readTimer =
+        bookStage != null && spec.method != 'POST' && spec.retry == 0
         ? Stopwatch()
         : null;
     final seen = <(String, Uri)>{};
@@ -536,6 +539,7 @@ class LegadoHttpClient {
         current,
         source,
         timeout,
+        version: version,
         followRedirects: false,
         redirected: hop != 0,
         allowSourceHeaders: sameOrigin,
@@ -543,19 +547,30 @@ class LegadoHttpClient {
       );
       final status = response.statusCode;
       if (status < 300 || status >= 400) {
-        if (!deferStatusCheck) checkStatus(response, bookStage);
+        if (bookStage != null && !deferStatusCheck) {
+          checkStatus(response, bookStage);
+        }
         return response;
       }
-      final prefix = '$bookStage失败（HTTP $status）';
+      final prefix = '${bookStage ?? '脚本请求'}失败（HTTP $status）';
       final canFollow = current.method == 'POST'
           ? const {301, 302, 303}.contains(status)
           : const {301, 302, 303, 307, 308}.contains(status);
+      // Keep raw non-redirect statuses (e.g. 304) and POST responses
+      // available to scripts. Like IOClient, only follow a script POST on 303.
+      if (bookStage == null &&
+          (!canFollow || (current.method == 'POST' && status != 303))) {
+        return response;
+      }
       if (!canFollow) throw StateError('$prefix，无法自动完成该跳转');
       if (hop >= 5) throw StateError('$prefix，跳转次数超过 5 次');
-      final location =
-          (response.headers['location'] ?? response.headers['Location'])
-              ?.trim();
+      final location = response.headers.entries
+          .where((entry) => entry.key.toLowerCase() == 'location')
+          .firstOrNull
+          ?.value
+          .trim();
       if (location == null || location.isEmpty) {
+        if (bookStage == null) return response;
         throw StateError('$prefix，缺少跳转地址');
       }
       final Uri target;
@@ -622,6 +637,7 @@ class LegadoHttpClient {
     LegadoBookSource? source,
     Duration timeout, {
     required bool followRedirects,
+    required int? version,
     bool redirected = false,
     bool allowSourceHeaders = true,
     Stopwatch? readTimer,
@@ -649,6 +665,7 @@ class LegadoHttpClient {
           source,
           timeout,
           followRedirects: followRedirects,
+          version: version,
           redirected: redirected,
           allowSourceHeaders: allowSourceHeaders,
           readTimer: readTimer,
@@ -679,6 +696,7 @@ class LegadoHttpClient {
     LegadoBookSource? source,
     Duration timeout, {
     required bool followRedirects,
+    required int? version,
     bool redirected = false,
     required bool allowSourceHeaders,
     required Stopwatch? readTimer,
@@ -729,6 +747,9 @@ class LegadoHttpClient {
     }
 
     probe?.check();
+    if (source != null && version != _store.sessionVersion(source.sourceKey)) {
+      throw StateError('书源「${source.bookSourceName}」登录状态已清除，请重新请求');
+    }
     if (spec.useWebView && source != null) {
       final wv = await LegadoWebViewClient.fetch(
         source: source,
@@ -826,16 +847,15 @@ class LegadoHttpClient {
     probe?.check();
     final respHeaders = <String, String>{...streamed.headers};
 
-    if (useSourceState && source.enabledCookieJar) {
+    if (useSourceState &&
+        source.enabledCookieJar &&
+        version == _store.sessionVersion(source.sourceKey)) {
       // package:http joins multiple Set-Cookie fields with commas. Its
       // splitter handles the comma inside an Expires date correctly.
       final setCookie = streamed.headersSplitValues['set-cookie'];
       if (setCookie != null && setCookie.isNotEmpty) {
         try {
-          await _store.mergeCookiesFromHeader(
-            source.sourceKey,
-            setCookie.map((c) => c.split(';').first).join('; '),
-          );
+          await _store.applySetCookies(source.sourceKey, setCookie);
         } catch (_) {
           // Cookie persistence failure must not discard a successful HTTP response.
         }

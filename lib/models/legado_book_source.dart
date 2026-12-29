@@ -720,6 +720,7 @@ class LegadoContentRule {
   const LegadoContentRule({
     this.extraFields = const {},
     this.content = '',
+    this.subContent = '',
     this.title = '',
     this.nextContentUrl = '',
     this.webJs = '',
@@ -731,6 +732,7 @@ class LegadoContentRule {
 
   final Map<String, dynamic> extraFields;
   final String content;
+  final String subContent;
   final String title;
   final String nextContentUrl;
   final String webJs;
@@ -745,6 +747,7 @@ class LegadoContentRule {
       LegadoContentRule(
         extraFields: _extraRuleFields(j, const {
           'content',
+          'subContent',
           'title',
           'nextContentUrl',
           'webJs',
@@ -754,6 +757,7 @@ class LegadoContentRule {
           'payAction',
         }),
         content: _s(j['content']),
+        subContent: _s(j['subContent']),
         title: _s(j['title']),
         nextContentUrl: _s(j['nextContentUrl']),
         webJs: _s(j['webJs']),
@@ -766,6 +770,7 @@ class LegadoContentRule {
   Map<String, dynamic> toJson() => {
     ...extraFields,
     if (content.isNotEmpty) 'content': content,
+    if (subContent.isNotEmpty) 'subContent': subContent,
     if (title.isNotEmpty) 'title': title,
     if (nextContentUrl.isNotEmpty) 'nextContentUrl': nextContentUrl,
     if (webJs.isNotEmpty) 'webJs': webJs,
@@ -782,6 +787,7 @@ class LegadoSourceCheckResult {
     required this.sourceUrl,
     required this.ok,
     required this.elapsedMs,
+    this.searchHitCount,
     this.stage = '',
     this.message = '',
     this.checkedAtMs = 0,
@@ -792,6 +798,14 @@ class LegadoSourceCheckResult {
   final String sourceUrl;
   final bool ok;
   final int elapsedMs;
+
+  /// For a search-only check, zero means the request completed with no
+  /// matches. Errors and multi-stage checks have no standalone hit count.
+  final int? searchHitCount;
+
+  /// An empty search doesn't establish that the source is broken.
+  bool get failed => !ok && searchHitCount != 0;
+
   final String stage;
   final String message;
   final int checkedAtMs;

@@ -16,16 +16,18 @@ import 'legado_js_engine.dart';
 class LegadoRuleEngine {
   LegadoRuleEngine({required LegadoJsEngine jsEngine}) : _js = jsEngine {
     _js.attachRuleCallbacks(
-      queryString: (rule, content, baseUrl, isUrl) => evalStringSync(
+      queryString: (rule, content, ctx, isUrl) => evalStringSync(
         rule,
         content: content,
-        baseUrl: baseUrl,
+        baseUrl: ctx.baseUrl,
+        ctx: ctx,
         isUrl: isUrl,
       ),
-      queryList: (rule, content, baseUrl, isUrl) => evalStringListSync(
+      queryList: (rule, content, ctx, isUrl) => evalStringListSync(
         rule,
         content: content,
-        baseUrl: baseUrl,
+        baseUrl: ctx.baseUrl,
+        ctx: ctx,
         isUrl: isUrl,
       ),
       queryElements: (rule, content, baseUrl) =>
@@ -55,6 +57,16 @@ class LegadoRuleEngine {
     r'@put:\{((?:[^"}]|"(?:\\.|[^"\\])*")*)\}',
     caseSensitive: false,
   );
+  static final _getRulePattern = RegExp(
+    r'@get:\{([^{}]+)\}',
+    caseSensitive: false,
+  );
+
+  static String _expandGets(String text, String Function(String) lookup) =>
+      text.contains('@')
+      ? text.replaceAllMapped(_getRulePattern, (m) => lookup(m[1]!.trim()))
+      : text;
+
   static final _captureRef = RegExp(r'\$(\d{1,2})');
   static final _containsText = RegExp(
     r':contains\(([^()]*)\)$',
@@ -187,6 +199,7 @@ class LegadoRuleEngine {
     String rawRule, {
     required dynamic content,
     required LegadoJsContext ctx,
+    Object? ruleContent,
     bool isUrl = false,
   }) async {
     final trimmed = rawRule.trim();
@@ -194,7 +207,7 @@ class LegadoRuleEngine {
 
     if (_simpleJsonPathPattern.hasMatch(trimmed)) {
       final rawJson = content is String ? content : jsonEncode(content);
-      final values = _evalJsonPath(rawJson, trimmed, asElements: false);
+      final values = _evalJsonPath(rawJson, trimmed, asElements: true);
       var out = _scalar(values, isUrl).trim();
       if (isUrl && out.isNotEmpty) {
         out = LegadoHttpClient.resolveUrl(ctx.baseUrl, out);
@@ -226,12 +239,12 @@ class LegadoRuleEngine {
               rule,
               content: current?.toString() ?? '',
               baseUrl: ctx.baseUrl,
-              variables: ctx.variables,
+              ctx: ctx,
             );
             return val.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
           });
         }
-        current = await _evalRuleScript(jsCode, ctx, content);
+        current = await _evalRuleScript(jsCode, ctx, ruleContent ?? content);
       } else if (seg.text.contains('{{') &&
           seg.text.contains('}}') &&
           !_hasTitleSuffix(seg.text)) {
@@ -239,8 +252,10 @@ class LegadoRuleEngine {
           seg.text,
           content: current,
           ctx: ctx,
+          ruleContent: ruleContent ?? content,
         );
       } else {
+        final nextIsJs = i + 1 < segments.length && segments[i + 1].isJs;
         final list = _evalStringListNoJs(
           seg.text,
           current,
@@ -248,9 +263,9 @@ class LegadoRuleEngine {
           ctx.variables,
           variable: ctx.getVariable,
           chapterTitle: ctx.chapterTitle,
+          flattenJson: !nextIsJs,
           isUrl: isUrl && i == segments.length - 1,
         );
-        final nextIsJs = i + 1 < segments.length && segments[i + 1].isJs;
         current = (nextIsJs && (list.length > 1 || seg.text.contains('&&')))
             ? list
             : _scalar(list, isUrl && i == segments.length - 1);
@@ -322,6 +337,7 @@ class LegadoRuleEngine {
     List<String> out;
     if (current is List) {
       out = current
+          .where((e) => e != null)
           .map((e) => e.toString().trim())
           .where((s) => s.isNotEmpty)
           .toList();
@@ -340,6 +356,7 @@ class LegadoRuleEngine {
       return out
           .map((u) => LegadoHttpClient.resolveUrl(ctx.baseUrl, u))
           .where((u) => u.isNotEmpty)
+          .toSet()
           .toList(growable: false);
     }
     return out;
@@ -351,6 +368,7 @@ class LegadoRuleEngine {
     required String content,
     required String baseUrl,
     Map<String, String> variables = const {},
+    LegadoJsContext? ctx,
     bool isUrl = false,
   }) {
     final list = evalStringListSync(
@@ -358,6 +376,7 @@ class LegadoRuleEngine {
       content: content,
       baseUrl: baseUrl,
       variables: variables,
+      ctx: ctx,
       isUrl: isUrl,
     );
     final joined = _scalar(list, isUrl).trim();
@@ -372,6 +391,7 @@ class LegadoRuleEngine {
     required String content,
     required String baseUrl,
     Map<String, String> variables = const {},
+    LegadoJsContext? ctx,
     bool isUrl = false,
   }) {
     return _evalStringListNoJs(
@@ -379,6 +399,8 @@ class LegadoRuleEngine {
       content,
       baseUrl,
       variables,
+      variable: ctx?.getVariable,
+      chapterTitle: ctx?.chapterTitle,
       isUrl: isUrl,
     );
   }
@@ -416,6 +438,7 @@ class LegadoRuleEngine {
     String template, {
     required dynamic content,
     required LegadoJsContext ctx,
+    Object? ruleContent,
   }) async {
     // replaceRegex runs on the assembled chapter. A dynamic value in its
     // suffix must not turn the rule itself into the returned chapter text.
@@ -426,34 +449,41 @@ class LegadoRuleEngine {
       );
       final text = content?.toString() ?? '';
       if (op == null) return text;
-      final pattern = await _interpolate(op.pattern, content, ctx);
+      final pattern = await _interpolate(op.pattern, content, ctx, ruleContent);
       if (pattern.isEmpty) return text;
       return _applyRegexOp(
         text,
         _RegexOp(
           pattern: pattern,
-          replacement: await _interpolate(op.replacement, content, ctx),
+          replacement: await _interpolate(
+            op.replacement,
+            content,
+            ctx,
+            ruleContent,
+          ),
           firstOnly: op.firstOnly,
           chapterTitle: op.chapterTitle,
         ),
       );
     }
-    return _interpolate(template, content, ctx);
+    return _interpolate(template, content, ctx, ruleContent);
   }
 
   Future<String> _interpolate(
     String template,
     dynamic content,
     LegadoJsContext ctx,
+    Object? ruleContent,
   ) async {
+    String variables(String text) => _expandGets(text, ctx.getVariable);
     final matches = _templateBracePattern
         .allMatches(template)
         .toList(growable: false);
-    if (matches.isEmpty) return template;
+    if (matches.isEmpty) return variables(template);
     final sb = StringBuffer();
     var last = 0;
     for (final m in matches) {
-      sb.write(template.substring(last, m.start));
+      sb.write(variables(template.substring(last, m.start)));
       final inner = (m.group(1) ?? '').trim();
       String replacement;
       if (inner.startsWith('@get:')) {
@@ -487,13 +517,17 @@ class LegadoRuleEngine {
         replacement = ctx.chapterTitle;
       } else {
         ctx.result = content;
-        final val = await _js.eval(inner, ctx, ruleContent: content);
+        final val = await _js.eval(
+          inner,
+          ctx,
+          ruleContent: ruleContent ?? content,
+        );
         replacement = val?.toString() ?? '';
       }
       sb.write(replacement);
       last = m.end;
     }
-    sb.write(template.substring(last));
+    sb.write(variables(template.substring(last)));
     return sb.toString();
   }
 
@@ -722,26 +756,21 @@ class LegadoRuleEngine {
     Map<String, String> variables, {
     String Function(String)? variable,
     String? chapterTitle,
+    bool flattenJson = true,
     bool isUrl = false,
   }) {
     final r = rule.trim();
     if (r.isEmpty) return const [];
 
+    String lookup(String key) => variable?.call(key) ?? variables[key] ?? '';
     return _combine<String>(r, (part) {
-      if (part.startsWith('@get:')) {
-        final key = part
-            .substring(5)
-            .trim()
-            .replaceAll('{', '')
-            .replaceAll('}', '');
-        final val = variable?.call(key) ?? variables[key] ?? '';
-        return val.isEmpty ? const [] : [val];
-      }
       return _evalStringListSingle(
         _normalizeMode(part),
         content,
         baseUrl,
+        lookup: lookup,
         chapterTitle: chapterTitle,
+        flattenJson: flattenJson,
         isUrl: isUrl,
       );
     });
@@ -751,7 +780,9 @@ class LegadoRuleEngine {
     String rule,
     dynamic content,
     String baseUrl, {
+    required String Function(String) lookup,
     String? chapterTitle,
+    required bool flattenJson,
     bool isUrl = false,
   }) {
     final r = rule.trim();
@@ -760,6 +791,7 @@ class LegadoRuleEngine {
     final (mainRule, regexOp) = _splitRegexSuffix(
       r,
       chapterTitle: chapterTitle,
+      lookup: lookup,
     );
     final groups = content is List<String> ? content : null;
     final rawStr =
@@ -769,6 +801,14 @@ class LegadoRuleEngine {
     List<String> rawValues;
     if (mainRule.isEmpty) {
       rawValues = [rawStr];
+    } else if (mainRule.contains('@') && _getRulePattern.hasMatch(mainRule)) {
+      // AnalyzeRule treats a selector containing @get:{...} as a literal
+      // template. Split operators before inserting the stored values.
+      final value = _expandGets(mainRule, lookup);
+      rawValues = value.isEmpty ? const [] : [value];
+    } else if (mainRule.startsWith('@get:')) {
+      final value = lookup(mainRule.substring(5).trim());
+      rawValues = value.isEmpty ? const [] : [value];
     } else if (groups != null && _captureRef.hasMatch(mainRule)) {
       // Only expand the selector here. Backreferences in a ## replacement
       // belong to that replacement's own match.
@@ -803,14 +843,18 @@ class LegadoRuleEngine {
       final normalized = expr.startsWith(r'$') ? expr : '\$.$expr';
       // Pagination rules can point at the array itself (`$.pages`) as well
       // as its elements (`$.pages[*]`). Resolve every URL independently.
-      rawValues = _evalJsonPath(rawStr, normalized, asElements: isUrl);
+      rawValues = _evalJsonPath(rawStr, normalized, asElements: flattenJson);
     } else if (mainRule.startsWith('/') || mainRule.startsWith('@XPath:')) {
       final expr = mainRule.startsWith('@XPath:')
           ? mainRule.substring(7).trim()
           : mainRule;
       rawValues = _evalXPath(rawStr, expr, asElements: false);
     } else if (_looksLikeJsonKey(rawStr, mainRule)) {
-      rawValues = _evalJsonPath(rawStr, '\$.$mainRule', asElements: false);
+      rawValues = _evalJsonPath(
+        rawStr,
+        '\$.$mainRule',
+        asElements: flattenJson,
+      );
     } else {
       final cssBody = mainRule.startsWith('@css:')
           ? mainRule.substring(5).trim()
@@ -1428,6 +1472,7 @@ class LegadoRuleEngine {
   static (String mainRule, _RegexOp? op) _splitRegexSuffix(
     String rule, {
     String? chapterTitle,
+    String Function(String)? lookup,
   }) {
     final idx = rule.indexOf('##');
     if (idx < 0) return (rule, null);
@@ -1446,6 +1491,11 @@ class LegadoRuleEngine {
         : rest;
     final sep = body.indexOf('##');
     var pattern = sep < 0 ? body : body.substring(0, sep);
+    var replacement = sep < 0 ? '' : body.substring(sep + 2);
+    if (lookup != null) {
+      pattern = _expandGets(pattern, lookup);
+      replacement = _expandGets(replacement, lookup);
+    }
     if (chapterTitle != null && _titleTemplate.hasMatch(pattern)) {
       // An absent title must not turn a rule such as ^.*{{title}} into ^.*.
       if (chapterTitle.trim().isEmpty) return (main, null);
@@ -1459,7 +1509,7 @@ class LegadoRuleEngine {
       main,
       _RegexOp(
         pattern: pattern,
-        replacement: sep < 0 ? '' : body.substring(sep + 2),
+        replacement: replacement,
         firstOnly: replaceFirst,
         chapterTitle: chapterTitle,
       ),

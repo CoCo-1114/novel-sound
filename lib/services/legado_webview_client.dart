@@ -169,6 +169,7 @@ class LegadoWebViewClient {
       probe.check();
     }
     final activeStore = store ?? LegadoSourceStore.instance;
+    final version = activeStore.sessionVersion(source.sourceKey);
     final targetUrl = (url ?? '').trim();
     final useSourceState =
         source.enabledCookieJar &&
@@ -177,6 +178,9 @@ class LegadoWebViewClient {
     final initialCookie = useSourceState
         ? await activeStore.getCookieHeader(source.sourceKey)
         : '';
+    if (version != activeStore.sessionVersion(source.sourceKey)) {
+      throw const LegadoWebViewUnavailableException('书源登录状态已清除，请重新打开页面');
+    }
 
     final override = debugHandler;
     LegadoWebViewResult result;
@@ -258,6 +262,7 @@ class LegadoWebViewClient {
     final resolvedHostUrl = result.url.isNotEmpty ? result.url : targetUrl;
     if (result.cookieHeader.trim().isEmpty) return result;
     if (!useSourceState ||
+        version != activeStore.sessionVersion(source.sourceKey) ||
         !source.sharesOrigin(Uri.tryParse(resolvedHostUrl)) ||
         isProtectedHost(resolvedHostUrl)) {
       return LegadoWebViewResult(
@@ -278,18 +283,14 @@ class LegadoWebViewClient {
   @visibleForTesting
   static String scriptForEvaluation(String? raw) {
     final script = raw?.trim() ?? '';
-    // A complete IIFE already returns its value. Check syntax without running
-    // it: an IIFE followed by a top-level return instead needs a function body.
-    if (script.startsWith('(')) {
-      try {
-        JSParser.parseString(script);
-        return script;
-      } catch (_) {
-        // Function-body scripts can contain return outside the initial IIFE.
-      }
+    if (!RegExp(r'\breturn\b').hasMatch(script)) return script;
+    // A callback, comment or string may contain "return". Preserve the
+    // completion value of valid scripts without executing the script twice.
+    try {
+      JSParser.parseString(script);
+      return script;
+    } catch (_) {
+      return '(function(){\n$script\n})()';
     }
-    return RegExp(r'\breturn\b').hasMatch(script)
-        ? '(function(){\n$script\n})()'
-        : script;
   }
 }

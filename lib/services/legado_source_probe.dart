@@ -137,6 +137,7 @@ class LegadoSourceProbe {
     var stage = '规则';
     var summary = '';
     var passed = 0;
+    int? searchHitCount;
     final keyword = options.keyword.trim().isNotEmpty
         ? options.keyword.trim()
         : source.ruleSearch?.checkKeyWord.trim() ?? '';
@@ -209,6 +210,9 @@ class LegadoSourceProbe {
             source,
             keyword.isEmpty ? '我的' : keyword,
           );
+          if (steps.length == 1 && steps.contains(LegadoCheckStep.search)) {
+            searchHitCount = books.length;
+          }
         }
         if (books.isEmpty) throw StateError('未搜到结果');
         final sample = books.first;
@@ -290,10 +294,14 @@ class LegadoSourceProbe {
       close();
     }
     final ok = failures.isEmpty && passed > 0;
+    // No matches prove neither availability nor failure. Preserve any
+    // existing group labels until a conclusive check runs.
+    final markGroups = options.markGroups && searchHitCount != 0;
     return LegadoSourceCheckResult(
       sourceUrl: source.sourceId,
       ok: ok,
       elapsedMs: timer.elapsedMilliseconds,
+      searchHitCount: searchHitCount,
       checkedAtMs: DateTime.now().millisecondsSinceEpoch,
       stage: ok
           ? (steps.length == 1 ? '$stage校验' : '校验通过')
@@ -301,8 +309,8 @@ class LegadoSourceProbe {
           ? '已停止'
           : failures.keys.join('、'),
       message: ok ? summary : failures.values.join('；'),
-      checkedGroups: options.markGroups ? checked : const {},
-      failedGroups: options.markGroups
+      checkedGroups: markGroups ? checked : const {},
+      failedGroups: markGroups
           ? {for (final key in failures.keys) '$key失效'}
           : const {},
     );

@@ -1,0 +1,288 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:fqapp/models/legado_book_source.dart';
+import 'package:fqapp/pages/legado_book_pages.dart';
+import 'package:fqapp/pages/legado_source_manager_page.dart';
+import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/legado_source_probe.dart';
+import 'package:fqapp/services/legado_source_store.dart';
+
+const _source = LegadoBookSource(
+  bookSourceName: '海棠书屋',
+  bookSourceUrl: 'https://hits.test',
+  bookSourceGroup: '常用',
+  searchUrl: '/search?q={{key}}',
+  ruleSearch: LegadoSearchRule(bookList: 'a', name: 'text', bookUrl: 'href'),
+  ruleToc: LegadoTocRule(
+    chapterList: '.chapter a',
+    chapterName: 'text',
+    chapterUrl: 'href',
+  ),
+);
+
+final _others = [
+  _source.copyWith(bookSourceName: '春江书社', bookSourceUrl: 'https://empty.test'),
+  _source.copyWith(bookSourceName: '山海文库', bookSourceUrl: 'https://error.test'),
+];
+
+Future<void> _tap(WidgetTester tester, Finder target) async {
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final store = LegadoSourceStore.instance;
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    store.resetForTest();
+  });
+  tearDown(store.resetForTest);
+
+  testWidgets('快速校验分别显示命中、无匹配和请求错误，单源反馈带书源名', (tester) async {
+    await store.upsertAll([_source, ..._others]);
+    final requests = <String>[];
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          const MaterialApp(home: LegadoSourceManagerPage()),
+        );
+        await tester.pumpAndSettle();
+        await _tap(tester, find.text('多选'));
+        await _tap(tester, find.text('全选'));
+        await _tap(tester, find.byTooltip('选择校验方式'));
+        await _tap(tester, find.text('快速校验搜索'));
+        expect(
+          requests,
+          unorderedEquals(['hits.test', 'empty.test', 'error.test']),
+        );
+        expect(find.text('搜索校验完成：命中 1 个，未命中 1 个，失败 1 个'), findsOneWidget);
+        expect(find.textContaining('找到 2 本'), findsOneWidget);
+        expect(find.textContaining('搜索未命中'), findsOneWidget);
+        expect(find.textContaining('校验失败（搜索）'), findsOneWidget);
+        expect(find.text('禁用失效源'), findsNothing);
+        expect(store.checkResultOf(_source.sourceId)?.searchHitCount, 2);
+        expect(store.checkResultOf(_others.first.sourceId)?.searchHitCount, 0);
+        expect(
+          store.checkResultOf(_others.last.sourceId)!.searchHitCount,
+          isNull,
+        );
+        await _tap(tester, find.byTooltip('书源操作').at(1));
+        await _tap(tester, find.text('快速校验搜索'));
+        expect(find.textContaining('「春江书社」搜索未命中'), findsOneWidget);
+        expect(find.textContaining('搜索校验完成'), findsNothing);
+        expect(requests.last, 'empty.test');
+        expect(store.enabledSources, hasLength(3));
+        await _tap(tester, find.byTooltip('更多操作'));
+        await _tap(tester, find.text('禁用当前列表的失效源'));
+        expect(store.enabledSources.map((source) => source.sourceId), [
+          _source.sourceId,
+          _others.first.sourceId,
+        ]);
+        expect(store.findByUrl(_others.last.sourceId)!.groups, contains('失效'));
+        expect(store.findByUrl(_others.first.sourceId)!.groups, ['常用']);
+      },
+      () => MockClient((request) async {
+        requests.add(request.url.host);
+        final html = switch (request.url.host) {
+          'hits.test' => '<a href="/a">春山</a><a href="/b">星辰</a>',
+          'empty.test' => '<p>暂无相关书籍</p>',
+          _ => throw http.ClientException('连接失败'),
+        };
+        return http.Response.bytes(utf8.encode(html), 200);
+      }),
+    );
+  });
+
+  testWidgets('仅校验搜索未命中时保留响应耗时和分组，首页与管理页不报失效', (tester) async {
+    await store.upsertAll([_source]);
+    await const LegadoCheckOptions(steps: {LegadoCheckStep.search}).save();
+    await http.runWithClient(() async {
+      await tester.pumpWidget(
+        const MaterialApp(home: LegadoSourceManagerPage()),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, find.byTooltip('批量校验失效源'));
+    }, () => MockClient((_) async => http.Response('<p>nothing</p>', 200)));
+    final check = store.checkResultOf(_source.sourceId)!;
+    expect(check.ok, isFalse);
+    expect(check.failed, isFalse);
+    expect(check.searchHitCount, 0);
+    expect(check.checkedGroups, isEmpty);
+    expect(check.failedGroups, isEmpty);
+    expect(store.sources.single.respondTime, check.elapsedMs);
+    expect(store.sources.single.groups, ['常用']);
+    expect(find.text('搜索校验完成：命中 0 个，未命中 1 个，失败 0 个'), findsOneWidget);
+    expect(find.text('重试失败项'), findsNothing);
+    expect(find.text('禁用失效源'), findsNothing);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LegadoSourceHomeBody(source: store.sources.single),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('当前 Legado 书源未配置「发现」频道'), findsOneWidget);
+    expect(find.textContaining('该书源最近校验失效'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.resetForTest();
+    await store.init();
+    expect(store.sources.single.respondTime, check.elapsedMs);
+    expect(store.sources.single.groups, ['常用']);
+    expect(store.sources.single.enabled, isTrue);
+  });
+
+  testWidgets('搜索有结果且目录校验失败时，保持后续失败阶段和重试入口', (tester) async {
+    await store.upsertAll([_source]);
+    const options = LegadoCheckOptions(
+      steps: {LegadoCheckStep.search, LegadoCheckStep.toc},
+    );
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      final html = request.url.path == '/search'
+          ? '<a href="/book">春山</a>'
+          : '<main>空目录</main>';
+      return http.Response.bytes(utf8.encode(html), 200);
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSourceManagerPage(
+          validator: (source) => LegadoSourceProbe(
+            service: LegadoBookService(client: client),
+          ).run(source, options),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, find.byTooltip('书源操作'));
+    await _tap(tester, find.text('按设置校验'));
+    expect(paths, ['/search', '/book']);
+    expect(find.text('「海棠书屋」校验失败（搜索目录）'), findsOneWidget);
+    expect(find.textContaining('批量校验完成'), findsNothing);
+    expect(find.text('重试失败项'), findsOneWidget);
+    final check = store.checkResultOf(_source.sourceId)!;
+    expect(check.searchHitCount, isNull);
+    expect(check.ok, isFalse);
+    expect(check.stage, '搜索目录');
+  });
+
+  testWidgets('校验期间同址书源已替换时，不向用户报告旧规则通过', (tester) async {
+    await store.upsertAll([_source]);
+    final result = Completer<LegadoSourceCheckResult>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSourceManagerPage(validator: (_) => result.future),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, find.byTooltip('书源操作'));
+    await tester.ensureVisible(find.text('按设置校验'));
+    await tester.tap(find.text('按设置校验'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(find.text('正在校验'), findsOneWidget);
+    await store.upsertAll([_source.copyWith(bookSourceName: '新版海棠')]);
+    result.complete(
+      LegadoSourceCheckResult(
+        sourceUrl: _source.sourceId,
+        ok: true,
+        elapsedMs: 18,
+        stage: '校验通过',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('「海棠书屋」书源已变更，未保存校验结果'), findsOneWidget);
+    expect(find.text('新版海棠'), findsOneWidget);
+    expect(store.checkResultOf(_source.sourceId), isNull);
+  });
+
+  testWidgets('多选期间分组消失或搜索不再匹配，自动退出并保留有效筛选', (tester) async {
+    await store.upsertAll([
+      _source,
+      _others.first.copyWith(bookSourceGroup: '备用'),
+    ]);
+    await tester.pumpWidget(const MaterialApp(home: LegadoSourceManagerPage()));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tester.longPress(find.text('海棠书屋'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 个'), findsOneWidget);
+    await store.setGroup(_source.sourceId, '备用');
+    await tester.pumpAndSettle();
+    expect(find.text('多选'), findsOneWidget);
+    expect(find.text('春江书社'), findsOneWidget);
+    await _tap(tester, find.byTooltip('搜索书源'));
+    await tester.enterText(find.byType(TextField), '海棠');
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('多选'));
+    await _tap(tester, find.text('全选'));
+    await store.upsertAll([_source.copyWith(bookSourceName: '听风书屋')]);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('取消多选'), findsNothing);
+    expect(find.text('海棠'), findsOneWidget);
+    expect(find.byTooltip('清空搜索'), findsOneWidget);
+    expect(store.enabledSources, hasLength(2));
+  });
+
+  testWidgets('窄屏大字时整行朗读勾选状态，批量删除确认列出其余数量，取消保留选择', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 740);
+    addTearDown(tester.view.reset);
+    await store.upsertAll([
+      _source,
+      for (var i = 1; i <= 6; i++)
+        _source.copyWith(
+          bookSourceName: '云海书屋 $i',
+          bookSourceUrl: 'https://s$i.test',
+        ),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: const MediaQuery(
+          data: MediaQueryData(
+            size: Size(320, 740),
+            textScaler: TextScaler.linear(1.5),
+          ),
+          child: LegadoSourceManagerPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('海棠书屋'));
+    await tester.pumpAndSettle();
+    final name = find.text('海棠书屋');
+    expect(
+      tester.getSemantics(name),
+      isSemantics(hasCheckedState: true, isChecked: true, hasTapAction: true),
+    );
+    await _tap(tester, name);
+    expect(
+      tester.getSemantics(name),
+      isSemantics(hasCheckedState: true, isChecked: false),
+    );
+    expect(find.text('已选 0 个'), findsOneWidget);
+    await _tap(tester, find.text('全选'));
+    await _tap(tester, find.text('删除'));
+    expect(find.text('删除 7 个书源？'), findsOneWidget);
+    expect(find.textContaining('另有 2 个书源'), findsOneWidget);
+    await _tap(tester, find.text('取消'));
+    expect(find.text('已选 7 个'), findsOneWidget);
+    expect(store.sources, hasLength(7));
+    expect(tester.takeException(), isNull);
+  });
+}

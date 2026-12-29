@@ -16,12 +16,17 @@ import 'legado_webview_client.dart';
 /// Callback wired by [LegadoRuleEngine] so JS rules can call `java.getString`,
 /// `java.getStringList`, and `java.getElements` against the active document.
 typedef LegadoRuleQueryString =
-    String Function(String rule, String content, String baseUrl, bool isUrl);
+    String Function(
+      String rule,
+      String content,
+      LegadoJsContext ctx,
+      bool isUrl,
+    );
 typedef LegadoRuleQueryList =
     List<String> Function(
       String rule,
       String content,
-      String baseUrl,
+      LegadoJsContext ctx,
       bool isUrl,
     );
 
@@ -467,6 +472,7 @@ class LegadoJsEngine {
     final code = _script(rawCode);
     if (code.isEmpty) return ctx.result;
 
+    final sessionVersion = _store.sessionVersion(ctx.source.sourceKey);
     try {
       await _store.hydrateSourceSession(
         ctx.source.sourceKey,
@@ -481,7 +487,12 @@ class LegadoJsEngine {
     // result with a single field. A request script still sees the full page.
     final document =
         ruleContent ?? (ctx.content.isNotEmpty ? ctx.content : ctx.result);
-    _registerHostChannels(interpreter, ctx, _documentString(document));
+    _registerHostChannels(
+      interpreter,
+      ctx,
+      _documentString(document),
+      sessionVersion,
+    );
 
     // Bootstrap Legado globals (`java`, `cookie`, `cache`, `source`, `book`,
     // `chapter`, `title`, `result`, `baseUrl`, `key`, `page`) and optional `jsLib`.
@@ -571,8 +582,13 @@ class LegadoJsEngine {
     JSInterpreter interpreter,
     LegadoJsContext ctx,
     String document,
+    int sessionVersion,
   ) {
     final sourceKey = ctx.source.sourceKey;
+    // A suspended script must not restore session state after the user has
+    // cleared this source. Other scripts and other sources remain independent.
+    bool sessionIsCurrent() =>
+        _store.sessionVersion(sourceKey) == sessionVersion;
 
     Future<LegadoHttpResponse> fetch(
       String url, [
@@ -781,7 +797,7 @@ class LegadoJsEngine {
       final doc = args.length > 2 && args[2] != null
           ? _documentString(args[2])
           : document;
-      return _queryString?.call(rule, doc, ctx.baseUrl, isUrl) ?? '';
+      return _queryString?.call(rule, doc, ctx, isUrl) ?? '';
     });
 
     interpreter.onMessage('legado_get_string_list', (dynamic msg) {
@@ -792,7 +808,7 @@ class LegadoJsEngine {
           ? _documentString(args[2])
           : document;
       final values =
-          _queryList?.call(rule, doc, ctx.baseUrl, isUrl) ?? const <String>[];
+          _queryList?.call(rule, doc, ctx, isUrl) ?? const <String>[];
       return isUrl ? values.toSet().toList(growable: false) : values;
     });
 
@@ -958,6 +974,7 @@ class LegadoJsEngine {
     });
 
     interpreter.onMessage('legado_cookie_set', (dynamic msg) {
+      if (!sessionIsCurrent()) return false;
       final args = msg as List;
       final cookieStr = args.length > 1
           ? args[1].toString()
@@ -967,7 +984,11 @@ class LegadoJsEngine {
     });
 
     interpreter.onMessage('legado_cookie_remove', (dynamic _) {
+      if (!sessionIsCurrent()) return false;
       _store.removeCookies(sourceKey);
+      // removeCookies invalidates the in-memory state synchronously. The
+      // script that requested the removal may immediately set a new value.
+      sessionVersion = _store.sessionVersion(sourceKey);
       return true;
     });
 
@@ -1008,8 +1029,12 @@ class LegadoJsEngine {
       final op = args[0].toString();
       return switch (op) {
         'getKey' => ctx.source.bookSourceUrl,
+        'getBookSourceName' => ctx.source.bookSourceName,
+        'getBookSourceGroup' => ctx.source.bookSourceGroup,
+        'getBookSourceType' => ctx.source.bookSourceType,
         'getVariable' => _store.getSourceVariableSync(sourceKey),
         'setVariable' => () {
+          if (!sessionIsCurrent()) return '';
           final v = args.length > 1 && args[1] != null
               ? args[1].toString()
               : '';
@@ -1018,6 +1043,7 @@ class LegadoJsEngine {
         }(),
         'getLoginHeader' => _store.getLoginHeaderSync(sourceKey),
         'putLoginHeader' => () {
+          if (!sessionIsCurrent()) return false;
           final h = args.length > 1 && args[1] != null
               ? args[1].toString()
               : '';
@@ -1271,7 +1297,12 @@ var java = {
   startBrowserAwait: async (url, title) => _wrapResponse(await sendMessageAsync('legado_start_browser', String(url || baseUrl), title != null ? String(title) : '')),
   put: (k, v) => sendMessage('legado_put_var', String(k), v != null ? String(v) : ''),
   get: (k) => sendMessage('legado_get_var', String(k)),
-  setContent: (c, u) => sendMessage('legado_set_content', c != null ? String(c) : '', u != null ? String(u) : ''),
+  setContent: (c, u) => {
+    const doc = c && typeof c.outerHtml === 'function' ? c.outerHtml() : c;
+    if (u != null && String(u)) baseUrl = String(u);
+    sendMessage('legado_set_content', doc ?? '', baseUrl);
+    return java;
+  },
   getString: (rule, content, isUrl) => _ruleQuery('legado_get_string', rule, content, isUrl),
   getStringList: (rule, content, isUrl) => _ruleQuery('legado_get_string_list', rule, content, isUrl),
   getElements: (rule) => _wrapElements(sendMessage('legado_get_elements', String(rule))),
@@ -1317,6 +1348,14 @@ var cache = {
 
 var source = {
   getKey: () => sendMessage('legado_source_op', 'getKey'),
+  get bookSourceUrl() { return source.getKey(); },
+  get bookSourceName() { return sendMessage('legado_source_op', 'getBookSourceName'); },
+  get bookSourceGroup() { return sendMessage('legado_source_op', 'getBookSourceGroup'); },
+  get bookSourceType() { return Number(sendMessage('legado_source_op', 'getBookSourceType')); },
+  getBookSourceUrl: () => source.bookSourceUrl,
+  getBookSourceName: () => source.bookSourceName,
+  getBookSourceGroup: () => source.bookSourceGroup,
+  getBookSourceType: () => source.bookSourceType,
   getVariable: () => sendMessage('legado_source_op', 'getVariable'),
   setVariable: (v) => sendMessage('legado_source_op', 'setVariable', v != null ? String(v) : ''),
   getLoginHeader: () => sendMessage('legado_source_op', 'getLoginHeader'),

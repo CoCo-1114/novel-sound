@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,12 +16,17 @@ import 'package:fqapp/pages/legado_source_manager_page.dart';
 import 'package:fqapp/services/aggregated_novel_search.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/legado_reader_catalogue.dart';
 import 'package:fqapp/services/legado_source_store.dart';
+import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/search_history_store.dart';
+import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/legado_switch_sheet.dart';
 
 import 'legado_source_switch_test.dart' show source, book;
+import 'support/fakes.dart' show completeReaderIo;
 
 const _captureDirectory = String.fromEnvironment('SOURCE_CAPTURE_DIR');
 const _previewFont = String.fromEnvironment('SOURCE_PREVIEW_FONT');
@@ -55,8 +61,11 @@ Future<void> _fonts(WidgetTester tester) async {
   });
 }
 
-ThemeData _theme(Brightness brightness) {
-  final theme = AppTheme.createTheme(brightness, style: AppThemeStyle.classic);
+ThemeData _theme(
+  Brightness brightness, [
+  AppThemeStyle style = AppThemeStyle.classic,
+]) {
+  final theme = AppTheme.createTheme(brightness, style: style);
   if (_captureDirectory.isEmpty) return theme;
   // Classic leaves these families to the OS, which resolves to Ahem in tests.
   TextStyle? withFont(TextStyle? style) =>
@@ -114,6 +123,12 @@ LegadoBookItem _novel(LegadoBookSource s) => book(s).copyWith(
 );
 
 class _VisualCatalogue extends LegadoBookService {
+  @override
+  Future<LegadoBookItem> bookInfo(
+    LegadoBookSource source,
+    LegadoBookItem book,
+  ) async => book;
+
   @override
   Future<List<LegadoChapterItem>> cachedToc(
     LegadoBookSource source,
@@ -181,6 +196,120 @@ void main() {
     ('light', const Size(390, 844), Brightness.light, 1.0),
     ('dark-large', const Size(320, 740), Brightness.dark, 1.45),
   ]) {
+    testWidgets('详情、目录、离线缓存和失败来源 · $style', (tester) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _fonts(tester);
+      final navigator = GlobalKey<NavigatorState>();
+      final catalogue = _VisualCatalogue();
+      final source = _sources.first;
+      final novel = _novel(source);
+      final chapters = await catalogue.cachedToc(source, novel);
+      final cache = ChapterCacheStore.instance;
+      final id = novel.scopedBookId;
+      late Directory root;
+      await completeReaderIo(tester, () async {
+        root = await Directory.systemTemp.createTemp('legado-preview-');
+        Hive.init(root.path);
+        await ShelfStore.instance.init();
+        await LibraryStore.instance.init();
+        await cache.saveBook(LegadoReaderCatalogue(chapters).cachedBook(novel));
+        for (final ch in chapters.take(4)) {
+          await cache.write(
+            bookId: id,
+            chapterId: ch.chapterId,
+            title: ch.title,
+            text: '一叶扁舟，沿江而下。',
+            pinned: true,
+          );
+        }
+      });
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        catalogue.close();
+        await completeReaderIo(tester, () async {
+          await cache.closeForTesting();
+          await Hive.close();
+          await root.delete(recursive: true);
+        });
+      });
+      Future<void> waitFor(String text) async {
+        final watch = Stopwatch()..start();
+        while (find.text(text).evaluate().isEmpty &&
+            watch.elapsed < const Duration(seconds: 8)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(find.text(text), findsOneWidget);
+      }
+
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: _boundary,
+          child: MaterialApp(
+            navigatorKey: navigator,
+            debugShowCheckedModeBanner: false,
+            theme: _theme(
+              brightness,
+              brightness == Brightness.dark
+                  ? AppThemeStyle.expressive
+                  : AppThemeStyle.classic,
+            ),
+            builder: (ctx, child) => MediaQuery(
+              data: MediaQuery.of(ctx).copyWith(
+                size: size,
+                textScaler: TextScaler.linear(scale),
+                disableAnimations: true,
+              ),
+              child: child!,
+            ),
+            home: LegadoBookDetailPage(
+              source: source,
+              book: novel,
+              service: catalogue,
+            ),
+          ),
+        ),
+      );
+      await _capture(tester, 'detail-$style');
+      expect(find.text('开始阅读').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('目录'));
+      await tester.pumpAndSettle();
+      await waitFor('共 386 章 · 已缓存 4');
+      await _capture(tester, 'toc-$style');
+      await tester.tap(find.byTooltip('缓存章节'));
+      await tester.pumpAndSettle();
+      await waitFor('已缓存 4 / 386 章');
+      await _capture(tester, 'cache-$style');
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+      unawaited(
+        navigator.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => LegadoSearchPage(
+              initialQuery: '山河',
+              searchService: AggregatedNovelSearchService(
+                pluginCatalogLoader: () async => [],
+                shuqiSearchLoader: (_) async => {'data': []},
+                legadoCatalogLoader: () async => _sources.take(3).toList(),
+                legadoSearchLoader: (item, _) async {
+                  if (item == _sources[1]) throw StateError('站点暂时不可用，请稍后重试');
+                  return [_novel(item)];
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await _capture(tester, 'retry-$style');
+      expect(find.text('仅重试失败项').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('查看失败来源'));
+      await _capture(tester, 'failed-$style');
+      expect(find.textContaining('qingzhu.test'), findsOneWidget);
+    });
+
     testWidgets('书源管理、预览、合并搜索和换源面板 · $style', (tester) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));

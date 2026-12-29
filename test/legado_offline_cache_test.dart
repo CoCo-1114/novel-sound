@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -13,7 +15,9 @@ import 'package:fqapp/services/book_export_service.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_download.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/download_manager.dart';
 import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/legado_http_client.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
 import 'package:fqapp/services/legado_reader_catalogue.dart';
 import 'package:fqapp/services/legado_source_store.dart';
@@ -45,6 +49,9 @@ const _toc = [
 class _Service extends LegadoBookService {
   final requests = <int>[];
   bool emptyOnce = false;
+  final statuses = <int, int>{};
+  final empty = <int>{};
+  final pending = <int, Completer<void>>{};
 
   @override
   Future<List<LegadoChapterItem>?> cachedToc(
@@ -59,7 +66,22 @@ class _Service extends LegadoBookService {
     LegadoChapterItem chapter,
   ) async {
     requests.add(chapter.index);
-    final text = emptyOnce ? '' : '缓存正文${chapter.index}';
+    if (pending[chapter.index] case final blocked?) await blocked.future;
+    if (statuses[chapter.index] case final status?) {
+      LegadoHttpClient.checkStatus(
+        LegadoHttpResponse(
+          url: chapter.url,
+          statusCode: status,
+          body: '',
+          bodyBytes: Uint8List(0),
+          headers: const {},
+        ),
+        '正文第 1 页',
+      );
+    }
+    final text = emptyOnce || empty.contains(chapter.index)
+        ? ''
+        : '缓存正文${chapter.index}';
     emptyOnce = false;
     return LegadoChapterContent(
       title: chapter.title,
@@ -67,6 +89,44 @@ class _Service extends LegadoBookService {
       rawText: text,
     );
   }
+}
+
+Future<void> _press(WidgetTester tester, String label) async {
+  final button = find.text(label);
+  await tester.ensureVisible(button);
+  await tester.tap(button);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openSheet(
+  WidgetTester tester,
+  _Service service,
+  ChapterCache cache, {
+  List<LegadoChapterItem> chapters = _toc,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(412, 900));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showLegadoCacheSheet(
+              context,
+              source: _source,
+              book: _book,
+              chapters: chapters,
+              currentIndex: 3,
+              service: service,
+              cache: cache,
+            ),
+            child: const Text('打开'),
+          ),
+        ),
+      ),
+    ),
+  );
+  await _press(tester, '打开');
 }
 
 void main() {
@@ -161,35 +221,7 @@ void main() {
     );
     WholeBookDownload.pause(paused.book.id);
     service.emptyOnce = true;
-    await tester.binding.setSurfaceSize(const Size(412, 900));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () => showLegadoCacheSheet(
-                context,
-                source: _source,
-                book: _book,
-                chapters: _toc,
-                currentIndex: 3,
-                service: service,
-                cache: memory,
-              ),
-              child: const Text('打开'),
-            ),
-          ),
-        ),
-      ),
-    );
-    Future<void> press(String title) async {
-      await tester.ensureVisible(find.text(title));
-      await tester.tap(find.text(title));
-      await tester.pumpAndSettle();
-    }
-
-    await press('打开');
+    await _openSheet(tester, service, memory);
     expect(find.textContaining('当前第 2 章'), findsOneWidget);
     final end = find.byKey(const ValueKey('legado-cache-end'));
     await tester.enterText(end, '1');
@@ -197,13 +229,21 @@ void main() {
     expect(find.textContaining('结束章不能小于起始章'), findsOneWidget);
     await tester.enterText(end, '2');
     await tester.pump();
-    await press('缓存所选范围');
+    await _press(tester, '缓存所选范围');
     expect(WholeBookDownload.taskForBook(id)!.value.incomplete, isTrue);
-    await press('补下载缺章');
+    await _press(tester, '补下载缺章');
     expect(memory.pinned[id], {_toc[3].chapterId});
-    await press('从当前章到末章');
+    expect(find.text('已选 1 章 · 可复用 1 章 · 待下载 0 章'), findsOneWidget);
+    await _press(tester, '从当前章到末章');
     expect(memory.pinned[id], {_toc[3].chapterId, _toc[4].chapterId});
-    await press('缓存全本');
+    expect(find.text('66%'), findsOneWidget);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .semanticsValue,
+      '66%',
+    );
+    await _press(tester, '缓存全本');
     expect(memory.pinned[id], hasLength(3));
     expect(service.requests, [3, 3, 4, 1]);
     expect(WholeBookDownload.taskForBook(id)!.value.isCompleted, isTrue);
@@ -221,6 +261,177 @@ void main() {
     expect(find.text('缓存全本'), findsNothing);
     expect(find.textContaining('原书源已禁用或删除'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('单章请求失败不阻断后文，重开面板仍可区分空正文并按章补下载', (tester) async {
+    final memory = MemoryChapterCache();
+    service.statuses[1] = 503;
+    service.empty.add(3);
+    await _openSheet(tester, service, memory);
+    await _press(tester, '缓存全本');
+    expect(memory.pinned[id], {_toc[4].chapterId});
+    expect(WholeBookDownload.taskForBook(id)!.value.incomplete, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final task = DownloadManager().tasks.singleWhere(
+      (task) => task.targetId == id,
+    );
+    expect(task.textFetchErrors[_toc[1].chapterId], contains('HTTP 503'));
+    expect(task.detailText, contains('1 章请求失败，1 章正文为空'));
+    await _press(tester, '打开');
+    expect(find.textContaining('1 章请求失败，1 章正文为空'), findsOneWidget);
+    expect(find.text('已选 2 章 · 可复用 1 章 · 待下载 1 章'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await _press(tester, '查看缺失章节（2）');
+    expect(find.textContaining('HTTP 503'), findsOneWidget);
+    expect(find.text('正文为空'), findsOneWidget);
+    service.statuses.clear();
+    service.requests.clear();
+    final retry = find.byKey(
+      ValueKey('retry-missing-text-${_toc[1].chapterId}'),
+    );
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(service.requests, [1]);
+    expect(find.textContaining('1 章正文为空'), findsOneWidget);
+    expect(WholeBookDownload.taskForBook(id)!.value.textFetchErrors, isEmpty);
+    service.empty.clear();
+    await _press(tester, '补下载缺章');
+    expect(service.requests, [1, 3]);
+    expect(memory.pinned[id], hasLength(3));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _press(tester, '打开');
+    expect(find.text('已缓存 3 / 3 章'), findsOneWidget);
+    expect(find.text('100%'), findsOneWidget);
+    expect(find.textContaining('查看缺失章节'), findsNothing);
+  });
+
+  testWidgets('限流立即中断，连续三章请求失败暂停后续请求，恢复时从首个失败章开始', (tester) async {
+    final memory = MemoryChapterCache();
+    final chapters = List.generate(
+      18,
+      (i) => LegadoChapterItem(index: i, title: '章$i', url: '/$i'),
+    );
+    service.statuses[0] = 429;
+    await _openSheet(tester, service, memory, chapters: chapters);
+    await _press(tester, '缓存全本');
+    final task = WholeBookDownload.taskForBook(id)!;
+    expect(task.value.failed, isTrue);
+    expect(task.value.errorReason, contains('HTTP 429'));
+    expect(service.requests.length, lessThanOrEqualTo(3));
+    service.requests.clear();
+    for (final chapter in chapters) {
+      service.statuses[chapter.index] = 503;
+    }
+    await _press(tester, '重试');
+    expect(task.value.failed, isTrue);
+    expect(task.value.errorReason, contains('连续 3 章请求失败'));
+    expect(service.requests.length, inInclusiveRange(3, 5));
+    service.statuses.clear();
+    service.requests.clear();
+    await _press(tester, '重试');
+    expect(service.requests, unorderedEquals(chapters.map((c) => c.index)));
+    expect(task.value.isCompleted, isTrue);
+    expect(task.value.completed, 18);
+    expect(task.value.textFetchErrors, isEmpty);
+  });
+
+  testWidgets('暂停后关闭再打开可继续，停止后迟到内容不会覆盖缓存', (tester) async {
+    final memory = MemoryChapterCache();
+    final blocked = service.pending[3] = Completer<void>();
+    await _openSheet(tester, service, memory);
+    await _press(tester, '缓存全本');
+    expect(memory.pinned[id], {_toc[1].chapterId});
+    await _press(tester, '暂停');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _press(tester, '打开');
+    expect(find.text('已暂停 1 / 3 章'), findsOneWidget);
+    await _press(tester, '继续缓存');
+    expect(WholeBookDownload.taskForBook(id)!.value.running, isTrue);
+    await _press(tester, '停止缓存');
+    blocked.complete();
+    await tester.pumpAndSettle();
+    expect(WholeBookDownload.taskForBook(id), isNull);
+    expect(memory.pinned[id], {_toc[1].chapterId});
+    expect(find.text('已缓存 1 / 3 章'), findsOneWidget);
+    expect(service.requests.where((i) => i == 1), hasLength(1));
+  });
+
+  testWidgets('清除需确认，清除后重开持久缓存只移除当前来源的书', (tester) async {
+    const other = 'another-source';
+    // Clearing the box and rereading the inventory are two distinct I/O
+    // operations. The second starts in the widget zone after the first drain.
+    Future<void> waitForCount(int count) async {
+      final status = find.text('已缓存 $count / 3 章');
+      final timer = Stopwatch()..start();
+      while (status.evaluate().isEmpty &&
+          timer.elapsed < const Duration(seconds: 10)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pumpAndSettle();
+      expect(status, findsOneWidget);
+    }
+
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await completeReaderIo(tester, () async {
+        await cache.closeForTesting();
+        await Hive.close();
+      });
+    });
+    await completeReaderIo(tester, () async {
+      await cache.saveBook(LegadoReaderCatalogue(_toc).cachedBook(_book));
+      for (final bookId in [id, other]) {
+        await cache.write(
+          bookId: bookId,
+          chapterId: _toc[3].chapterId,
+          title: '第二章',
+          text: '正文',
+          pinned: true,
+        );
+      }
+    });
+    await _openSheet(tester, service, cache);
+    await waitForCount(1);
+    await _press(tester, '清除本书缓存');
+    await _press(tester, '取消');
+    expect(find.text('已缓存 1 / 3 章'), findsOneWidget);
+    // Even a start followed by immediate cancellation invalidates the old
+    // confirmation. Neither the old nor the new task remains in the queue.
+    await _press(tester, '清除本书缓存');
+    WholeBookDownload.start(
+      cache: cache,
+      book: LegadoReaderCatalogue(_toc).cachedBook(_book),
+      loader: (_) async => fail('取消后不应再请求正文'),
+      startIndex: 0,
+      count: 3,
+    );
+    final stopped = WholeBookDownload.cancel(id);
+    await completeReaderIo(tester, () => stopped);
+    await _press(tester, '确认清除');
+    expect(find.text('缓存任务已变化，请重新确认。'), findsOneWidget);
+    expect(find.text('已缓存 1 / 3 章'), findsOneWidget);
+    await _press(tester, '清除本书缓存');
+    await _press(tester, '确认清除');
+    await waitForCount(0);
+    expect(find.text('已清除本书缓存'), findsOneWidget);
+    expect(find.text('清除本书缓存'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await completeReaderIo(tester, () async {
+      await cache.closeForTesting();
+      expect(await cache.cachedChapterIds(id), isEmpty);
+      expect(await cache.cachedChapterIds(other), {_toc[3].chapterId});
+    });
+    await _press(tester, '打开');
+    await waitForCount(0);
+    expect(find.text('清除本书缓存'), findsNothing);
   });
 
   testWidgets('普通阅读正文落盘后，原源禁用仍能从书架续读且不联网', (tester) async {

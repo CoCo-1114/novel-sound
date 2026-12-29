@@ -290,6 +290,203 @@ void main() {
     );
   });
 
+  testWidgets('同名书源仅重试失败的一个，修改并发保留重试，取消时可继续重试', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final a = _legado('https://a.test', '同名书源');
+    final b = _legado('https://b.test', '同名书源');
+    final calls = <String>[];
+    final pending = Completer<List<LegadoBookItem>>();
+    var attempts = 0;
+    final engine = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [],
+      shuqiSearchLoader: (_) async {
+        calls.add('书旗');
+        return {'data': []};
+      },
+      legadoCatalogLoader: () async => [a, b],
+      legadoSearchLoader: (source, query) async {
+        calls.add(source.sourceId);
+        if (source == b) {
+          attempts++;
+          if (attempts == 1) throw StateError('站点暂时不可用');
+          if (attempts == 2) return pending.future;
+        }
+        return [_legadoBook(source, '1', source == a ? '山河旧书' : '山河新书')];
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(initialQuery: '山河', searchService: engine),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, unorderedEquals(['书旗', a.sourceId, b.sourceId]));
+    expect(find.text('山河旧书'), findsOneWidget);
+    await tester.tap(find.text('查看失败来源'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('b.test'), findsOneWidget);
+    expect(find.textContaining('站点暂时不可用'), findsOneWidget);
+    expect(find.textContaining('Bad state:'), findsNothing);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    calls.clear();
+    await tester.tap(find.text('仅重试失败项'));
+    await tester.pump();
+    expect(find.text('山河旧书'), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索并发数'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<int>, '同时搜索 2 个来源'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(calls, [b.sourceId]);
+    expect(find.text('山河旧书'), findsOneWidget);
+    expect(find.textContaining('重试 0/1 个来源'), findsOneWidget);
+    expect(
+      tester
+          .widget<PopupMenuButton<int>>(find.byType(PopupMenuButton<int>))
+          .initialValue,
+      2,
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('仅重试失败项'));
+    await tester.pumpAndSettle();
+    pending.complete([_legadoBook(b, 'old', '迟到的书')]);
+    await tester.pumpAndSettle();
+    expect(calls, [b.sourceId, b.sourceId]);
+    expect(find.text('山河旧书'), findsOneWidget);
+    expect(find.text('山河新书'), findsOneWidget);
+    expect(find.text('迟到的书'), findsNothing);
+    expect(find.text('查看失败来源'), findsNothing);
+    expect(find.textContaining('3/3 个来源'), findsOneWidget);
+  });
+
+  test('搜索诊断保留阶段和 HTTP 状态，隐藏原始请求地址', () {
+    const detail = '搜索失败（HTTP 503），站点服务异常，请稍后重试';
+    expect(novelSourceError(StateError(detail)), detail);
+    expect(
+      novelSourceError(StateError('请求失败 https://example.test/private')),
+      isNot(contains('private')),
+    );
+    expect(
+      novelSourceError(TimeoutException('https://example.test/private')),
+      contains('超时'),
+    );
+  });
+
+  test('插件和社区来源 ID 相同，重试遇目录加载失败时也不扩大范围', () async {
+    final a = _legado('https://a.test', '甲');
+    final b = _legado('https://b.test', '乙');
+    var catalogs = 0;
+    var pluginCatalogs = 0;
+    final calls = <String>[];
+    final engine = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async {
+        pluginCatalogs++;
+        return [_plugin(id: a.sourceId, name: '甲')];
+      },
+      pluginSearchLoader: (_, _) async {
+        calls.add('plugin');
+        return [];
+      },
+      shuqiSearchLoader: (_) async {
+        calls.add('shuqi');
+        return {'data': []};
+      },
+      legadoCatalogLoader: () async {
+        if (++catalogs == 2) throw StateError('列表出错');
+        return [a, b];
+      },
+      legadoSearchLoader: (source, _) async {
+        calls.add(source.sourceId);
+        if (source == a && catalogs == 1) throw StateError('源失败');
+        return [_legadoBook(source, '1', '夜行')];
+      },
+    );
+    final first = await engine.search('夜行');
+    expect(first.failures.single.sourceLabel, '甲');
+    calls.clear();
+    final second = await engine.search('夜行', onlyFailures: first.failures);
+    expect(second.failures.single.message, contains('列表出错'));
+    expect(calls, isEmpty);
+    final finalResult = await engine.search(
+      '夜行',
+      onlyFailures: second.failures,
+    );
+    expect(pluginCatalogs, 1);
+    expect(calls, [a.sourceId]);
+    expect(finalResult.entries.single.legadoSource, same(a));
+  });
+
+  test('千源增量分组仅接收新增行，排序和来源身份与最终结果一致', () async {
+    final sources = List.generate(
+      1000,
+      (i) => _legado('https://s$i.test', '站点$i'),
+    );
+    final engine = AggregatedNovelSearchService(
+      legadoCatalogLoader: () async => sources,
+      legadoSearchLoader: (source, query) async => [
+        _legadoBook(source, 'other', '夜行 · ${source.bookSourceName}'),
+        _legadoBook(source, 'exact', '夜行'),
+        _legadoBook(source, 'also', '天明'),
+      ],
+    );
+    final groups = NovelSearchGroups();
+    var rows = 0;
+    var finished = 0;
+    final response = await engine.search(
+      '夜行',
+      legadoOnly: true,
+      cancellation: AggregatedNovelSearchCancellation(),
+      onProgress: (done, total, added, failed) {
+        finished = done;
+        rows += added.length;
+        for (final item in added) {
+          groups.add(item);
+        }
+      },
+    );
+    expect(finished, 1000);
+    expect(rows, 3000);
+    expect(response.entries, hasLength(rows));
+    expect(
+      response.entries.take(1000).map((e) => e.legadoSource),
+      orderedEquals(sources),
+    );
+    expect(groups.values, hasLength(1002));
+    final exact = groups.values.singleWhere((item) => item.title == '夜行');
+    expect(exact.candidates.map((e) => e.identityKey).toSet(), hasLength(1000));
+    expect(engine.activeProviderRequests, 0);
+    expect(engine.queuedProviderRequests, 0);
+    groups.clear();
+    expect(groups.values, isEmpty);
+  });
+
+  testWidgets('千条书源按域名筛选范围，只构建可见的选项', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = LegadoSourceStore.instance..resetForTest();
+    addTearDown(store.resetForTest);
+    await store.upsertAll(
+      List.generate(1000, (i) => _legado('https://s$i.test', '站点$i')),
+    );
+    await tester.pumpWidget(const MaterialApp(home: LegadoSearchPage()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('选择搜索范围'));
+    await tester.pumpAndSettle();
+    expect(find.text('站点999'), findsNothing);
+    expect(find.byType(ListTile).evaluate().length, lessThan(30));
+    await tester.enterText(find.byType(TextField).last, 's999.test');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('站点999'));
+    await tester.pumpAndSettle();
+    expect(find.text('站点999'), findsOneWidget);
+    expect(find.textContaining('1 个可搜索的社区书源'), findsOneWidget);
+    expect(store.activeSourceUrl, isNull);
+  });
+
   test('按搜索选择并发数，并受已有来源上限约束', () async {
     int active = 0, peak = 0;
     final service = AggregatedNovelSearchService(

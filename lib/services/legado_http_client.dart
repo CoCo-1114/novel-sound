@@ -90,6 +90,14 @@ class LegadoHttpResponse {
   );
 }
 
+/// Preserve the failure message for callers that handle [StateError], while
+/// letting batch downloads distinguish a missing page from a rate limit.
+class LegadoHttpStatusError extends StateError {
+  LegadoHttpStatusError(this.statusCode, super.message);
+
+  final int statusCode;
+}
+
 /// One fixed request window per source, shared by search, reader and prefetch
 /// clients. A timer releases waiters without blocking the UI isolate.
 class _SourceRequestWindow {
@@ -606,7 +614,7 @@ class LegadoHttpClient {
       >= 500 && < 600 => '站点服务异常，请稍后重试',
       _ => '站点返回异常状态',
     };
-    throw StateError('$stage失败（HTTP $status），$reason');
+    throw LegadoHttpStatusError(status, '$stage失败（HTTP $status），$reason');
   }
 
   Future<LegadoHttpResponse> _sendOnce(

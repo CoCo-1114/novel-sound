@@ -52,6 +52,88 @@ enum _Order {
   };
 }
 
+// Keep just the current ordering and filter for one store snapshot. Selection
+// and per-source check progress can rebuild the page many times per batch.
+class _SourceList {
+  _SourceList(this.sources) {
+    final labels = <String>{};
+    for (final source in sources) {
+      if (source.enabled) enabledCount++;
+      final raw = source.bookSourceGroup;
+      if (!_tags.containsKey(raw)) {
+        final tags = source.groups;
+        _tags[raw] = tags;
+        labels.addAll(tags);
+      }
+    }
+    groups = {'全部', '已启用', '已禁用', ...(labels.toList()..sort())}.toList();
+  }
+
+  final List<LegadoBookSource> sources;
+  final _tags = <String, List<String>>{};
+  late final List<String> groups;
+  int enabledCount = 0;
+
+  (_Order, bool)? _sortKey;
+  late List<LegadoBookSource> _ordered;
+  String _group = '';
+  String _query = '';
+  List<LegadoBookSource>? _filtered;
+
+  List<LegadoBookSource> _sort(_Order order, bool descending) {
+    if (order == _Order.imported) {
+      return descending ? sources.reversed.toList(growable: false) : sources;
+    }
+    // Ties keep import order, even when descending. Avoid encoding legacy
+    // sibling IDs on each comparison.
+    final position = {for (final (i, s) in sources.indexed) s: i};
+    return sources.toList(growable: false)..sort((a, b) {
+      final result = descending ? order.compare(b, a) : order.compare(a, b);
+      return result == 0 ? position[a]!.compareTo(position[b]!) : result;
+    });
+  }
+
+  List<LegadoBookSource> visible(
+    _Order order,
+    bool descending,
+    String group,
+    String text,
+  ) {
+    final sortKey = (order, descending);
+    if (_sortKey != sortKey) {
+      _ordered = _sort(order, descending);
+      _sortKey = sortKey;
+      _filtered = null;
+    }
+    final query = text.trim().toLowerCase();
+    final previous = group == _group && query.startsWith(_query)
+        ? _filtered
+        : null;
+    if (previous != null && query == _query) return previous;
+    _group = group;
+    _query = query;
+    if (group == '全部' && query.isEmpty) return _filtered = _ordered;
+    return _filtered = (previous ?? _ordered)
+        .where((s) {
+          if (previous == null) {
+            final inGroup = switch (group) {
+              '全部' => true,
+              '已启用' => s.enabled,
+              '已禁用' => !s.enabled,
+              _ => _tags[s.bookSourceGroup]!.contains(group),
+            };
+            if (!inGroup) return false;
+          }
+          return query.isEmpty ||
+              s.bookSourceName.toLowerCase().contains(query) ||
+              s.bookSourceUrl.toLowerCase().contains(query) ||
+              s.bookSourceGroup.toLowerCase().contains(query) ||
+              s.bookSourceComment.toLowerCase().contains(query);
+        })
+        .toList(growable: false);
+  }
+}
+
 /// Book Source Manager for Legado JSON book sources:
 /// - Import via File / Clipboard / URL / QR Code Image
 /// - Export via File / Clipboard / QR Code
@@ -75,6 +157,7 @@ class LegadoSourceManagerPage extends StatefulWidget {
 
 class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   final _store = LegadoSourceStore.instance;
+  late _SourceList _list = _SourceList(_store.sources);
   final _searchCtrl = TextEditingController();
   final _searchFocus = FocusNode();
   final _listScroll = ScrollController();
@@ -83,6 +166,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   String _selectedGroup = '全部';
   bool _searching = false;
   final Set<String> _selection = {};
+  int _selectedEnabled = 0;
   bool _selecting = false;
   bool _saving = false;
   bool _loading = true;
@@ -230,24 +314,20 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   void _onChanged() {
     if (!mounted) return;
     setState(() {
-      if (!_groups.contains(_selectedGroup)) _selectedGroup = '全部';
-      if (_store.sources.isEmpty) {
+      _list = _SourceList(_store.sources);
+      if (!_list.groups.contains(_selectedGroup)) _selectedGroup = '全部';
+      if (_list.sources.isEmpty) {
         _searchCtrl.clear();
         _searching = false;
         _resetScope();
       }
-      if (_selecting) {
-        _selection.retainAll(_filteredSources.map((s) => s.sourceId));
-      }
+      if (_selecting) _replaceSelection(_targets);
     });
   }
 
-  List<String> get _groups =>
-      {'全部', '已启用', '已禁用', ..._store.allGroups}.toList();
-
   void _resetScope() {
     _selecting = false;
-    _selection.clear();
+    _replaceSelection(const []);
     _statusBanner = null;
     _lastChecks = const [];
   }
@@ -272,54 +352,39 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     if (opening) _searchFocus.requestFocus();
   }
 
-  void _toggle([String? url]) {
+  void _replaceSelection(List<LegadoBookSource> sources) {
+    _selection.clear();
+    _selectedEnabled = 0;
+    for (final source in sources) {
+      _selection.add(source.sourceId);
+      if (source.enabled) _selectedEnabled++;
+    }
+  }
+
+  void _invertSelection(LegadoBookSource source) {
+    final id = source.sourceId;
+    final added = _selection.add(id);
+    if (!added) _selection.remove(id);
+    if (source.enabled) _selectedEnabled += added ? 1 : -1;
+  }
+
+  void _toggle([LegadoBookSource? source]) {
     if (_searchFocus.hasFocus) _searchFocus.unfocus();
     setState(() {
       if (!_selecting) _resetScope();
       _selecting = true;
-      if (url != null && !_selection.add(url)) _selection.remove(url);
+      if (source != null) _invertSelection(source);
     });
   }
 
-  List<LegadoBookSource> get _targets => _filteredSources
-      .where((source) => !_selecting || _selection.contains(source.sourceId))
-      .toList(growable: false);
+  List<LegadoBookSource> get _targets => _selecting
+      ? _filteredSources
+            .where((source) => _selection.contains(source.sourceId))
+            .toList(growable: false)
+      : _filteredSources;
 
-  List<LegadoBookSource> get _filteredSources {
-    final q = _searchCtrl.text.trim().toLowerCase();
-    final items = _store.sources
-        .where((s) {
-          if (_selectedGroup == '已启用' && !s.enabled) return false;
-          if (_selectedGroup == '已禁用' && s.enabled) return false;
-          if (_selectedGroup != '全部' &&
-              _selectedGroup != '已启用' &&
-              _selectedGroup != '已禁用' &&
-              !s.groups.contains(_selectedGroup)) {
-            return false;
-          }
-          if (q.isEmpty) return true;
-          return s.bookSourceName.toLowerCase().contains(q) ||
-              s.bookSourceUrl.toLowerCase().contains(q) ||
-              s.bookSourceGroup.toLowerCase().contains(q) ||
-              s.bookSourceComment.toLowerCase().contains(q);
-        })
-        .toList(growable: false);
-    if (_order == _Order.imported) {
-      return _descending ? items.reversed.toList() : items;
-    }
-    final position = {
-      for (final (i, source) in items.indexed) source.sourceId: i,
-    };
-    items.sort((a, b) {
-      final comparison = _descending
-          ? _order.compare(b, a)
-          : _order.compare(a, b);
-      return comparison == 0
-          ? position[a.sourceId]!.compareTo(position[b.sourceId]!)
-          : comparison;
-    });
-    return items;
-  }
+  List<LegadoBookSource> get _filteredSources =>
+      _list.visible(_order, _descending, _selectedGroup, _searchCtrl.text);
 
   void _snack(String msg) {
     if (!mounted) return;
@@ -570,7 +635,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         : null;
     final scope = failedIds == null
         ? (single == null ? _targets : [single])
-        : _store.sources.where((s) => failedIds.contains(s.sourceId));
+        : _list.sources.where((s) => failedIds.contains(s.sourceId));
     final targets = scope
         .where((s) => !quick || s.supportsSearch)
         .toList(growable: false);
@@ -945,10 +1010,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     ],
   );
 
-  Widget _batchBar(List<LegadoBookSource> items) {
-    final chosen = items.where((s) => _selection.contains(s.sourceId)).toList();
-    final urls = chosen.map((s) => s.sourceId);
-    final active = chosen.isNotEmpty && !_busy;
+  Widget _batchBar() {
+    final active = _selection.isNotEmpty && !_busy;
     Widget menuLabel(IconData icon, String label) {
       final theme = Theme.of(context);
       final color = active ? theme.colorScheme.primary : theme.disabledColor;
@@ -1008,21 +1071,25 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                   action(
                     LucideIcons.power,
                     '启用',
-                    active && chosen.any((s) => !s.enabled)
-                        ? () => _save(() => _store.setAllEnabled(urls, true))
+                    active && _selectedEnabled < _selection.length
+                        ? () => _save(
+                            () => _store.setAllEnabled(_selection, true),
+                          )
                         : null,
                   ),
                   action(
                     LucideIcons.ban,
                     '禁用',
-                    active && chosen.any((s) => s.enabled)
-                        ? () => _save(() => _store.setAllEnabled(urls, false))
+                    active && _selectedEnabled > 0
+                        ? () => _save(
+                            () => _store.setAllEnabled(_selection, false),
+                          )
                         : null,
                   ),
                   action(
                     LucideIcons.folder,
                     '分组',
-                    active ? () => _editGroup(chosen) : null,
+                    active ? () => _editGroup(_targets) : null,
                   ),
                   AppPopupMenuButton<String>(
                     tooltip: '选择校验方式',
@@ -1044,7 +1111,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                     tooltip: '选择导出方式',
                     enabled: active,
                     onSelected: (v) =>
-                        v == 'copy' ? _copy(chosen) : _exportAllToFile(),
+                        v == 'copy' ? _copy(_targets) : _exportAllToFile(),
                     itemBuilder: (_) => const [
                       PopupMenuItem(
                         value: 'copy',
@@ -1066,7 +1133,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                   action(
                     LucideIcons.trash,
                     '删除',
-                    active ? () => _delete(chosen) : null,
+                    active ? () => _delete(_targets) : null,
                     destructive: true,
                   ),
                 ])
@@ -1122,16 +1189,16 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   }
 
   Widget _controlsSliver(List<LegadoBookSource> items) {
-    if (_selecting || _checking != null || _store.sources.isEmpty) {
+    if (_selecting || _checking != null || _list.sources.isEmpty) {
       return const SliverToBoxAdapter(child: SizedBox(height: 8));
     }
-    final groupList = _groups;
+    final groupList = _list.groups;
     final theme = Theme.of(context);
     final palette = HomePalette.of(context);
     final useHomeChips = palette.useExpressiveLayout(context);
     final scaler = MediaQuery.textScalerOf(context);
     final groupHeight = scaler.scale(20) + 28;
-    final count = _store.sources.length;
+    final count = _list.sources.length;
     void selectGroup(String group) {
       if (_listScroll.hasClients) _listScroll.jumpTo(0);
       setState(() {
@@ -1183,7 +1250,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                   child: Wrap(
                     spacing: 10,
                     children: [
-                      Text('已启用 ${_store.enabledSources.length} / $count'),
+                      Text('已启用 ${_list.enabledCount} / $count'),
                       if (count != items.length) Text('筛选 ${items.length}'),
                     ],
                   ),
@@ -1307,12 +1374,12 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
               ? null
               : () {
                   if (_selecting) {
-                    _toggle(url);
+                    _toggle(source);
                   } else {
                     _editDetails(source);
                   }
                 },
-          onLongPress: _busy ? null : () => _toggle(url),
+          onLongPress: _busy ? null : () => _toggle(source),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 4, 10),
             child: Row(
@@ -1419,7 +1486,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                 else if (_selecting)
                   Checkbox(
                     value: selected,
-                    onChanged: _busy ? null : (_) => _toggle(url),
+                    onChanged: _busy ? null : (_) => _toggle(source),
                   )
                 else ...[
                   Switch(
@@ -1439,7 +1506,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   }
 
   Widget _empty() {
-    final empty = _store.sources.isEmpty;
+    final empty = _list.sources.isEmpty;
     final m3 = HomePalette.of(context).builtInExpressive;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
@@ -1585,13 +1652,9 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
               TextButton(
                 onPressed: _saving
                     ? null
-                    : () => setState(() {
-                        if (all) {
-                          _selection.clear();
-                        } else {
-                          _selection.addAll(items.map((s) => s.sourceId));
-                        }
-                      }),
+                    : () => setState(
+                        () => _replaceSelection(all ? const [] : items),
+                      ),
                 child: Text(all ? '清空' : '全选'),
               ),
               TextButton(
@@ -1599,15 +1662,13 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                     ? null
                     : () => setState(() {
                         for (final s in items) {
-                          if (!_selection.add(s.sourceId)) {
-                            _selection.remove(s.sourceId);
-                          }
+                          _invertSelection(s);
                         }
                       }),
                 child: const Text('反选'),
               ),
             ] else ...[
-              if (!showSearch && _store.sources.isNotEmpty)
+              if (!showSearch && _list.sources.isNotEmpty)
                 IconButton(
                   tooltip: '搜索书源',
                   onPressed: _saving ? null : _toggleSearch,
@@ -1663,7 +1724,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             ),
           ),
         ),
-        bottomNavigationBar: _selecting && !checking ? _batchBar(items) : null,
+        bottomNavigationBar: _selecting && !checking ? _batchBar() : null,
       ),
     );
   }

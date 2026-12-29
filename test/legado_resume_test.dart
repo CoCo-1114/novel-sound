@@ -13,6 +13,7 @@ import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
 import 'package:fqapp/services/legado_source_store.dart';
@@ -365,6 +366,23 @@ void main() {
     expect(service.commentLoads, hasLength(2));
   });
 
+  Future<void> openDirectory(WidgetTester tester) async {
+    // Open Hive outside the simulated frame clock before the first cache read.
+    await completeReaderIo(tester, () async {
+      await ChapterCacheStore.instance.cachedChapterIds(_book.scopedBookId);
+    });
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await completeReaderIo(tester, () async {
+        await ChapterCacheStore.instance.closeForTesting();
+        await Hive.close();
+      });
+    });
+    await tester.tap(find.text('目录'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('legado-toc-list')), findsOneWidget);
+  }
+
   for (final offline in [false, true]) {
     testWidgets(offline ? '详情先失败时仍可读已知目录' : '目录规则等详情初始化完成后再执行', (tester) async {
       final service = _DeferredService();
@@ -393,6 +411,7 @@ void main() {
       expect(service.requests, 1);
       service.directory.complete([_chapters.first]);
       await tester.pumpAndSettle();
+      await openDirectory(tester);
       expect(find.text(_chapters.first.title), findsOneWidget);
     });
   }
@@ -412,7 +431,14 @@ void main() {
     service.info.completeError(StateError('offline'));
     await tester.pumpAndSettle();
     expect(service.requests, 0);
+    await openDirectory(tester);
+    expect(find.text(_chapters[19].title).hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索章节'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('legado-toc-query')), '1');
+    await tester.pumpAndSettle();
     expect(find.text(_chapters.first.title), findsOneWidget);
+    expect(service.requests, 0);
   });
 
   testWidgets('同源切书后续读，命中目录也应先恢复详情脚本状态', (tester) async {

@@ -30,6 +30,42 @@ const _gamma = LegadoBookSource(
   bookSourceGroup: '备用',
 );
 
+// Count access to an off-screen source instead of timing the test runner.
+class _ObservedSource extends LegadoBookSource {
+  const _ObservedSource(this.onRead)
+    : super(
+        bookSourceName: '末站',
+        bookSourceUrl: 'https://last.test',
+        bookSourceGroup: '备用',
+      );
+
+  final VoidCallback onRead;
+
+  @override
+  String get sourceId {
+    onRead();
+    return super.sourceId;
+  }
+
+  @override
+  String get bookSourceName {
+    onRead();
+    return super.bookSourceName;
+  }
+
+  @override
+  String get bookSourceGroup {
+    onRead();
+    return super.bookSourceGroup;
+  }
+
+  @override
+  int get weight {
+    onRead();
+    return super.weight;
+  }
+}
+
 LegadoSourceCheckResult _failed(LegadoBookSource source) =>
     LegadoSourceCheckResult(
       sourceUrl: source.bookSourceUrl,
@@ -579,6 +615,90 @@ void main() {
       isTrue,
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('千条书源同权重按导入顺序展示，多选和追加搜索词不重扫无关源', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'fq_legado_manager_sort_v1': ['weight', 'desc'],
+    });
+    var reads = 0;
+    await store.upsertAll([
+      for (var i = 0; i < 999; i++)
+        LegadoBookSource(
+          bookSourceName: '站点$i',
+          bookSourceUrl: 'https://site-$i.test',
+          bookSourceGroup: '常用，备用',
+          weight: 5,
+          enabled: i.isEven,
+          bookSourceComment: i < 2 ? 'Needle $i' : '',
+        ),
+      _ObservedSource(() => reads++),
+    ]);
+    await open(tester);
+    expect(find.text('已启用 501 / 1000'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('站点0')).dy,
+      lessThan(tester.getTopLeft(find.text('站点1')).dy),
+    );
+    reads = 0;
+    // The pinned controls are already visible. Calling ensureVisible on the
+    // button first would scroll the list by the height of the group chips.
+    for (final label in ['多选', '站点0', '站点1']) {
+      final target = find.text(label).hitTestable();
+      expect(target, findsOneWidget);
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('已选 2 个'), findsOneWidget);
+    await tap(tester, find.byTooltip('取消多选'));
+    await tap(tester, find.byTooltip('搜索书源'));
+    expect(reads, 0);
+
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'NEED');
+    await tester.pumpAndSettle();
+    expect(find.text('筛选 2'), findsOneWidget);
+    expect(reads, greaterThan(0));
+    reads = 0;
+    await tester.enterText(field, 'needle 1');
+    await tester.pumpAndSettle();
+    expect(find.text('筛选 1'), findsOneWidget);
+    expect(find.text('站点1'), findsOneWidget);
+    expect(reads, 0);
+    await tester.enterText(field, 'needle');
+    await tester.pumpAndSettle();
+    expect(find.text('筛选 2'), findsOneWidget);
+    await tap(tester, find.widgetWithText(ChoiceChip, '已启用'));
+    expect(find.text('筛选 1'), findsOneWidget);
+    expect(find.text('站点0'), findsOneWidget);
+  });
+
+  testWidgets('多选期间书源外部更新时刷新分组、选择范围与启禁用状态', (tester) async {
+    await store.upsertAll([_alpha, _beta.copyWith(enabled: false), _gamma]);
+    await open(tester);
+    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tap(tester, find.text('多选'));
+    await tap(tester, find.text('全选'));
+    bool active(String label) => tester
+        .widget<TextButton>(find.widgetWithText(TextButton, label))
+        .enabled;
+    expect(active('启用'), isTrue);
+    expect(active('禁用'), isTrue);
+    await store.setEnabled(_alpha.sourceId, false);
+    await tester.pumpAndSettle();
+    expect(active('启用'), isTrue);
+    expect(active('禁用'), isFalse);
+    await store.setGroup(_beta.sourceId, '备用');
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 个'), findsOneWidget);
+    await tap(tester, find.text('启用'));
+    expect(store.findByUrl(_alpha.sourceId)!.enabled, isTrue);
+    expect(store.findByUrl(_beta.sourceId)!.enabled, isFalse);
+    expect(find.text('已启用 2 / 3'), findsOneWidget);
+    await store.setGroup(_alpha.sourceId, '备用');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ChoiceChip, '常用'), findsNothing);
+    expect(find.text('乙站'), findsOneWidget);
   });
 
   testWidgets('横屏键盘挤压列表时分组栏可滚出，收起键盘后恢复固定', (tester) async {

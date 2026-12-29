@@ -8,6 +8,7 @@ import '../services/backend_transport.dart';
 import '../services/legado_book_service.dart';
 import '../services/legado_source_store.dart';
 import '../services/plugin_manager.dart';
+import '../services/user_facing_error.dart';
 import '../pages/search_shuqi.dart';
 
 enum AggregatedNovelSourceKind {
@@ -64,9 +65,15 @@ class AggregatedNovelSearchEntry {
   factory AggregatedNovelSearchEntry.fromLegado({
     required LegadoBookSource source,
     required LegadoBookItem book,
-  }) => AggregatedNovelSearchEntry._(
+  }) => AggregatedNovelSearchEntry._legado(source, source.sourceKey, book);
+
+  factory AggregatedNovelSearchEntry._legado(
+    LegadoBookSource source,
+    String sourceKey,
+    LegadoBookItem book,
+  ) => AggregatedNovelSearchEntry._(
     kind: AggregatedNovelSourceKind.legado,
-    sourceId: source.sourceKey,
+    sourceId: sourceKey,
     sourceLabel: source.bookSourceName,
     title: book.name,
     author: book.author,
@@ -140,14 +147,22 @@ class AggregatedNovelSearchEntry {
       exactMatchField(query) == AggregatedNovelExactMatchField.title;
 }
 
+enum NovelSearchProvider { plugin, legado, shuqi }
+
+/// A null ID means that the provider's catalogue itself failed to load.
+/// Display labels are not unique, even within a single provider.
+typedef NovelSearchTarget = ({NovelSearchProvider provider, String? id});
+
 class AggregatedNovelSearchFailure {
   const AggregatedNovelSearchFailure({
     required this.sourceLabel,
     required this.message,
+    this.target,
   });
 
   final String sourceLabel;
   final String message;
+  final NovelSearchTarget? target;
 
   @override
   String toString() => '$sourceLabel：$message';
@@ -201,13 +216,22 @@ class AggregatedNovelSearchCandidateGroup {
     required this.title,
     required this.author,
     required this.candidates,
-  });
+  }) : _key = null;
+
+  AggregatedNovelSearchCandidateGroup._(
+    this._key,
+    AggregatedNovelSearchEntry first,
+    List<AggregatedNovelSearchEntry> entries,
+  ) : title = first.title,
+      author = first.author,
+      candidates = UnmodifiableListView(entries);
 
   final String title;
   final String author;
   final List<AggregatedNovelSearchEntry> candidates;
 
-  String get key => _groupKey(candidates.first);
+  final String? _key;
+  String get key => _key ?? _groupKey(candidates.first);
 
   /// Fill display gaps without changing the chosen edition's provider,
   /// catalogue URL or reader identity.
@@ -229,23 +253,42 @@ String _groupKey(AggregatedNovelSearchEntry entry) {
       : 'title:${title.length}:$title|author:${author.length}:$author';
 }
 
+/// Incrementally group a stream of distinct entries. Only the current query
+/// owns this index. Clear it when the visible source or exact filter changes.
+class NovelSearchGroups {
+  final _groups =
+      <
+        String,
+        (AggregatedNovelSearchCandidateGroup, List<AggregatedNovelSearchEntry>)
+      >{};
+  Iterable<AggregatedNovelSearchCandidateGroup> get values =>
+      _groups.values.map((item) => item.$1);
+
+  void clear() => _groups.clear();
+
+  String add(AggregatedNovelSearchEntry entry) {
+    final key = _groupKey(entry);
+    final group = _groups.putIfAbsent(key, () {
+      final entries = <AggregatedNovelSearchEntry>[];
+      return (
+        AggregatedNovelSearchCandidateGroup._(key, entry, entries),
+        entries,
+      );
+    });
+    group.$2.add(entry);
+    return key;
+  }
+}
+
 List<AggregatedNovelSearchCandidateGroup> groupNovelSearchCandidates(
   Iterable<AggregatedNovelSearchEntry> entries,
 ) {
-  final groups = <String, List<AggregatedNovelSearchEntry>>{};
+  final groups = NovelSearchGroups();
   final seen = <String>{};
   for (final entry in entries) {
-    if (!seen.add(entry.identityKey)) continue;
-    groups.putIfAbsent(_groupKey(entry), () => []).add(entry);
+    if (seen.add(entry.identityKey)) groups.add(entry);
   }
-  return List.unmodifiable([
-    for (final candidates in groups.values)
-      AggregatedNovelSearchCandidateGroup(
-        title: candidates.first.title,
-        author: candidates.first.author,
-        candidates: List.unmodifiable(candidates),
-      ),
-  ]);
+  return List.unmodifiable(groups.values);
 }
 
 /// Cancels queued source calls and the in-flight Shuqi backend request. Legado
@@ -343,6 +386,7 @@ class AggregatedNovelSearchService {
     bool legadoOnly = false,
     int? parallelism,
     bool Function(LegadoBookSource source)? includeLegado,
+    List<AggregatedNovelSearchFailure>? onlyFailures,
   }) async {
     final query = rawQuery.trim();
     if (query.isEmpty || cancellation?.isCancelled == true) {
@@ -350,12 +394,56 @@ class AggregatedNovelSearchService {
     }
 
     final failures = <AggregatedNovelSearchFailure>[];
+    final targets = onlyFailures?.map((e) => e.target).nonNulls.toSet();
+    bool selected(NovelSearchProvider provider, String id) =>
+        targets == null ||
+        targets.contains((provider: provider, id: null)) ||
+        targets.contains((provider: provider, id: id));
+    Future<List<T>> load<T>(
+      NovelSearchProvider provider,
+      Future<List<T>> Function() loader,
+      String label,
+    ) async {
+      if (targets != null && !targets.any((e) => e.provider == provider)) {
+        return const [];
+      }
+      try {
+        return await loader();
+      } catch (error) {
+        // A temporary catalogue error during retry must never widen the next
+        // retry to include sources that succeeded in the original query.
+        final message = novelSourceError(error);
+        if (onlyFailures != null) {
+          for (final old in onlyFailures.where(
+            (e) => e.target?.provider == provider,
+          )) {
+            failures.add(
+              AggregatedNovelSearchFailure(
+                sourceLabel: old.sourceLabel,
+                message: message,
+                target: old.target,
+              ),
+            );
+          }
+        } else {
+          failures.add(
+            AggregatedNovelSearchFailure(
+              sourceLabel: label,
+              message: message,
+              target: (provider: provider, id: null),
+            ),
+          );
+        }
+        return const [];
+      }
+    }
+
     final shuqiRequest = cancellation?.shuqiRequest ?? BackendRequest();
     final catalogsFuture = Future.wait([
       legadoOnly
           ? Future.value(const <InstalledPlugin>[])
-          : _loadCatalog(_pluginCatalogLoader, '内容源插件', failures),
-      _loadCatalog(_legadoCatalogLoader, 'Legado 书源', failures),
+          : load(NovelSearchProvider.plugin, _pluginCatalogLoader, '内容源插件'),
+      load(NovelSearchProvider.legado, _legadoCatalogLoader, 'Legado 书源'),
     ]);
     final catalogs = cancellation == null
         ? await catalogsFuture
@@ -377,7 +465,10 @@ class AggregatedNovelSearchService {
     final searchablePlugins = plugins
         .where(
           (source) =>
-              source.enabled && !source.isRevoked && source.supportsSearch,
+              source.enabled &&
+              !source.isRevoked &&
+              source.supportsSearch &&
+              selected(NovelSearchProvider.plugin, source.id),
         )
         .toList(growable: false);
     void addPluginTask(
@@ -386,26 +477,30 @@ class AggregatedNovelSearchService {
       String sourceLabel,
     ) {
       tasks.add(
-        _SourceTask(sourceLabel, () async {
-          final books = await _pluginSearchLoader(plugin, query);
-          return [
-            for (final book in books)
-              if (book.bookId.trim().isNotEmpty)
-                AggregatedNovelSearchEntry._(
-                  kind: kind,
-                  sourceId: plugin.id,
-                  sourceLabel: sourceLabel,
-                  title: book.title,
-                  author: book.author,
-                  category: book.category,
-                  intro: book.intro,
-                  latestChapter: book.latestChapter,
-                  coverUrl: book.coverUrl,
-                  plugin: plugin,
-                  pluginBook: book,
-                ),
-          ];
-        }),
+        _SourceTask(
+          (provider: NovelSearchProvider.plugin, id: plugin.id),
+          sourceLabel,
+          () async {
+            final books = await _pluginSearchLoader(plugin, query);
+            return [
+              for (final book in books)
+                if (book.bookId.trim().isNotEmpty)
+                  AggregatedNovelSearchEntry._(
+                    kind: kind,
+                    sourceId: plugin.id,
+                    sourceLabel: sourceLabel,
+                    title: book.title,
+                    author: book.author,
+                    category: book.category,
+                    intro: book.intro,
+                    latestChapter: book.latestChapter,
+                    coverUrl: book.coverUrl,
+                    plugin: plugin,
+                    pluginBook: book,
+                  ),
+            ];
+          },
+        ),
       );
     }
 
@@ -419,32 +514,36 @@ class AggregatedNovelSearchService {
       );
     }
 
-    if (!legadoOnly) {
+    if (!legadoOnly && selected(NovelSearchProvider.shuqi, 'shuqi')) {
       tasks.add(
-        _SourceTask('书旗', () async {
-          final items = _cancellableShuqiSearchLoader == null
-              ? await loadShuqiSearch(_shuqiSearchLoader, query)
-              : await loadCancellableShuqiSearch(
-                  _cancellableShuqiSearchLoader,
-                  query,
-                  shuqiRequest,
-                );
-          return [
-            for (final item in items)
-              AggregatedNovelSearchEntry._(
-                kind: AggregatedNovelSourceKind.shuqi,
-                sourceId: item.source,
-                sourceLabel: '书旗',
-                title: item.title,
-                author: item.author,
-                category: item.categories.join(' · '),
-                intro: item.intro,
-                latestChapter: item.ep,
-                coverUrl: item.cover,
-                mediaItem: item,
-              ),
-          ];
-        }),
+        _SourceTask(
+          (provider: NovelSearchProvider.shuqi, id: 'shuqi'),
+          '书旗',
+          () async {
+            final items = _cancellableShuqiSearchLoader == null
+                ? await loadShuqiSearch(_shuqiSearchLoader, query)
+                : await loadCancellableShuqiSearch(
+                    _cancellableShuqiSearchLoader,
+                    query,
+                    shuqiRequest,
+                  );
+            return [
+              for (final item in items)
+                AggregatedNovelSearchEntry._(
+                  kind: AggregatedNovelSourceKind.shuqi,
+                  sourceId: item.source,
+                  sourceLabel: '书旗',
+                  title: item.title,
+                  author: item.author,
+                  category: item.categories.join(' · '),
+                  intro: item.intro,
+                  latestChapter: item.ep,
+                  coverUrl: item.cover,
+                  mediaItem: item,
+                ),
+            ];
+          },
+        ),
       );
     }
     for (final source in legadoSources.where(
@@ -452,22 +551,26 @@ class AggregatedNovelSearchService {
           source.enabled &&
           source.bookSourceType == 0 &&
           source.supportsSearch &&
+          selected(NovelSearchProvider.legado, source.sourceId) &&
           (includeLegado == null || includeLegado(source)),
     )) {
       tasks.add(
-        _SourceTask(source.bookSourceName, () async {
-          final books = mergeLegadoSearchBooks(
-            await _legadoSearchLoader(source, query),
-          );
-          return [
-            for (final book in books)
-              if (book.bookUrl.trim().isNotEmpty && book.name.trim().isNotEmpty)
-                AggregatedNovelSearchEntry.fromLegado(
-                  source: source,
-                  book: book,
-                ),
-          ];
-        }),
+        _SourceTask(
+          (provider: NovelSearchProvider.legado, id: source.sourceId),
+          source.bookSourceName,
+          () async {
+            final books = mergeLegadoSearchBooks(
+              await _legadoSearchLoader(source, query),
+            );
+            late final sourceKey = source.sourceKey;
+            return [
+              for (final book in books)
+                if (book.bookUrl.trim().isNotEmpty &&
+                    book.name.trim().isNotEmpty)
+                  AggregatedNovelSearchEntry._legado(source, sourceKey, book),
+            ];
+          },
+        ),
       );
     }
 
@@ -547,14 +650,11 @@ class AggregatedNovelSearchService {
         );
 
         try {
-          final timedSource = sourceFuture.timeout(remaining);
-          final entries = cancellation == null
-              ? await timedSource
-              : await Future.any<List<AggregatedNovelSearchEntry>?>([
-                  timedSource,
-                  cancellation.whenCancelled.then((_) => null),
-                ]);
-          if (entries == null || cancellation?.isCancelled == true) return;
+          // The outer worker wait already races cancellation. A separate
+          // listener per completed source would retain every race until the
+          // query is cancelled, even for a successful multi-thousand run.
+          final entries = await sourceFuture.timeout(remaining);
+          if (cancellation?.isCancelled == true) return;
           publish(index, _SourceOutcome(entries: entries));
         } catch (error) {
           if (cancellation?.isCancelled == true) return;
@@ -586,65 +686,52 @@ class AggregatedNovelSearchService {
       );
     }
 
-    final entries = <AggregatedNovelSearchEntry>[];
+    // Stable provider order within each of the three match ranks.
+    final ranked = List.generate(3, (_) => <AggregatedNovelSearchEntry>[]);
     final seen = <String>{};
     for (final outcome in outcomes) {
       if (outcome == null) continue;
       if (outcome.failure case final failure?) failures.add(failure);
       for (final entry in outcome.entries) {
-        if (seen.add(entry.identityKey)) entries.add(entry);
+        if (seen.add(entry.identityKey)) {
+          ranked[entry.exactMatchRank(query)].add(entry);
+        }
       }
     }
-    final indexed = <(int, AggregatedNovelSearchEntry)>[
-      for (var i = 0; i < entries.length; i++) (i, entries[i]),
-    ];
-    indexed.sort((a, b) {
-      final matchRank = a.$2
-          .exactMatchRank(query)
-          .compareTo(b.$2.exactMatchRank(query));
-      if (matchRank != 0) return matchRank;
-      return a.$1.compareTo(b.$1);
-    });
-
     return AggregatedNovelSearchResponse(
-      entries: List.unmodifiable(indexed.map((entry) => entry.$2)),
+      entries: List.unmodifiable(ranked.expand((bucket) => bucket)),
       failures: List.unmodifiable(failures),
     );
   }
+}
 
-  Future<List<T>> _loadCatalog<T>(
-    Future<List<T>> Function() loader,
-    String label,
-    List<AggregatedNovelSearchFailure> failures,
-  ) async {
-    try {
-      return await loader();
-    } catch (error) {
-      failures.add(
-        AggregatedNovelSearchFailure(
-          sourceLabel: label,
-          message: _errorMessage(error),
-        ),
-      );
-      return const [];
+/// Keep the source's short stage/HTTP diagnostic. Do not expose request URLs
+/// or raw network exceptions in the list of failed sources.
+String novelSourceError(Object error) {
+  if (error is StateError) {
+    final message = error.message.trim();
+    if (message.length <= 160 &&
+        RegExp(r'[\u4e00-\u9fff]').hasMatch(message) &&
+        !message.contains('://')) {
+      return message;
     }
   }
-
-  static String _errorMessage(Object error) =>
-      error.toString().replaceFirst(RegExp(r'^Exception: '), '');
+  return userFacingError(error);
 }
 
 _SourceOutcome _failedOutcome(_SourceTask task, Object error) => _SourceOutcome(
   entries: const [],
   failure: AggregatedNovelSearchFailure(
+    target: task.target,
     sourceLabel: task.sourceLabel,
-    message: error.toString().replaceFirst(RegExp(r'^Exception: '), ''),
+    message: novelSourceError(error),
   ),
 );
 
 class _SourceTask {
-  const _SourceTask(this.sourceLabel, this.run);
+  const _SourceTask(this.target, this.sourceLabel, this.run);
 
+  final NovelSearchTarget target;
   final String sourceLabel;
   final Future<List<AggregatedNovelSearchEntry>> Function() run;
 }

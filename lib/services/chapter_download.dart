@@ -15,6 +15,14 @@ import 'wic_heif_decoder.dart';
 
 typedef _ChapterPrefetch = ({ChapterContent? content, Object? error});
 
+/// Only network loads can yield this result. A disk or catalogue failure must
+/// always stop the download rather than turning into a list of missing bodies.
+class _ChapterFetchFailure implements Exception {
+  const _ChapterFetchFailure(this.reason);
+
+  final String reason;
+}
+
 /// The real failure, in one short line fit for the download report.
 ///
 /// The old batch reported every failure as a network problem. Keep the actual
@@ -67,6 +75,7 @@ class ChapterDownloadState {
     this.total = 0,
     this.incompleteImages = 0,
     this.missingTextChapters = const [],
+    this.textFetchErrors = const {},
     this.missingIllustrationChapters = const [],
     this.message,
     this.errorReason,
@@ -84,8 +93,20 @@ class ChapterDownloadState {
   /// Saved without fresh illustrations: one online view still refreshes them.
   final int incompleteImages;
 
-  /// Confirmed empty bodies, in reading order. Unattempted chapters are excluded.
+  /// Missing bodies, in reading order. Unattempted chapters are excluded.
   final List<Chapter> missingTextChapters;
+
+  /// A missing body without an entry here was successfully fetched but empty.
+  final Map<String, String> textFetchErrors;
+
+  String get missingTextSummary {
+    final failures = textFetchErrors.length;
+    final empty = missingTextChapters.length - failures;
+    return [
+      if (failures > 0) '$failures 章请求失败',
+      if (empty > 0) '$empty 章正文为空',
+    ].join('，');
+  }
 
   /// Chapters whose explicitly downloaded illustrations are still incomplete.
   final List<Chapter> missingIllustrationChapters;
@@ -130,6 +151,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     this.readingOrder,
     this.fetchGate,
     this.sourceGate,
+    this.canSkipFetchError,
   }) : super(const ChapterDownloadState());
 
   final List<Chapter>? readingOrder;
@@ -138,6 +160,10 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   final Future<String> Function(Chapter chapter) loader;
   final RequestGate? fetchGate;
   final RequestGate? sourceGate;
+
+  /// Opt in to keeping isolated request failures as retryable gaps. Other
+  /// downloads still stop at the first non-empty-body error.
+  final bool Function(Object error)? canSkipFetchError;
   BackendRequest? _queuedFetches;
   final void Function(Chapter chapter, String text)? onContentAvailable;
 
@@ -223,6 +249,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       total: state.total,
       incompleteImages: state.incompleteImages,
       missingTextChapters: state.missingTextChapters,
+      textFetchErrors: state.textFetchErrors,
       missingIllustrationChapters: state.missingIllustrationChapters,
       message: '已暂停下载，已保存 ${state.completed}/${state.total} 章',
     );
@@ -309,6 +336,17 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         for (final chapter in prior.missingTextChapters)
           chapter.itemId: chapter,
     };
+    var textErrors = prior?.textFetchErrors ?? const <String, String>{};
+    var consecutiveFailures = 0;
+    void clearFetchError(Chapter chapter) {
+      consecutiveFailures = 0;
+      if (textErrors.containsKey(chapter.itemId)) {
+        textErrors = Map.unmodifiable(
+          Map.of(textErrors)..remove(chapter.itemId),
+        );
+      }
+    }
+
     final missing = <String, Chapter>{
       if (prior != null)
         for (final chapter in prior.missingIllustrationChapters)
@@ -326,6 +364,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       completed: completed,
       total: total,
       missingTextChapters: List.unmodifiable(missingText.values),
+      textFetchErrors: textErrors,
       incompleteImages: incompleteImages(),
       missingIllustrationChapters: List.unmodifiable(missing.values),
       message: message,
@@ -435,6 +474,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
             );
             void recordBatch() {
               for (final entry in entries) {
+                clearFetchError(entry.chapter);
                 missingText.remove(entry.chapter.itemId);
               }
               completed += entries.length;
@@ -493,11 +533,13 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
           continue;
         }
         final error = ahead.error;
-        var empty = error is EmptyChapterException;
+        var gap =
+            error is EmptyChapterException || error is _ChapterFetchFailure;
+        var failure = error is _ChapterFetchFailure ? error : null;
         // The reader may have saved a complete chapter while this request
         // was failing. Use the same cache hit we would accept at prefetch.
         if (error != null &&
-            !empty &&
+            !gap &&
             (previous == null ||
                 (offline == null && previous.needsImageRefresh()))) {
           throw error;
@@ -523,7 +565,10 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
             fetched = await _fetch(chapter);
           } on EmptyChapterException {
             // Check for a concurrent reader save before recording a gap.
-            empty = true;
+            gap = true;
+          } on _ChapterFetchFailure catch (error) {
+            gap = true;
+            failure = error;
           } finally {
             fetching--;
           }
@@ -536,7 +581,25 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
           if (!_alive(job)) return;
           previous = _readCachedChapter(latest, chapter.title);
         }
-        if (empty && previous == null) {
+        if (gap && previous == null) {
+          if (failure != null) {
+            consecutiveFailures++;
+            // A full prefetch window of consecutive request failures suggests
+            // an unavailable site. Resume at the first failure of that run.
+            if (consecutiveFailures >= _maxPrefetchedChapters &&
+                index + 1 < chapters.length) {
+              _batchCursor = index + 1 - consecutiveFailures;
+              throw StateError(
+                '连续 $consecutiveFailures 章请求失败，已停止。原因：${failure.reason}',
+              );
+            }
+            textErrors = Map.unmodifiable({
+              ...textErrors,
+              chapter.itemId: failure.reason,
+            });
+          } else {
+            clearFetchError(chapter);
+          }
           missingText[chapter.itemId] = chapter;
           _batchCursor = index + 1;
           value = snapshot(status: ChapterDownloadStatus.downloading);
@@ -599,6 +662,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         }
         if (!_alive(job)) return;
         if (!imagesOnly) {
+          clearFetchError(chapter);
           missingText.remove(chapter.itemId);
           completed++;
         }
@@ -616,10 +680,11 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       if (!_alive(job)) return;
       final remaining = incompleteImages();
       if (missingText.isNotEmpty) {
+        final summary = value.missingTextSummary;
         value = snapshot(
           status: ChapterDownloadStatus.incomplete,
           message:
-              '已保存 $completed/$total 章，${missingText.length} 章正文为空，可单独补下载'
+              '已保存 $completed/$total 章，$summary，可单独补下载'
               '${remaining == 0 ? '' : '，另有 $remaining 章插图未下载完'}',
         );
         return;
@@ -679,6 +744,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       total: state.total,
       incompleteImages: state.incompleteImages,
       missingTextChapters: state.missingTextChapters,
+      textFetchErrors: state.textFetchErrors,
       missingIllustrationChapters: state.missingIllustrationChapters,
       message: '已停止缓存，已保存的章节会保留',
     );
@@ -831,6 +897,12 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
           ) ??
           fetch();
       text = await Future.any([flight, deadline.future]);
+    } catch (error) {
+      if (request?.isCancelled != true &&
+          canSkipFetchError?.call(error) == true) {
+        throw _ChapterFetchFailure(_downloadFailureReason(error));
+      }
+      rethrow;
     } finally {
       timer?.cancel();
     }
@@ -960,6 +1032,7 @@ class WholeBookDownload {
     required int count,
     List<Chapter>? readingOrder,
     RequestGate? sourceGate,
+    bool Function(Object error)? canSkipFetchError,
     bool includeIllustrations = false,
   }) {
     final previous = taskForBook(book.id);
@@ -973,6 +1046,7 @@ class WholeBookDownload {
       readingOrder: readingOrder,
       fetchGate: _fetchGate,
       sourceGate: sourceGate,
+      canSkipFetchError: canSkipFetchError,
     );
     _active = download;
     _track(download);

@@ -28,7 +28,10 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
   final _input = TextEditingController();
   final _log = <({String stage, String message, bool ok})>[];
   LegadoSourceProbe? _running;
+  LegadoSourceCheckResult? _result;
+  String _stage = '';
   bool _follow = true;
+  bool _failuresOnly = false;
 
   @override
   void initState() {
@@ -45,6 +48,13 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
     _input.text = entry == _Entry.search
         ? widget.source.ruleSearch?.checkKeyWord ?? ''
         : '';
+    _clearResult();
+  }
+
+  void _clearResult() {
+    _stage = '';
+    _result = null;
+    _failuresOnly = false;
     _log.clear();
   }
 
@@ -64,6 +74,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
   }
 
   Future<void> _run() async {
+    if (_running != null) return;
     final value = _input.text.trim();
     final direct = _entry.index >= _Entry.info.index;
     if (direct && value.isEmpty) {
@@ -84,7 +95,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
     };
     setState(() {
       _running = probe;
-      _log.clear();
+      _clearResult();
     });
     final result = await probe.run(
       widget.source,
@@ -95,6 +106,10 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
       ),
       bookUrl: direct && _entry != _Entry.content ? value : '',
       chapterUrl: _entry == _Entry.content ? value : '',
+      onStage: (stage) {
+        if (!mounted || _running != probe) return;
+        setState(() => _stage = stage);
+      },
       onLog: (stage, message, ok) {
         if (!mounted || _running != probe) return;
         setState(
@@ -109,6 +124,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
     if (!mounted || _running != probe) return;
     setState(() {
       _running = null;
+      _result = result;
       if (_log.isEmpty) {
         _log.add((stage: result.stage, message: result.message, ok: result.ok));
       }
@@ -118,9 +134,20 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
   @override
   Widget build(BuildContext context) {
     final running = _running != null;
+    final result = _result;
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('调试书源')),
+      appBar: AppBar(
+        title: const Text('调试书源'),
+        actions: [
+          if (!running && _log.isNotEmpty)
+            IconButton(
+              tooltip: '清空调试结果',
+              icon: const Icon(Icons.clear_all),
+              onPressed: () => setState(_clearResult),
+            ),
+        ],
+      ),
       body: SafeArea(
         top: false,
         child: ListView(
@@ -152,6 +179,9 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
                 child: TextField(
                   controller: _input,
                   enabled: !running,
+                  onChanged: (_) {
+                    if (_log.isNotEmpty) setState(_clearResult);
+                  },
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),
                     labelText: _entry == _Entry.search
@@ -166,16 +196,62 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('继续调试到正文'),
                 value: _follow,
-                onChanged: running ? null : (v) => setState(() => _follow = v),
+                onChanged: running
+                    ? null
+                    : (v) => setState(() {
+                        _follow = v;
+                        _clearResult();
+                      }),
               ),
             const SizedBox(height: 8),
             FilledButton.icon(
               icon: Icon(running ? Icons.stop : Icons.play_arrow),
-              label: Text(running ? '停止' : '开始调试'),
+              label: Text(
+                running
+                    ? '停止'
+                    : result?.ok == false
+                    ? '重新调试'
+                    : '开始调试',
+              ),
               onPressed: running ? _cancel : _run,
             ),
-            if (running) const LinearProgressIndicator(),
-            for (final item in _log)
+            if (running) ...[
+              const SizedBox(height: 12),
+              LinearProgressIndicator(semanticsLabel: '正在调试$_stage'),
+              const SizedBox(height: 6),
+              Text('正在调试 · $_stage'),
+            ],
+            if (result != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        result.ok
+                            ? '通过 ${_log.length} 步 · ${result.elapsedMs} ms'
+                            : '${result.stage}失败 · ${result.elapsedMs} ms',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: result.ok
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.error,
+                        ),
+                      ),
+                    ),
+                    if (!result.ok && _log.any((item) => item.ok))
+                      FilterChip(
+                        label: const Text('只看失败'),
+                        selected: _failuresOnly,
+                        onSelected: (value) =>
+                            setState(() => _failuresOnly = value),
+                      ),
+                  ],
+                ),
+              ),
+            for (final item in _log.where((item) => !_failuresOnly || !item.ok))
               Padding(
                 padding: const EdgeInsets.only(top: 16),
                 child: Column(

@@ -50,6 +50,7 @@ class LegadoCandidateStats {
 /// Only book locators are cached. Rules and enabled state always come from
 /// the live catalogue, including after a source is removed or updated.
 abstract final class LegadoCandidates {
+  static const _maxCandidates = 80;
   static const _key = 'legado.switch.candidates.v1';
   static const _ratings = 'legado.switch.ratings.v1.';
 
@@ -214,14 +215,28 @@ abstract final class LegadoCandidates {
 
   static Future<void> save(
     LegadoBookItem book,
-    Iterable<LegadoBookItem> matches,
-  ) async {
-    final items = {
+    Iterable<LegadoBookItem> matches, {
+    List<LegadoBookItem> previous = const [],
+  }) async {
+    final fresh = {
       book.scopedBookId: book,
       for (final item in matches)
         if (sameWork(book, item)) item.scopedBookId: item,
     };
-    if (items.length < 2) return;
+    if (fresh.length < 2) return;
+    // Keep the previous order on partial refresh, updating duplicates in place.
+    // When full, evict only unconfirmed old entries from the tail first.
+    final items = {
+      book.scopedBookId: book,
+      for (final item in previous)
+        if (sameWork(book, item)) item.scopedBookId: item,
+      ...fresh,
+    };
+    for (final item in previous.reversed) {
+      if (items.length <= _maxCandidates) break;
+      final id = item.scopedBookId;
+      if (!fresh.containsKey(id)) items.remove(id);
+    }
     final prefs = await SharedPreferences.getInstance();
     final map = <String, dynamic>{};
     try {
@@ -233,7 +248,7 @@ abstract final class LegadoCandidates {
     final key = _work(book);
     map.remove(key);
     map[key] = [
-      for (final item in items.values.take(80))
+      for (final item in items.values.take(_maxCandidates))
         {
           'source': item.sourceUrl,
           'url': item.bookUrl,

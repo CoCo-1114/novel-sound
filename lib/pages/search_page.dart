@@ -361,6 +361,7 @@ class _SearchPageState extends State<SearchPage> {
         .indexOf(widget.initialCategory)
         .clamp(0, _categories.length - 1);
     _scrollController.addListener(_onScroll);
+    SearchHistoryStore.instance.addListener(_onSharedHistoryChanged);
     _loadHistory();
     unawaited(_loadLayout());
     unawaited(_loadMinimumScore());
@@ -846,8 +847,14 @@ class _SearchPageState extends State<SearchPage> {
     setState(() => _suggestions = suggestions);
   }
 
+  void _onSharedHistoryChanged() {
+    if (identical(_historyStore, SearchHistoryStore.instance)) {
+      unawaited(_loadHistory());
+    }
+  }
+
   Future<void> _loadHistory() async {
-    final generation = _historyGeneration;
+    final generation = ++_historyGeneration;
     try {
       final history = await _historyStore.load();
       if (!mounted || generation != _historyGeneration) return;
@@ -1241,6 +1248,7 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    SearchHistoryStore.instance.removeListener(_onSharedHistoryChanged);
     DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.exitSearch();
     ++_requestGeneration;

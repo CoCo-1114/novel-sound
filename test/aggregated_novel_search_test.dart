@@ -19,6 +19,8 @@ import 'package:fqapp/services/search_history_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/models/shuqi_book.dart';
+import 'package:fqapp/widgets/search/expressive_search.dart'
+    show DetailedSearchSkeleton;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -69,6 +71,223 @@ void main() {
     await tester.tap(find.text('山河'));
     await tester.pumpAndSettle();
     expect(find.text('山河有信'), findsOneWidget);
+  });
+
+  testWidgets('窄屏大字下展开搜索历史、长按删除单条，清空共用记录前需确认', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = LegadoSourceStore.instance..resetForTest();
+    addTearDown(store.resetForTest);
+    await store.upsertAll([
+      _legado('https://a.test', '甲').copyWith(bookSourceGroup: '常用'),
+      _legado('https://b.test', '乙'),
+      _legado('https://c.test', '音频', type: 1),
+      _legado('https://d.test', '已禁用', enabled: false),
+    ]);
+    final history = SearchHistoryStore.instance;
+    for (final word in ['最后一条记录', '星河故人', '山海之间', '山河']) {
+      await history.add(word);
+    }
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 740);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: const MediaQuery(
+          data: MediaQueryData(
+            size: Size(320, 740),
+            textScaler: TextScaler.linear(1.45),
+          ),
+          child: LegadoSearchPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('最后一条记录').hitTestable(), findsNothing);
+    await tester.tap(find.byTooltip('展开搜索历史'));
+    await tester.pumpAndSettle();
+    expect(find.text('最后一条记录').hitTestable(), findsOneWidget);
+    await tester.longPress(find.text('山河'));
+    await tester.pumpAndSettle();
+    expect(await history.load(), ['山海之间', '星河故人', '最后一条记录']);
+    expect(find.text('山河'), findsNothing);
+    await tester.tap(find.byTooltip('收起搜索历史'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('清空最近搜索'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(await history.load(), hasLength(3));
+    await tester.tap(find.byTooltip('清空最近搜索'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('清空'));
+    await tester.pumpAndSettle();
+    expect(await history.load(), isEmpty);
+    expect(find.textContaining('2 个可搜索的社区书源'), findsOneWidget);
+    await tester.tap(find.byTooltip('选择搜索范围'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('分组 · 常用'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 个可搜索的社区书源'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('首批结果返回前显示骨架，书名和作者按原样高亮提交的词', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final source = _legado('https://example.test', '测试源');
+    final pending = Completer<List<LegadoBookItem>>();
+    final service = AggregatedNovelSearchService(
+      legadoCatalogLoader: () async => [source],
+      legadoSearchLoader: (_, _) => pending.future,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(
+          initialQuery: 'a.b',
+          initialSource: source,
+          searchService: service,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(DetailedSearchSkeleton), findsWidgets);
+    pending.complete([
+      _legadoBook(
+        source,
+        'book',
+        'A1B 与 A.B',
+      ).copyWith(author: '作家 A.b', wordCount: '50 万字', intro: '第一行\n第二行'),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byType(DetailedSearchSkeleton), findsNothing);
+    expect(find.text('第一行 第二行'), findsOneWidget);
+    for (final (text, match) in [
+      ('A1B 与 A.B', 'A.B'),
+      ('作家 A.b · 50 万字', 'A.b'),
+    ]) {
+      final span = tester.widget<Text>(find.text(text)).textSpan! as TextSpan;
+      expect(
+        span.children!
+            .whereType<TextSpan>()
+            .singleWhere((s) => s.style?.fontWeight == FontWeight.bold)
+            .text,
+        match,
+      );
+    }
+  });
+
+  testWidgets('慢源尚未完成时优先显示精确匹配，同书补齐元数据并保留原来源', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final a = _legado('https://a.test', '甲站');
+    final b = _legado('https://b.test', '乙站');
+    final slow = _legado('https://slow.test', '慢站');
+    final second = Completer<List<LegadoBookItem>>();
+    final pending = Completer<List<LegadoBookItem>>();
+    final service = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [],
+      shuqiSearchLoader: (_) async => {'data': []},
+      legadoCatalogLoader: () async => [a, b, slow],
+      legadoSearchLoader: (source, _) async {
+        if (source == b) return second.future;
+        if (source == slow) return pending.future;
+        return [_legadoBook(a, '1', '山河有信'), _legadoBook(a, '2', '山河')];
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(initialQuery: '山河', searchService: service),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final exact = find.descendant(
+      of: find.byType(Card),
+      matching: find.text('山河'),
+    );
+    expect(
+      tester.getTopLeft(exact).dy,
+      lessThan(tester.getTopLeft(find.text('山河有信')).dy),
+    );
+    second.complete([
+      _legadoBook(
+        b,
+        '2',
+        '山河',
+      ).copyWith(kind: '历史', wordCount: '32 万字', lastChapter: '第十章 新雨'),
+    ]);
+    // Deliver the second provider's future, then render its merged group.
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('取消'), findsOneWidget);
+    expect(find.text('2 个书源 · 甲站'), findsOneWidget);
+    expect(find.text('Author · 历史 · 32 万字'), findsOneWidget);
+    expect(find.text('第十章 新雨'), findsOneWidget);
+    await tester.tap(find.text('2 个书源 · 甲站'));
+    await tester.pump();
+    pending.complete([]);
+    await tester.pumpAndSettle();
+    final expanded = find.ancestor(of: exact, matching: find.byType(Card));
+    for (final label in ['甲站', '乙站', '历史 · 第十章 新雨']) {
+      expect(
+        find.descendant(of: expanded, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    expect(
+      find.descendant(
+        of: find.widgetWithText(Card, '山河有信'),
+        matching: find.text('甲站'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('取消'), findsNothing);
+  });
+
+  testWidgets('浏览结果时晚到的精确匹配不挤走当前书，回到顶部恢复排序', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final a = _legado('https://a.test', '甲站');
+    final b = _legado('https://b.test', '乙站');
+    final pending = Completer<List<LegadoBookItem>>();
+    final service = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [],
+      shuqiSearchLoader: (_) async => {'data': []},
+      legadoCatalogLoader: () async => [a, b],
+      legadoSearchLoader: (source, _) async {
+        if (source == b) return pending.future;
+        return [for (var i = 0; i < 10; i++) _legadoBook(a, '$i', '远行 $i')];
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(initialQuery: '远行', searchService: service),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final list = find.byType(ListView);
+    final position = tester
+        .state<ScrollableState>(
+          find.descendant(of: list, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    position.jumpTo(120);
+    await tester.pump();
+    double rowOffset() =>
+        tester.getTopLeft(find.text('远行 1')).dy - tester.getTopLeft(list).dy;
+    final before = rowOffset();
+    pending.complete([_legadoBook(b, 'exact', '远行')]);
+    await tester.pumpAndSettle();
+    expect(find.text('取消'), findsNothing);
+    expect(rowOffset(), before);
+    position.jumpTo(0);
+    await tester.pumpAndSettle();
+    final exact = find.descendant(of: list, matching: find.text('远行'));
+    expect(
+      tester.getTopLeft(exact).dy,
+      lessThan(tester.getTopLeft(find.text('远行 0')).dy),
+    );
   });
 
   test('按搜索选择并发数，并受已有来源上限约束', () async {

@@ -301,6 +301,171 @@ void main() {
     expect(store.findByUrl(_gamma.bookSourceUrl)?.groups, contains('失效'));
   });
 
+  testWidgets('搜索和多选分层返回，保留分组并恢复原查询', (tester) async {
+    await store.upsertAll([_alpha, _beta, _gamma]);
+    await open(tester);
+    expect(find.byType(TextField), findsNothing);
+    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tap(tester, find.byTooltip('搜索书源'));
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+    await tester.enterText(find.byType(TextField), '甲站');
+    await tester.pumpAndSettle();
+    await tester.longPress(
+      find.descendant(
+        of: find.byKey(ValueKey(_alpha.sourceId)),
+        matching: find.text('甲站'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1 个'), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '甲站',
+    );
+    expect(find.text('乙站'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('甲站'), findsOneWidget);
+    expect(find.text('乙站'), findsOneWidget);
+    expect(find.text('丙站'), findsNothing);
+  });
+
+  testWidgets('可在导入前修改手动输入的 JSON，取消预览不保存', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var reads = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method != 'Clipboard.getData') return null;
+      reads++;
+      return {'text': jsonEncode(_alpha.toJson())};
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await open(tester);
+    await tap(tester, find.byTooltip('导入书源'));
+    await tap(tester, find.text('手动输入书源内容'));
+    await tap(tester, find.text('预览'));
+    expect(find.text('请输入书源内容'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '[]');
+    final field = tester.widget<TextField>(find.byType(TextField)).controller!;
+    field.selection = const TextSelection.collapsed(offset: 1);
+    expect(reads, 0);
+    await tap(tester, find.byTooltip('从剪贴板粘贴'));
+    expect(reads, 1);
+    expect(field.text, jsonEncode([_alpha.toJson()]));
+    expect(field.selection.extentOffset, field.text.length - 1);
+    await tap(tester, find.text('预览'));
+    expect(find.text('甲站'), findsOneWidget);
+    expect(store.sources, isEmpty);
+    await tap(tester, find.text('取消'));
+    expect(store.sources, isEmpty);
+  });
+
+  testWidgets('仅重试当次筛选内的失败源，复测通过后不再提供禁用', (tester) async {
+    await store.upsertAll([_alpha, _beta, _gamma]);
+    final tested = <String>[];
+    await open(
+      tester,
+      validator: (source) async {
+        final first = !tested.contains(source.sourceId);
+        tested.add(source.sourceId);
+        if (source.sourceId == _beta.sourceId && first) return _failed(source);
+        return LegadoSourceCheckResult(
+          sourceUrl: source.sourceId,
+          ok: true,
+          elapsedMs: 30,
+          stage: '搜索',
+        );
+      },
+    );
+    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tap(tester, find.byTooltip('批量校验失效源'));
+    expect(tested, [_alpha.sourceId, _beta.sourceId]);
+    await tap(tester, find.text('重试失败项'));
+    expect(tested, [_alpha.sourceId, _beta.sourceId, _beta.sourceId]);
+    expect(find.textContaining('共 1 个，可用 1 个'), findsOneWidget);
+    expect(find.text('禁用失效源'), findsNothing);
+    expect(store.enabledSources, hasLength(3));
+  });
+
+  testWidgets('校验自动调整失效分组后，重试和禁用都覆盖原批次的失败源', (tester) async {
+    await store.upsertAll([
+      _alpha.copyWith(bookSourceGroup: '搜索失效'),
+      _beta.copyWith(bookSourceGroup: '搜索失效'),
+      _gamma,
+    ]);
+    await store.recordCheckResult(_failed(_gamma), checked: _gamma);
+    final tested = <String>[];
+    await open(
+      tester,
+      validator: (source) async {
+        tested.add(source.sourceId);
+        final stage = source.sourceId == _alpha.sourceId ? '搜索目录' : '搜索';
+        return LegadoSourceCheckResult(
+          sourceUrl: source.sourceId,
+          ok: false,
+          elapsedMs: 30,
+          stage: stage,
+          checkedGroups: const {'搜索失效', '搜索目录失效'},
+          failedGroups: {'$stage失效'},
+        );
+      },
+    );
+    await tap(tester, find.widgetWithText(ChoiceChip, '搜索失效'));
+    await tap(tester, find.byTooltip('批量校验失效源'));
+    expect(tested, [_alpha.sourceId, _beta.sourceId]);
+    expect(find.text('甲站'), findsNothing);
+    expect(find.text('乙站'), findsOneWidget);
+    expect(find.textContaining('失效 2 个'), findsOneWidget);
+    tested.clear();
+    await tap(tester, find.text('重试失败项'));
+    expect(tested, [_alpha.sourceId, _beta.sourceId]);
+    await tap(tester, find.text('禁用失效源'));
+    expect(store.enabledSources.single.sourceId, _gamma.sourceId);
+  });
+
+  testWidgets('重试排除已替换和重新校验的同址书源，用户更改筛选后清除批次操作', (tester) async {
+    await store.upsertAll([_alpha, _beta, _gamma]);
+    final tested = <String>[];
+    await open(
+      tester,
+      validator: (source) async {
+        tested.add(source.sourceId);
+        return _failed(source);
+      },
+    );
+    await tap(tester, find.byTooltip('批量校验失效源'));
+    await store.upsertAll([_alpha.copyWith(bookSourceName: '新甲站')]);
+    await store.recordCheckResult(
+      _failed(_beta),
+      checked: store.findByUrl(_beta.sourceId)!,
+    );
+    await tester.pumpAndSettle();
+    tested.clear();
+    await tap(tester, find.text('重试失败项'));
+    expect(tested, [_gamma.sourceId]);
+    expect(find.text('禁用失效源'), findsOneWidget);
+    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    expect(find.text('重试失败项'), findsNothing);
+    expect(find.text('禁用失效源'), findsNothing);
+    await tap(tester, find.byTooltip('批量校验失效源'));
+    expect(find.text('重试失败项'), findsOneWidget);
+    await tap(tester, find.byTooltip('搜索书源'));
+    await tester.enterText(find.byType(TextField), '乙站');
+    await tester.pumpAndSettle();
+    expect(find.text('重试失败项'), findsNothing);
+    expect(find.text('禁用失效源'), findsNothing);
+    expect(store.enabledSources, hasLength(3));
+  });
+
   testWidgets('停止校验保存已完成结果，忽略迟到响应和待处理书源', (tester) async {
     await store.upsertAll([_alpha, _beta, _gamma]);
     await const LegadoCheckOptions(concurrency: 1).save();
@@ -316,6 +481,10 @@ void main() {
     );
     await tester.tap(find.byTooltip('批量校验失效源'));
     await tester.pump();
+    await tester.pump();
+    expect(find.text('校验 1/3'), findsOneWidget);
+    expect(find.text('正在校验'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
     await tap(tester, find.text('停止'));
     second.complete(_failed(_beta));
     await tester.pumpAndSettle();
@@ -323,6 +492,7 @@ void main() {
     expect(store.checkResultOf(_alpha.bookSourceUrl), isNotNull);
     expect(store.checkResultOf(_beta.bookSourceUrl), isNull);
     expect(find.textContaining('校验已停止'), findsOneWidget);
+    expect(find.text('正在校验'), findsNothing);
   });
 
   testWidgets('窄屏大字下长按、反选和筛选全选不改变其他分组', (tester) async {
@@ -361,6 +531,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('长列表可直接换组和多选，换组回到首条并保留搜索范围', (tester) async {
+    await store.upsertAll([
+      for (var i = 0; i < 60; i++)
+        LegadoBookSource(
+          bookSourceName: '候选站$i',
+          bookSourceUrl: 'https://source-$i.test',
+          bookSourceGroup: i.isEven ? '备用' : '常用',
+        ),
+      _gamma,
+    ]);
+    await open(tester, validator: (source) async => _failed(source));
+    await tap(tester, find.byTooltip('搜索书源'));
+    await tester.enterText(find.byType(TextField), '候选');
+    await tester.pumpAndSettle();
+    await tap(tester, find.byTooltip('批量校验失效源'));
+    expect(find.text('重试失败项').hitTestable(), findsOneWidget);
+    Future<void> scrollDown() async {
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -650));
+      await tester.pumpAndSettle();
+      expect(find.text('候选站0').hitTestable(), findsNothing);
+    }
+
+    await scrollDown();
+    expect(find.text('重试失败项').hitTestable(), findsNothing);
+    // Do not call ensureVisible here. Both controls must remain reachable
+    // after scrolling well past the summary and the first row.
+    final group = find.widgetWithText(ChoiceChip, '备用').hitTestable();
+    expect(group, findsOneWidget);
+    await tester.tap(group);
+    await tester.pumpAndSettle();
+    expect(find.text('候选站0').hitTestable(), findsOneWidget);
+    expect(find.text('筛选 30'), findsOneWidget);
+    expect(find.text('重试失败项'), findsNothing);
+    await scrollDown();
+    await tester.tap(find.text('多选').hitTestable());
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('全选'));
+    expect(find.text('已选 30 个'), findsOneWidget);
+    await tap(tester, find.text('禁用'));
+    expect(store.enabledSources, hasLength(31));
+    expect(store.findByUrl(_gamma.sourceId)!.enabled, isTrue);
+    expect(
+      store.enabledSources.every(
+        (s) => s.sourceId == _gamma.sourceId || s.groups.contains('常用'),
+      ),
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('横屏键盘挤压列表时分组栏可滚出，收起键盘后恢复固定', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(640, 360);
+    addTearDown(tester.view.reset);
+    await store.upsertAll([
+      for (var i = 0; i < 20; i++)
+        _alpha.copyWith(bookSourceUrl: 'https://source-$i.test'),
+    ]);
+    await open(tester);
+    await tap(tester, find.byTooltip('搜索书源'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 140);
+    await tester.pumpAndSettle();
+    expect(find.text('多选').hitTestable(), findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -280));
+    await tester.pumpAndSettle();
+    expect(find.text('多选').hitTestable(), findsNothing);
+    expect(find.text('甲站').hitTestable(), findsWidgets);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.text('多选').hitTestable(), findsOneWidget);
+    expect(find.text('甲站').hitTestable(), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('编辑名称分组和备注后可按备注搜索，删除需要确认', (tester) async {
     await store.upsertAll([_alpha, _beta]);
     await open(tester);
@@ -371,6 +616,7 @@ void main() {
     await tester.enterText(fields.at(2), '我的备注');
     await tap(tester, find.text('保存'));
     expect(store.sources.first.bookSourceGroup, '推荐');
+    await tap(tester, find.byTooltip('搜索书源'));
     await tester.enterText(find.byType(TextField), '我的备注');
     await tester.pumpAndSettle();
     expect(find.text('测试书源'), findsOneWidget);

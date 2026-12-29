@@ -163,6 +163,84 @@ void main() {
     expect(find.text('新作品'), findsOneWidget);
   });
 
+  testWidgets('发现页滚动后保留频道入口，可直接切到屏幕外的频道', (tester) async {
+    tester.view
+      ..physicalSize = const Size(320, 640)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final calls = <String>[];
+    final channels = [for (var i = 1; i <= 8; i++) '频道$i::/list/$i'];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LegadoSourceHomeBody(
+            source: searchOnlyLegado.copyWith(exploreUrl: channels.join('&&')),
+            exploreLoader: (source, url) async {
+              calls.add(url);
+              return [
+                for (var i = 0; i < 30; i++)
+                  LegadoBookItem(
+                    sourceUrl: source.sourceId,
+                    sourceName: source.bookSourceName,
+                    bookUrl: '$url/$i',
+                    name: '作品 $url/$i',
+                  ),
+              ];
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(find.text('聚合搜索').hitTestable(), findsNothing);
+    expect(find.text('频道1').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('全部发现频道'));
+    await tester.pumpAndSettle();
+    final last = find.widgetWithText(CheckedPopupMenuItem<int>, '频道8');
+    await tester.ensureVisible(last);
+    await tester.pumpAndSettle();
+    await tester.tap(last);
+    await tester.pumpAndSettle();
+    expect(calls, ['/list/1', '/list/8']);
+    expect(find.text('频道8').hitTestable(), findsOneWidget);
+    expect(find.text('作品 /list/8/0'), findsOneWidget);
+    expect(find.textContaining('作品 /list/1/'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('同址书源更新发现规则后，旧频道的迟到结果不能覆盖新列表', (tester) async {
+    final slow = Completer<List<LegadoBookItem>>();
+    LegadoBookItem item(String url) => LegadoBookItem(
+      sourceUrl: searchOnlyLegado.sourceId,
+      sourceName: searchOnlyLegado.bookSourceName,
+      bookUrl: url,
+      name: '作品 $url',
+    );
+    Widget home(String channels) => MaterialApp(
+      home: Scaffold(
+        body: LegadoSourceHomeBody(
+          source: searchOnlyLegado.copyWith(exploreUrl: channels),
+          exploreLoader: (_, url) async =>
+              url == '/old' ? slow.future : [item(url)],
+        ),
+      ),
+    );
+    await tester.pumpWidget(home('原频道::/old'));
+    await tester.pump();
+    expect(find.text('原频道'), findsOneWidget);
+    await tester.pumpWidget(home('新频道::/new'));
+    await tester.pumpAndSettle();
+    slow.complete([item('/old')]);
+    await tester.pumpAndSettle();
+    expect(find.text('作品 /new'), findsOneWidget);
+    expect(find.text('作品 /old'), findsNothing);
+    expect(find.text('原频道'), findsNothing);
+  });
+
   testWidgets('切换 Legado 频道失败后不展示上个频道的书', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

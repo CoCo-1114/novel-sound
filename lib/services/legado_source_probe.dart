@@ -125,6 +125,7 @@ class LegadoSourceProbe {
   Future<LegadoSourceCheckResult> run(
     LegadoBookSource source,
     LegadoCheckOptions options, {
+    void Function(String stage)? onStage,
     LegadoProbeLog? onLog,
     String bookUrl = '',
     String chapterUrl = '',
@@ -143,6 +144,7 @@ class LegadoSourceProbe {
       if (_closed) throw StateError('已停止');
       stage = label;
       checked.add('$stage失效');
+      onStage?.call(stage);
     }
 
     void success(String message) {
@@ -176,7 +178,8 @@ class LegadoSourceProbe {
         final chapters = await _service.probeToc(source, book);
         first = chapters.where((c) => !c.isVolume).firstOrNull;
         if (first == null) throw StateError('没有可读章节');
-        success('共 ${chapters.length} 章 · ${first.title}\n${first.url}');
+        final count = chapters.where((c) => !c.isVolume).length;
+        success('共 $count 章 · ${first.title}\n${first.url}');
       }
       if (steps.contains(LegadoCheckStep.content) && first != null) {
         begin('$branch正文');
@@ -322,6 +325,7 @@ class LegadoCheckBatch {
   Future<void> run(
     List<LegadoBookSource> targets,
     LegadoCheckOptions options, {
+    void Function(LegadoBookSource)? onStart,
     required void Function(LegadoBookSource, LegadoSourceCheckResult) onResult,
     Future<LegadoSourceCheckResult> Function(LegadoBookSource)? validator,
   }) async {
@@ -329,6 +333,7 @@ class LegadoCheckBatch {
     Future<void> worker() async {
       while (!_closed && index < targets.length) {
         final source = targets[index++];
+        onStart?.call(source);
         final timer = Stopwatch()..start();
         LegadoSourceCheckResult result;
         LegadoSourceProbe? probe;

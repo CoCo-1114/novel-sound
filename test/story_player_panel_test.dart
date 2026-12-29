@@ -149,6 +149,26 @@ void main() {
     },
   );
 
+  testWidgets('Expressive paging strip fits throughout panel dismissal', (
+    t,
+  ) async {
+    await _mount(
+      t,
+      theme: AppTheme.createTheme(
+        Brightness.dark,
+        style: AppThemeStyle.expressive,
+      ),
+    );
+    await openEpisodes(t);
+    await t.tapAt(const Offset(20, 140));
+    await t.pump();
+    for (var i = 0; i < 20; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      expect(t.takeException(), isNull);
+    }
+    expect(find.byKey(const ValueKey('story-panel')), findsNothing);
+  });
+
   testWidgets(
     'Expressive episode grid keeps the active episode and selection',
     (t) async {

@@ -4,6 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import '../app_motion.dart';
 import '../home/home_design.dart';
 
+/// Interaction availability is independent of animated presentation.
+bool expressiveInteractions(BuildContext context) =>
+    HomePalette.of(context).builtInExpressive;
+
 /// Keep custom theme packages and motion-sensitive modes on their existing controls.
 bool useExpressiveControls(BuildContext context, HomePalette palette) =>
     palette.builtInExpressive && expressiveMotionEnabled(context);

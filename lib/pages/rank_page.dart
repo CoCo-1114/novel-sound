@@ -73,6 +73,13 @@ class _RankPageState extends State<RankPage> {
   int _categoryIndex = 0;
   int _generation = 0;
 
+  // Keep paginated rows with their PageStorage offsets for this route only.
+  final _expandedBoards = <(String, int?, int?), RankBoardSnapshot>{};
+  (String, int?, int?) get _boardKey =>
+      (_catalog.rankId, _rank?.algo, _category?.id);
+  DateTime? _firstPageAt;
+  int? _queuedGeneration;
+
   RankCache get _cache => widget.rankCache ?? RankCache.instance;
 
   RankTab? get _rank => _rankIndex >= 0 && _rankIndex < _catalog.tabs.length
@@ -186,7 +193,14 @@ class _RankPageState extends State<RankPage> {
     final rank = _rank;
     // Stale-while-revalidate on the first page: a snapshot renders immediately
     // (fresh ones skip the network entirely), the refresh replaces it.
-    final snapshot = rank == null
+    final expressive = HomePalette.of(context).builtInExpressive;
+    final expanded = expressive ? _expandedBoards.remove(_boardKey) : null;
+    final recent =
+        expanded != null &&
+        DateTime.now().difference(expanded.savedAt) < RankCache.freshTtl;
+    final snapshot = recent
+        ? expanded
+        : rank == null
         ? null
         : _cache.loadBoard(
             rankId: _catalog.rankId,
@@ -197,6 +211,8 @@ class _RankPageState extends State<RankPage> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _page = snapshot.board;
+        _firstPageAt = snapshot.savedAt;
+        if (recent) _expandedBoards[_boardKey] = snapshot;
         _loading = false;
         _loadingMore = false;
         _loadMoreError = null;
@@ -220,6 +236,7 @@ class _RankPageState extends State<RankPage> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _page = page;
+        _firstPageAt = DateTime.now();
         _loading = false;
         _empty = page.isEmpty;
         _error = null;
@@ -266,6 +283,15 @@ class _RankPageState extends State<RankPage> {
           hasMore: next.hasMore,
         );
         _loadingMore = false;
+        if (HomePalette.of(context).builtInExpressive && _firstPageAt != null) {
+          _expandedBoards[_boardKey] = RankBoardSnapshot(
+            board: _page,
+            savedAt: _firstPageAt!,
+          );
+          if (_expandedBoards.length > 6) {
+            _expandedBoards.remove(_expandedBoards.keys.first);
+          }
+        }
       });
     } catch (error) {
       if (mounted && generation == _generation) {
@@ -363,7 +389,7 @@ class _RankPageState extends State<RankPage> {
           child: HomeChip(
             key: ValueKey('rank_category_${category.id}'),
             label: category.name,
-            style: palette.builtInExpressive
+            style: palette.useExpressiveLayout(context)
                 ? HomeChipStyle.inlineAccent
                 : HomeChipStyle.standard,
             selected: index == _categoryIndex,
@@ -417,7 +443,22 @@ class _RankPageState extends State<RankPage> {
         final metrics = notification.metrics;
         if (metrics.axis == Axis.vertical &&
             metrics.pixels >= metrics.maxScrollExtent - 400) {
-          unawaited(_loadMore());
+          if (!palette.builtInExpressive) {
+            unawaited(_loadMore());
+          } else if (_queuedGeneration != _generation &&
+              !_loadingMore &&
+              _page.hasMore) {
+            // Restoring a tab can send scroll notifications during layout.
+            final generation = _queuedGeneration = _generation;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || generation != _generation) return;
+              _queuedGeneration = null;
+              if (_error == null && _loadMoreError == null) {
+                unawaited(_loadMore());
+              }
+            });
+            WidgetsBinding.instance.ensureVisualUpdate();
+          }
         }
         return false;
       },
@@ -486,7 +527,7 @@ class _RankPageState extends State<RankPage> {
           }
           return ListView.builder(
             key: palette.builtInExpressive
-                ? PageStorageKey(('rank_list', _rank?.algo, _category?.id))
+                ? PageStorageKey(('rank_list', _boardKey))
                 : const Key('rank_list'),
             padding: EdgeInsets.fromLTRB(
               homeGutter,

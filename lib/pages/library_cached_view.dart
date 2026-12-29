@@ -570,6 +570,13 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     final palette = HomePalette.of(context);
     final snapshot = _snapshot;
     final tasks = _downloads.tasks;
+    // Task changes can precede the next cache inventory notification.
+    final downloadingKeys = {
+      if (palette.builtInExpressive)
+        for (final task in tasks)
+          if (task.status == DownloadTaskStatus.downloading)
+            task.cachedContentKey,
+    };
     final activeCount = useExpressiveControls(context, palette)
         ? tasks.where((task) => task.isActive).length
         : 0;
@@ -809,7 +816,11 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: _buildCachedGroupCard(palette, group.items),
+                    child: _buildCachedGroupCard(
+                      palette,
+                      group.items,
+                      downloadingKeys,
+                    ),
                   ),
                 ),
               ],
@@ -1173,6 +1184,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
   Widget _buildCachedGroupCard(
     HomePalette palette,
     List<CachedContent> items,
+    Set<String> downloadingKeys,
   ) => Material(
     color: palette.surface,
     clipBehavior: Clip.antiAlias,
@@ -1186,7 +1198,13 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       children: [
         for (var i = 0; i < items.length; i++) ...[
           if (i > 0) Divider(height: 1, indent: 68, color: palette.line),
-          _row(palette, items[i]),
+          _row(
+            palette,
+            items[i],
+            downloading: palette.builtInExpressive
+                ? downloadingKeys.contains(items[i].key)
+                : items[i].downloading,
+          ),
         ],
       ],
     ),
@@ -1216,14 +1234,16 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     );
   }
 
-  Widget _row(HomePalette palette, CachedContent entry) {
+  Widget _row(
+    HomePalette palette,
+    CachedContent entry, {
+    required bool downloading,
+  }) {
     final subtitle =
-        '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.pinned ? ' · 固定下载' : ''}${entry.downloading ? ' · 下载中' : ''}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}';
+        '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.pinned ? ' · 固定下载' : ''}${downloading ? ' · 下载中' : ''}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}';
     final canSelect = !_clearing && _exportable(entry);
     final showProgress =
-        palette.builtInExpressive &&
-        entry.downloading &&
-        entry.chapters.isNotEmpty;
+        palette.builtInExpressive && downloading && entry.chapters.isNotEmpty;
     return InkWell(
       onLongPress: canSelect && !_selecting
           ? () => _toggleSelection(entry)

@@ -186,9 +186,16 @@ class _CategoryPageState extends State<CategoryPage> {
         if (!mounted || generation != _loadGeneration || !_scroll.hasClients) {
           return;
         }
-        _scroll.jumpTo(
-          (saved?.offset ?? 0.0).clamp(0.0, _scroll.position.maxScrollExtent),
+        // The lazy list initially estimates the unseen sections from the first
+        // one. Its estimate can be shorter than a restored expanded section.
+        final extent = math.max(
+          0.0,
+          _sectionOffset(_sections.length) +
+              16 +
+              MediaQuery.paddingOf(context).bottom -
+              _scroll.position.viewportDimension,
         );
+        _scroll.jumpTo((saved?.offset ?? 0.0).clamp(0.0, extent));
         if (saved != null) _onScroll();
       });
     } catch (error) {

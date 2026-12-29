@@ -233,18 +233,29 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      await t.tap(find.text('已启用'));
+      await t.drag(find.byType(ListView).first, const Offset(-1500, 0));
+      await t.pumpAndSettle();
+      await t.tap(find.text('精选'));
       await t.pumpAndSettle();
       await t.enterText(find.byType(TextField), '不存在');
       await t.pumpAndSettle();
       expect(find.text('没有符合筛选条件的书源'), findsOneWidget);
       await t.tap(find.text('重置筛选'));
       await t.pumpAndSettle();
+      expect(find.text('全部').hitTestable(), findsOneWidget);
       expect(find.text('社区测试源A'), findsOneWidget);
       expect(find.text('失效测试源B'), findsOneWidget);
       expect(
         t.widget<TextField>(find.byType(TextField)).controller!.text,
         isEmpty,
+      );
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(highContrast: true);
+      await t.pumpAndSettle();
+      expect(
+        t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '全部')).selected,
+        isTrue,
       );
       expect(t.takeException(), isNull);
     },

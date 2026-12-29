@@ -44,6 +44,7 @@ class LegadoSourceManagerPage extends StatefulWidget {
 class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   final _store = LegadoSourceStore.instance;
   final _searchCtrl = TextEditingController();
+  final _groupsScroll = ScrollController();
 
   String _selectedGroup = '全部';
   bool _checking = false;
@@ -62,6 +63,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   @override
   void dispose() {
     _store.removeListener(_onChanged);
+    _groupsScroll.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -373,6 +375,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         : Row(mainAxisAlignment: MainAxisAlignment.end, children: actions);
 
     void resetFilters() {
+      if (_groupsScroll.hasClients) _groupsScroll.jumpTo(0);
       _searchCtrl.clear();
       setState(() => _selectedGroup = '全部');
     }
@@ -519,13 +522,14 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           SizedBox(
             height: m3 ? 48 : 44,
             child: ListView.separated(
+              controller: m3 ? _groupsScroll : null,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               scrollDirection: Axis.horizontal,
               itemCount: groups.length,
               separatorBuilder: (_, _) => const SizedBox(width: 6),
               itemBuilder: (_, i) {
                 final g = groups[i];
-                if (m3) {
+                if (palette.useExpressiveLayout(context)) {
                   return HomeChip(
                     label: g,
                     selected: _selectedGroup == g,

@@ -536,10 +536,13 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
       scale.scale(14) + 22,
     );
     final showPaging = widget.episodes.length > _pageSize;
+    final pagingHeight = palette.builtInExpressive
+        ? math.max(48.0, scale.scale(14) * 1.6 + 16)
+        : 36.0;
     final headerHeight =
         12 +
         tabHeight +
-        (showPaging ? 36 : 0) +
+        (showPaging ? pagingHeight : 0) +
         (_hasHeader ? _headerHeight : 0);
     // A sheet-height change only needs layout. Keep the existing header and
     // lazy list children; state/data/text-scale changes create a fresh build.
@@ -558,7 +561,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
           // 外层 Expanded 给出有界高度，不需要 sheet 的 OverflowBox。
           return Column(
             children: [
-              if (showPaging) _pagingStrip(palette),
+              if (showPaging) _pagingStrip(palette, pagingHeight),
               Expanded(child: _episodes(palette)),
             ],
           );
@@ -650,7 +653,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                   ],
                 ),
               ),
-              if (showPaging) _pagingStrip(palette),
+              if (showPaging) _pagingStrip(palette, pagingHeight),
               Expanded(child: _episodes(palette)),
             ],
           ),
@@ -724,7 +727,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
     );
   }
 
-  Widget _pagingStrip(HomePalette palette) {
+  Widget _pagingStrip(HomePalette palette, double height) {
     String label(int page) =>
         '${page * _pageSize + 1}-'
         '${math.min((page + 1) * _pageSize, widget.episodes.length)}';
@@ -736,7 +739,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: ExpressiveButtonGroup(
           lightPills: true,
-          height: math.max(48, size * 1.6 + 16),
+          height: height,
           segments: [
             for (var page = 0; page <= _lastPage; page++)
               ExpressiveSegment(
@@ -752,7 +755,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
     }
     return SizedBox(
       key: const ValueKey('story-episode-pages'),
-      height: 36,
+      height: height,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 12),

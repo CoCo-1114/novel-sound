@@ -168,4 +168,96 @@ void main() {
       1,
     );
   });
+  testWidgets('return to an expanded category', (t) async {
+    await pump(
+      t,
+      CategoryPage(
+        loader: ({int tab = 1}) async {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          return CategoryFront(
+            tabs: const [
+              CategoryTab(name: '男生', value: '1'),
+              CategoryTab(name: '女生', value: '2'),
+            ],
+            dims: const [CategoryDim(name: '主题', value: '11')],
+            tiles: List.generate(
+              60,
+              (i) => CategoryTile(name: '标签$i', id: '$i', dim: '11', hot: true),
+            ),
+          );
+        },
+      ),
+    );
+    ScrollController controller() => t
+        .widget<ListView>(find.byKey(const ValueKey('category_tile_list')))
+        .controller!;
+    await t.tap(find.byKey(const ValueKey('category_dim_1')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('category_expand_toggle_1')));
+    await t.pumpAndSettle();
+    controller().jumpTo(controller().position.maxScrollExtent);
+    await t.pumpAndSettle();
+    final before = controller().offset;
+    await t.tap(find.text('女生'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('男生'));
+    await t.pumpAndSettle();
+    expect(controller().offset, closeTo(before, 1));
+  });
+  testWidgets('return to page 2 of board', (t) async {
+    await pump(
+      t,
+      RankPage(
+        catalogLoader: () async => const RankCatalog(
+          rankId: 'abc',
+          tabs: [
+            RankTab(name: '热榜', algo: 1),
+            RankTab(name: '新榜', algo: 2),
+          ],
+          categories: [RankCategory(name: '全部', id: 0)],
+        ),
+        pageLoader:
+            ({
+              required rankId,
+              required algo,
+              required categoryId,
+              required offset,
+              required startAt,
+            }) async {
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              return RankBoard(
+                entries: List.generate(
+                  16,
+                  (i) => RankEntry(
+                    position: i + startAt,
+                    id: '${offset + i}',
+                    title: '作品${offset + i}',
+                  ),
+                ),
+                hasMore: true,
+              );
+            },
+      ),
+    );
+    ScrollPosition position() => t
+        .state<ScrollableState>(
+          find.byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          ),
+        )
+        .position;
+    final firstExtent = position().maxScrollExtent;
+    position().jumpTo(firstExtent - 100);
+    await t.pumpAndSettle();
+    position().jumpTo(position().maxScrollExtent - 700);
+    await t.pumpAndSettle();
+    final before = position().pixels;
+    expect(before, greaterThan(firstExtent));
+    await t.tap(find.text('新榜'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('热榜'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(position().pixels, closeTo(before, 1));
+  });
 }

@@ -10,7 +10,7 @@ import 'comic_chrome_button.dart';
 /// 与全局 chrome 同语言：Lucide 图标 + [ComicChromeButton]（内部走
 /// HomePressable）。书架的图标与状态由调用方通过 [shelfAction] 注入，
 /// 这样本组件不依赖 ShelfStore。
-class ComicReaderToolbar extends StatelessWidget {
+class ComicReaderToolbar extends StatefulWidget {
   const ComicReaderToolbar({
     super.key,
     required this.pagedMode,
@@ -32,26 +32,36 @@ class ComicReaderToolbar extends StatelessWidget {
   final VoidCallback onDirectory;
   final VoidCallback onSettings;
 
+  @override
+  State<ComicReaderToolbar> createState() => _ComicReaderToolbarState();
+}
+
+class _ComicReaderToolbarState extends State<ComicReaderToolbar> {
+  bool _menuOpen = false;
+
   Widget _more(BuildContext context) => AppPopupMenuButton<VoidCallback>(
     tooltip: '更多漫画操作',
-    enabled: enabled,
+    onOpenChanged: (open) {
+      if (mounted) setState(() => _menuOpen = open);
+    },
+    enabled: widget.enabled,
     icon: const Icon(LucideIcons.ellipsis_vertical, size: 20),
     onSelected: (action) {
-      if (enabled) action();
+      if (widget.enabled) action();
     },
     itemBuilder: (_) => [
       PopupMenuItem(
-        value: onReload,
+        value: widget.onReload,
         child: const AppMenuLabel(LucideIcons.refresh_cw, '刷新章节'),
       ),
-      if (onDownload != null)
+      if (widget.onDownload != null)
         PopupMenuItem(
           key: const ValueKey('comic_reader_download_button'),
-          value: onDownload,
+          value: widget.onDownload,
           child: const AppMenuLabel(LucideIcons.download, '批量缓存章节'),
         ),
       PopupMenuItem(
-        value: onSettings,
+        value: widget.onSettings,
         child: const AppMenuLabel(LucideIcons.settings, '阅读设置'),
       ),
     ],
@@ -60,8 +70,9 @@ class ComicReaderToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compact =
-        HomePalette.of(context).builtInExpressive &&
-        MediaQuery.sizeOf(context).width < 480;
+        _menuOpen ||
+        (HomePalette.of(context).builtInExpressive &&
+            MediaQuery.sizeOf(context).width < 480);
     return Padding(
       padding: const EdgeInsets.only(right: 4),
       child: Row(
@@ -69,29 +80,29 @@ class ComicReaderToolbar extends StatelessWidget {
         children: [
           ComicChromeButton(
             tooltip: '阅读模式',
-            icon: pagedMode
+            icon: widget.pagedMode
                 ? LucideIcons.book_open
                 : LucideIcons.gallery_vertical,
-            onPressed: enabled ? onReadingMode : null,
+            onPressed: widget.enabled ? widget.onReadingMode : null,
           ),
           if (!compact)
             ComicChromeButton(
               tooltip: '刷新章节',
               icon: LucideIcons.refresh_cw,
-              onPressed: enabled ? onReload : null,
+              onPressed: widget.enabled ? widget.onReload : null,
             ),
-          if (!compact && onDownload != null)
+          if (!compact && widget.onDownload != null)
             ComicChromeButton(
               key: const ValueKey('comic_reader_download_button'),
               tooltip: '批量缓存章节',
               icon: LucideIcons.download,
-              onPressed: enabled ? onDownload : null,
+              onPressed: widget.enabled ? widget.onDownload : null,
             ),
-          shelfAction,
+          widget.shelfAction,
           ComicChromeButton(
             tooltip: '目录',
             icon: LucideIcons.list,
-            onPressed: onDirectory,
+            onPressed: widget.onDirectory,
           ),
           if (compact)
             _more(context)
@@ -99,7 +110,7 @@ class ComicReaderToolbar extends StatelessWidget {
             ComicChromeButton(
               tooltip: '阅读设置',
               icon: LucideIcons.settings,
-              onPressed: enabled ? onSettings : null,
+              onPressed: widget.enabled ? widget.onSettings : null,
             ),
         ],
       ),

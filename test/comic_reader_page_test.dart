@@ -337,6 +337,8 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('刷新章节'), findsOneWidget);
       expect(find.text('批量缓存章节'), findsOneWidget);
+      t.view.physicalSize = const Size(760, 320);
+      await t.pumpAndSettle();
       await t.tap(find.text('阅读设置'));
       await t.pumpAndSettle();
       expect(find.text('默认阅读模式'), findsOneWidget);
@@ -359,6 +361,10 @@ void main() {
     );
     await t.pumpAndSettle();
     await _pickComicMode(t, ComicReadingMode.pageLeftToRight);
+    addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    t.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(highContrast: true);
+    await t.pumpAndSettle();
     final track = find.byKey(const Key('comic-scrub'));
     const increase = ui.SemanticsAction.increase;
     const decrease = ui.SemanticsAction.decrease;

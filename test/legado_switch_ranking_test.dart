@@ -26,8 +26,9 @@ final _sources = [
   for (final id in ['a', 'b', 'c', 'd']) _source(id),
 ];
 
-LegadoBookItem _book(int index) {
-  final source = _sources[index];
+LegadoBookItem _book(int index) => _edition(_sources[index]);
+
+LegadoBookItem _edition(LegadoBookSource source) {
   return LegadoBookItem(
     sourceName: source.bookSourceName,
     sourceUrl: source.sourceId,
@@ -262,6 +263,61 @@ void main() {
     await expectLater(probe, throwsStateError);
     expect(service.tocRequests, 0);
   });
+
+  for (final cancel in [true, false]) {
+    testWidgets('满额缓存下${cancel ? "关闭换源" : "部分失败"}仍保留本轮已核实候选', (tester) async {
+      final original = _book(0);
+      final oldSources = List.generate(79, (i) => _source('old$i'));
+      await store.upsertAll(oldSources);
+      await LegadoCandidates.save(original, oldSources.map(_edition));
+      expect(await LegadoCandidates.load(original), hasLength(80));
+
+      final slow = Completer<List<LegadoBookItem>>();
+      final engine = AggregatedNovelSearchService(
+        legadoCatalogLoader: () async => [
+          oldSources.last,
+          _sources[2],
+          _sources[3],
+        ],
+        legadoSearchLoader: (source, _) async {
+          if (source == _sources[3]) {
+            if (cancel) return slow.future;
+            throw StateError('来源未响应');
+          }
+          return [_edition(source).copyWith(lastChapter: '本轮更新')];
+        },
+      );
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      final closed = showLegadoSwitchSheet(
+        tester.element(find.byType(Scaffold)),
+        source: _sources.first,
+        book: original,
+        service: service,
+        search: engine,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('刷新书源列表'));
+      await tester.pumpAndSettle();
+      if (cancel) {
+        expect(find.text('正在搜索 2/3 · 本次匹配 2 个'), findsOneWidget);
+      } else {
+        expect(find.textContaining('1 个来源未响应'), findsOneWidget);
+      }
+      await tester.binding.handlePopRoute();
+      if (cancel) slow.complete([_book(3)]);
+      await tester.pumpAndSettle();
+      await closed;
+
+      final saved = await LegadoCandidates.load(original);
+      expect(saved, hasLength(80));
+      expect(saved.first.scopedBookId, original.scopedBookId);
+      final byId = {for (final book in saved) book.scopedBookId: book};
+      expect(byId, hasLength(80));
+      expect(byId[_book(2).scopedBookId]?.lastChapter, '本轮更新');
+      expect(byId[_edition(oldSources.last).scopedBookId]?.lastChapter, '本轮更新');
+      expect(byId, isNot(contains(_book(3).scopedBookId)));
+    });
+  }
 
   testWidgets('刷新中关闭时合并已核实候选，保留旧记录并忽略迟到响应', (tester) async {
     final original = _book(0);

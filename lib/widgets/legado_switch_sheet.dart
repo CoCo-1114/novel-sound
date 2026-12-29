@@ -360,11 +360,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
           // cache, since a background search can have added other editions.
           final saved = await LegadoCandidates.load(current);
           if (!identical(token, _cancel)) return;
-          await LegadoCandidates.save(current, [
-            for (final item in saved)
-              if (item.scopedBookId != current.scopedBookId) item,
-            ...fresh.values,
-          ]);
+          await LegadoCandidates.save(current, fresh.values, previous: saved);
         }
       }
       if (!mounted || token.isCancelled) return;

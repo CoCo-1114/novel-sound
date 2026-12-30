@@ -21,6 +21,7 @@ class AppearancePreferences extends ChangeNotifier {
   static final instance = AppearancePreferences();
   static const _fontKey = 'appearance_font';
   static const _scaleKey = 'appearance_scale';
+  static const _predictiveBackKey = 'appearance_predictive_back';
   static const _systemColorKey = 'appearance_system_color';
   static const _seedKey = 'appearance_expressive_seed';
   Color? _seed;
@@ -36,6 +37,16 @@ class AppearancePreferences extends ChangeNotifier {
   }
 
   static const _channel = AppMethodChannel('fqapp/appearance');
+  bool _predictiveBack = true;
+  bool get predictiveBack => _predictiveBack;
+  bool get supportsPredictiveBackSetting =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  Future<void> setPredictiveBack(bool value) => _write(
+    (sp) => sp.setBool(_predictiveBackKey, value),
+    () => _predictiveBack = value,
+  );
+
   bool _useSystemColor = true;
   Color? _systemAccent;
   bool get useSystemColor => _useSystemColor;
@@ -78,6 +89,7 @@ class AppearancePreferences extends ChangeNotifier {
   ComponentMaterial get material => _material;
 
   void load(SharedPreferences prefs) {
+    _predictiveBack = prefs.get(_predictiveBackKey) != false;
     _useSystemColor = prefs.get(_systemColorKey) != false;
     final rgb = prefs.get(_seedKey);
     _seed = rgb is int && rgb >= 0 && rgb <= 0xffffff

@@ -302,17 +302,30 @@ class AppTheme {
     AppThemeStyle style = AppThemeStyle.archive,
     ThemePackage? package,
   }) {
-    final base = _createBaseTheme(
+    var base = _createBaseTheme(
       brightness,
       einkMode: einkMode,
       oledMode: oledMode,
       style: package?.baseStyle ?? style,
     );
     if (einkMode) return base;
+    final appearance = AppearancePreferences.instance;
+    if (appearance.supportsPredictiveBackSetting &&
+        !appearance.predictiveBack) {
+      // Use Flutter's normal Android transition without its gesture observer.
+      base = base.copyWith(
+        pageTransitionsTheme: PageTransitionsTheme(
+          builders: {
+            ...base.pageTransitionsTheme.builders,
+            TargetPlatform.android: const FadeForwardsPageTransitionsBuilder(),
+          },
+        ),
+      );
+    }
     if (package == null) {
       if (style != AppThemeStyle.expressive) return _controls(base);
       final colors = base.colorScheme;
-      // Preserve predictive back and Cupertino's edge gesture.
+      // Preserve the Android transition preference and Cupertino's edge gesture.
       return _controls(
         base.copyWith(
           dividerTheme: DividerThemeData(

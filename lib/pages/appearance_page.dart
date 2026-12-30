@@ -553,6 +553,27 @@ class _AppearancePageState extends State<AppearancePage> {
                         ),
                       ),
                     ),
+                    if (prefs.supportsPredictiveBackSetting)
+                      SettingsRow(
+                        title: '预测性返回动画',
+                        icon: Icons.swipe_right_rounded,
+                        subtitle: ink ? '墨水屏模式下已暂停' : '侧滑返回时，跟随手势预览上一个页面',
+                        enabled: !ink,
+                        trailing: SettingsSwitch(
+                          semanticLabel: '预测性返回动画',
+                          value: !ink && prefs.predictiveBack,
+                          onChanged: ink
+                              ? null
+                              : (v) => _run(() => prefs.setPredictiveBack(v)),
+                        ),
+                        onTap: ink
+                            ? null
+                            : () => _run(
+                                () => prefs.setPredictiveBack(
+                                  !prefs.predictiveBack,
+                                ),
+                              ),
+                      ),
                   ],
                 ),
               ],

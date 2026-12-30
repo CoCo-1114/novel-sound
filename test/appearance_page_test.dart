@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show MethodCall, StandardMethodCodec;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_3_expressive/material_3_expressive.dart'
     show M3ESwitch;
@@ -77,6 +78,130 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('Android 预测性返回默认开启，保存后重载，墨水屏仅临时禁用', (tester) async {
+    await mount(tester, package: true);
+    final row = find.text('预测性返回动画');
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
+    SettingsSwitch toggle() => tester.widget<SettingsSwitch>(
+      find.byWidgetPredicate(
+        (w) => w is SettingsSwitch && w.semanticLabel == '预测性返回动画',
+      ),
+    );
+    expect(toggle().value, isTrue);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(toggle().value, isFalse);
+    final restored = AppearancePreferences()..load(sp);
+    expect(restored.predictiveBack, isFalse);
+    restored.dispose();
+    for (final brightness in Brightness.values) {
+      for (final style in AppThemeStyle.values) {
+        final theme = AppTheme.createTheme(brightness, style: style);
+        expect(
+          theme.pageTransitionsTheme.builders[TargetPlatform.android],
+          isA<FadeForwardsPageTransitionsBuilder>(),
+        );
+      }
+      final custom = AppTheme.createTheme(
+        brightness,
+        package: store.selectedPackage,
+      );
+      expect(
+        custom.pageTransitionsTheme.builders[TargetPlatform.android],
+        isA<FadeForwardsPageTransitionsBuilder>(),
+      );
+    }
+    await tester.tap(find.byWidget(toggle()));
+    await tester.pumpAndSettle();
+    expect(toggle().value, isTrue);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(toggle().value, isFalse);
+    expect(toggle().onChanged, isNull);
+    expect(preferences.predictiveBack, isTrue);
+    final ink = AppTheme.createTheme(Brightness.light, einkMode: true);
+    expect(
+      ink
+          .pageTransitionsTheme
+          .builders[TargetPlatform.android]!
+          .transitionDuration,
+      Duration.zero,
+    );
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(toggle().value, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+    '其他平台隐藏预测性返回开关并保留原转场',
+    (tester) async {
+      await mount(tester);
+      final original = AppTheme.createTheme(
+        Brightness.light,
+      ).pageTransitionsTheme;
+      await preferences.setPredictiveBack(false);
+      await tester.pumpAndSettle();
+      expect(find.text('预测性返回动画'), findsNothing);
+      expect(
+        AppTheme.createTheme(Brightness.light).pageTransitionsTheme,
+        original,
+      );
+      await preferences.setPredictiveBack(true);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.windows,
+    }),
+  );
+
+  testWidgets('Android 已打开的页面随偏好切换预测性返回，关闭后仍可普通返回', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    preferences.load(await SharedPreferences.getInstance());
+    final key = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: preferences,
+        builder: (context, _) => MaterialApp(
+          navigatorKey: key,
+          theme: AppTheme.createTheme(Brightness.light),
+          home: const Scaffold(body: Text('首页')),
+        ),
+      ),
+    );
+    final nav = key.currentState!;
+    nav.push(
+      MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('详情'))),
+    );
+    await tester.pumpAndSettle();
+    Future<void> gesture(MethodCall call) async {
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'flutter/backgesture',
+        const StandardMethodCodec().encodeMethodCall(call),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    const start = MethodCall('startBackGesture', {
+      'touchOffset': <double>[5, 300],
+      'progress': 0.0,
+      'swipeEdge': 0,
+    });
+    await gesture(start);
+    expect(nav.userGestureInProgress, isTrue);
+    await gesture(const MethodCall('cancelBackGesture'));
+    await preferences.setPredictiveBack(false);
+    await tester.pumpAndSettle();
+    await gesture(start);
+    expect(nav.userGestureInProgress, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('首页'), findsOneWidget);
+    await preferences.setPredictiveBack(true);
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('expressive setting toggles once and respects reduced motion', (
     tester,

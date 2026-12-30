@@ -14,6 +14,7 @@ import '../services/legado_reader_bridge.dart';
 import '../services/legado_source_store.dart';
 import '../services/legado_switch.dart';
 import '../services/legado_switch_editions.dart';
+import '../services/legado_text_cleanup.dart';
 import '../services/library_store.dart';
 import '../services/reader_history.dart';
 import '../services/reader_source_anchor.dart';
@@ -519,7 +520,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       final hadPrevious = matches.isNotEmpty;
       final fresh = <String, LegadoBookItem>{};
       final response = await widget.search.search(
-        current.name,
+        cleanLegadoBookName(current.name),
         legadoOnly: true,
         onlyFailures: retryFailure == null ? null : [retryFailure],
         includeLegado: LegadoCandidates.readable,
@@ -533,7 +534,8 @@ class _SwitchSheetState extends State<_SwitchSheet> {
               final item = row.legadoBook;
               if (item == null ||
                   item.scopedBookId == current.scopedBookId ||
-                  novelTitleKey(item.name) != novelTitleKey(current.name)) {
+                  LegadoCandidates.titleKey(item.name) !=
+                      LegadoCandidates.titleKey(current.name)) {
                 continue;
               }
               final id = item.scopedBookId;
@@ -557,20 +559,19 @@ class _SwitchSheetState extends State<_SwitchSheet> {
         (item) => LegadoCandidates.sameWork(current, item),
       );
       if (verified) {
-        if (retryFailure == null &&
+        // Only a successful, explicit refresh is authoritative. Initial
+        // discovery can race a search that is still saving more editions.
+        final replace =
+            refresh &&
+            retryFailure == null &&
             !token.isCancelled &&
-            response.failures.isEmpty) {
+            response.failures.isEmpty;
+        if (replace) {
           matches
             ..clear()
             ..addAll(fresh);
-          await LegadoCandidates.save(current, fresh.values);
-        } else {
-          // A partial refresh (including single-source retries) must merge
-          // with editions that arrived in the background.
-          final saved = await LegadoCandidates.load(current);
-          if (!identical(token, _cancel)) return;
-          await LegadoCandidates.save(current, fresh.values, previous: saved);
         }
+        await LegadoCandidates.save(current, fresh.values, replace: replace);
       }
       if (!mounted || token.isCancelled) return;
       _searchFailures = [

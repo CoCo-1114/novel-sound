@@ -39,6 +39,7 @@ import 'reader_epub_document.dart';
 import 'shuqi_reader_source.dart';
 import 'library_store.dart';
 import 'legado_http_tts_rule.dart';
+import 'legado_http_tts_store.dart';
 import 'legado_http_tts_synthesizer.dart';
 
 class SystemTtsEngine {
@@ -511,6 +512,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   final Future<void> Function() beforePlay;
   final VoidCallback onStop;
   final LegadoHttpTtsRule? httpRule;
+  late final bool _httpUsesSpeed = httpRule?.validate().usesSpeakSpeed ?? false;
   final LegadoHttpTtsSynthesizer _httpSynthesizer;
   final NativePlayer Function() _httpPlayerFactory;
   int index;
@@ -850,17 +852,33 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
     _rate = next.safeRate;
     _pitch = next.safePitch;
-    _voice = next.voice;
-    _engine = next.engine;
+    if (!isHttpTts) {
+      _voice = next.voice;
+      _engine = next.engine;
+    }
     notifyListeners();
 
     if (isHttpTts) {
       final player = _httpPlayer;
-      if (player != null && rateChanged) {
+      if (_httpUsesSpeed &&
+          rateChanged &&
+          wantPlay &&
+          _queued.containsKey(_speakingId) &&
+          player?.completed != true) {
+        // A new speed changes the synthesized audio. Replace only the
+        // current sentence, including an outstanding synthesis request.
+        _offset = _httpResumeOffset();
+        _resetQueue(_offset);
+        await _jumpHttp(++_generation);
+        return;
+      }
+      if (!_httpUsesSpeed && player != null && rateChanged) {
         try {
           await player.setRate(_rate);
         } catch (error) {
-          if (!closed) await _fail(_httpDecodeError(error));
+          if (!closed && identical(player, _httpPlayer)) {
+            await _fail(_httpDecodeError(error));
+          }
           return;
         }
       }
@@ -1005,7 +1023,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   ReaderEpubNavigationNode? _logical;
   int _spokenBase = 0;
   int _fullSpeechLength = 0;
-  int get physicalSpokenOffset => _spokenBase + _offset;
+  int get physicalSpokenOffset =>
+      _spokenBase + (isHttpTts ? _httpResumeOffset() : _offset);
   // A completed range often ends just before a separator. A new engine
   // must start at the next readable entry, not wait for a nonexistent cue.
   ({int index, int offset, int? sourceOffset}) get enginePosition {
@@ -1183,6 +1202,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (_started || closed) return;
     if (resumeAt != null) index = resumeAt.index;
     _started = true;
+    if (isHttpTts) {
+      LegadoHttpTtsStore.instance.addListener(_httpRuleChanged);
+    }
     // Rule updates can occur while this book waits for history or ownership,
     // before this session has subscribed to future changes.
     if (book.replacementStore.snapshot.revision !=
@@ -1226,8 +1248,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             }
             return value;
           }
-          await player.setRate(value);
-          return value;
+          await setLiveRate(value);
+          return _rate;
         }
         await SystemTts._call<void>(
           property == 'Volume' ? 'setVolume' : 'setRate',
@@ -1443,6 +1465,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _begin(int token, {bool afterInterruption = false}) async {
+    // A restored chapter-end position has no decoder to emit completion.
+    // Advance before scheduling the pump, whose queue also owns the next chapter.
+    if (isHttpTts &&
+        nextSentenceRange(_text, _offset, maxLength: _maxLength) == null) {
+      await _advance(token);
+      return;
+    }
     // A seek during audio handoff or engine initialization changes the
     // starting offset. Only this generation may start speech once ready.
     if (isAndroidPlatform && !isHttpTts) loading = true;
@@ -1697,7 +1726,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         cancellation: request,
       );
       if (!_current(token) || request.isCancelled) return;
-      final extension = _audioExtension(audio.contentType, audio.bytes);
+      final extension = audio.extension;
       if (extension == null) {
         throw const LegadoHttpTtsException(
           '收到的音频格式无法识别；请检查服务器音频编码和 Content-Type',
@@ -1750,7 +1779,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       if (player.lastError case final Object error) {
         throw _httpDecodeError(error);
       }
-      await player.setRate(_rate);
+      await player.setRate(_httpUsesSpeed ? 1 : _rate);
       if (!_current(token) || request.isCancelled) return;
       if (isMediaDesktop) {
         await DesktopListeningVolume.apply(player);
@@ -1775,17 +1804,47 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _httpPositionChanged(Duration position, Duration duration) {
-    final id = _speakingId;
-    final range = id == null ? null : _queued[id];
-    if (range == null || duration <= Duration.zero) return;
+    _offset = _httpTextOffset(position, duration);
+    _publish(notification: false);
+  }
+
+  int _httpResumeOffset() {
+    final player = _httpPlayer;
+    if (player == null) return _offset;
+    return _httpTextOffset(
+      player.position,
+      player.duration,
+      resume: !player.completed,
+    );
+  }
+
+  static final _httpWord = RegExp(r'[^\s\p{P}]+', unicode: true);
+
+  int _httpTextOffset(
+    Duration position,
+    Duration duration, {
+    bool resume = false,
+  }) {
+    final range = _queued[_speakingId];
+    if (range == null || duration <= Duration.zero) return _offset;
     final fraction = (position.inMicroseconds / duration.inMicroseconds).clamp(
       0.0,
       1.0,
     );
-    _offset = _safeOffset(
-      range.start + ((range.end - range.start) * fraction).round(),
-    );
-    _publish(notification: false);
+    final offset = range.start + ((range.end - range.start) * fraction).round();
+    // A time estimate can reach closing punctuation or even round up to
+    // the end before completion. Resume with the last word in that case.
+    if (resume) {
+      final word = _httpWord
+          .allMatches(_text.substring(range.start, range.end))
+          .lastOrNull;
+      if (word == null) return range.start;
+      if (offset >= range.start + word.end) return range.start + word.start;
+    }
+    if (offset == range.end && _httpPlayer?.completed != true) {
+      return _safeOffset(offset - 1);
+    }
+    return _safeOffset(offset);
   }
 
   Future<void> _httpUtteranceDone(
@@ -1886,38 +1945,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       '本机无法打开朗读音频（${error.runtimeType}）；请检查音频格式和播放器权限',
       cause: error,
     );
-  }
-
-  String? _audioExtension(String contentType, List<int> bytes) {
-    final mime = contentType.toLowerCase().split(';').first.trim();
-    const extensions = {
-      'audio/mpeg': 'mp3',
-      'audio/mp3': 'mp3',
-      'audio/wav': 'wav',
-      'audio/x-wav': 'wav',
-      'audio/ogg': 'ogg',
-      'audio/opus': 'opus',
-      'audio/flac': 'flac',
-      'audio/aac': 'aac',
-      'audio/mp4': 'm4a',
-      'audio/x-m4a': 'm4a',
-      'audio/webm': 'webm',
-    };
-    final known = extensions[mime];
-    if (known != null) return known;
-    bool ascii(int offset, String expected) =>
-        bytes.length >= offset + expected.length &&
-        String.fromCharCodes(bytes.skip(offset).take(expected.length)) ==
-            expected;
-    if (ascii(0, 'ID3') ||
-        bytes.length > 1 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0) {
-      return 'mp3';
-    }
-    if (ascii(0, 'RIFF') && ascii(8, 'WAVE')) return 'wav';
-    if (ascii(0, 'OggS')) return 'ogg';
-    if (ascii(0, 'fLaC')) return 'flac';
-    if (ascii(4, 'ftyp')) return 'm4a';
-    return null;
   }
 
   /// Speak/pause/stop calls share one queue so a late pause/stop can never land
@@ -2209,17 +2236,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     ++_generation;
     _loadRequest?.cancel();
     if (isHttpTts) {
-      final player = _httpPlayer;
-      final id = _speakingId;
-      final range = id == null ? null : _queued[id];
-      if (player != null && range != null && player.duration > Duration.zero) {
-        final fraction =
-            (player.position.inMicroseconds / player.duration.inMicroseconds)
-                .clamp(0.0, 1.0);
-        _offset = _safeOffset(
-          range.start + ((range.end - range.start) * fraction).round(),
-        );
-      }
+      _offset = _httpResumeOffset();
       _httpRequest?.cancel();
       _httpRequest = null;
     }
@@ -2533,6 +2550,17 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  void _httpRuleChanged() {
+    // The session owns a snapshot. Never send the next paragraph after the
+    // user deletes, replaces or deselects the service that was authorized.
+    if (closed ||
+        identical(httpRule, LegadoHttpTtsStore.instance.selectedRule)) {
+      return;
+    }
+    unawaited(close());
+    onStop();
+  }
+
   void _replacementChanged() {
     if (closed ||
         book.replacementStore.snapshot.revision ==
@@ -2612,6 +2640,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _sleepDeadline = null;
     _sleepChoice = const SleepTimerChoice.off();
     closed = true;
+    if (isHttpTts) {
+      LegadoHttpTtsStore.instance.removeListener(_httpRuleChanged);
+    }
     _progressNotification?.cancel();
     _replacementCancellation?.cancel();
     book.replacementStore.changes.removeListener(_replacementChanged);

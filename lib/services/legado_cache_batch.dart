@@ -4,7 +4,6 @@ import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import 'chapter_cache_store.dart';
 import 'chapter_download.dart';
-import 'chapter_text_formatter.dart';
 import 'legado_book_service.dart';
 import 'legado_cache_foreground.dart';
 import 'legado_cache_queue.dart';
@@ -57,7 +56,10 @@ class LegadoCacheBatch {
     return batch.startSelection(targets);
   }
 
-  ChapterDownload startSelection(Iterable<Chapter> selection) {
+  ChapterDownload startSelection(
+    Iterable<Chapter> selection, {
+    bool includeIllustrations = false,
+  }) {
     LegadoReaderCatalogue.requireEnabled(source);
     if (book.sourceUrl != source.sourceId) throw StateError('书源已变化，请重新打开');
     final previous = WholeBookDownload.taskForBook(saved.id)?.value;
@@ -74,6 +76,7 @@ class LegadoCacheBatch {
       book: saved,
       readingOrder: targets,
       loader: _load,
+      includeIllustrations: includeIllustrations,
       startIndex: 0,
       count: targets.length,
     );
@@ -83,12 +86,6 @@ class LegadoCacheBatch {
     return task;
   }
 
-  Future<String> _load(Chapter chapter) async {
-    final text = await catalogue.load(source, book, chapter, _service);
-    // Legado already resolved the body. Avoid a second illustration request.
-    return ChapterContent.fromPlainText(
-      text,
-      illustrationsChecked: true,
-    ).toCacheText();
-  }
+  Future<String> _load(Chapter chapter) =>
+      catalogue.load(source, book, chapter, _service, forCache: true);
 }

@@ -6,7 +6,10 @@ extension _ReaderBookPanel on _ReaderPageState {
       ImportedBookStore.isLocalBookId(_shelfEntry.id);
 
   bool get _canOpenReaderDetails =>
-      !_readerBookIsImported && (_usesCore || isShuqiItem(_shelfEntry));
+      !_readerBookIsImported &&
+      (_usesCore ||
+          isShuqiItem(_shelfEntry) ||
+          LegadoReaderBridge.isLegadoItem(_shelfEntry));
 
   bool get _usesCore => PluginManager.instance.usesCore(_shelfEntry.source);
 
@@ -141,6 +144,16 @@ extension _ReaderBookPanel on _ReaderPageState {
     if (!mounted || !_canOpenReaderDetails) return;
     _releaseSystemBarsForChildRoute(closeControls: true);
     try {
+      if (LegadoReaderBridge.isLegadoItem(_shelfEntry)) {
+        await LegadoReaderBridge.openFromShelfOrHistory(
+          context,
+          _shelfEntry,
+          detailsOnly: true,
+          offlineOnly: widget.canRefreshChapter == false,
+          cache: widget.chapterCache,
+        );
+        return;
+      }
       await Navigator.push<void>(
         context,
         MaterialPageRoute(

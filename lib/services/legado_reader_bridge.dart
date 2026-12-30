@@ -12,15 +12,21 @@ import '../pages/legado_book_pages.dart';
 import '../pages/reader_page.dart';
 import '../widgets/legado_cache_sheet.dart';
 import '../widgets/legado_switch_sheet.dart';
+import 'aggregated_novel_search.dart';
 import 'chapter_cache_store.dart';
 import 'connectivity_status.dart';
 import 'legado_book_service.dart';
+import 'legado_candidates.dart';
 import 'legado_reader_catalogue.dart';
 import 'legado_source_store.dart';
 import 'library_store.dart';
 import 'reader_history.dart';
 import 'shelf_cover_store.dart';
 import 'shelf_store.dart';
+
+class LegadoShelfConflict extends FormatException {
+  const LegadoShelfConflict() : super('此地址已关联书架中的另一部作品，请从书架打开原书或换源');
+}
 
 /// Persists Legado book metadata and routes Legado books cleanly into the main
 /// [ReaderPage], [ShelfStore], [LibraryStore] history, and `ChapterCacheStore`
@@ -105,7 +111,10 @@ class LegadoReaderBridge {
         'lastChapter': book.lastChapter,
         'coverUrl': book.coverUrl,
         'wordCount': book.wordCount,
+        if (book.wordCountLiteral) 'wordCountLiteral': true,
+        if (book.reverseToc) 'reverseToc': true,
         'tocUrl': book.tocUrl,
+        if (book.listOrigin.isNotEmpty) 'listOrigin': book.listOrigin,
       };
       return await prefs.setString(_savedBooksKey, jsonEncode(map));
     } catch (_) {
@@ -137,7 +146,10 @@ class LegadoReaderBridge {
       lastChapter: (j['lastChapter'] ?? '').toString(),
       coverUrl: (j['coverUrl'] ?? '').toString(),
       wordCount: (j['wordCount'] ?? '').toString(),
+      wordCountLiteral: j['wordCountLiteral'] == true,
+      reverseToc: j['reverseToc'] == true,
       tocUrl: (j['tocUrl'] ?? '').toString(),
+      listOrigin: j['listOrigin'] is String ? j['listOrigin'] as String : '',
     );
   }
 
@@ -266,7 +278,9 @@ class LegadoReaderBridge {
       chapterCache: ChapterCacheStore.instance,
       canRefreshChapter: LegadoReaderCatalogue.isEnabled(source),
       shelfItem: shelfItem,
-      onToggleShelf: onToggleShelf,
+      // Reading may continue after a failed mapping write. Even without a
+      // cover draft, adding from the toolbar must persist the mapping first.
+      onToggleShelf: onToggleShelf ?? () => toggleShelf(source, book),
       ordinalParagraphIdeas: hasCommentRules,
       onSwitchBookSource: (ctx, chapter, anchor) => showLegadoSwitchSheet(
         ctx,
@@ -289,7 +303,7 @@ class LegadoReaderBridge {
       ),
       chapterLoader: (ch) => LegadoBookService.withSession(
         source,
-        () => catalogue.load(source, book, ch, bookService),
+        () => catalogue.load(source, book, ch, bookService, forCache: true),
       ),
       textIdeasLoader: hasCommentRules
           ? (itemId, content) async {
@@ -363,17 +377,45 @@ class LegadoReaderBridge {
     await Navigator.of(context).push(route);
   }
 
-  /// Open a Legado book tapped from Bookshelf or Reading History.
+  /// Explicit details never resume a reader, including the offline fallback.
   static Future<bool> openFromShelfOrHistory(
     BuildContext context,
     MediaItem item, {
     bool resume = false,
+    bool detailsOnly = false,
+    bool offlineOnly = false,
+    ChapterCache? cache,
     LegadoBookService? service,
     Future<ConnectivityView> Function()? connectivity,
   }) async {
     if (!isLegadoItem(item)) return false;
+    LegadoBookItem? remembered;
     Future<void> offline(String reason) async {
       if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
+      if (detailsOnly) {
+        CachedBook? saved;
+        try {
+          saved = await (cache ?? ChapterCacheStore.instance).savedCatalogue(
+            item.id,
+          );
+        } catch (_) {
+          reason = '$reason，离线目录读取失败';
+        }
+        if (!context.mounted || ModalRoute.isCurrentOf(context) == false) {
+          return;
+        }
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => LegadoOfflineDetailPage(
+              item: item,
+              book: remembered,
+              chapters: saved?.chapters ?? const [],
+              reason: reason,
+            ),
+          ),
+        );
+        return;
+      }
       if (await openOffline(context, item)) return;
       if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
       ScaffoldMessenger.of(
@@ -381,7 +423,6 @@ class LegadoReaderBridge {
       ).showSnackBar(SnackBar(content: Text('$reason，暂无可离线阅读的章节')));
     }
 
-    final LegadoBookItem? remembered;
     try {
       await LegadoSourceStore.instance.init();
       remembered = await loadRememberedBook(item.id);
@@ -397,20 +438,30 @@ class LegadoReaderBridge {
         : LegadoSourceStore.instance.findByUrl(remembered.sourceUrl) ??
               LegadoSourceStore.instance.findByKey(item.source);
 
-    if (remembered == null || source == null || !source.enabled) {
+    if (remembered == null ||
+        source == null ||
+        !source.enabled ||
+        !source.isTextSource) {
       await offline(
         remembered == null
             ? '未找到「${item.title}」的 Legado 书源元数据'
             : source == null
             ? '书源「${remembered.sourceName}」已删除，请重新导入'
+            : !source.isTextSource
+            ? '原书源已变为${source.typeLabel}书源，无法联网阅读小说'
             : '书源「${source.bookSourceName}」已禁用，请重新启用',
       );
       return true;
     }
+    if (offlineOnly) {
+      await offline('当前为离线阅读模式');
+      return true;
+    }
+    final shouldResume = resume && !detailsOnly;
     final connection = (connectivity ?? currentConnectivity)();
     List<LegadoChapterItem>? cached;
     int? resumeIndex;
-    if (resume && !source.needsBookInitialization) {
+    if (shouldResume && !source.needsBookInitialization) {
       // A warm directory (memory or disk) lets Shelf/History skip the detail
       // page and its network round-trips entirely. Fall back to the detail
       // page on a miss or when there is no saved reading position.
@@ -448,7 +499,8 @@ class LegadoReaderBridge {
         builder: (_) => LegadoBookDetailPage(
           source: source,
           book: book,
-          autoOpenReader: resume,
+          requireInstalled: true,
+          autoOpenReader: shouldResume,
           service: service,
         ),
       ),
@@ -458,6 +510,56 @@ class LegadoReaderBridge {
 
   static bool isInShelf(LegadoBookSource source, LegadoBookItem book) =>
       ShelfStore.instance.containsItem(toShelfMediaItem(source, book));
+
+  /// A recycled URL shares the original shelf key. Compare the remembered
+  /// source metadata, not a title or author edited locally by the reader.
+  static Future<LegadoBookItem?> checkedShelfEdition(
+    MediaItem item, {
+    bool resolvingConflict = false,
+    LegadoBookItem? renamedFrom,
+  }) async {
+    final record = ShelfStore.instance.recordOf(item);
+    if (record == null) return null;
+    final saved = await loadRememberedBook(item.id);
+    final name =
+        saved?.name ??
+        (record.editedFields.contains('title')
+            ? item.title
+            : record.item.title);
+    final author =
+        saved?.author ??
+        (record.editedFields.contains('author') ? '' : record.item.author);
+    if (saved != null && saved.scopedBookId != item.id) {
+      throw const LegadoShelfConflict();
+    }
+    if (resolvingConflict &&
+        novelAuthorKey(author).isNotEmpty &&
+        novelAuthorKey(item.author).isEmpty) {
+      throw const LegadoShelfConflict();
+    }
+    if (!LegadoCandidates.metadataConflicts(
+      name,
+      author,
+      item.title,
+      item.author,
+    )) {
+      return saved;
+    }
+    // An empty author on the search row cannot establish that a different
+    // author on the detail page is a correction to this particular book.
+    if (renamedFrom == null ||
+        renamedFrom.scopedBookId != item.id ||
+        (author.trim().isNotEmpty && renamedFrom.author.trim().isEmpty) ||
+        LegadoCandidates.metadataConflicts(
+          name,
+          author,
+          renamedFrom.name,
+          renamedFrom.author,
+        )) {
+      throw const LegadoShelfConflict();
+    }
+    return saved;
+  }
 
   static Future<bool> toggleShelf(
     LegadoBookSource source,
@@ -473,7 +575,15 @@ class LegadoReaderBridge {
     if (before != null && draft?.custom == true) {
       throw const FormatException('书架记录已变化，请重新操作');
     }
-    await rememberBook(source, book);
+    if (before == null) {
+      // A shelf entry needs this mapping after restart. Temporary reading
+      // can still use the in-memory book when preferences are unavailable.
+      if (!await rememberBook(source, book)) {
+        throw const FormatException('无法保存书源信息，未加入书架，请重试');
+      }
+    } else {
+      await checkedShelfEdition(item);
+    }
     if (stillCurrent?.call() == false ||
         before?.addedAt != store.recordOf(item)?.addedAt) {
       throw const FormatException('书架记录已变化，请重新操作');
@@ -500,6 +610,7 @@ class LegadoReaderBridge {
     ShelfCoverStore? coverStore,
   }) async {
     final store = ShelfStore.instance;
+    if (original != null) await checkedShelfEdition(item);
     Future<void> commit(String cover) {
       final current = store.recordOf(item);
       if (stillCurrent?.call() == false ||

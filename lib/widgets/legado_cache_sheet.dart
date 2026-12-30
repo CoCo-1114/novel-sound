@@ -180,6 +180,7 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
   int _storedCount = 0;
   Timer? _refreshTimer;
   bool _clearing = false;
+  bool _includeIllustrations = false;
   String? _notice;
   bool _readFailed = false;
   int _request = 0;
@@ -338,7 +339,10 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
     FocusScope.of(context).unfocus();
     _notice = null;
     try {
-      widget.batch.startSelection(widget.ordered.getRange(first, last + 1));
+      widget.batch.startSelection(
+        widget.ordered.getRange(first, last + 1),
+        includeIllustrations: _includeIllustrations,
+      );
     } on StateError catch (e) {
       setState(() => _notice = e.message);
     }
@@ -484,6 +488,15 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _statusCard(state, total),
+        if (ready &&
+            state != null &&
+            state.isCompleted &&
+            state.missingIllustrationChapters.isNotEmpty &&
+            !_clearing)
+          TextButton(
+            onPressed: () => WholeBookDownload.retry(_id),
+            child: const Text('补下载缺失插图'),
+          ),
         if (!ready) const Text('原书源已禁用或删除，已保存的章节仍可离线阅读。'),
         if (state != null && !_clearing && !state.isCompleted) ...[
           const SizedBox(height: 12),
@@ -530,6 +543,16 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
           Text(
             '当前第 ${widget.start + 1} 章 · ${widget.ordered[widget.start].title}',
           ),
+          if (_store != null)
+            SwitchListTile(
+              key: const ValueKey('legado-cache-include-illustrations'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('同时下载插图'),
+              subtitle: const Text('仅下载所选章节中的图片，会额外消耗流量和存储空间'),
+              value: _includeIllustrations,
+              onChanged: (value) =>
+                  setState(() => _includeIllustrations = value),
+            ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,

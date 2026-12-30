@@ -77,6 +77,8 @@ import '../services/local_txt_resplitter.dart';
 import '../services/library_store.dart';
 import '../services/legado_http_tts_rule.dart';
 import '../services/legado_http_tts_store.dart';
+import '../services/legado_local_script.dart';
+import '../services/legado_reader_bridge.dart';
 import '../services/listening_session.dart';
 import '../services/reader_device.dart';
 import '../services/reader_background_store.dart';
@@ -553,6 +555,9 @@ class _ReaderPageState extends State<ReaderPage>
     _index = _chapters.isEmpty
         ? 0
         : widget.startIndex.clamp(0, _chapters.length - 1);
+    if (_chapters.isNotEmpty) {
+      unawaited(_legadoBookEvent(LegadoBookEvent.startRead));
+    }
     DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _chrome = AnimationController(
       vsync: this,
@@ -631,6 +636,14 @@ class _ReaderPageState extends State<ReaderPage>
       nextUnderlineStore.changes.addListener(_underlineStoreChangedListener);
     }
     if (oldWidget.bookId != widget.bookId) {
+      if (oldWidget.chapters.isNotEmpty) {
+        unawaited(_legadoBookEvent(LegadoBookEvent.endRead, book: oldWidget));
+      }
+      if (widget.chapters.isNotEmpty) {
+        unawaited(
+          _legadoBookEvent(LegadoBookEvent.startRead, index: widget.startIndex),
+        );
+      }
       _releaseEpubDocument();
       _desktopComments = null;
       _resetDesktopNavigation();
@@ -730,6 +743,9 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void dispose() {
+    if (_chapters.isNotEmpty) {
+      unawaited(_legadoBookEvent(LegadoBookEvent.endRead));
+    }
     final layout = _chapterLayout;
     final cache = _resumeCache;
     if (cache != null &&

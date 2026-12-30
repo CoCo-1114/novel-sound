@@ -335,6 +335,11 @@ class ChapterContent {
   final String legacyText;
   final bool illustrationsChecked;
 
+  /// Older Legado text caches marked flattened chapters complete without
+  /// checking the original markup for images. An explicit image download can
+  /// upgrade them once, even when a fresh check still finds only text.
+  final bool imageMarkupChecked;
+
   /// Whether the original markup was checked for upstream paragraph ids.
   /// A checked source may legitimately contain no ids; do not keep refetching it.
   final bool paragraphIdsChecked;
@@ -350,6 +355,7 @@ class ChapterContent {
     required List<ChapterBlock> blocks,
     String? legacyText,
     this.illustrationsChecked = true,
+    this.imageMarkupChecked = false,
     this.paragraphIdsChecked = true,
     this.timelineChecked = true,
     this.blockTypesChecked = true,
@@ -363,12 +369,14 @@ class ChapterContent {
   factory ChapterContent.fromPlainText(
     String text, {
     bool illustrationsChecked = false,
+    bool imageMarkupChecked = false,
   }) {
     final paragraphs = splitChapterParagraphs(text);
     return ChapterContent(
       blocks: [for (final p in paragraphs) ChapterParagraph(p)],
       legacyText: paragraphs.join('\n'),
       illustrationsChecked: illustrationsChecked,
+      imageMarkupChecked: imageMarkupChecked,
       paragraphIdsChecked: false,
       // Plain text carries no markup, so nothing here has been examined for a
       // timeline yet; a later illustrated fetch may still supply one.
@@ -453,6 +461,7 @@ class ChapterContent {
       blocks: [...blocks]..removeAt(index),
       legacyText: _dropLeadingTitleParagraph(legacyText, blocks, index),
       illustrationsChecked: illustrationsChecked,
+      imageMarkupChecked: imageMarkupChecked,
       paragraphIdsChecked: paragraphIdsChecked,
       timelineChecked: timelineChecked,
       blockTypesChecked: blockTypesChecked,
@@ -465,6 +474,7 @@ class ChapterContent {
         'version': cacheVersion,
         'blockTypesChecked': blockTypesChecked,
         'illustrationsChecked': illustrationsChecked,
+        if (imageMarkupChecked) 'imageMarkupChecked': true,
         'paragraphIdsChecked': paragraphIdsChecked,
         'timelineChecked': timelineChecked,
         'paragraphParserRevision': _paragraphParserRevision,
@@ -496,6 +506,7 @@ class ChapterContent {
                 // from older caches that never recorded picture ids.
                 'ideaIndex': block.ideaIndex,
                 'url': block.url,
+                'referer': ?block.referer,
                 'alt': block.alt,
                 'width': ?block.width,
                 'height': ?block.height,
@@ -557,6 +568,7 @@ class ChapterContent {
         blocks.add(
           ChapterImage(
             url: url,
+            referer: raw['referer'] is String ? raw['referer'] as String : null,
             ideaIndex:
                 ideaIndex is int && ideaIndex >= ChapterImage.firstIdeaIndex
                 ? ideaIndex
@@ -596,6 +608,7 @@ class ChapterContent {
       blocks: blocks,
       legacyText: data['legacyText'] as String,
       illustrationsChecked: data['illustrationsChecked'] as bool,
+      imageMarkupChecked: data['imageMarkupChecked'] == true,
       // Older parsers could lose ids after an empty break/image. Keep their
       // content usable offline; the reader refreshes ids only if ideas need it.
       paragraphIdsChecked:

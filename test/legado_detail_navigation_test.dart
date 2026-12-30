@@ -301,7 +301,10 @@ void main() {
     );
   }
 
-  Future<void> addFromReader(WidgetTester tester) async {
+  Future<void> addFromReader(
+    WidgetTester tester, {
+    String message = '已加入书架',
+  }) async {
     final surface = find.byKey(const ValueKey('reader-page-surface'));
     await waitForWidget(tester, surface);
     await pumpReaderAndSettle(tester);
@@ -315,9 +318,37 @@ void main() {
     await tester.tap(more);
     await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('reader-shelf-button')));
-    await waitForWidget(tester, find.text('已加入书架'));
+    await waitForWidget(tester, find.text(message));
     await pumpReaderAndSettle(tester);
   }
+
+  testWidgets('无封面草稿时允许临时阅读，读页加架须先保存书源，重试后重开可恢复', (tester) async {
+    LegadoReaderBridge.preferencesProviderForTest = () async =>
+        throw StateError('模拟书源映射不可写');
+    addTearDown(() => LegadoReaderBridge.preferencesProviderForTest = null);
+    await openDetail(tester);
+    await prepareReader(tester);
+    await tester.tap(find.text('继续阅读 · 第200章'));
+    await addFromReader(tester, message: '无法保存书源信息，未加入书架，请重试');
+    expect(shelf.recordOf(item), isNull);
+    expect(find.byType(ReaderPage), findsOneWidget);
+
+    LegadoReaderBridge.preferencesProviderForTest = null;
+    expect(await LegadoReaderBridge.loadRememberedBook(id), isNull);
+    await addFromReader(tester);
+    expect(shelf.recordOf(item)?.item.cover, _book.coverUrl);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderAndSettle(tester);
+    await completeReaderIo(tester, () async {
+      SharedPreferences.resetStatic();
+      await Hive.box<dynamic>(ShelfStore.boxName).close();
+      await shelf.init();
+    });
+    expect(shelf.recordOf(item)?.item.cover, _book.coverUrl);
+    final saved = await LegadoReaderBridge.loadRememberedBook(id);
+    expect(saved?.bookUrl, _book.bookUrl);
+    expect(saved?.coverUrl, _book.coverUrl);
+  });
 
   testWidgets('从详情试读后在阅读器上架，一并保存草稿封面并保留原图信息', (tester) async {
     final path = File('${root.path}/reader-cover.png')..writeAsBytesSync(pixel);

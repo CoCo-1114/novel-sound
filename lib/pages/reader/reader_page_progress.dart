@@ -844,6 +844,15 @@ extension _ReaderPageProgress on _ReaderPageState {
       entry,
       createHistory: createHistory,
       skipUnchanged: lifecycleFlush,
+      onSaved: !widget.bookId.startsWith('legado:')
+          ? null
+          : () {
+              if (mounted && entry['id'] == widget.bookId) {
+                unawaited(
+                  _legadoBookEvent(LegadoBookEvent.saveRead, index: index),
+                );
+              }
+            },
     );
   }
 

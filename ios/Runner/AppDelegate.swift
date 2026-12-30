@@ -1117,6 +1117,37 @@ final class LauncherIconBridge {
   }
 }
 
+struct LegadoWebViewTiming {
+  private let deadline: TimeInterval?
+
+  init(timeoutMs: Int?, started: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    deadline = timeoutMs.map { started + TimeInterval($0) / 1000 }
+  }
+
+  func isActive(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+    deadline.map { now < $0 } ?? true
+  }
+
+  static func initialDelay(_ configured: Int, hasJs: Bool) -> TimeInterval {
+    let delay = min(30000, max(0, configured))
+    return 0.1 + (delay > 0 ? TimeInterval(delay) / 1000 : (hasJs ? 0 : 0.9))
+  }
+
+  static func retryDelay(_ retry: Int) -> TimeInterval? {
+    retry > 30 ? nil : TimeInterval(min(retry + 1, 5)) / 5
+  }
+
+  // WKWebView bridges JS values to Foundation. String interpolation of an
+  // NSArray or NSDictionary uses a description, which is not JSON.
+  static func scriptResult(_ value: Any?) throws -> String? {
+    guard let value = value, !(value is NSNull) else { return nil }
+    if let string = value as? String { return string }
+    let data = try JSONSerialization.data(
+      withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+    return String(decoding: data, as: UTF8.self)
+  }
+}
+
 /// Interactive WKWebView host for Legado JSON book sources on iOS.
 /// Uses `WKWebsiteDataStore.nonPersistent()` per invocation so source cookies
 /// stay completely isolated from the host Fanqie login session.
@@ -1132,17 +1163,26 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
   ]
 
   private var pendingResult: FlutterResult?
-  private var presentedNav: UINavigationController?
+  private weak var hostWindow: UIWindow?
+  private var browserWindow: UIWindow?
   private var activeWebView: WKWebView?
   private var activeJs: String = ""
   private var activeInteractive: Bool = false
   private var activeSourceUrl: String = ""
   private var captured: Bool = false
   private var activeSourceRegex: NSRegularExpression?
+  private var activeRequestId: Int?
+  private var allowCookies = false
+  private var loadedDocument = false
+  private var matchNavigation = false
+  private var readyPage = -1
   private var matchedUrl = ""
   private var captureDelay: TimeInterval = 0.9
   private var mainStatus = 0
   private var pageNumber = 0
+  private var timing = LegadoWebViewTiming(timeoutMs: nil)
+  private static let resources =
+    "(window.performance && performance.getEntriesByType ? performance.getEntriesByType('resource').map(e => e.name) : [])"
 
   static func register(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "fqapp/legado_webview", binaryMessenger: messenger)
@@ -1150,8 +1190,19 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
       DispatchQueue.main.async {
         if call.method == "fetch" {
           shared.startFetch(call: call, result: result)
+        } else if call.method == "defaultUserAgent" {
+          let config = WKWebViewConfiguration()
+          config.websiteDataStore = .nonPersistent()
+          let browser = WKWebView(frame: .zero, configuration: config)
+          browser.evaluateJavaScript("navigator.userAgent") { [browser] value, _ in
+            withExtendedLifetime(browser) { result(value as? String) }
+          }
         } else if call.method == "cancel" {
-          shared.finishCancelled()
+          let args = call.arguments as? [String: Any]
+          if let id = args?["requestId"] as? Int, shared.activeRequestId == id {
+            // Dart may already be sending the next request after a timeout.
+            shared.finishCancelled()
+          }
           result(nil)
         } else {
           result(FlutterMethodNotImplemented)
@@ -1161,21 +1212,42 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
   }
 
   private func isProtectedHost(_ urlStr: String) -> Bool {
-    guard let host = URL(string: urlStr)?.host?.lowercased(), !host.isEmpty else { return false }
+    guard let host = URL(string: urlStr)?.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+          !host.isEmpty else { return false }
     return Self.protectedHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
   }
 
-  private func startFetch(call: FlutterMethodCall, result: @escaping FlutterResult) {
-    guard pendingResult == nil else {
+  private func canCaptureCookies(_ urlStr: String) -> Bool {
+    guard allowCookies, !isProtectedHost(urlStr),
+          let source = URL(string: activeSourceUrl), let target = URL(string: urlStr),
+          let scheme = source.scheme?.lowercased(), scheme == "http" || scheme == "https",
+          target.scheme?.lowercased() == scheme, let host = source.host?.lowercased(),
+          target.host?.lowercased() == host else { return false }
+    let defaultPort = scheme == "https" ? 443 : 80
+    return (source.port ?? defaultPort) == (target.port ?? defaultPort)
+  }
+
+  func startFetch(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard pendingResult == nil, browserWindow == nil else {
       result(FlutterError(code: "BUSY", message: "另一个 Legado WebView 抓取窗口正在运行", details: nil))
       return
     }
-    guard let root = UIApplication.shared.connectedScenes
+    guard let host = UIApplication.shared.connectedScenes
       .compactMap({ $0 as? UIWindowScene })
       .flatMap({ $0.windows })
-      .first(where: { $0.isKeyWindow })?.rootViewController
+      .first(where: { $0.isKeyWindow }),
+      let scene = host.windowScene, let root = host.rootViewController
     else {
       result(FlutterError(code: "NO_ACTIVITY", message: "应用窗口不可用", details: nil))
+      return
+    }
+
+    // A rejected presentation would leave an interactive fetch without a
+    // visible cancel button or a deadline. Don't reserve the slot for it.
+    guard root.viewIfLoaded?.window === host,
+          root.presentedViewController == nil,
+          !root.isBeingDismissed else {
+      result(FlutterError(code: "BUSY", message: "请先关闭当前窗口再打开书源网页", details: nil))
       return
     }
 
@@ -1183,7 +1255,11 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     let urlStr = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let html = args["html"] as? String ?? ""
     let method = (args["method"] as? String ?? "GET").uppercased()
-    let body = args["body"] as? String ?? ""
+    let loadHtml = (args["loadHtml"] as? Bool) == true || !html.isEmpty
+    guard !isProtectedHost(urlStr), method != "POST" || loadHtml else {
+      result(FlutterError(code: "BAD_ARGUMENT", message: "书源网页地址受保护或缺少已提交的表单响应", details: nil))
+      return
+    }
     let title = (args["title"] as? String ?? "Legado WebView").trimmingCharacters(in: .whitespacesAndNewlines)
     let initialCookie = (args["initialCookie"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let headers = args["headers"] as? [String: String] ?? [:]
@@ -1192,17 +1268,22 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
       if regex.isEmpty {
         activeSourceRegex = nil
       } else {
-        activeSourceRegex = try NSRegularExpression(pattern: regex)
+        activeSourceRegex = try NSRegularExpression(pattern: "\\A(?:\(regex))\\z")
       }
     } catch {
       result(FlutterError(code: "BAD_ARGUMENT", message: "书源资源地址正则表达式无效", details: nil))
       return
     }
     matchedUrl = ""
+    activeRequestId = args["requestId"] as? Int
+    allowCookies = args["allowCookies"] as? Bool ?? false
+    loadedDocument = loadHtml
+    matchNavigation = args["matchNavigation"] as? Bool ?? false
+    readyPage = -1
     mainStatus = 0
-    let delay = min(30000, max(0, args["webViewDelayTime"] as? Int ?? 0))
-    captureDelay = delay > 0 ? TimeInterval(delay) / 1000 : 0.9
+    timing = LegadoWebViewTiming(timeoutMs: args["timeoutMs"] as? Int)
     activeJs = (args["js"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    captureDelay = LegadoWebViewTiming.initialDelay(args["webViewDelayTime"] as? Int ?? 0, hasJs: !activeJs.isEmpty)
     activeInteractive = (args["interactive"] as? Bool) ?? false
     activeSourceUrl = urlStr
     captured = false
@@ -1242,13 +1323,24 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     )
 
     let nav = UINavigationController(rootViewController: vc)
-    nav.modalPresentationStyle = .fullScreen
-    presentedNav = nav
-    root.present(nav, animated: true)
+    // FlutterView owns its accessibility and keyboard focus tree. Keep the
+    // native browser in the same scene, outside that tree and independent
+    // of UIKit's asynchronous full-screen presentation transitions.
+    let browser = UIWindow(windowScene: scene)
+    hostWindow = host
+    browserWindow = browser
+    browser.windowLevel = host.windowLevel
+    browser.rootViewController = nav
+    nav.view.accessibilityViewIsModal = true
+    browser.makeKeyAndVisible()
+    guard browser.isKeyWindow else {
+      finishError("NO_ACTIVITY", "无法打开书源网页")
+      return
+    }
 
     let loadBlock = { [weak self, weak webView] in
       guard let self = self, let webView = webView, self.activeWebView === webView else { return }
-      if !html.isEmpty {
+      if loadHtml {
         webView.loadHTMLString(html, baseURL: URL(string: urlStr))
       } else if let target = URL(string: urlStr) {
         var req = URLRequest(url: target)
@@ -1258,14 +1350,11 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
             req.setValue(value, forHTTPHeaderField: key)
           }
         }
-        if method == "POST" {
-          req.httpBody = body.data(using: .utf8)
-        }
         webView.load(req)
       }
     }
 
-    if !initialCookie.isEmpty, let target = URL(string: urlStr), let host = target.host, !isProtectedHost(urlStr) {
+    if allowCookies, !initialCookie.isEmpty, let target = URL(string: urlStr), let host = target.host, !isProtectedHost(urlStr) {
       let group = DispatchGroup()
       for part in initialCookie.split(separator: ";") {
         let kv = part.split(separator: "=", maxSplits: 1)
@@ -1293,16 +1382,51 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
   }
 
   @objc private func onCaptureTap() {
-    captureAndFinish()
+    captureAndFinish(manual: true)
   }
 
-  private func matchResource(_ resource: String) {
-    guard matchedUrl.isEmpty, let regex = activeSourceRegex,
+  private func isCurrent(_ webView: WKWebView, _ page: Int) -> Bool {
+    activeWebView === webView && page == pageNumber && pendingResult != nil && timing.isActive()
+  }
+
+  private func schedule(_ webView: WKWebView, _ page: Int, after delay: TimeInterval,
+                        action: @escaping (LegadoWebViewBridge, WKWebView) -> Void) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak webView] in
+      guard let self = self, let webView = webView, self.isCurrent(webView, page) else { return }
+      action(self, webView)
+    }
+  }
+
+  @discardableResult
+  private func matchResource(_ resource: String, navigation: Bool) -> Bool {
+    guard navigation == matchNavigation, !navigation || resource != activeSourceUrl,
+          matchedUrl.isEmpty, let regex = activeSourceRegex,
           resource.hasPrefix("https://") || resource.hasPrefix("http://"),
-          !isProtectedHost(resource) else { return }
+          !isProtectedHost(resource) else { return false }
     if regex.firstMatch(in: resource, range: NSRange(resource.startIndex..., in: resource)) != nil {
       matchedUrl = resource
+      if !captured, readyPage == pageNumber, let webView = activeWebView {
+        // Leave the navigation delegate before asking WebKit for the DOM.
+        schedule(webView, pageNumber, after: 0) { bridge, _ in bridge.captureAndFinish() }
+      }
+      return true
     }
+    return false
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    guard webView === activeWebView else {
+      decisionHandler(.cancel)
+      return
+    }
+    if let url = navigationAction.request.url?.absoluteString,
+       isProtectedHost(url) || (navigationAction.targetFrame?.isMainFrame == true &&
+                                matchResource(url, navigation: true)) {
+      decisionHandler(.cancel)
+      return
+    }
+    decisionHandler(.allow)
   }
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -1318,7 +1442,13 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
       if navigationResponse.isForMainFrame {
         mainStatus = response.statusCode
       }
-      if let url = response.url?.absoluteString, url != activeSourceUrl { matchResource(url) }
+      if let url = response.url?.absoluteString {
+        if isProtectedHost(url) {
+          decisionHandler(.cancel)
+          return
+        }
+        matchResource(url, navigation: navigationResponse.isForMainFrame)
+      }
     }
     decisionHandler(.allow)
   }
@@ -1327,7 +1457,7 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     guard webView === activeWebView, !captured, pendingResult != nil, !activeInteractive else { return }
     let page = pageNumber
     webView.evaluateJavaScript("document.title + ' ' + (document.documentElement ? document.documentElement.outerHTML.slice(0, 1200) : '')") { [weak self] val, _ in
-      guard let self = self else { return }
+      guard let self = self, self.isCurrent(webView, page), !self.captured, self.readyPage != page else { return }
       let text = (val as? String ?? "").lowercased()
       let isChallenge = text.contains("just a moment") ||
         text.contains("cf-turnstile") ||
@@ -1335,39 +1465,83 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
         text.contains("人机验证") ||
         text.contains("确认您是真人")
       if !isChallenge {
-        DispatchQueue.main.asyncAfter(deadline: .now() + self.captureDelay) { [weak self, weak webView] in
-          guard let self = self, let webView = webView else { return }
-          if self.activeWebView === webView && self.pageNumber == page && !self.captured && self.pendingResult != nil {
-            self.captureAndFinish()
+        self.readyPage = page
+        if self.activeSourceRegex == nil {
+          self.schedule(webView, page, after: self.captureDelay) { bridge, _ in bridge.captureAndFinish() }
+        } else if !self.matchedUrl.isEmpty {
+          self.captureAndFinish()
+        } else {
+          if !self.matchNavigation { self.pollResources(webView, page) }
+          if !self.activeJs.isEmpty {
+            // Execute a trigger only once, even if the response arrives late.
+            self.schedule(webView, page, after: self.captureDelay) { bridge, view in
+              guard !bridge.captured, bridge.matchedUrl.isEmpty else { return }
+              view.evaluateJavaScript(bridge.activeJs, completionHandler: nil)
+            }
           }
         }
       }
     }
   }
 
-  private func captureAndFinish() {
-    guard !captured, let webView = activeWebView, pendingResult != nil else { return }
+  // Navigation delegates don't observe all subresources. Recheck only the
+  // resource list until a complete URL matches or the request is cancelled.
+  private func pollResources(_ webView: WKWebView, _ page: Int) {
+    guard isCurrent(webView, page), !captured, matchedUrl.isEmpty else { return }
+    webView.evaluateJavaScript(Self.resources) { [weak self] value, _ in
+      guard let self = self, self.isCurrent(webView, page), !self.captured, self.matchedUrl.isEmpty else { return }
+      if let urls = value as? [String] {
+        for url in urls where self.matchResource(url, navigation: false) { return }
+      }
+      self.schedule(webView, page, after: 0.25) { bridge, view in bridge.pollResources(view, page) }
+    }
+  }
+
+  private func evaluateScript(_ webView: WKWebView, _ page: Int, manual: Bool, retry: Int = 0,
+                              finish: @escaping (String) -> Void) {
+    webView.evaluateJavaScript(activeJs) { [weak self] value, error in
+      guard let self = self, self.isCurrent(webView, page) else { return }
+      do {
+        if let error = error { throw error }
+        if let result = try LegadoWebViewTiming.scriptResult(value) {
+          finish(result)
+        } else if manual {
+          finish("")
+        } else if let delay = LegadoWebViewTiming.retryDelay(retry) {
+          self.schedule(webView, page, after: delay) { bridge, view in
+            bridge.evaluateScript(view, page, manual: false, retry: retry + 1, finish: finish)
+          }
+        } else {
+          self.finishError("JS_TIMEOUT", "WebView 脚本执行超时")
+        }
+      } catch {
+        self.finishError("JS_ERROR", "WebView 脚本执行或结果转换失败")
+      }
+    }
+  }
+
+  private func captureAndFinish(manual: Bool = false) {
+    guard !captured, let webView = activeWebView, isCurrent(webView, pageNumber),
+          manual || activeSourceRegex == nil || !matchedUrl.isEmpty else { return }
     captured = true
     let page = pageNumber
-    let finalUrl = webView.url?.absoluteString ?? activeSourceUrl
-    // WKNavigationDelegate only sees navigation requests. The rendered page's
-    // resource timing entries also cover subresources from this invocation.
-    let resources = activeSourceRegex == nil ? "[]" :
-      "(window.performance && performance.getEntriesByType ? performance.getEntriesByType('resource').map(e => e.name) : [])"
+    let rendered = webView.url?.absoluteString ?? ""
+    let finalUrl = rendered.isEmpty || (loadedDocument && rendered == "about:blank") ? activeSourceUrl : rendered
+    let resources = manual && activeSourceRegex != nil && !matchNavigation ? Self.resources : "[]"
     let script = "[document.documentElement ? document.documentElement.outerHTML : '', " + resources + "]"
     webView.evaluateJavaScript(script) { [weak self] value, _ in
-      guard let self = self, self.activeWebView === webView, self.pageNumber == page else { return }
+      guard let self = self, self.isCurrent(webView, page) else { return }
       let data = value as? [Any]
       let htmlVal = data?.first
       if let data = data, data.count > 1, let urls = data[1] as? [String] {
-        for url in urls where self.matchedUrl.isEmpty { self.matchResource(url) }
+        for url in urls where self.matchedUrl.isEmpty { self.matchResource(url, navigation: false) }
       }
       let html = htmlVal as? String ?? ""
       let finishWithJs: (String) -> Void = { jsRes in
-        guard self.activeWebView === webView, self.pageNumber == page else { return }
-        if !self.isProtectedHost(finalUrl), let host = URL(string: finalUrl)?.host?.lowercased() {
+        guard self.isCurrent(webView, page) else { return }
+        if self.canCaptureCookies(finalUrl), let host = URL(string: finalUrl)?.host?.lowercased() {
           webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-            guard self.activeWebView === webView, self.pageNumber == page else { return }
+            guard self.isCurrent(webView, page) else { return }
             let header = cookies
               .filter { host == $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() || host.hasSuffix("." + $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()) }
               .map { "\($0.name)=\($0.value)" }
@@ -1392,39 +1566,53 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
           ])
         }
       }
-      if !self.activeJs.isEmpty {
-        webView.evaluateJavaScript(self.activeJs) { res, _ in
-          finishWithJs(res.map { "\($0)" } ?? "")
-        }
+      if !self.activeJs.isEmpty && self.activeSourceRegex == nil {
+        self.evaluateScript(webView, page, manual: manual, finish: finishWithJs)
       } else {
         finishWithJs("")
       }
     }
   }
 
-  private func closeWebView() {
+  private func finishFetch(_ value: Any) {
+    guard let callback = pendingResult else { return }
+    pendingResult = nil
     activeWebView?.navigationDelegate = nil
     activeWebView?.stopLoading()
     activeWebView = nil
     activeJs = ""
     activeSourceUrl = ""
     activeSourceRegex = nil
+    activeRequestId = nil
+    allowCookies = false
+    loadedDocument = false
+    matchNavigation = false
     matchedUrl = ""
-    presentedNav?.dismiss(animated: true)
-    presentedNav = nil
+    // An external cancellation may race a tap on the close button. Release
+    // the window in the same main-thread turn as the request ID.
+    if let browser = browserWindow {
+      let restoreFocus = browser.isKeyWindow
+      browser.isHidden = true
+      browser.rootViewController = nil
+      if restoreFocus, let host = hostWindow, !host.isHidden,
+         host.windowScene === browser.windowScene {
+        host.makeKey()
+      }
+      browserWindow = nil
+      hostWindow = nil
+    }
+    callback(value)
   }
 
   private func complete(payload: [String: Any]) {
-    let cb = pendingResult
-    pendingResult = nil
-    closeWebView()
-    cb?(payload)
+    finishFetch(payload)
   }
 
   private func finishCancelled() {
-    let cb = pendingResult
-    pendingResult = nil
-    closeWebView()
-    cb?(FlutterError(code: "CANCELLED", message: "用户取消了 WebView 抓取", details: nil))
+    finishError("CANCELLED", "用户取消了 WebView 抓取")
+  }
+
+  private func finishError(_ code: String, _ message: String) {
+    finishFetch(FlutterError(code: code, message: message, details: nil))
   }
 }

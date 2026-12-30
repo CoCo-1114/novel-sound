@@ -34,6 +34,30 @@ class _FailingCacheManager extends Fake implements BaseCacheManager {
   }) async => throw StateError('cache db unavailable');
 }
 
+class _RecordingCache extends Fake implements BaseCacheManager {
+  final reads = <String>[];
+  final downloads = <(String, String?, Map<String, String>?)>[];
+
+  @override
+  Future<FileInfo?> getFileFromCache(
+    String key, {
+    bool ignoreMemCache = false,
+  }) async {
+    reads.add(key);
+    return null;
+  }
+
+  @override
+  Future<Never> getSingleFile(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+  }) async {
+    downloads.add((url, key, headers));
+    throw StateError('cache unavailable');
+  }
+}
+
 class _FakeGallerySink implements ImageGallerySink {
   final List<({String fileName, Uint8List bytes, DetectedImageFormat format})>
   calls = [];
@@ -207,6 +231,59 @@ void main() {
   });
 
   group('CommentImageSaver & PlatformImageGallerySink', () {
+    test('保存插图时原图缓存和直连仅使用该图片的来源，普通图片仍按网址保存', () async {
+      const url = 'https://images.example.org/a.png';
+      const origin = 'https://reader.example.org/';
+      const image = ChapterImage(url: url, referer: origin);
+      final cache = _RecordingCache();
+      final sink = _FakeGallerySink();
+      final requests = <http.Request>[];
+      final saver = CommentImageSaver(
+        cacheManager: cache,
+        sink: sink,
+        httpClient: MockClient((request) async {
+          requests.add(request);
+          return http.Response.bytes(_minimalPng(), 200);
+        }),
+        clock: () => DateTime(2026, 12, 9),
+      );
+      await saver.saveChapterImage(image);
+      await saver.saveUrl(url);
+      expect(image.cacheKey, isNot(url));
+      expect(cache.reads, [image.cacheKey, url]);
+      expect(cache.downloads.first.$1, url);
+      expect(cache.downloads.first.$2, image.cacheKey);
+      expect(cache.downloads.first.$3, {'Referer': origin});
+      expect(cache.downloads.last, (url, null, null));
+      expect(requests.map((r) => r.url), [Uri.parse(url), Uri.parse(url)]);
+      expect(requests.first.headers, {'Referer': origin});
+      expect(requests.last.headers, isEmpty);
+      expect(sink.calls, hasLength(2));
+      expect(sink.calls.first.fileName, isNot(sink.calls.last.fileName));
+    });
+
+    test('来源图片下载失败时只尝试同一来源下的缩略缓存', () async {
+      const image = ChapterImage(
+        url: 'https://images.example.org/a.png',
+        referer: 'https://reader.example.org/',
+      );
+      final cache = _RecordingCache();
+      final saver = CommentImageSaver(
+        cacheManager: cache,
+        sink: _FakeGallerySink(),
+        httpClient: MockClient((_) async => http.Response('', 404)),
+      );
+      await expectLater(
+        saver.saveChapterImage(image),
+        throwsA(isA<ImageSaveException>()),
+      );
+      expect(cache.reads, [
+        image.cacheKey,
+        'resized_w2048_h4096_${image.cacheKey}',
+        'resized_w480_h600_${image.cacheKey}',
+      ]);
+    });
+
     test(
       'saves cached animated GIF bytes verbatim with image/gif MIME',
       () async {

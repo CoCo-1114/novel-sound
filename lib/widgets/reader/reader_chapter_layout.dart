@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../services/app_locale_service.dart';
 import '../../services/chapter_text_formatter.dart';
 import '../../services/chapter_cache_store.dart';
+import '../../services/legado_local_script.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/reader_dialogue.dart';
 import '../../services/ai_reading/ai_models.dart';
@@ -2468,10 +2469,20 @@ class ReaderChapterLayout {
                 ).configured().height +
                 4,
           );
-    final height = math.min(
-      spec.pageHeight * heightFraction,
-      spec.width / usableRatio + footer,
-    );
+    final style = LegadoLocalScript.forBook(illustrationScope?.bookId)?.style;
+    final limit = spec.pageHeight * heightFraction;
+    // A text-style illustration uses a line-height slot. Chapter images are
+    // separate blocks, so keep their single source offset and tap target.
+    final height = switch (style) {
+      LegadoImageStyle.single => limit,
+      LegadoImageStyle.text => math.min(
+        limit,
+        spec.textScaler.scale(spec.bodyStyle.fontSize!) *
+                (spec.bodyStyle.height ?? 1) +
+            footer,
+      ),
+      _ => math.min(limit, spec.width / usableRatio + footer),
+    };
     return ReaderContentBlock(
       index: index,
       text: '\uFFFC',

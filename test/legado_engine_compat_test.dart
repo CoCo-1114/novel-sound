@@ -278,6 +278,96 @@ result;
     expect(await value('tag.body@tag.div.0@ownText'), 'Heading');
   });
 
+  test('点号简写按 odd 单元格索引提取书名和作者', () async {
+    final service = _service(
+      (_) async => http.Response('''
+<table><tr id="nr">
+  <td class="odd"><a href="/book/1">One</a></td>
+  <td><a href="/chapter/1">Chapter</a></td>
+  <td class="odd">Alice</td>
+</tr></table>''', 200),
+    );
+    final source = _source.copyWith(
+      ruleSearch: const LegadoSearchRule(
+        bookList: 'id.nr',
+        name: 'class.odd.tag.a.0@text',
+        author: 'class.odd.tag.a.1@text',
+        bookUrl: 'tag.a.0@href',
+      ),
+    );
+    final books = await service.search(source, 'One');
+    expect(books, hasLength(1));
+    expect(books.single.name, 'One');
+    expect(books.single.author, 'Alice');
+    expect(books.single.bookUrl, '$_base/book/1');
+  });
+
+  test('显式 CSS 的分支也不能用点号简写回退', () async {
+    final rules = _service((_) async => fail('无需请求')).ruleEngine;
+    final ctx = LegadoJsContext(source: _source, baseUrl: _base);
+    const html = '<div><a class="odd">One</a></div>';
+    for (final op in ['||', '&&', '%%']) {
+      expect(
+        await rules.evalElements(
+          '@CSS:.absent${op}class.odd.missing',
+          content: html,
+          ctx: ctx,
+        ),
+        isEmpty,
+      );
+      expect(
+        await rules.evalStringList(
+          '@css:.absent@text${op}class.odd.missing@text',
+          content: html,
+          ctx: ctx,
+        ),
+        isEmpty,
+      );
+    }
+  });
+
+  test('简写标签后带点的排除索引按父节点过滤，保留正文并排除末段', () async {
+    final rules = _service((_) async => fail('无需请求')).ruleEngine;
+    final ctx = LegadoJsContext(source: _source, baseUrl: _base);
+    const html = '''
+<div class="word_read"><p>一</p><p>二</p><p>尾注</p></div>
+<div class="word_read"><p>三</p><p>尾注</p></div>''';
+    Future<List<String>> values(String selector) =>
+        rules.evalStringList('$selector@text', content: html, ctx: ctx);
+    expect(await values('class.word_read.0@tag.p.!-1'), ['一', '二']);
+    expect(await values('class.word_read@tag.p.!-1'), ['一', '二', '三']);
+    expect(await values('class.word_read.!0@tag.p!0'), ['尾注']);
+    expect(await values('tag.p.!0:-1'), ['二', '尾注', '三']);
+  });
+
+  test('点号简写按首个参数选取元素后应用索引，保留精确匹配与显式 CSS', () async {
+    final rules = _service((_) async => fail('无需请求')).ruleEngine;
+    final ctx = LegadoJsContext(source: _source, baseUrl: _base);
+    const html = '''
+<div><a class="odd">One</a><a id="next" class="odd pick">Two</a></div>''';
+    Future<List<String>> values(String selector) =>
+        rules.evalStringList('$selector@text', content: html, ctx: ctx);
+    expect(await values('tag.a.class.missing[-1]'), ['Two']);
+    expect(await values('id.next.tag.a'), ['Two']);
+    expect(await values('class.odd.tag.a!1'), ['One']);
+    expect(await values('class.odd.pick'), ['Two']);
+    expect(await values('class.odd.pick.1'), isEmpty);
+    expect(await values('class.odd.missing'), ['One', 'Two']);
+    expect(await values('class.odd pick'), ['Two']);
+    expect(await values('class.odd missing'), isEmpty);
+    expect(await values('text.One.missing'), isEmpty);
+    expect(await values('@css:class.odd.tag.a'), isEmpty);
+    expect(await values('.odd.tag.a'), isEmpty);
+    expect(
+      await rules.evalElements(
+        '@css:tag.a.class.missing',
+        content: html,
+        ctx: ctx,
+      ),
+      isEmpty,
+    );
+  });
+
   test('快眼看书的 span:eq 链从每行提取书名、地址和作者', () async {
     final service = _service(
       (_) async => http.Response('''

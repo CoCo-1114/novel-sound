@@ -29,6 +29,38 @@ class LegadoHttpTtsAudio {
 
   final Uint8List bytes;
   final String contentType;
+
+  String? get extension {
+    final mime = contentType.toLowerCase().split(';').first.trim();
+    const extensions = {
+      'audio/mpeg': 'mp3',
+      'audio/mp3': 'mp3',
+      'audio/wav': 'wav',
+      'audio/x-wav': 'wav',
+      'audio/ogg': 'ogg',
+      'audio/opus': 'opus',
+      'audio/flac': 'flac',
+      'audio/aac': 'aac',
+      'audio/mp4': 'm4a',
+      'audio/x-m4a': 'm4a',
+      'audio/webm': 'webm',
+    };
+    final known = extensions[mime];
+    if (known != null) return known;
+    bool ascii(int offset, String expected) =>
+        bytes.length >= offset + expected.length &&
+        String.fromCharCodes(bytes.skip(offset).take(expected.length)) ==
+            expected;
+    if (ascii(0, 'ID3') ||
+        bytes.length > 1 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0) {
+      return 'mp3';
+    }
+    if (ascii(0, 'RIFF') && ascii(8, 'WAVE')) return 'wav';
+    if (ascii(0, 'OggS')) return 'ogg';
+    if (ascii(0, 'fLaC')) return 'flac';
+    if (ascii(4, 'ftyp')) return 'm4a';
+    return null;
+  }
 }
 
 /// Executes the supported Legado URL-rule subset and extracts audio bytes.
@@ -41,6 +73,44 @@ class LegadoHttpTtsSynthesizer {
   LegadoHttpTtsSynthesizer({this.clientFactory});
 
   final http.Client Function()? clientFactory;
+
+  /// A subscription is a plain GET. It never inherits a speech rule's private
+  /// network exception, authentication headers, templates or audio URL hops.
+  Future<List<LegadoHttpTtsRule>> fetchRules(
+    String source, {
+    BackendRequest? cancellation,
+  }) async {
+    final uri = LegadoHttpTtsRule.importUri(source);
+    try {
+      final response = await _exchange(
+        uri: uri,
+        method: 'GET',
+        headers: const {},
+        body: null,
+        cancellation: cancellation,
+        maxBytes: LegadoHttpTtsRule.maxImportBytes,
+      );
+      if (response.status < 200 || response.status >= 300) {
+        throw LegadoHttpTtsException('规则来源请求失败（HTTP ${response.status}）');
+      }
+      return [
+        for (final rule in LegadoHttpTtsRule.importJson(
+          utf8.decode(response.bytes),
+        ))
+          rule.copyWith(importUrl: uri.toString(), allowLocalTarget: false),
+      ];
+    } on FormatException catch (error) {
+      throw LegadoHttpTtsException('来源规则格式错误：${error.message}');
+    } on TimeoutException {
+      throw const LegadoHttpTtsException('获取来源规则超时');
+    } on BackendRequestAborted {
+      rethrow;
+    } on LegadoHttpTtsException {
+      rethrow;
+    } catch (error) {
+      throw LegadoHttpTtsException('无法获取来源规则（${error.runtimeType}）');
+    }
+  }
 
   Future<LegadoHttpTtsAudio> synthesize({
     required LegadoHttpTtsRule rule,
@@ -61,23 +131,12 @@ class LegadoHttpTtsSynthesizer {
     try {
       final template = rule.validate();
       final url = Uri.parse(
-        LegadoHttpTtsRule.expandTemplate(
-          template.url.toString(),
-          text: text,
-          rate: rate,
-        ),
+        rule.expand(template.urlTemplate, text: text, rate: rate, inUrl: true),
       );
       _requireSameOrigin(template.url, url);
-      final body = template.body == null
-          ? null
-          : LegadoHttpTtsRule.expandTemplate(
-              template.body!,
-              text: text,
-              rate: rate,
-            );
       final headers = <String, String>{
         for (final entry in template.headers.entries)
-          entry.key: LegadoHttpTtsRule.expandTemplate(
+          entry.key.toLowerCase(): rule.expand(
             entry.value,
             text: text,
             rate: rate,
@@ -88,16 +147,24 @@ class LegadoHttpTtsSynthesizer {
       )) {
         throw const LegadoHttpTtsException('请求头模板不能包含换行符');
       }
-      if (body != null && template.contentType != null) {
-        headers.putIfAbsent('content-type', () => template.contentType!);
-      } else if (body != null &&
-          !headers.keys.any((key) => key.toLowerCase() == 'content-type')) {
-        headers['content-type'] =
-            'application/x-www-form-urlencoded; charset=utf-8';
+      String? body;
+      if (template.body case final source?) {
+        final contentType = headers['content-type'] ??=
+            template.contentType ??
+            (source.trimLeft().startsWith(RegExp(r'\{\s*"|\['))
+                ? 'application/json; charset=utf-8'
+                : 'application/x-www-form-urlencoded; charset=utf-8');
+        body = rule.expandBody(
+          source,
+          contentType: contentType,
+          text: text,
+          rate: rate,
+        );
       }
 
       final response = await _exchange(
-        rule: rule,
+        allowLocalTarget: rule.allowLocalTarget,
+        timeoutMs: rule.timeoutMs,
         uri: url,
         method: template.method,
         headers: headers,
@@ -167,14 +234,23 @@ class LegadoHttpTtsSynthesizer {
   }
 
   Future<_HttpBytes> _exchange({
-    required LegadoHttpTtsRule rule,
+    bool allowLocalTarget = false,
+    int timeoutMs = 15000,
+    int? maxBytes,
     required Uri uri,
     required String method,
     required Map<String, String> headers,
     required String? body,
     required BackendRequest? cancellation,
   }) async {
-    final addresses = await _validatedAddresses(uri, rule.allowLocalTarget);
+    if (cancellation?.isCancelled == true) {
+      throw BackendRequestAborted('朗读请求已取消');
+    }
+    final timeout = Duration(milliseconds: timeoutMs);
+    final addresses = await _validatedAddresses(
+      uri,
+      allowLocalTarget,
+    ).timeout(timeout);
     final abort = Completer<void>();
     void abortNow() {
       if (!abort.isCompleted) abort.complete();
@@ -185,7 +261,7 @@ class LegadoHttpTtsSynthesizer {
     }
 
     final client =
-        clientFactory?.call() ?? _pinnedClient(addresses.first, rule.timeoutMs);
+        clientFactory?.call() ?? _pinnedClient(addresses.first, timeoutMs);
     final request = http.AbortableRequest(
       method,
       uri,
@@ -195,9 +271,7 @@ class LegadoHttpTtsSynthesizer {
     if (body != null) request.bodyBytes = utf8.encode(body);
 
     try {
-      final stream = await client
-          .send(request)
-          .timeout(Duration(milliseconds: rule.timeoutMs));
+      final stream = await client.send(request).timeout(timeout);
       if (stream.isRedirect ||
           (stream.statusCode >= 300 && stream.statusCode < 400)) {
         throw const LegadoHttpTtsException('朗读服务返回了重定向；为保护本地网络，已拒绝跳转目标');
@@ -207,8 +281,8 @@ class LegadoHttpTtsSynthesizer {
           : _maxAudioBytes;
       final bytes = await _readBounded(
         stream,
-        limit,
-      ).timeout(Duration(milliseconds: rule.timeoutMs));
+        maxBytes ?? limit,
+      ).timeout(timeout);
       if (cancellation?.isCancelled == true) {
         throw BackendRequestAborted('朗读请求已取消');
       }
@@ -298,7 +372,8 @@ class LegadoHttpTtsSynthesizer {
     final audioUri = ruleUri.resolve(rawUrl.trim());
     _requireSameOrigin(ruleUri, audioUri);
     final audioResponse = await _exchange(
-      rule: rule,
+      allowLocalTarget: rule.allowLocalTarget,
+      timeoutMs: rule.timeoutMs,
       uri: audioUri,
       method: 'GET',
       headers: const {},

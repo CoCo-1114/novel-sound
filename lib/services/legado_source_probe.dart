@@ -133,6 +133,17 @@ class LegadoSourceProbe {
     String chapterUrl = '',
     bool interactive = false,
   }) async {
+    if (!source.isTextSource) {
+      close();
+      return LegadoSourceCheckResult(
+        sourceUrl: source.sourceId,
+        ok: false,
+        elapsedMs: 0,
+        stage: '书源类型',
+        issue: LegadoCheckIssue.unsupported,
+        message: '${source.typeLabel}书源暂不支持小说校验',
+      );
+    }
     final timer = Stopwatch()..start();
     final steps = options.steps;
     final checked = <String>{};
@@ -191,7 +202,9 @@ class LegadoSourceProbe {
           steps.contains(LegadoCheckStep.content)) {
         begin('$branch目录');
         final chapters = await _service.probeToc(source, book);
-        first = chapters.where((c) => !c.isVolume).firstOrNull;
+        first = chapters
+            .where((c) => !c.isVolume && !c.requiresPurchase)
+            .firstOrNull;
         if (first == null) throw StateError('没有可读章节');
         final count = chapters.where((c) => !c.isVolume).length;
         success('共 $count 章 · ${first.title}\n${first.url}');
@@ -199,7 +212,17 @@ class LegadoSourceProbe {
       if (steps.contains(LegadoCheckStep.content) && first != null) {
         begin('$branch正文');
         final result = await _service.content(source, book, first);
-        if (result.paragraphs.isEmpty) throw StateError('首章正文为空');
+        if (result.isEmpty) throw StateError('首章正文为空');
+        if (result.onlyPictureLinks(first.title)) {
+          // Keep an inconclusive image-only sample out of failed source groups.
+          const message = LegadoChapterContent.unverifiedPictures;
+          failures[stage] = (
+            issue: LegadoCheckIssue.unsupported,
+            message: message,
+          );
+          onLog?.call(stage, message, false);
+          return;
+        }
         final excerpt = onLog == null
             ? ''
             : String.fromCharCodes(result.rawText.runes.take(400));
@@ -215,10 +238,19 @@ class LegadoSourceProbe {
       try {
         List<LegadoBookItem> books;
         if (explore) {
-          final channels = await _service.parseExploreChannels(source);
+          final filters = <String, String>{};
+          final channels = await _service.parseExploreChannels(
+            source,
+            infoMap: filters,
+          );
           if (channels.isEmpty) throw StateError('未解析到发现频道');
           if (_closed) return;
-          books = await _service.explore(source, channels.first.url);
+          books = await _service.explore(
+            source,
+            channels.first.url,
+            infoMap: filters,
+            controls: channels.first.controls,
+          );
         } else {
           books = await _service.search(
             source,

@@ -251,12 +251,16 @@ class LegadoSwitch {
       _validate(source);
       return service.content(source, book, selected);
     });
-    if (text.rawText.trim().isEmpty ||
+    if (text.onlyPictureLinks(selected.title)) {
+      throw StateError('试读仅提取到插图地址，无法确认图片内容，请选择有正文的章节');
+    }
+    if (text.isEmpty ||
         (text.paragraphs.length == 1 &&
             chapterTitlesMatch(text.paragraphs.single, selected.title))) {
       throw StateError('目标章节正文为空');
     }
     _validate(source);
+    final sample = text.readerText();
     return LegadoSwitchTarget._(
       current.scopedBookId,
       guard,
@@ -266,11 +270,11 @@ class LegadoSwitch {
       book,
       chapters,
       index,
-      text.rawText,
+      sample,
       token,
       ReaderSourcePreview(
         selected.title,
-        text.rawText,
+        sample,
         anchor: matchedChapter ? anchor : null,
       ),
     );

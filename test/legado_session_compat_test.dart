@@ -1,16 +1,31 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:js_interpreter/js_interpreter.dart' show JSInterpreter;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_http_client.dart';
 import 'package:fqapp/services/legado_js_engine.dart';
+import 'package:fqapp/services/legado_login.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/legado_webview_client.dart';
+
+class _FailLoginHeader extends InMemorySharedPreferencesStore {
+  _FailLoginHeader() : super.empty();
+
+  @override
+  Future<bool> setValue(String type, String key, Object value) {
+    if (key.contains('fq_legado_login_header_')) return Future.value(false);
+    return super.setValue(type, key, value);
+  }
+}
 
 class _LocalHttp extends HttpOverrides {
   @override
@@ -52,6 +67,259 @@ void main() {
     client.close();
     store.resetForTest();
     LegadoWebViewClient.debugHandler = null;
+  });
+
+  group('登录变更后重开目录', () {
+    const base = 'https://catalogue.example.test';
+    const source = LegadoBookSource(
+      bookSourceUrl: base,
+      bookSourceName: '目录权限',
+      loginUrl: '''@js:function login() {
+        if (result.mode === "switch") {
+          source.putLoginHeader('{"X-Edition":"second"}');
+          return true;
+        }
+        source.putLoginHeader('{"X-Edition":"member"}');
+        return result.mode === "accept";
+      }''',
+      ruleToc: LegadoTocRule(
+        chapterList: r'$.rows',
+        chapterName: r'$.title',
+        chapterUrl: r'$.url',
+        isVip: r'$.vip',
+        isPay: r'$.paid',
+      ),
+    );
+    const book = LegadoBookItem(
+      sourceName: '目录权限',
+      sourceUrl: base,
+      bookUrl: '$base/book',
+      tocUrl: '$base/toc',
+      name: '测试',
+    );
+    late Directory directory;
+    late LegadoLogin login;
+    final seen = <String>[];
+    setUp(() async {
+      seen.clear();
+      directory = await Directory.systemTemp.createTemp('legado-session-toc-');
+      addTearDown(() => directory.delete(recursive: true));
+      login = LegadoLogin(source);
+      addTearDown(login.close);
+    });
+
+    LegadoBookService open({Future<Directory?> Function()? provideDirectory}) {
+      final service = LegadoBookService(
+        tocCacheDirectoryProvider: provideDirectory ?? () async => directory,
+        client: MockClient((request) async {
+          expect(request.url.path, '/toc');
+          final edition = request.headers['X-Edition'] ?? 'guest';
+          seen.add(edition);
+          return http.Response(
+            jsonEncode({
+              'rows': [
+                {
+                  'title': 'One',
+                  'url': '/chapter/$edition',
+                  'vip': true,
+                  'paid': edition == 'member' || edition == 'second',
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(service.close);
+      return service;
+    }
+
+    test('提交被拒保留访客目录，成功后普通打开即可更新已购标记和章节地址', () async {
+      final service = open();
+      final guest = (await service.toc(source, book)).single;
+      expect(guest.requiresPurchase, isTrue);
+      await expectLater(
+        login.submit({'mode': 'decline'}, remember: false),
+        throwsStateError,
+      );
+      expect((await service.cachedToc(source, book))!.single.url, guest.url);
+      await login.submit({'mode': 'accept'}, remember: false);
+      final member = (await service.toc(source, book)).single;
+      expect(member.isPay, isTrue);
+      expect(member.requiresPurchase, isFalse);
+      expect(member.url, '$base/chapter/member');
+      expect(seen, ['guest', 'member']);
+    });
+
+    test('同一登录页再次切换账号后，冷启动离线读取新账号的已购目录', () async {
+      final service = open();
+      await login.submit({'mode': 'accept'}, remember: false);
+      final first = (await service.toc(source, book)).single;
+      expect(first.url, '$base/chapter/member');
+      await login.submit({'mode': 'switch'}, remember: false);
+      final second = (await service.toc(source, book)).single;
+      expect(second.url, '$base/chapter/second');
+      expect(second.isPay, isTrue);
+      store.resetForTest();
+      final restored = (await open().toc(source, book)).single;
+      expect(restored.url, second.url);
+      expect(restored.isPay, isTrue);
+      expect(seen, ['member', 'second']);
+    });
+
+    test('目录写盘期间完成登录，丢弃尚未交付的访客刷新结果', () async {
+      final writing = Completer<void>();
+      final resume = Completer<Directory?>();
+      final service = open(
+        provideDirectory: () {
+          writing.complete();
+          return resume.future;
+        },
+      );
+      final pending = service.refreshToc(source, book);
+      await writing.future;
+      expect(seen, ['guest']);
+      try {
+        await login.submit({'mode': 'accept'}, remember: false);
+      } finally {
+        resume.complete(directory);
+      }
+      await expectLater(pending, throwsStateError);
+      expect(await service.cachedToc(source, book), isNull);
+      final current = (await service.toc(source, book)).single;
+      expect(current.url, '$base/chapter/member');
+      expect(seen, ['guest', 'member']);
+    });
+
+    test('目录登录检查脚本主动清除 Cookie 后仍可解析本次响应', () async {
+      final rules = source.copyWith(
+        loginCheckJs: 'cookie.removeCookie(baseUrl); result',
+      );
+      await store.mergeCookiesFromHeader(rules.sourceKey, 'mode=old');
+      final chapter = (await open().toc(rules, book)).single;
+      expect(chapter.url, '$base/chapter/guest');
+      expect(await store.getCookieHeader(rules.sourceKey), isEmpty);
+      expect(seen, ['guest']);
+    });
+
+    test('清除登录已发起但偏好尚未就绪时，不能打开上一身份的已购目录', () async {
+      final service = open();
+      await login.submit({'mode': 'accept'}, remember: false);
+      expect((await service.toc(source, book)).single.isPay, isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      final waiting = Completer<void>();
+      final delayed = Completer<SharedPreferences>();
+      store.preferencesProviderForTest = () {
+        store.preferencesProviderForTest = null;
+        waiting.complete();
+        return delayed.future;
+      };
+      final clearing = store.clearSourceSession(source.sourceKey);
+      await waiting.future;
+      final reopening = service.cachedToc(source, book);
+      // Let an immediate memory hit finish before releasing the pending clear.
+      await Future<void>.delayed(Duration.zero);
+      delayed.complete(prefs);
+      await clearing;
+      expect(await reopening, isNull);
+      expect(seen, ['member']);
+    });
+
+    test('目录标识不可用时跳过缓存，仍可在线读目录', () async {
+      final service = open();
+      await store.hydrateSourceSession(source.sourceKey);
+      store.preferencesProviderForTest = () async => throw StateError('prefs');
+      final current = (await service.toc(source, book)).single;
+      expect(current.url, '$base/chapter/guest');
+      expect(await service.cachedToc(source, book), isNull);
+      expect(seen, ['guest']);
+    });
+
+    test('发布登录前偏好存储失败，不混用新登录头和旧目录', () async {
+      final service = open();
+      final guest = (await service.toc(source, book)).single;
+      await store.hydrateSourceSession(source.sourceKey);
+      store.preferencesProviderForTest = () async => throw StateError('prefs');
+      await expectLater(
+        login.submit({'mode': 'accept'}, remember: false),
+        throwsStateError,
+      );
+      store.preferencesProviderForTest = null;
+      expect(store.getLoginHeaderSync(source.sourceKey), isEmpty);
+      expect((await service.cachedToc(source, book))!.single.url, guest.url);
+      expect(seen, ['guest']);
+    });
+
+    test('发布登录头和失效目录共用一次偏好读取，重启身份匹配', () async {
+      final service = open();
+      await store.hydrateSourceSession(source.sourceKey);
+      final prefs = await SharedPreferences.getInstance();
+      var calls = 0;
+      store.preferencesProviderForTest = () async {
+        if (++calls == 2) throw StateError('write');
+        return prefs;
+      };
+      await login.submit({'mode': 'accept'}, remember: false);
+      expect(calls, 1);
+      store.preferencesProviderForTest = null;
+      final chapter = (await service.toc(source, book)).single;
+      expect(chapter.isPay, isTrue);
+      store.resetForTest();
+      await prefs.reload();
+      expect(await store.getLoginHeader(source.sourceKey), contains('member'));
+      final restored = await open().cachedToc(source, book);
+      expect(restored!.single.url, chapter.url);
+    });
+
+    test('偏好写入返回失败时不发布新身份，重启后访客不能读到会员目录', () async {
+      SharedPreferencesStorePlatform.instance = _FailLoginHeader();
+      final prefs = await SharedPreferences.getInstance();
+      final service = open();
+      await expectLater(
+        login.submit({'mode': 'accept'}, remember: false),
+        throwsStateError,
+      );
+      expect(store.getLoginHeaderSync(source.sourceKey), isEmpty);
+      expect((await service.toc(source, book)).single.requiresPurchase, isTrue);
+      store.resetForTest();
+      await prefs.reload();
+      expect(await store.getLoginHeader(source.sourceKey), isEmpty);
+      expect(await open().cachedToc(source, book), isNull);
+    });
+
+    test('清除后冷启动不复用已购目录，普通书源仍可离线打开', () async {
+      const plainBase = 'https://plain.example.test';
+      const plainBook = LegadoBookItem(
+        sourceName: '普通目录',
+        sourceUrl: plainBase,
+        bookUrl: '$plainBase/book',
+        tocUrl: '$plainBase/toc',
+        name: '测试',
+      );
+      final plain = source.copyWith(
+        bookSourceUrl: plainBase,
+        bookSourceName: '普通目录',
+        loginUrl: '',
+        ruleToc: const LegadoTocRule(
+          chapterList: r'$.rows',
+          chapterName: r'$.title',
+          chapterUrl: r'$.url',
+        ),
+      );
+      final service = open();
+      await service.toc(plain, plainBook);
+      await login.submit({'mode': 'accept'}, remember: false);
+      expect((await service.toc(source, book)).single.isPay, isTrue);
+      await store.clearSourceSession(source.sourceKey);
+      store.resetForTest();
+      final fresh = open();
+      expect(await fresh.cachedToc(source, book), isNull);
+      final guest = (await fresh.toc(source, book)).single;
+      expect(guest.requiresPurchase, isTrue);
+      expect(guest.url, '$base/chapter/guest');
+      expect((await fresh.cachedToc(plain, plainBook))!.single.title, 'One');
+      expect(seen, ['guest', 'member', 'guest']);
+    });
   });
 
   test('同源跳转逐项应用过期、续期和删除，重读时保留等号及旧格式记录', () async {

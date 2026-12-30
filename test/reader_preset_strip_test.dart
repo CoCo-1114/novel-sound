@@ -13,6 +13,8 @@ import "package:fqapp/services/reader_style_store.dart";
 import "package:fqapp/widgets/reader/reader_appearance_sheet.dart";
 import "package:fqapp/widgets/reader/reader_theme.dart";
 
+import 'support/fakes.dart' show completeReaderIo;
+
 const _captureDirectory = String.fromEnvironment('READER_CAPTURE_DIR');
 const _previewFont = String.fromEnvironment('READER_PREVIEW_FONT');
 const _boundary = Key('reader-preset-preview');
@@ -114,6 +116,7 @@ void main() {
         () => Directory.systemTemp.createTemp('readerStyles'),
       ))!;
       addTearDown(() async {
+        await store.drainWritesForTesting();
         store.resetForTesting();
         await dir.delete(recursive: true);
       });
@@ -205,12 +208,9 @@ void main() {
       );
       Future<void> settle() async {
         await tester.pumpAndSettle();
-        for (int i = 0; i < 8; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 12)),
-          );
-          await tester.pump(const Duration(milliseconds: 30));
-        }
+        // The store notifies before the file rename and preference write.
+        // Until they finish the strip is still busy and ignores the next tap.
+        await completeReaderIo(tester, store.drainWritesForTesting);
         await tester.pumpAndSettle();
       }
 

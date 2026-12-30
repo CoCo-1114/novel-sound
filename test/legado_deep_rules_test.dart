@@ -108,6 +108,60 @@ void main() {
     expect(await store.getLoginHeader(key), '{"X-Mode":"fresh"}');
   });
 
+  test('单值在换行合并后替换，列表则分别替换每项', () async {
+    final rules = _service((_) async => fail('unexpected request')).ruleEngine;
+    final ctx = LegadoJsContext(source: _source, baseUrl: _base);
+    const html = '<a>甲</a><b>乙</b>';
+    const rule = r'a@text&&b@text##甲\n乙##丙';
+    expect(await rules.evalString(rule, content: html, ctx: ctx), '丙');
+    expect(rules.evalStringSync(rule, content: html, baseUrl: _base), '丙');
+    expect(await rules.evalStringList(rule, content: html, ctx: ctx), [
+      '甲',
+      '乙',
+    ]);
+    expect(
+      await rules.evalString(
+        r'a@text&&b@text##甲\n乙##{{"丙"}}',
+        content: html,
+        ctx: ctx,
+      ),
+      '丙',
+    );
+    expect(await rules.evalString('@@||b@text', content: html, ctx: ctx), '乙');
+    expect(
+      await rules.evalString(
+        'a@text&&b@text##甲',
+        content: html,
+        ctx: ctx,
+        isUrl: true,
+      ),
+      isEmpty,
+    );
+  });
+
+  test('组合字段先取值再逐项替换，替换文本中的运算符保持原样', () async {
+    final service = _service((_) async => fail('unexpected request'));
+    final ctx = LegadoJsContext(source: _source, baseUrl: _base);
+    const html = '<a>类别：奇幻</a><b>状态：探险</b><a>类别：科幻</a><b>状态：连载</b>';
+    Future<List<String>> parse(String rule) =>
+        service.ruleEngine.evalStringList(rule, content: html, ctx: ctx);
+    expect(await parse('a@text&&b@text##.*：'), ['奇幻', '科幻', '探险', '连载']);
+    expect(await parse('a@text%%b@text##.*：'), ['奇幻', '探险', '科幻', '连载']);
+    expect(await parse('a@text||b@text##类别：.*'), isEmpty);
+    expect(await parse('a@text##类别：##甲&&乙||丙%%'), [
+      '甲&&乙||丙%%奇幻',
+      '甲&&乙||丙%%科幻',
+    ]);
+    expect(
+      service.ruleEngine.evalStringListSync(
+        r'$.a&&$.b##.*：',
+        content: '{"a":"类别：奇幻","b":"状态：探险"}',
+        baseUrl: _base,
+      ),
+      ['奇幻', '探险'],
+    );
+  });
+
   test('嵌套规则读取章节、书籍和保留变量，变量中的分隔符保持原样', () async {
     final service = _service((_) async => fail('unexpected request'));
     final ctx = LegadoJsContext(

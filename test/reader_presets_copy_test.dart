@@ -11,12 +11,12 @@ import 'support/fakes.dart' show completeReaderIo;
 
 Future<void> _settle(WidgetTester tester) async {
   await tester.pumpAndSettle();
-  for (var i = 0; i < 12; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await tester.pump(const Duration(milliseconds: 30));
-  }
+  // The name dialog waits for the pending edits. Applying the copy also
+  // waits for its write, even after the strip has finished animating.
+  await completeReaderIo(
+    tester,
+    ReaderStyleStore.instance.drainWritesForTesting,
+  );
   await tester.pumpAndSettle();
 }
 

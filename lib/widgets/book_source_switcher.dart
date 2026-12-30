@@ -225,7 +225,11 @@ Future<void> showBookSourceSwitcherSheet(
                       !PluginManager.instance.isPluginCorrupted(p),
                 )
                 .toList(growable: false);
-            final enabledLegado = LegadoSourceStore.instance.enabledSources;
+            final enabled = LegadoSourceStore.instance.enabledSources;
+            final enabledLegado = enabled
+                .where((source) => source.isTextSource)
+                .toList(growable: false);
+            final hidden = enabled.length - enabledLegado.length;
             final cs = Theme.of(ctx).colorScheme;
             final heading = Theme.of(ctx).textTheme.labelLarge?.copyWith(
               color: cs.onSurfaceVariant,
@@ -446,6 +450,14 @@ Future<void> showBookSourceSwitcherSheet(
                           padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
                           child: Text('社区书源（Legado JSON）', style: heading),
                         ),
+                        if (hidden > 0)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Text(
+                              '$hidden 个非文本书源仅供管理和导出，请在「社区书源管理」中查看。',
+                              style: Theme.of(ctx).textTheme.bodySmall,
+                            ),
+                          ),
                         if (enabledLegado.isEmpty)
                           ListTile(
                             dense: true,

@@ -416,6 +416,92 @@ void main() {
     });
   }
 
+  for (final (label, login, configured, signOut) in const [
+    ('退出后不向旧会员目录发起请求', true, true, true),
+    ('同一账号仍能读取已缓存目录', true, true, false),
+    ('无登录规则的普通源仍可请求已知目录', false, true, false),
+    ('未配置目录地址规则时保留独立入口', true, false, true),
+  ]) {
+    testWidgets('书架重开遇到详情 503，$label', (tester) async {
+      final source = _source.copyWith(
+        loginUrl: login ? '/login' : '',
+        ruleBookInfo: LegadoBookInfoRule(
+          name: r'$.name',
+          tocUrl: configured ? r'$.toc' : '',
+        ),
+        ruleToc: const LegadoTocRule(
+          chapterList: r'$.rows',
+          chapterName: r'$.title',
+          chapterUrl: r'$.url',
+        ),
+      );
+      final store = LegadoSourceStore.instance;
+      await store.upsertAll([source]);
+      if (login) {
+        await store.putLoginHeader(source.sourceKey, '{"X-Edition":"member"}');
+      }
+      final address = login && configured ? '/toc/member' : '/toc/public';
+      final saved = _book.copyWith(tocUrl: source.bookSourceUrl + address);
+      expect(await LegadoReaderBridge.rememberBook(source, saved), isTrue);
+      final requests = <String>[];
+      final service = LegadoBookService(
+        tocCacheDirectoryProvider: () async => null,
+        client: MockClient((request) async {
+          final path = request.url.path;
+          requests.add(path);
+          if (path == '/book/1') return http.Response('unavailable', 503);
+          if (path != address) throw StateError('unexpected $path');
+          return http.Response(
+            '{"rows":[{"title":"Saved chapter","url":"/read"}]}',
+            200,
+          );
+        }),
+      );
+      addTearDown(service.close);
+      if (login && configured) {
+        expect(
+          (await service.toc(source, saved)).single.title,
+          'Saved chapter',
+        );
+        requests.clear();
+      }
+      if (signOut) await store.clearSourceSession(source.sourceKey);
+      store.resetForTest();
+      await (await SharedPreferences.getInstance()).reload();
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => unawaited(
+                  LegadoReaderBridge.openFromShelfOrHistory(
+                    context,
+                    LegadoReaderBridge.toShelfMediaItem(source, saved),
+                    detailsOnly: true,
+                    connectivity: () async => (online: true, metered: false),
+                    service: service,
+                  ),
+                ),
+                child: const Text('打开书架详情'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开书架详情'));
+      await pumpReaderAndSettle(tester);
+      expect(find.byType(LegadoBookDetailPage), findsOneWidget);
+      expect(requests, ['/book/1', if (!login || !configured) address]);
+      if (signOut && configured) {
+        expect(find.text('加载目录失败'), findsOneWidget);
+        expect(find.text('Saved chapter'), findsNothing);
+      } else {
+        expect(find.text('目录 · 共 1 章'), findsOneWidget);
+      }
+    });
+  }
+
   testWidgets('书籍地址兼作目录时，详情请求失败可显示上次保存的目录', (tester) async {
     final service = _DeferredService();
     addTearDown(service.close);

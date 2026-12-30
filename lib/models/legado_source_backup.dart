@@ -50,6 +50,7 @@ class LegadoSourceBackup {
           'coverUrl',
           'wordCount',
           'tocUrl',
+          'listOrigin',
         ])
           if (row.containsKey(key)) key: row[key],
       };

@@ -18,20 +18,21 @@ class LegadoSearchScopeButton extends StatelessWidget {
 
   Future<void> _open(BuildContext context) async {
     FocusScope.of(context).unfocus();
-    final store = LegadoSourceStore.instance;
+    final sources = LegadoSourceStore.instance.searchableSources;
+    final groups = sources.expand((source) => source.groups).toSet().toList()
+      ..sort();
     final options = <({String value, String label, String domain})>[
       (value: 'all', label: '聚合搜索', domain: ''),
       (value: 'fanqie', label: '番茄', domain: ''),
       (value: 'shuqi', label: '书旗', domain: ''),
-      for (final group in store.allGroups)
+      for (final group in groups)
         (value: 'group:$group', label: '分组 · $group', domain: ''),
-      for (final source in store.enabledSources)
-        if (source.bookSourceType == 0 && source.supportsSearch)
-          (
-            value: 'source:${source.sourceId}',
-            label: source.bookSourceName,
-            domain: Uri.tryParse(source.bookSourceUrl)?.host ?? '',
-          ),
+      for (final source in sources)
+        (
+          value: 'source:${source.sourceId}',
+          label: source.bookSourceName,
+          domain: Uri.tryParse(source.bookSourceUrl)?.host ?? '',
+        ),
     ];
     var visible = options;
     final selected = await showModalBottomSheet<String>(

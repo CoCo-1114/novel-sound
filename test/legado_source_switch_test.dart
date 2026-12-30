@@ -121,6 +121,29 @@ void main() {
     await Hive.close();
     await root.delete(recursive: true);
   });
+  test('旧署名书架同址仍是原书，不接受异作者或无从核实的改名', () async {
+    final current = book(first);
+    final old = current.copyWith(name: '山河录 作者：林一', author: '作者：林一');
+    expect(await LegadoReaderBridge.toggleShelf(first, old), isTrue);
+    Future<LegadoBookItem?> check(LegadoBookItem incoming) =>
+        LegadoReaderBridge.checkedShelfEdition(
+          LegadoReaderBridge.toShelfMediaItem(first, incoming),
+        );
+    expect((await check(current))?.name, old.name);
+    await expectLater(
+      check(current.copyWith(author: '林二')),
+      throwsA(isA<LegadoShelfConflict>()),
+    );
+    final unknown = LegadoBookItem(
+      sourceName: first.bookSourceName,
+      sourceUrl: first.sourceId,
+      bookUrl: current.bookUrl,
+      name: current.name,
+    );
+    await expectLater(check(unknown), throwsA(isA<LegadoShelfConflict>()));
+    expect(await LegadoReaderBridge.toggleShelf(first, current), isFalse);
+  });
+
   test('原文跨段匹配，跳过重复标题并按新版段落分隔符定位', () {
     const title = '第二章 风';
     const visible = '他伸手接过信笺，转身向山上走去。';

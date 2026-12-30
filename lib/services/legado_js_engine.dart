@@ -8,10 +8,13 @@ import 'package:pointycastle/export.dart' as pc;
 
 import '../models/legado_book_source.dart';
 import 'app_log.dart';
-import 'chapter_text_formatter.dart' show chapterTitleKey;
+import 'legado_chapter_number.dart';
+import 'legado_charset.dart';
 import 'legado_http_client.dart';
+import 'legado_js_library.dart';
 import 'legado_source_store.dart';
 import 'legado_webview_client.dart';
+import 'reader_content_config.dart' show ReaderChineseConverter;
 
 /// Callback wired by [LegadoRuleEngine] so JS rules can call `java.getString`,
 /// `java.getStringList`, and `java.getElements` against the active document.
@@ -30,7 +33,138 @@ typedef LegadoRuleQueryList =
       bool isUrl,
     );
 
+typedef LegadoNodeReader = Object? Function(int id, String method, String arg);
+
+/// A null record means DOM selection. A null value is a missing data node.
+typedef LegadoDataQuery =
+    ({Object? value})? Function(String rule, String content, bool single);
+
+// String(value) in the interpreter uses the Dart value's toString directly.
+// Keep Java's list representation as well as JS array access and iteration.
+class _JavaStringList extends JSArray {
+  _JavaStringList(List values)
+    : super([for (final value in values) JSString(value.toString())]);
+
+  @override
+  String toString() => '[${elements.join(', ')}]';
+}
+
+class _JsoupNode extends JSObject {
+  _JsoupNode(this._read, this._id);
+
+  final LegadoNodeReader _read;
+  final int _id;
+
+  @override
+  String toString() => _read(_id, 'outerHtml', '')?.toString() ?? '';
+}
+
+// java.getElements returns snapshots, including fragments from non-DOM
+// rules. String(node) reads the Dart value even with a JS toString method.
+class _JsoupMarkup extends JSObject {
+  _JsoupMarkup(this.html);
+
+  final String html;
+
+  @override
+  String toString() => html;
+}
+
+class _JsoupElements extends JSArray {
+  _JsoupElements();
+
+  _JsoupElements.fromMarkup(List<String> items)
+    : super([for (final item in items) _JsoupMarkup(item)]);
+
+  @override
+  String toString() => elements.join('\n');
+}
+
 typedef _ScriptCall = ({int start, int close, int? owner});
+
+/// The nullable string exposed as Book.variable is distinct from the
+/// key/value map shared with @get and request templates. Keep it in memory.
+class LegadoBookVariable {
+  ({String source, int session, String? text})? _data;
+  Map<String, String>? _decoded;
+  Map<String, String?> _changes = const {};
+
+  bool get assigned => _data != null;
+
+  bool current(String source, int session) =>
+      _data?.source == source && _data?.session == session;
+
+  String? read(String source, int session) =>
+      current(source, session) ? _data?.text : null;
+
+  // Only explicit Book data belongs here. Row defaults and chapter fields
+  // are visible to rule queries but must not be exported as book.variable.
+  Map<String, String> _fields(String source, int session) {
+    if (!current(source, session)) return const {};
+    return _decoded ??= _decode(_data?.text);
+  }
+
+  static Map<String, String> _decode(String? raw) {
+    if (raw == null || !raw.trimLeft().startsWith('{')) return const {};
+    try {
+      final fields = jsonDecode(raw);
+      if (fields is Map<String, dynamic>) {
+        return {
+          for (final e in fields.entries)
+            if (e.value is String || e.value is num || e.value is bool)
+              e.key: e.value.toString(),
+        };
+      }
+    } on FormatException {
+      // A source may store arbitrary text, including unfinished JSON.
+      return const {};
+    }
+    return const {};
+  }
+
+  void _write(String source, int session, String? text) {
+    if (!current(source, session)) _changes = const {};
+    _data = (source: source, session: session, text: text);
+    _decoded = null;
+  }
+
+  // Apply successful writes over the directory snapshot. An explicit delete
+  // must mask an older default even after the JSON object becomes empty.
+  void applyTo(Map<String, String> target, String source, int session) {
+    if (!current(source, session)) return;
+    _changes.forEach((key, value) {
+      if (value == null) {
+        target.remove(key);
+      } else {
+        target[key] = value;
+      }
+    });
+  }
+
+  LegadoBookVariable copy() => LegadoBookVariable()..replaceWith(this);
+
+  bool differsFrom(LegadoBookVariable? other) =>
+      assigned &&
+      (_data != other?._data || !identical(_changes, other?._changes));
+
+  void replaceWith(LegadoBookVariable other) {
+    _data = other._data;
+    _decoded = other._decoded;
+    _changes = other._changes;
+  }
+
+  void mergeFrom(LegadoBookVariable hit, String source, int session) {
+    if (!hit.current(source, session)) return;
+    final updates = hit._fields(source, session);
+    if (updates.isEmpty) return;
+    _write(
+      source,
+      session,
+      jsonEncode({..._fields(source, session), ...updates}),
+    );
+    _changes = {..._changes, ...updates};
+  }
+}
 
 /// Mutable execution context shared across chained rules & JS invocations
 /// during a single search / explore / bookInfo / toc / content flow.
@@ -44,11 +178,16 @@ class LegadoJsContext {
     this.commentId = '',
     this.content = '',
     this.deferSourceVariable = false,
+    this.fromBookInfo = false,
+    this.exploreInfoMap,
+    this.reloadBook,
     Map<String, String>? variables,
     Map<String, String>? bookVariables,
+    LegadoBookVariable? bookVariable,
     Map<String, dynamic>? book,
     Map<String, dynamic>? chapter,
-  }) : variables = variables ?? <String, String>{},
+  }) : bookVariable = bookVariable ?? LegadoBookVariable(),
+       variables = variables ?? <String, String>{},
        book = book ?? <String, dynamic>{},
        chapter = chapter ?? <String, dynamic>{} {
     this.bookVariables =
@@ -62,9 +201,12 @@ class LegadoJsContext {
   int page;
   String commentId;
   String content;
+  // Only present while evaluating one unmodified HTML search or TOC row.
+  ({String html, LegadoNodeReader read})? rowElement;
   Map<String, String>? sourceHeaders;
   final Map<String, String> variables;
   late final Map<String, String> bookVariables;
+  final LegadoBookVariable bookVariable;
   final Map<String, dynamic> book;
   final Map<String, dynamic> chapter;
   String get chapterTitle => chapter['title']?.toString() ?? '';
@@ -72,6 +214,10 @@ class LegadoJsContext {
   // When a search page might be a detail page, scripts can still read their
   // own writes. Only publish the variable after the book has been confirmed.
   final bool deferSourceVariable;
+  final bool fromBookInfo;
+  final Map<String, String>? exploreInfoMap;
+  // Only a directory pre-update script may ask to reload the book.
+  final Future<void> Function({required bool search})? reloadBook;
   String? pendingSourceVariable;
 
   // AnalyzeRule.get checks chapter-local state before book defaults. Its
@@ -98,6 +244,7 @@ class LegadoJsContext {
     chapter: isChapter ? {'title': '', 'url': ''} : null,
     variables: isChapter ? {} : Map.of(variables),
     bookVariables: isChapter ? bookVariables : null,
+    bookVariable: isChapter ? bookVariable : null,
   )..sourceHeaders = sourceHeaders;
 }
 
@@ -109,38 +256,52 @@ class LegadoJsEngine {
   LegadoJsEngine({
     required LegadoHttpClient httpClient,
     LegadoSourceStore? store,
+    LegadoJsLibrary? library,
     LegadoRuleQueryString? queryString,
     LegadoRuleQueryList? queryList,
   }) : _http = httpClient,
+       _library = library ?? LegadoJsLibrary(),
        _store = store ?? LegadoSourceStore.instance {
     _queryString = queryString;
     _queryList = queryList;
   }
 
   final LegadoHttpClient _http;
+  final LegadoJsLibrary _library;
   final LegadoSourceStore _store;
   LegadoRuleQueryString? _queryString;
   LegadoRuleQueryList? _queryList;
+  LegadoDataQuery? _queryData;
   List<String> Function(String rule, String content, String baseUrl)?
   _queryElements;
-  String Function(String content, String name)? _elementAttribute;
+  String? Function(String content, String name)? _elementAttribute;
+  String Function(String content)? _elementHtml;
+  LegadoNodeReader Function(String html)? _parseDocument;
 
   static final Map<String, ({String value, int? expiresAtMs})> _memCache = {};
 
   void attachRuleCallbacks({
     required LegadoRuleQueryString queryString,
     required LegadoRuleQueryList queryList,
+    LegadoDataQuery? queryData,
     List<String> Function(String rule, String content, String baseUrl)?
     queryElements,
-    String Function(String content, String name)? elementAttribute,
+    String? Function(String content, String name)? elementAttribute,
+    String Function(String content)? elementHtml,
+    LegadoNodeReader Function(String html)? parseDocument,
   }) {
     _queryString = queryString;
     _queryList = queryList;
+    _queryData = queryData;
     _queryElements = queryElements;
     _elementAttribute = elementAttribute;
+    _elementHtml = elementHtml;
+    _parseDocument = parseDocument;
   }
 
   static const _alwaysAsyncJavaMethods = <String>{
+    'refreshTocUrl',
+    'reGetBook',
     'ajax',
     'ajaxAll',
     'connect',
@@ -560,12 +721,26 @@ class LegadoJsEngine {
         insert(expression.templateEnd, ')');
       }
       final prefix = edits[expression.start]?.text ?? '';
+      final suffix = edits[expression.end]?.text ?? '';
+      // Older templates supply the root slash after an interpolated raw
+      // request URL. Do not collapse double slashes in paths or other text.
+      final explicitRoot =
+          code.startsWith('/', expression.end + 1) &&
+          code
+              .substring(expression.start, expression.end)
+              .trimRight()
+              .endsWith('.raw().request().url()');
       edits[expression.start] = (
         end: expression.start + 2,
-        text: '$prefix` + (',
+        text: explicitRoot ? '$prefix` + String((' : '$prefix` + (',
       );
-      final suffix = edits[expression.end]?.text ?? '';
-      edits[expression.end] = (end: expression.end + 1, text: '$suffix) + `');
+      final join = explicitRoot
+          ? r""").replace(/^(https?:\/\/[^/?#]+)\/$/i, '$1')"""
+          : '';
+      edits[expression.end] = (
+        end: expression.end + 1,
+        text: '$suffix)$join + `',
+      );
     }
     if (edits.isEmpty) return code;
     final sb = StringBuffer();
@@ -741,18 +916,103 @@ class LegadoJsEngine {
     return titles;
   }
 
+  /// AnalyzeRule runs @webjs in the original document. Unlike request-level
+  /// webJs, window.result is the preceding selector's serialized JSON.
+  Future<String> evalWebRule(
+    String script,
+    LegadoJsContext ctx,
+    Object? document,
+  ) async {
+    final source = ctx.source;
+    final version = _store.sessionVersion(source.sourceKey);
+    final url = ctx.baseUrl;
+    final input = jsonEncode(jsonEncode(ctx.result));
+    final html = _documentString(document ?? ctx.content);
+    if (!source.sharesOrigin(Uri.tryParse(url))) {
+      throw StateError('@webjs 不能将规则结果绑定到其他站点');
+    }
+    final origin = jsonEncode(Uri.parse(url).origin);
+    LegadoHttpCancellation.current?.check();
+    LegadoWebViewClient.checkAvailable(source, url);
+    final headers = {...await resolveSourceHeaders(ctx)};
+    if (source.sharesOrigin(Uri.tryParse(url)) &&
+        !LegadoWebViewClient.isProtectedHost(url)) {
+      final login = await _store.getLoginHeader(source.sourceKey);
+      LegadoHttpClient.mergeHeaders(
+        headers,
+        LegadoHttpClient.parseHeaderString(login),
+      );
+    }
+    void check() {
+      LegadoHttpCancellation.current?.check();
+      if (version != _store.sessionVersion(source.sourceKey)) {
+        throw StateError('书源登录状态已清除，请重新请求');
+      }
+    }
+
+    check();
+    final result = await LegadoWebViewClient.fetch(
+      source: source,
+      request: LegadoHttpCancellation.current,
+      url: url,
+      html: html,
+      // Scripts in the original document may have navigated the WebView
+      // before capture. Check the live origin before assigning any data.
+      js:
+          'if (window.location.origin !== $origin) { throw "Origin changed"; }\n'
+          'window.result = $input;\n$script',
+      headers: headers,
+      timeout: const Duration(seconds: 10),
+      store: _store,
+    );
+    check();
+    if (!source.sharesOrigin(Uri.tryParse(result.url))) {
+      throw StateError('@webjs 渲染期间页面已跨站跳转');
+    }
+    return result.jsResult;
+  }
+
   /// Execute a Legado JS snippet against [ctx] and return the resulting value.
   Future<dynamic> eval(
     String rawCode,
     LegadoJsContext ctx, {
     LegadoHttpResponse? response,
     Object? ruleContent,
+    Map<String, String>? loginDraft,
   }) async {
     final code = _script(rawCode);
     if (code.isEmpty) return ctx.result;
 
     LegadoHttpCancellation.current?.check();
     final sessionVersion = _store.sessionVersion(ctx.source.sourceKey);
+    final libraries = await _library.load(ctx.source, sessionVersion);
+    if (libraries != null) {
+      if (loginDraft != null) throw StateError('远端脚本库不能读取登录表单');
+      if (response != null ||
+          !ctx.source.sharesOrigin(Uri.tryParse(ctx.baseUrl))) {
+        throw StateError('远端 jsLib 不接受登录响应或跨站页面');
+      }
+      void check() {
+        LegadoHttpCancellation.current?.check();
+        LegadoBackgroundProbe.current?.check();
+        if (_store.sessionVersion(ctx.source.sourceKey) != sessionVersion) {
+          throw StateError('书源登录状态已清除，请重新请求');
+        }
+      }
+
+      check();
+      final value = await _library.evaluate(libraries, code, {
+        'result': ctx.result,
+        'src':
+            ruleContent ?? (ctx.content.isNotEmpty ? ctx.content : ctx.result),
+        'baseUrl': ctx.baseUrl,
+        'title': ctx.chapterTitle,
+        'key': ctx.key,
+        'page': ctx.page,
+      });
+      check();
+      return value;
+    }
     try {
       await _store.hydrateSourceSession(
         ctx.source.sourceKey,
@@ -763,7 +1023,259 @@ class LegadoJsEngine {
     }
 
     LegadoHttpCancellation.current?.check();
+    final canReadLogin =
+        LegadoBackgroundProbe.current == null &&
+        ctx.source.sharesOrigin(Uri.tryParse(ctx.baseUrl)) &&
+        !LegadoWebViewClient.isProtectedHost(ctx.baseUrl);
+    final loginInfo =
+        canReadLogin &&
+            ctx.source.loginUi.isNotEmpty &&
+            (loginDraft != null ||
+                code.contains('getLoginInfo') ||
+                ctx.source.jsLib.contains('getLoginInfo'))
+        ? loginDraft ?? await _store.loginForms.read(ctx.source)
+        : null;
     final interpreter = JSInterpreter();
+    try {
+      return await _runScript(
+        interpreter,
+        code,
+        ctx,
+        response,
+        ruleContent,
+        sessionVersion,
+        loginInfo,
+      );
+    } finally {
+      // The package's global registry owns these closures, including the
+      // page, the context and any transient form, even after a thrown script.
+      JSInterpreter.channelFunctionsRegistered
+          .remove(interpreter.getInterpreterInstanceId())
+          ?.clear();
+    }
+  }
+
+  static final _fieldPlaceholder = RegExp(
+    r'\{\{\s*(\$(?:\.|\[)[\s\S]*?)\s*\}\}|\$([1-9]\d?)',
+  );
+  static final _literalValue = RegExp(
+    r'^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$',
+  );
+  static final _jsSpecial = RegExp(r'[\x27"\\$\x60\x00-\x1f\u2028\u2029]');
+
+  /// Legado expands JSON selectors against the original document, while
+  /// numbered captures belong only to an unmodified regular-expression row.
+  /// Treat the values as data even when embedded inside a quoted JS string.
+  static String bindFieldValues(
+    String code,
+    List<String>? groups,
+    String Function(String path) lookup,
+  ) {
+    if (groups == null && !code.contains('{{')) return code;
+    final matches = _fieldPlaceholder
+        .allMatches(code)
+        .where((m) => m[1] != null || groups != null)
+        .toList();
+    if (matches.isEmpty) return code;
+    // Mask selector syntax without changing offsets. A quoted JSONPath key
+    // can contain the same quote used by its enclosing JS string.
+    final masked = code.replaceAllMapped(
+      _fieldPlaceholder,
+      (m) => m[1] == null ? m[0]! : 'x' * (m.end - m.start),
+    );
+    final tokens = JSLexer(masked).tokenize();
+    final expressions =
+        <({int templateStart, int templateEnd, int start, int end})>[];
+    late final innerTokens = _templateTokens(masked, tokens, expressions);
+    final result = StringBuffer();
+    var pos = 0;
+    var i = 0;
+    for (final m in matches) {
+      while (i < tokens.length && tokens[i].end <= m.start) {
+        i++;
+      }
+      if (i == tokens.length) break;
+      var token = tokens[i];
+      if (token.start > m.start || token.end < m.end) continue;
+      if (token.type == TokenType.templateString) {
+        final parts = innerTokens;
+        if (expressions.any((e) => e.start < m.start && e.end >= m.end)) {
+          final inner = parts
+              .where((t) => t.start <= m.start && t.end >= m.end)
+              .firstOrNull;
+          if (inner == null) continue;
+          token = inner;
+        }
+      }
+      final quoted =
+          token.type == TokenType.string ||
+          token.type == TokenType.templateString;
+      if (!quoted &&
+          (token.type != TokenType.identifier ||
+              token.start != m.start ||
+              token.end != m.end)) {
+        continue;
+      }
+      final value = m[1] == null
+          ? groups!.elementAtOrNull(int.parse(m[2]!)) ?? ''
+          : lookup(m[1]!);
+      result.write(code.substring(pos, m.start));
+      if (quoted) {
+        result.write(
+          value.replaceAllMapped(
+            _jsSpecial,
+            (c) =>
+                '\\u${c[0]!.codeUnitAt(0).toRadixString(16).padLeft(4, '0')}',
+          ),
+        );
+      } else {
+        result.write(
+          _literalValue.hasMatch(value) ? '($value)' : jsonEncode(value),
+        );
+      }
+      pos = m.end;
+    }
+    result.write(code.substring(pos));
+    return result.toString();
+  }
+
+  static const _rowMethods = {
+    'parentNode',
+    'parent',
+    'parents',
+    'select',
+    'selectFirst',
+    'text',
+    'attr',
+    'hasAttr',
+    'html',
+    'outerHtml',
+    'hasClass',
+  };
+
+  // Resolve a DOM receiver at the call site. The same script can match
+  // markup as a string, alias it, or reassign result to a different object.
+  // Token offsets keep JS literals, comments and nested properties intact.
+  static String _bindRowMethods(String code) {
+    if (!_rowMethods.any(code.contains)) return code;
+    final tokens = _templateTokens(code, JSLexer(code).tokenize(), []);
+    bool dot(int i) =>
+        i >= 0 &&
+        (tokens[i].type == TokenType.dot ||
+            tokens[i].type == TokenType.optionalChaining);
+    final out = StringBuffer();
+    var start = 0;
+    for (var i = 0; i + 3 < tokens.length; i++) {
+      final token = tokens[i];
+      if (token.type != TokenType.identifier ||
+          dot(i - 1) ||
+          !dot(i + 1) ||
+          !_rowMethods.contains(tokens[i + 2].lexeme) ||
+          tokens[i + 3].type != TokenType.leftParen) {
+        continue;
+      }
+      out
+        ..write(code.substring(start, token.start))
+        ..write('__legadoRowReceiver(')
+        ..write(code.substring(token.start, token.end))
+        ..write(')');
+      start = token.end;
+    }
+    if (start == 0) return code;
+    out.write(code.substring(start));
+    return out.toString();
+  }
+
+  // In non-module JS, "as" is a valid identifier. js_interpreter tokenizes
+  // it as an import alias even in ordinary expressions. Escaping the first
+  // character keeps the actual binding and property name unchanged.
+  static final _asIdentifier = RegExp(r'\bas\b');
+
+  static String _classicScript(String code) {
+    if (!_asIdentifier.hasMatch(code)) return code;
+    final tokens = _templateTokens(code, JSLexer(code).tokenize(), []);
+    final out = StringBuffer();
+    var start = 0;
+    for (final token in tokens) {
+      if (token.type != TokenType.keywordAs) continue;
+      out
+        ..write(code.substring(start, token.start))
+        ..write(r'\u0061s');
+      start = token.end;
+    }
+    if (start == 0) return code;
+    out.write(code.substring(start));
+    return out.toString();
+  }
+
+  static const _hostNames = {
+    'key',
+    'page',
+    'result',
+    'src',
+    'title',
+    'baseUrl',
+    'nextChapterUrl',
+    'commentId',
+    'fromBookInfo',
+  };
+  static final _varHost = RegExp(r'\bvar\b');
+
+  // js_interpreter hoists script var bindings into empty locals even when
+  // the host already defined the global. Rhino preserves that initial value.
+  // Seed only actual top-level declarations, never local functions or let/const.
+  static String _seedHostBindings(String code) {
+    if (!_varHost.hasMatch(code) || !_hostNames.any(code.contains)) return code;
+    final Program program;
+    try {
+      program = JSParser.parseString(code, allowTopLevelAwait: true);
+    } on ParseError {
+      // The normal evaluator handles top-level returns and syntax errors.
+      return code;
+    }
+    final names = <String>{};
+    for (final statement in program.body.whereType<VariableDeclaration>()) {
+      if (statement.kind != 'var') continue;
+      for (final binding in statement.declarations) {
+        if (binding.id case IdentifierPattern(:final name)) {
+          if (_hostNames.contains(name)) names.add(name);
+        }
+      }
+    }
+    if (names.isEmpty) return code;
+    var offset = 0;
+    final directives = program.body
+        .takeWhile(
+          (s) =>
+              s is ExpressionStatement &&
+              s.expression is LiteralExpression &&
+              (s.expression as LiteralExpression).value is String,
+        )
+        .length;
+    if (directives > 0) {
+      final tokens = JSLexer(code).tokenize();
+      var index = 0;
+      for (var i = 0; i < directives; i++) {
+        if (tokens[index].type != TokenType.string) break;
+        offset = tokens[index++].end;
+        if (tokens[index].lexeme == ';') index++;
+      }
+    }
+    // Script-level this is the global object even in strict mode. A rule
+    // can declare its own globalThis binding, including an uninitialized let.
+    final initial = names.map((n) => '$n=this.$n').join(',');
+    return code.replaceRange(offset, offset, ';\nvar $initial;\n');
+  }
+
+  Future<dynamic> _runScript(
+    JSInterpreter interpreter,
+    String code,
+    LegadoJsContext ctx,
+    LegadoHttpResponse? response,
+    Object? ruleContent,
+    int sessionVersion,
+    Map<String, String>? loginInfo,
+  ) async {
     // The original row is the query scope, even after a selector has replaced
     // result with a single field. A request script still sees the full page.
     final document =
@@ -773,7 +1285,24 @@ class LegadoJsEngine {
       ctx,
       _documentString(document),
       sessionVersion,
+      loginInfo,
     );
+
+    // These helpers are synchronous in source scripts, including in Array.map
+    // callbacks. Only load the dictionary and platform UA if referenced.
+    bool uses(String name) =>
+        code.contains(name) || ctx.source.jsLib.contains(name);
+    if (uses('t2s') || uses('s2t')) {
+      await ReaderChineseConverter.load();
+    }
+    final ua = uses('getWebViewUA')
+        ? await LegadoWebViewClient.defaultUserAgent()
+        : null;
+    interpreter.setGlobal(
+      '__legadoUA',
+      ua ?? LegadoHttpClient.defaultUserAgent,
+    );
+    LegadoHttpCancellation.current?.check();
 
     // Bootstrap Legado globals (`java`, `cookie`, `cache`, `source`, `book`,
     // `chapter`, `title`, `result`, `baseUrl`, `key`, `page`) and optional `jsLib`.
@@ -798,19 +1327,79 @@ class LegadoJsEngine {
     interpreter.setGlobal('key', ctx.key);
     interpreter.setGlobal('page', ctx.page);
     interpreter.setGlobal('commentId', ctx.commentId);
+    interpreter.setGlobal('fromBookInfo', ctx.fromBookInfo);
+
+    final filters = ctx.exploreInfoMap;
+    if (filters != null) {
+      // Keep filter values as data. They can contain quotes, backslashes and
+      // complete rule fragments that must never be interpolated into code.
+      interpreter.setGlobal('infoMap', filters);
+      interpreter.eval(r'''
+        Object.defineProperties(infoMap, {
+          get: {value: k => k == null ? infoMap : infoMap[k] ?? null},
+          put: {value: (k, v) => {
+            const old = infoMap[k]; infoMap[k] = String(v); return old ?? null;
+          }},
+          remove: {value: k => {
+            const old = infoMap[k]; delete infoMap[k]; return old ?? null;
+          }},
+          containsKey: {value: k => Object.prototype.hasOwnProperty.call(infoMap, k)},
+          clear: {value: () => Object.keys(infoMap).forEach(k => delete infoMap[k])}
+        });
+      ''');
+    }
 
     interpreter.eval(_legadoBootstrapJs);
     if (response != null) interpreter.eval('result = _wrapResponse(result)');
+    code = _classicScript(code);
+    final row = ctx.rowElement;
+    final script =
+        response == null && row != null && identical(ctx.result, row.html)
+        ? _bindRowMethods(code)
+        : code;
+    final parse = _parseDocument;
+    final bindRow = row != null && script != code;
+    final useJsoup =
+        parse != null &&
+        (script.contains('Jsoup') || ctx.source.jsLib.contains('Jsoup'));
+    if (bindRow || useJsoup) {
+      // Each script owns its parsed documents. No node is stored in the
+      // source, in the page cache, or in another script's interpreter.
+      final documents = <LegadoNodeReader>[];
+      interpreter.onMessage('legado_node', (dynamic msg) {
+        final args = msg as List;
+        final doc = (args[0] as num).toInt();
+        final read = doc == -1 ? row?.read : documents.elementAtOrNull(doc);
+        if (read == null) return null;
+        final id = (args[1] as num).toInt();
+        if (args[2] == 'wrap') return _JsoupNode(read, id);
+        return read(
+          id,
+          args[2].toString(),
+          args.elementAtOrNull(3)?.toString() ?? '',
+        );
+      });
+      interpreter.eval(_nodeJs);
+      if (bindRow) interpreter.eval(_rowElementJs);
+      if (useJsoup) {
+        interpreter.onMessage('legado_parse_document', (dynamic msg) {
+          documents.add(parse((msg as List).first.toString()));
+          return documents.length - 1;
+        });
+        interpreter.eval(_jsoupJs);
+      }
+    }
 
     if (ctx.source.jsLib.trim().isNotEmpty) {
       try {
-        interpreter.eval(ctx.source.jsLib);
+        interpreter.eval(_seedHostBindings(_classicScript(ctx.source.jsLib)));
       } catch (e) {
         ctx.logs.add('[jsLib error] $e');
       }
     }
 
-    final lifted = liftAsyncHostCalls(code);
+    final prepared = _seedHostBindings(script);
+    final lifted = liftAsyncHostCalls(prepared);
     final usesAsync =
         RegExp(r'\bawait\b').hasMatch(lifted) ||
         code.contains('sendMessageAsync') ||
@@ -818,12 +1407,19 @@ class LegadoJsEngine {
 
     final jsVal = usesAsync
         ? await interpreter.evalAsync(_asyncScript(lifted))
-        : interpreter.eval(code);
+        : interpreter.eval(prepared);
     final out = response != null && jsVal is JSObject
         ? _jsToDart(jsVal.getProperty('__response'))
         : _jsToDart(jsVal);
 
     // Sync mutated globals back to context.
+    if (filters != null) {
+      final data = interpreter.evalToDart('JSON.stringify(infoMap)') as String;
+      final updated = jsonDecode(data) as Map<String, dynamic>;
+      filters
+        ..clear()
+        ..addAll(updated.map((key, value) => MapEntry(key, '$value')));
+    }
     final updatedBase = interpreter.getGlobal('baseUrl');
     if (updatedBase is String && updatedBase.isNotEmpty) {
       ctx.baseUrl = updatedBase;
@@ -838,6 +1434,7 @@ class LegadoJsEngine {
   dynamic _jsToDart(JSValue? val) {
     if (val == null || val.isUndefined || val.isNull) return null;
     if (val.isPrimitive) return val.primitiveValue;
+    if (val is _JsoupNode) return val.toString();
     if (val is JSArray) {
       return val.elements.map(_jsToDart).toList(growable: false);
     }
@@ -864,6 +1461,7 @@ class LegadoJsEngine {
     LegadoJsContext ctx,
     String document,
     int sessionVersion,
+    Map<String, String>? loginInfo,
   ) {
     final sourceKey = ctx.source.sourceKey;
     // A suspended script must not restore session state after the user has
@@ -872,11 +1470,19 @@ class LegadoJsEngine {
         LegadoHttpCancellation.current?.isCancelled != true &&
         _store.sessionVersion(sourceKey) == sessionVersion;
 
+    Duration scriptTimeout(Object? value) {
+      final millis = _milliseconds(value);
+      return millis > 0 && millis < LegadoHttpClient.callTimeout.inMilliseconds
+          ? Duration(milliseconds: millis)
+          : LegadoHttpClient.callTimeout;
+    }
+
     Future<LegadoHttpResponse> fetch(
-      String url, [
+      String url, {
       Map<String, String> extraHeaders = const {},
       Object? callTimeout,
-    ]) async {
+      bool followRedirects = true,
+    }) async {
       final spec = LegadoHttpClient.buildRequestSpec(
         url,
         baseUrl: ctx.baseUrl,
@@ -886,16 +1492,12 @@ class LegadoJsEngine {
         sourceHeaders: {...await resolveSourceHeaders(ctx), ...extraHeaders},
       );
       final request = await applyUrlScript(spec, ctx);
-      // Legado's ajax/connect overloads take milliseconds. A source can
-      // shorten this call's budget without extending the application's limit.
-      final millis = _milliseconds(callTimeout);
       final response = await _http.send(
         request,
         source: ctx.source,
-        timeout:
-            millis > 0 && millis < LegadoHttpClient.callTimeout.inMilliseconds
-            ? Duration(milliseconds: millis)
-            : LegadoHttpClient.callTimeout,
+        followRedirects: followRedirects,
+        followPostRedirects: true,
+        timeout: scriptTimeout(callTimeout),
       );
       return applyBodyScript(request, response, ctx);
     }
@@ -905,8 +1507,7 @@ class LegadoJsEngine {
       final args = msg is List ? msg : [msg];
       final resp = await fetch(
         args.first.toString(),
-        const {},
-        args.elementAtOrNull(1),
+        callTimeout: args.elementAtOrNull(1),
       );
       return resp.body;
     });
@@ -928,20 +1529,27 @@ class LegadoJsEngine {
       return results;
     });
 
-    interpreter.onMessage('legado_connect', (dynamic msg) async {
-      final args = msg is List ? msg : [msg];
-      final urlExpr = args.isNotEmpty ? args[0].toString() : '';
-      final extraHeaders = args.length > 1 && args[1] != null
-          ? _coerceHeaderMap(args[1])
-          : const <String, String>{};
-      final resp = await fetch(urlExpr, extraHeaders, args.elementAtOrNull(2));
-      return {
-        'url': resp.url,
-        'code': resp.statusCode,
-        'body': resp.body,
-        'headers': resp.headers,
-      };
-    });
+    for (final channel in ['legado_connect', 'legado_get']) {
+      interpreter.onMessage(channel, (dynamic msg) async {
+        final args = msg is List ? msg : [msg];
+        final urlExpr = args.isNotEmpty ? args[0].toString() : '';
+        final extraHeaders = args.length > 1 && args[1] != null
+            ? _coerceHeaderMap(args[1])
+            : const <String, String>{};
+        final resp = await fetch(
+          urlExpr,
+          extraHeaders: extraHeaders,
+          callTimeout: args.elementAtOrNull(2),
+          followRedirects: channel == 'legado_connect',
+        );
+        return {
+          'url': resp.url,
+          'code': resp.statusCode,
+          'body': resp.body,
+          'headers': resp.headers,
+        };
+      });
+    }
 
     Future<Map<String, String>> webViewHeaders(String url) async {
       final headers = {...await resolveSourceHeaders(ctx)};
@@ -960,7 +1568,10 @@ class LegadoJsEngine {
       return headers;
     }
 
-    Future<LegadoWebViewResult> renderWebView(dynamic msg) async {
+    Future<LegadoWebViewResult> renderWebView(
+      dynamic msg, {
+      bool matchNavigation = false,
+    }) async {
       final args = msg is List ? msg : [msg];
       String? argument(int i) {
         final value = args.elementAtOrNull(i)?.toString() ?? '';
@@ -979,6 +1590,7 @@ class LegadoJsEngine {
         html: argument(0),
         js: argument(2),
         sourceRegex: argument(3),
+        matchNavigation: matchNavigation,
         webViewDelayTime: _milliseconds(args.elementAtOrNull(4)),
         headers: headers,
         store: _store,
@@ -1001,6 +1613,7 @@ class LegadoJsEngine {
       final legacy = msg is List && msg.length == 3;
       final wv = await renderWebView(
         legacy ? [msg[0], msg[1], null, msg[2]] : msg,
+        matchNavigation: true,
       );
       return legacy && wv.overrideUrl.isEmpty ? wv.url : wv.overrideUrl;
     });
@@ -1034,57 +1647,44 @@ class LegadoJsEngine {
       };
     });
 
-    interpreter.onMessage('legado_post', (dynamic msg) async {
-      final args = msg is List ? msg : [msg];
-      final url = args.isNotEmpty ? args[0].toString() : '';
-      final body = args.length > 1 && args[1] != null ? args[1].toString() : '';
-      final extraHeaders = args.length > 2 && args[2] != null
-          ? _coerceHeaderMap(args[2])
-          : const <String, String>{};
-      final resolved = LegadoHttpClient.resolveUrl(ctx.baseUrl, url);
-      final spec = LegadoRequestSpec(
-        url: resolved,
-        method: 'POST',
-        body: body,
-        headers: {
-          'User-Agent': LegadoHttpClient.defaultUserAgent,
-          ...await resolveSourceHeaders(ctx),
-          ...extraHeaders,
-        },
-      );
-      final resp = await _http.send(spec, source: ctx.source);
-      return {
-        'url': resp.url,
-        'code': resp.statusCode,
-        'body': resp.body,
-        'headers': resp.headers,
-      };
-    });
-
-    interpreter.onMessage('legado_head', (dynamic msg) async {
-      final args = msg is List ? msg : [msg];
-      final url = args.isNotEmpty ? args[0].toString() : '';
-      final extraHeaders = args.length > 1 && args[1] != null
-          ? _coerceHeaderMap(args[1])
-          : const <String, String>{};
-      final resolved = LegadoHttpClient.resolveUrl(ctx.baseUrl, url);
-      final spec = LegadoRequestSpec(
-        url: resolved,
-        method: 'HEAD',
-        headers: {
-          'User-Agent': LegadoHttpClient.defaultUserAgent,
-          ...await resolveSourceHeaders(ctx),
-          ...extraHeaders,
-        },
-      );
-      final resp = await _http.send(spec, source: ctx.source);
-      return {
-        'url': resp.url,
-        'code': resp.statusCode,
-        'body': resp.body,
-        'headers': resp.headers,
-      };
-    });
+    // JsExtensions uses Jsoup without redirects for get/post/head. Sources
+    // read Location themselves, unlike ajax/connect which use AnalyzeUrl.
+    for (final method in ['POST', 'HEAD']) {
+      interpreter.onMessage('legado_${method.toLowerCase()}', (
+        dynamic msg,
+      ) async {
+        final args = msg is List ? msg : [msg];
+        final url = args.isNotEmpty ? args[0].toString() : '';
+        final post = method == 'POST';
+        final headers = args.elementAtOrNull(post ? 2 : 1);
+        final extraHeaders = headers != null
+            ? _coerceHeaderMap(headers)
+            : const <String, String>{};
+        final resolved = LegadoHttpClient.resolveUrl(ctx.baseUrl, url);
+        final spec = LegadoRequestSpec(
+          url: resolved,
+          method: method,
+          body: post ? args.elementAtOrNull(1)?.toString() ?? '' : null,
+          headers: {
+            'User-Agent': LegadoHttpClient.defaultUserAgent,
+            ...await resolveSourceHeaders(ctx),
+            ...extraHeaders,
+          },
+        );
+        final resp = await _http.send(
+          spec,
+          source: ctx.source,
+          followRedirects: false,
+          timeout: scriptTimeout(args.elementAtOrNull(post ? 3 : 2)),
+        );
+        return {
+          'url': resp.url,
+          'code': resp.statusCode,
+          'body': resp.body,
+          'headers': resp.headers,
+        };
+      });
+    }
 
     // ── Synchronous parsing & variable channels ──────────────────────────────
     interpreter.onMessage('legado_put_var', (dynamic msg) {
@@ -1128,50 +1728,92 @@ class LegadoJsEngine {
           : document;
       final values =
           _queryList?.call(rule, doc, ctx, isUrl) ?? const <String>[];
-      return isUrl ? values.toSet().toList(growable: false) : values;
+      return _JavaStringList(
+        isUrl ? values.toSet().toList(growable: false) : values,
+      );
     });
+
+    interpreter.onMessage('legado_node_list', (_) => _JsoupElements());
 
     interpreter.onMessage('legado_get_elements', (dynamic msg) {
       final args = msg is List ? msg : [msg];
-      var rule = args[0].toString().trim();
-      if (rule.startsWith('@@')) rule = rule.substring(2).trim();
+      final rule = args[0].toString().trim();
       final doc = args.length > 1 && args[1] != null
           ? _documentString(args[1])
           : document;
-      return _queryElements?.call(rule, doc, ctx.baseUrl) ?? const [];
+      if (args.length > 2) {
+        final data = _queryData?.call(rule, doc, args[2] == true);
+        if (data != null) return {'value': data.value};
+      }
+      final items = _queryElements?.call(rule, doc, ctx.baseUrl) ?? const [];
+      return _JsoupElements.fromMarkup(items);
+    });
+
+    interpreter.onMessage('legado_element_html', (dynamic msg) {
+      final markup = msg is List ? msg.first : msg;
+      return _elementHtml?.call(markup.toString()) ?? '';
+    });
+
+    interpreter.onMessage('legado_jsoup_values', (dynamic msg) {
+      return _JavaStringList((msg as List).first as List);
     });
 
     interpreter.onMessage('legado_element_attr', (dynamic msg) {
       final args = msg as List;
-      return _elementAttribute?.call(args[0].toString(), args[1].toString()) ??
-          '';
+      return _elementAttribute?.call(args[0].toString(), args[1].toString());
+    });
+
+    interpreter.onMessage('legado_chinese', (dynamic msg) {
+      final args = msg as List;
+      return ReaderChineseConverter.convert(
+        args.first.toString(),
+        (args[1] as num).toInt(),
+      );
     });
 
     // ── Crypto & encoding channels ───────────────────────────────────────────
     interpreter.onMessage('legado_base64_encode', (dynamic msg) {
-      final s = (msg is List ? msg[0] : msg).toString();
-      return base64Encode(utf8.encode(s));
+      final args = msg is List ? msg : [msg];
+      final flags = int.tryParse(args.elementAtOrNull(1).toString()) ?? 2;
+      final bytes = utf8.encode(args.first.toString());
+      var text = flags & 8 == 0 ? base64Encode(bytes) : base64Url.encode(bytes);
+      if (flags & 1 != 0) text = text.replaceFirst(RegExp(r'=+$'), '');
+      if (flags & 2 != 0 || text.isEmpty) return text;
+      final newline = flags & 4 == 0 ? '\n' : '\r\n';
+      return RegExp('.{1,76}').allMatches(text).map((m) => m[0]).join(newline) +
+          newline;
     });
 
     interpreter.onMessage('legado_base64_decode', (dynamic msg) {
-      final s = (msg is List ? msg[0] : msg).toString().trim();
+      final args = msg is List ? msg : [msg];
+      final s = args.first.toString().trim();
+      final asBytes = args.elementAtOrNull(2) == true;
+      if (asBytes && s.isEmpty) return null;
       final padded = base64.normalize(s.replaceAll(RegExp(r'\s+'), ''));
       final bytes = base64Decode(padded);
+      if (asBytes) return bytes.map((b) => b.toSigned(8)).toList();
+      final encoding = args.elementAtOrNull(1);
+      if (encoding is String && encoding.trim().isNotEmpty) {
+        final codec = LegadoCharset.byName(encoding);
+        if (codec == null) throw FormatException('不支持的字符编码 $encoding');
+        if (codec != utf8) return codec.decode(bytes);
+      }
       return utf8.decode(bytes, allowMalformed: true);
     });
 
     interpreter.onMessage('legado_hex_decode', (dynamic msg) {
-      final hex = (msg is List ? msg[0] : msg).toString().replaceAll(
-        RegExp(r'\s+'),
-        '',
-      );
+      final args = msg is List ? msg : [msg];
+      final hex = args.first.toString().replaceAll(RegExp(r'\s+'), '');
       final bytes = _hexToBytes(hex);
+      if (args.elementAtOrNull(1) == true) {
+        return bytes.map((b) => b.toSigned(8)).toList();
+      }
       return utf8.decode(bytes, allowMalformed: true);
     });
 
     interpreter.onMessage('legado_hex_encode', (dynamic msg) {
       final s = (msg is List ? msg[0] : msg).toString();
-      return _bytesToHex(Uint8List.fromList(utf8.encode(s)));
+      return LegadoCharset.bytesToHex(utf8.encode(s));
     });
 
     interpreter.onMessage('legado_md5', (dynamic msg) {
@@ -1231,8 +1873,10 @@ class LegadoJsEngine {
     interpreter.onMessage('legado_encode_uri', (dynamic msg) {
       final args = msg as List;
       final s = args[0].toString();
-      final enc = args.length > 1 && args[1] != null ? args[1].toString() : '';
-      return LegadoHttpClient.encodeQueryComponent(s, charsetName: enc);
+      return LegadoHttpClient.javaEncodeUri(
+        s,
+        charsetName: args.elementAtOrNull(1)?.toString() ?? 'UTF-8',
+      );
     });
 
     interpreter.onMessage('legado_time_format', (dynamic msg) {
@@ -1249,8 +1893,7 @@ class LegadoJsEngine {
 
     interpreter.onMessage('legado_num_chapter', (dynamic msg) {
       final text = (msg is List ? msg.first : msg).toString();
-      final chapter = RegExp('第.+?章').firstMatch(text)?[0];
-      return chapter == null ? text : chapterTitleKey(chapter);
+      return LegadoChapterNumber.convert(text);
     });
 
     interpreter.onMessage('legado_html_format', (dynamic msg) {
@@ -1272,7 +1915,7 @@ class LegadoJsEngine {
       final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
       bytes[6] = (bytes[6] & 0x0f) | 0x40;
       bytes[8] = (bytes[8] & 0x3f) | 0x80;
-      final hex = _bytesToHex(Uint8List.fromList(bytes));
+      final hex = LegadoCharset.bytesToHex(bytes);
       return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
           '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
     });
@@ -1350,6 +1993,7 @@ class LegadoJsEngine {
         'getKey' => ctx.source.bookSourceUrl,
         'getBookSourceName' => ctx.source.bookSourceName,
         'getBookSourceGroup' => ctx.source.bookSourceGroup,
+        'getBookSourceComment' => ctx.source.bookSourceComment,
         'getBookSourceType' => ctx.source.bookSourceType,
         'getVariable' =>
           ctx.pendingSourceVariable ?? _store.getSourceVariableSync(sourceKey),
@@ -1377,20 +2021,90 @@ class LegadoJsEngine {
         'getLoginHeaderMap' => LegadoHttpClient.parseHeaderString(
           _store.getLoginHeaderSync(sourceKey),
         ),
-        'getLoginInfoMap' => _loginDefaults(ctx.source.loginUi),
+        'getLoginInfoMap' =>
+          sessionIsCurrent() && loginInfo != null
+              ? Map<String, String>.of(loginInfo)
+              : _loginDefaults(ctx.source.loginUi),
+        'getLoginInfo' =>
+          sessionIsCurrent() && loginInfo != null ? jsonEncode(loginInfo) : '',
+        'removeLoginHeader' => () {
+          if (!sessionIsCurrent()) return false;
+          _store.putLoginHeader(sourceKey, '');
+          return true;
+        }(),
         _ => '',
       };
+    });
+
+    interpreter.onMessage('legado_reload_book', (dynamic msg) async {
+      final reload = ctx.reloadBook;
+      if (reload == null) throw StateError('只能在目录 preUpdateJs 中重新获取书籍');
+      if (!sessionIsCurrent()) throw StateError('书源登录状态已变化');
+      final args = msg is List ? msg : [msg];
+      await reload(search: args.first == 'search');
+      return null;
     });
 
     interpreter.onMessage('legado_book_op', (dynamic msg) {
       final args = msg as List;
       final op = args[0].toString();
       if (op == 'get') return ctx.book[args[1].toString()] ?? '';
+      if (op == 'setReverseToc') {
+        ctx.book['reverseToc'] = args[1] == true;
+        return null;
+      }
+      if (op == 'setMetadata') {
+        final field = args[1].toString();
+        if (const {
+          'kind',
+          'wordCount',
+          'intro',
+          'latestChapterTitle',
+          'coverUrl',
+        }.contains(field)) {
+          ctx.book[field] = args[2]?.toString() ?? '';
+        }
+        return null;
+      }
+      if (op == 'getRaw') {
+        return ctx.bookVariable.read(sourceKey, sessionVersion);
+      }
+      if (op == 'setRaw') {
+        if (!sessionIsCurrent()) throw StateError('书源登录状态已变化');
+        ctx.bookVariable._write(sourceKey, sessionVersion, args[1]?.toString());
+        return null;
+      }
       if (op == 'putVar') {
-        ctx.bookVariables[args[1].toString()] = args[2]?.toString() ?? '';
+        if (!sessionIsCurrent()) throw StateError('书源登录状态已变化');
+        final key = args[1].toString();
+        final value = args[2]?.toString();
+        final raw = ctx.bookVariable;
+        final fields = Map.of(raw._fields(sourceKey, sessionVersion));
+        final String? text;
+        if (value == null) {
+          ctx.bookVariables.remove(key);
+        } else {
+          ctx.bookVariables[key] = value;
+        }
+        // RuleDataInterface stores large values outside the JSON string.
+        if (value != null && value.length < 10000) {
+          fields[key] = value;
+          text = jsonEncode(fields);
+        } else {
+          text = fields.remove(key) != null
+              ? jsonEncode(fields)
+              : raw.read(sourceKey, sessionVersion);
+        }
+        raw._write(sourceKey, sessionVersion, text);
+        raw._changes = {...raw._changes, key: value};
         return true;
       }
-      if (op == 'getVar') return ctx.bookVariables[args[1].toString()] ?? '';
+      if (op == 'getVar') {
+        final key = args[1].toString();
+        return ctx.bookVariable._fields(sourceKey, sessionVersion)[key] ??
+            ctx.bookVariables[key] ??
+            '';
+      }
       return '';
     });
 
@@ -1470,14 +2184,6 @@ class LegadoJsEngine {
     return out;
   }
 
-  static String _bytesToHex(Uint8List bytes) {
-    final sb = StringBuffer();
-    for (final b in bytes) {
-      sb.write(b.toRadixString(16).padLeft(2, '0'));
-    }
-    return sb.toString();
-  }
-
   static String _runSymmetricCrypto({
     required String op,
     required String transformation,
@@ -1515,7 +2221,9 @@ class LegadoJsEngine {
 
     if (isEncrypt) {
       final out = cipher.process(Uint8List.fromList(utf8.encode(input)));
-      return op == 'encryptHex' ? _bytesToHex(out) : base64Encode(out);
+      return op == 'encryptHex'
+          ? LegadoCharset.bytesToHex(out)
+          : base64Encode(out);
     } else {
       Uint8List cipherBytes;
       if (op == 'decryptHex') {
@@ -1530,23 +2238,82 @@ class LegadoJsEngine {
     }
   }
 
+  // The script receives only row-local node numbers. Reading a volume title
+  // must not serialize and reparse an entire catalogue for every ancestor.
+  static const String _nodeJs = r'''
+function _legadoNode(doc, id, cache) {
+  if (id == null) return null;
+  // An ancestor can also be a member of an earlier selection. Retain
+  // identity within this document for parents().contains(element).
+  const nodes = cache || [];
+  if (nodes[id]) return nodes[id];
+  const read = (op, arg) => sendMessage('legado_node', doc, id, op, arg ?? '');
+  const wrap = (child) => _legadoNode(doc, child, nodes);
+  const parent = () => wrap(read('parent'));
+  const outer = () => read('outerHtml');
+  const node = Object.assign(read('wrap'), {
+    toString: outer,
+    valueOf: outer,
+    outerHtml: outer,
+    parent: parent,
+    parentNode: parent,
+    parents: () => _wrapElements(read('parents'), wrap),
+    text: () => read('text'),
+    html: () => read('html'),
+    attr: (key) => read('attr', String(key)) ?? '',
+    hasAttr: (key) => read('attr', String(key)) != null,
+    hasClass: (name) => _hasClass(read('attr', 'class'), name),
+    select: (css) => _wrapElements(read('select', String(css)), wrap),
+    selectFirst: (css) => wrap(read('select', String(css))[0])
+  });
+  if (doc >= 0) {
+    node.remove = () => read('remove');
+    if (id === 0) {
+      node.body = () => wrap(read('body'));
+      node.head = () => wrap(read('head'));
+    }
+  }
+  nodes[id] = node;
+  return node;
+}
+''';
+
+  static const String _jsoupJs = r'''
+var org = {jsoup: {Jsoup: {
+  parse: (markup) => _legadoNode(sendMessage('legado_parse_document', String(markup)), 0)
+}}};
+''';
+
+  static const String _rowElementJs = r'''
+const __legadoRowMarkup = result;
+const __legadoRowRoot = _legadoNode(-1, 0);
+function __legadoRowReceiver(value) {
+  return value === __legadoRowMarkup ? __legadoRowRoot : value;
+}
+''';
+
   static const String _legadoBootstrapJs = r'''
 function _wrapResponse(r) {
   const hdrs = (r && r.headers) ? r.headers : {};
+  const status = () => (r && r.code != null ? Number(r.code) : 0);
+  const header = (name, fallback) => {
+    const target = String(name || '').toLowerCase();
+    for (const k in hdrs) {
+      if (String(k).toLowerCase() === target) return String(hdrs[k]);
+    }
+    return fallback;
+  };
+  // Jsoup exposes a Map. Keep ordinary property access and enumeration intact.
+  if (!('get' in hdrs)) Object.defineProperty(hdrs, 'get', {value: name => header(name, null)});
   return {
     __response: r,
     isSuccessful: () => !!r && r.code >= 200 && r.code < 300,
     body: () => (r && r.body != null ? String(r.body) : ''),
     url: () => (r && r.url != null ? String(r.url) : ''),
-    code: () => (r && r.code != null ? Number(r.code) : 0),
+    code: status,
+    statusCode: status,
     headers: () => hdrs,
-    header: (name) => {
-      const target = String(name || '').toLowerCase();
-      for (const k in hdrs) {
-        if (String(k).toLowerCase() === target) return String(hdrs[k]);
-      }
-      return '';
-    },
+    header: name => header(name, ''),
     cookie: (name) => {
       const sc = hdrs['set-cookie'] || hdrs['Set-Cookie'] || '';
       const target = String(name || '');
@@ -1556,7 +2323,10 @@ function _wrapResponse(r) {
     raw: () => {
       if (r && !r.request) {
         Object.defineProperty(r, 'request', {
-          value: () => ({url: () => String(r.url || '')})
+          // OkHttp's HttpUrl includes the root path even for a bare host.
+          value: () => ({url: () => String(r.url || '').replace(
+            /^(https?:\/\/[^/?#]+)(?=[?#]|$)/i, '$1/'
+          )})
         });
       }
       return r;
@@ -1564,37 +2334,119 @@ function _wrapResponse(r) {
   };
 }
 
-function _wrapElement(html) {
-  const s = String(html ?? '');
-  return {
+function _hasClass(classes, name) {
+  const key = String(name).toLowerCase();
+  return key !== '' && String(classes ?? '').toLowerCase().split(/\s+/).includes(key);
+}
+
+function _wrapElement(node) {
+  const s = String(node);
+  const attr = (key) => sendMessage('legado_element_attr', s, String(key));
+  return Object.assign(node, {
     __legadoElementHtml: s,
     toString: () => s,
     valueOf: () => s,
-    html: () => sendMessage('legado_get_string', 'html', false, s),
+    html: () => sendMessage('legado_element_html', s),
     outerHtml: () => s,
     text: () => sendMessage('legado_get_string', 'text', false, s),
-    attr: (name) => sendMessage('legado_element_attr', s, String(name)),
+    attr: (name) => attr(name) ?? '',
+    hasAttr: (name) => attr(name) != null,
+    hasClass: (name) => _hasClass(attr('class'), name),
     select: (css) => _wrapElements(sendMessage('legado_get_elements', '@css:' + css, s))
-  };
+  });
 }
 
-function _wrapElements(arr) {
-  const wrapped = (arr || []).map(_wrapElement);
-  wrapped.toArray = () => wrapped.slice();
-  wrapped.size = () => wrapped.length;
+function _wrapList(wrapped) {
+  // Keep Java helpers out of Object.values and for...in over rule results.
+  Object.defineProperties(wrapped, {
+    toArray: {enumerable: false, value: () => wrapped.slice()},
+    size: {enumerable: false, value: () => wrapped.length},
+    get: {enumerable: false, value: (i) => wrapped[i]},
+    contains: {enumerable: false, value: (item) => wrapped.includes(item)}
+  });
+  return wrapped;
+}
+
+function _wrapStringList(values) {
+  Object.defineProperty(values, 'toString', {
+    enumerable: false, value: () => '[' + values.join(', ') + ']'
+  });
+  return _wrapList(values);
+}
+
+function _javaValues(values) {
+  return _wrapStringList(sendMessage('legado_jsoup_values', values));
+}
+
+function _queryNodes(rule, single) {
+  const result = sendMessage('legado_get_elements', String(rule), null, single);
+  if (Array.isArray(result)) return _wrapElements(result);
+  // The interpreter copied the data tree. Add Java list methods to nested
+  // arrays as well, without touching the cached source or JSON properties.
+  const pending = [result.value];
+  while (pending.length) {
+    const item = pending.pop();
+    if (item === null || typeof item !== 'object') continue;
+    const array = Array.isArray(item);
+    if (array) _wrapList(item);
+    for (const child of array ? item : Object.values(item)) {
+      if (child !== null && typeof child === 'object') pending.push(child);
+    }
+  }
+  return result.value;
+}
+
+function _wrapElements(arr, wrap) {
+  // Keep the host array and nodes so String(list) uses Jsoup's line breaks.
+  const wrapped = _wrapList(wrap ? sendMessage('legado_node_list', null) || [] : arr || []);
+  if (wrap) {
+    for (const item of arr || []) wrapped.push(wrap(item));
+  } else {
+    for (const item of wrapped) _wrapElement(item);
+  }
   wrapped.first = () => wrapped[0] || null;
   wrapped.last = () => wrapped[wrapped.length - 1] || null;
-  wrapped.get = (i) => wrapped[i];
   wrapped.text = () => wrapped.map(o => o.text()).join(' ');
   wrapped.html = () => wrapped.map(o => o.html()).join('\n');
   wrapped.outerHtml = () => wrapped.map(o => o.outerHtml()).join('\n');
-  wrapped.attr = (name) => wrapped.length ? wrapped[0].attr(name) : '';
-  wrapped.select = (css) => {
-    let list = [];
-    for (const node of wrapped) {
-      list = list.concat(sendMessage('legado_get_elements', '@css:' + css, node.outerHtml()));
+  wrapped.toString = wrapped.outerHtml;
+  wrapped.attr = (name) => {
+    for (const element of wrapped) {
+      if (element.hasAttr(name)) return element.attr(name);
     }
-    return _wrapElements(list);
+    return '';
+  };
+  wrapped.hasAttr = (name) => wrapped.some(o => o.hasAttr(name));
+  wrapped.hasClass = (name) => wrapped.some(o => o.hasClass(name));
+  wrapped.eachAttr = (name) => _javaValues(wrapped.filter(o => o.hasAttr(name)).map(o => o.attr(name)));
+  wrapped.eachText = () => _javaValues(wrapped.map(o => o.text()).filter(s => s !== ''));
+  wrapped.subList = (start, end) => {
+    if (start < 0 || start > end || end > wrapped.length) throw new RangeError('subList');
+    const view = _wrapList(wrapped.slice(start, end));
+    view.clear = () => {
+      wrapped.splice(start, view.length);
+      view.length = 0;
+    };
+    return view;
+  };
+  if (!wrapped.length || typeof wrapped[0].remove === 'function') {
+    wrapped.remove = (index) => {
+      // List.remove(index) only changes the selection, while the Jsoup
+      // no-argument overload detaches every selected node from its parent.
+      if (index !== undefined) {
+        if (index < 0 || index >= wrapped.length) throw new RangeError('remove');
+        return wrapped.splice(index, 1)[0];
+      }
+      for (const node of wrapped) node.remove();
+      return wrapped;
+    };
+  }
+  wrapped.select = (css) => {
+    const list = [];
+    for (const node of wrapped) {
+      for (const match of node.select(css)) list.push(match);
+    }
+    return _wrapElements(list, item => item);
   };
   return wrapped;
 }
@@ -1608,15 +2460,17 @@ function _ruleQuery(channel, rule, content, isUrl) {
 }
 
 var java = {
+  refreshTocUrl: async () => await sendMessageAsync('legado_reload_book', 'refresh'),
+  reGetBook: async () => await sendMessageAsync('legado_reload_book', 'search'),
   ajax: async (url, timeout) => await sendMessageAsync('legado_ajax', String(Array.isArray(url) ? url[0] : url), timeout ?? null),
   ajaxAll: async (urls) => {
     const list = await sendMessageAsync('legado_ajax_all', Array.isArray(urls) ? urls : [urls]);
     return (list || []).map(_wrapResponse);
   },
   connect: async (url, header, timeout) => _wrapResponse(await sendMessageAsync('legado_connect', String(url), header || null, timeout ?? null)),
-  __httpGet: async (url, header) => _wrapResponse(await sendMessageAsync('legado_connect', String(url), header || null)),
-  post: async (url, body, header) => _wrapResponse(await sendMessageAsync('legado_post', String(url), body != null ? String(body) : '', header || null)),
-  head: async (url, header) => _wrapResponse(await sendMessageAsync('legado_head', String(url), header || null)),
+  __httpGet: async (url, header, timeout) => _wrapResponse(await sendMessageAsync('legado_get', String(url), header || null, timeout ?? null)),
+  post: async (url, body, header, timeout) => _wrapResponse(await sendMessageAsync('legado_post', String(url), body != null ? String(body) : '', header || null, timeout ?? null)),
+  head: async (url, header, timeout) => _wrapResponse(await sendMessageAsync('legado_head', String(url), header || null, timeout ?? null)),
   webView: async (html, url, js) => await sendMessageAsync('legado_webview', html != null ? String(html) : '', url != null ? String(url) : '', js != null ? String(js) : ''),
   webViewGetSource: async (html, url, js, pattern, cacheFirst, delay) =>
     await sendMessageAsync('legado_webview_source', html, url, js, pattern ?? null, delay || 0),
@@ -1635,11 +2489,13 @@ var java = {
     return java;
   },
   getString: (rule, content, isUrl) => _ruleQuery('legado_get_string', rule, content, isUrl),
-  getStringList: (rule, content, isUrl) => _ruleQuery('legado_get_string_list', rule, content, isUrl),
-  getElements: (rule) => _wrapElements(sendMessage('legado_get_elements', String(rule))),
-  getElement: (rule) => _wrapElements(sendMessage('legado_get_elements', String(rule))),
-  base64Encode: (s, flags) => sendMessage('legado_base64_encode', String(s ?? '')),
-  base64Decode: (s, flags) => sendMessage('legado_base64_decode', String(s ?? '')),
+  getStringList: (rule, content, isUrl) => _wrapStringList(_ruleQuery('legado_get_string_list', rule, content, isUrl)),
+  getElements: (rule) => _queryNodes(rule, false),
+  getElement: (rule) => _queryNodes(rule, true),
+  base64Encode: (s, flags) => sendMessage('legado_base64_encode', String(s ?? ''), flags ?? 2),
+  base64Decode: (s, flags) => sendMessage('legado_base64_decode', String(s ?? ''), flags ?? null, false),
+  base64DecodeToByteArray: (s, flags) => sendMessage('legado_base64_decode', String(s ?? ''), flags ?? 0, true),
+  hexDecodeToByteArray: (s) => sendMessage('legado_hex_decode', String(s ?? ''), true),
   hexDecodeToString: (s) => sendMessage('legado_hex_decode', String(s ?? '')),
   hexEncodeToString: (s) => sendMessage('legado_hex_encode', String(s ?? '')),
   md5Encode: (s) => sendMessage('legado_md5', String(s ?? ''), false),
@@ -1652,7 +2508,7 @@ var java = {
     decryptStr: (data) => sendMessage('legado_symmetric_crypto', 'decryptBase64', String(transformation), String(key ?? ''), iv != null ? String(iv) : '', String(data ?? '')),
     decryptHexStr: (data) => sendMessage('legado_symmetric_crypto', 'decryptHex', String(transformation), String(key ?? ''), iv != null ? String(iv) : '', String(data ?? ''))
   }),
-  encodeURI: (s, enc) => sendMessage('legado_encode_uri', String(s ?? ''), enc != null ? String(enc) : ''),
+  encodeURI: (s, enc) => sendMessage('legado_encode_uri', String(s ?? ''), String(enc ?? 'UTF-8')),
   timeFormat: (ts) => sendMessage('legado_time_format', Number(ts || 0)),
   timeFormatUTC: (ts, fmt, sh) => sendMessage('legado_time_format', Number(ts || 0), String(fmt), Number(sh || 0)),
   toNumChapter: (text) => text == null ? null : sendMessage('legado_num_chapter', String(text)),
@@ -1661,14 +2517,17 @@ var java = {
   log: (m) => sendMessage('legado_log', typeof m === 'object' ? JSON.stringify(m) : String(m)),
   toast: (m) => sendMessage('legado_log', '[toast] ' + String(m)),
   longToast: (m) => sendMessage('legado_log', '[toast] ' + String(m)),
-  t2s: (s) => String(s ?? ''),
-  s2t: (s) => String(s ?? '')
+  getWebViewUA: () => __legadoUA,
+  t2s: (s) => sendMessage('legado_chinese', String(s ?? ''), 1),
+  s2t: (s) => sendMessage('legado_chinese', String(s ?? ''), 2)
 };
 
 var cookie = {
   getCookie: (url, key) => sendMessage('legado_cookie_get', String(url || ''), key != null ? String(key) : null),
   setCookie: (url, ck) => sendMessage('legado_cookie_set', String(url || ''), String(ck || '')),
-  removeCookie: (url) => sendMessage('legado_cookie_remove', String(url || ''))
+  // CookieStore.removeCookie returns void. Inline URL rules must expand to
+  // an empty string even when the host reports that removal succeeded.
+  removeCookie: (url) => { sendMessage('legado_cookie_remove', String(url || '')); }
 };
 
 var cache = {
@@ -1679,30 +2538,60 @@ var cache = {
 
 var source = {
   getKey: () => sendMessage('legado_source_op', 'getKey'),
+  get key() { return source.getKey(); },
+  getTag: () => source.bookSourceName,
+  get tag() { return source.getTag(); },
   get bookSourceUrl() { return source.getKey(); },
   get bookSourceName() { return sendMessage('legado_source_op', 'getBookSourceName'); },
   get bookSourceGroup() { return sendMessage('legado_source_op', 'getBookSourceGroup'); },
+  get bookSourceComment() { return sendMessage('legado_source_op', 'getBookSourceComment'); },
   get bookSourceType() { return Number(sendMessage('legado_source_op', 'getBookSourceType')); },
   getBookSourceUrl: () => source.bookSourceUrl,
   getBookSourceName: () => source.bookSourceName,
   getBookSourceGroup: () => source.bookSourceGroup,
+  getBookSourceComment: () => source.bookSourceComment,
   getBookSourceType: () => source.bookSourceType,
   getVariable: () => sendMessage('legado_source_op', 'getVariable'),
   setVariable: (v) => sendMessage('legado_source_op', 'setVariable', v != null ? String(v) : ''),
+  get variable() { return source.getVariable(); },
+  set variable(value) { source.setVariable(value); },
   getLoginHeader: () => sendMessage('legado_source_op', 'getLoginHeader'),
   putLoginHeader: (h) => sendMessage('legado_source_op', 'putLoginHeader', h != null ? String(h) : ''),
   getLoginHeaderMap: () => sendMessage('legado_source_op', 'getLoginHeaderMap'),
+  removeLoginHeader: () => sendMessage('legado_source_op', 'removeLoginHeader'),
+  getLoginInfo: () => sendMessage('legado_source_op', 'getLoginInfo'),
   getLoginInfoMap: () => sendMessage('legado_source_op', 'getLoginInfoMap')
 };
 
 var book = {
+  get reverseToc() { return book.getReverseToc(); },
+  set reverseToc(value) { book.setReverseToc(value); },
+  getTotalChapterNum: () => book.totalChapterNum,
+  getReverseToc: () => !!sendMessage('legado_book_op', 'get', 'reverseToc'),
+  setReverseToc: (value) => { sendMessage('legado_book_op', 'setReverseToc', !!value); },
   get origin() { return source.getKey(); },
   get name() { return sendMessage('legado_book_op', 'get', 'name'); },
   get author() { return sendMessage('legado_book_op', 'get', 'author'); },
+  get kind() { return sendMessage('legado_book_op', 'get', 'kind'); },
+  set kind(value) { sendMessage('legado_book_op', 'setMetadata', 'kind', value == null ? '' : String(value)); },
+  get wordCount() { return sendMessage('legado_book_op', 'get', 'wordCount'); },
+  set wordCount(value) { sendMessage('legado_book_op', 'setMetadata', 'wordCount', value == null ? '' : String(value)); },
+  get intro() { return sendMessage('legado_book_op', 'get', 'intro'); },
+  set intro(value) { sendMessage('legado_book_op', 'setMetadata', 'intro', value == null ? '' : String(value)); },
+  get latestChapterTitle() { return sendMessage('legado_book_op', 'get', 'latestChapterTitle'); },
+  get totalChapterNum() { return Number(sendMessage('legado_book_op', 'get', 'totalChapterNum') || 0); },
+  set latestChapterTitle(value) { sendMessage('legado_book_op', 'setMetadata', 'latestChapterTitle', value == null ? '' : String(value)); },
+  get coverUrl() { return sendMessage('legado_book_op', 'get', 'coverUrl'); },
+  set coverUrl(value) { sendMessage('legado_book_op', 'setMetadata', 'coverUrl', value == null ? '' : String(value)); },
   get bookUrl() { return sendMessage('legado_book_op', 'get', 'bookUrl'); },
   get tocUrl() { return sendMessage('legado_book_op', 'get', 'tocUrl'); },
-  putVariable: (k, v) => sendMessage('legado_book_op', 'putVar', String(k), v != null ? String(v) : ''),
-  getVariable: (k) => sendMessage('legado_book_op', 'getVar', String(k))
+  putVariable: (k, v) => sendMessage('legado_book_op', 'putVar', String(k), v != null ? String(v) : null),
+  getVariable: (...args) => args.length
+    ? sendMessage('legado_book_op', 'getVar', String(args[0]))
+    : sendMessage('legado_book_op', 'getRaw'),
+  setVariable: (v) => sendMessage('legado_book_op', 'setRaw', v == null ? null : String(v)),
+  get variable() { return book.getVariable(); },
+  set variable(v) { book.setVariable(v); }
 };
 
 var chapter = {

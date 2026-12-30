@@ -10,6 +10,7 @@ import 'backend_transport.dart';
 import 'chapter_cache_store.dart';
 import 'chapter_illustration_download.dart';
 import 'chapter_text_formatter.dart';
+import 'legado_local_script.dart';
 import 'request_gate.dart';
 import 'wic_heif_decoder.dart';
 
@@ -271,7 +272,11 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       // pin cache hits before deciding what to fetch, including gaps in front
       // of the last successfully written chapter.
       _recheckOnResume = false;
-      return _launch(_batchChapters, pin: true, includeIllustrations: false);
+      return _launch(
+        _batchChapters,
+        pin: true,
+        includeIllustrations: _batchIncludeIllustrations,
+      );
     }
     return _continueBatch();
   }
@@ -616,6 +621,21 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
           fillWindow();
           continue;
         }
+        // A new URL alone cannot establish that a previously readable chapter
+        // was replaced by a picture. Keep the text when a legacy upgrade
+        // yields only a placeholder, and allow another explicit image check.
+        if (offline != null &&
+            previous != null &&
+            _needsLegadoImageCheck(previous) &&
+            fetched != null &&
+            fetched.hasImages &&
+            fetched
+                .withoutLeadingTitle(chapter.title)
+                .blocks
+                .whereType<ChapterParagraph>()
+                .isEmpty) {
+          fetched = null;
+        }
         final content = fetched?.preferCompleteCache(previous) ?? previous!;
         final shouldWrite = !identical(content, previous);
         final cachedText = content.toCacheText();
@@ -804,18 +824,26 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     }
   }
 
+  bool _needsLegadoImageCheck(ChapterContent content) =>
+      book.id.startsWith('legado:') &&
+      !content.imageMarkupChecked &&
+      !content.hasImages;
+
   Future<bool> _needsRefresh(
     ChapterContent? content,
     Chapter chapter,
     ChapterCacheStore? offline,
   ) async {
     if (content == null || !content.illustrationsChecked) return true;
+    // Only an explicit image request should refetch a readable old text
+    // cache. Existing illustrated entries already have the URLs we need.
+    if (offline != null && _needsLegadoImageCheck(content)) return true;
     if (!content.needsImageRefresh()) return false;
     return offline == null ||
         !await offline.hasOfflineIllustrations(
           book.id,
           chapter.itemId,
-          content.images.map((image) => image.url),
+          content.images.map((image) => image.cacheKey),
         );
   }
 
@@ -827,26 +855,45 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     http.Client client, {
     required ChapterCacheWriteToken? writeToken,
   }) async {
-    var complete = content.illustrationsChecked;
+    // A failed upgrade may have fallen back to the original readable text.
+    // Keep that chapter in the image retry list until a check succeeds.
+    var complete =
+        content.illustrationsChecked && !_needsLegadoImageCheck(content);
     var heifUnsupported = false;
-    for (final url in content.images.map((image) => image.url).toSet()) {
+    final seen = <String>{};
+    for (final image in content.images) {
+      final key = image.cacheKey;
+      if (!seen.add(key)) continue;
       if (!_alive(job)) {
         return (complete: false, heifUnsupported: heifUnsupported);
       }
       try {
         if (await offline.hasOfflineIllustrations(book.id, chapter.itemId, [
-          url,
+          key,
         ])) {
           continue;
         }
         if (!_alive(job)) {
           return (complete: false, heifUnsupported: heifUnsupported);
         }
-        final bytes = await downloadChapterIllustration(client, url);
+        final source = LegadoLocalScript.forBook(book.id);
+        if (book.id.startsWith('legado:') && source == null) {
+          return (complete: false, heifUnsupported: heifUnsupported);
+        }
+        final bytes = await downloadChapterIllustration(
+          client,
+          image.url,
+          headers: image.requestHeaders ?? const {},
+        );
         if (!_alive(job)) {
           return (complete: false, heifUnsupported: heifUnsupported);
         }
-        await verifyChapterIllustration(bytes);
+        // Verify the displayed image and keep the original in offline storage,
+        // so a source edit never re-applies a transform to transformed bytes.
+        final script = source?.image(image.url, cover: false);
+        await verifyChapterIllustration(
+          script == null ? bytes : await script.displayBytes(bytes),
+        );
         if (!_alive(job)) {
           return (complete: false, heifUnsupported: heifUnsupported);
         }
@@ -854,13 +901,13 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
             ? await offline.saveOfflineIllustration(
                 book.id,
                 chapter.itemId,
-                url,
+                key,
                 bytes,
               )
             : await offline.saveOfflineIllustrationIfCurrent(
                 book.id,
                 chapter.itemId,
-                url,
+                key,
                 bytes,
                 token: writeToken,
               );
@@ -1075,7 +1122,10 @@ class WholeBookDownload {
     return download;
   }
 
-  /// Recreate a user-initiated text batch without starting any network work.
+  /// Recreate a user-initiated batch without starting any network work.
+  /// A finished text batch with pending images keeps its manual retry action.
+  /// In that case [targets] contains only the chapters with image gaps and
+  /// [imageRetryBatchSize] retains the original chapter count.
   static ChapterDownload? restorePaused({
     required ChapterCache cache,
     required CachedBook book,
@@ -1083,8 +1133,11 @@ class WholeBookDownload {
     required int cachedCount,
     required Future<String> Function(Chapter chapter) loader,
     required bool Function(Object error) canSkipFetchError,
+    bool includeIllustrations = false,
+    int? imageRetryBatchSize,
   }) {
     if (targets.isEmpty || taskForBook(book.id) != null) return null;
+    final retrySize = includeIllustrations ? imageRetryBatchSize : null;
     final task =
         ChapterDownload(
             cache: cache,
@@ -1094,13 +1147,24 @@ class WholeBookDownload {
             canSkipFetchError: canSkipFetchError,
           )
           .._batchChapters = List.unmodifiable(targets)
-          .._recheckOnResume = true
-          ..value = ChapterDownloadState(
-            status: ChapterDownloadStatus.paused,
-            completed: cachedCount,
-            total: targets.length,
-            message: '已恢复上次任务，已缓存 $cachedCount/${targets.length} 章，点击继续',
-          );
+          .._batchIncludeIllustrations = includeIllustrations
+          .._recheckOnResume = retrySize == null
+          ..value = retrySize != null
+              ? ChapterDownloadState(
+                  status: ChapterDownloadStatus.completed,
+                  completed: retrySize,
+                  total: retrySize,
+                  incompleteImages: targets.length,
+                  missingIllustrationChapters: List.unmodifiable(targets),
+                  message:
+                      '已保存 $retrySize 章正文，其中 ${targets.length} 章插图未下载完，可联网重试',
+                )
+              : ChapterDownloadState(
+                  status: ChapterDownloadStatus.paused,
+                  completed: cachedCount,
+                  total: targets.length,
+                  message: '已恢复上次任务，已缓存 $cachedCount/${targets.length} 章，点击继续',
+                );
     _track(task);
     _notify();
     return task;

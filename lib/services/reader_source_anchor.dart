@@ -96,10 +96,12 @@ class ReaderSourcePreview {
   ReaderSourcePreview(String title, String text, {ReaderSourceAnchor? anchor}) {
     final source = ReaderSourceText(
       title,
-      ChapterContent.fromPlainText(text),
+      ChapterContent.fromCacheText(text),
       removeSameTitle: anchor?.removeSameTitle ?? true,
     );
-    paragraphs = source.paragraphs;
+    paragraphs = [
+      for (final text in source.paragraphs) text == '\uFFFC' ? '［插图］' : text,
+    ];
     sourceTextLength = source.sourceTextLength;
     final position = anchor == null ? null : source.locate(anchor);
     matchedParagraph = position?.paragraph;

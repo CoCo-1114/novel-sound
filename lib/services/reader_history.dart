@@ -45,6 +45,7 @@ class ReaderHistory {
     bool createHistory = false,
     bool skipUnchanged = false,
     bool requireWrite = false,
+    void Function()? onSaved,
   }) {
     final guard = ReadingDataWriteGuard(store);
     final snapshot = Map<String, dynamic>.from(entry);
@@ -75,7 +76,9 @@ class ReaderHistory {
       } catch (_) {
         if (requireWrite) rethrow;
         // Storage errors must not interrupt reading or poison later saves.
+        return;
       }
+      onSaved?.call();
     });
     // A failed resplit must reach its caller, not poison later queued saves.
     final pending = requireWrite ? write.catchError((Object _) {}) : write;

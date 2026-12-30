@@ -18,6 +18,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
     this.canDetails = true,
     this.canRefreshChapter = false,
     this.canSwitchSource = false,
+    this.hasSourceButton = false,
     this.refreshingChapter = false,
     this.onDetails,
     this.onAuthor,
@@ -38,6 +39,7 @@ class ReaderClassicMoreSheet extends StatelessWidget {
   /// The current chapter can be fetched again from its online source.
   final bool canRefreshChapter;
   final bool canSwitchSource;
+  final bool hasSourceButton;
 
   /// Keeps the refresh action visible but disabled while its request is active.
   final bool refreshingChapter;
@@ -243,6 +245,18 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                       canFind ? () => Navigator.pop(context, 'find') : null,
                     ),
                   ),
+                  if (hasSourceButton)
+                    SizedBox(
+                      width: width,
+                      child: _action(
+                        context,
+                        'classic-reader-source-button',
+                        Icons.extension_outlined,
+                        '书源操作',
+                        () => Navigator.pop(context, 'source-button'),
+                        () => Navigator.pop(context, 'long-source-button'),
+                      ),
+                    ),
                   if (canSwitchSource)
                     SizedBox(
                       width: width,
@@ -298,10 +312,12 @@ class ReaderClassicMoreSheet extends StatelessWidget {
     String key,
     IconData icon,
     String label,
-    VoidCallback? onPressed,
-  ) => TextButton(
+    VoidCallback? onPressed, [
+    VoidCallback? onLongPress,
+  ]) => TextButton(
     key: ValueKey(key),
     onPressed: onPressed,
+    onLongPress: onLongPress,
     style: TextButton.styleFrom(
       foregroundColor: preset.paletteOf(context).textColor,
       minimumSize: const Size(48, 48),

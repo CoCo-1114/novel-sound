@@ -23,6 +23,79 @@ final _healthyPng = base64Decode(
 final _brokenPng = Uint8List.sublistView(_healthyPng, 0, 11);
 
 void main() {
+  testWidgets('同地址切换章节来源时重新取图，切回时复用对应缓存', (tester) async {
+    const url = 'https://cdn.example.test/shared.png';
+    const a = ChapterImage(url: url, referer: 'https://a.example.test/a?q=1');
+    const b = ChapterImage(url: url, referer: 'https://b.example.test/b');
+    const plain = ChapterImage(url: url);
+    expect(plain.cacheKey, url);
+    expect(a.cacheKey, isNot(b.cacheKey));
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final root = Directory.systemTemp.createTempSync('reader_img_origin_');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(pathProvider, (_) async => root.path);
+    final calls = <String?>[];
+    final client = MockClient((req) async {
+      expect(req.url.toString(), url);
+      calls.add(req.headers['referer']);
+      return http.Response.bytes(
+        _healthyPng,
+        200,
+        headers: {'content-type': 'image/png'},
+      );
+    });
+    final cache = (await tester.runAsync(
+      () async => PosterCache.withConfig(
+        Config(
+          'test_origins',
+          repo: JsonCacheInfoRepository(path: '${root.path}/index.json'),
+          fileService: HttpFileService(httpClient: client),
+        ),
+      ),
+    ))!;
+    try {
+      for (final image in [a, b, plain, a]) {
+        await tester.runAsync(
+          () => tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ReaderIllustration(
+                  image: image,
+                  cacheManager: cache,
+                  maxDecodeWidth: 128,
+                  maxDecodeHeight: 256,
+                ),
+              ),
+            ),
+          ),
+        );
+        await _waitFor(
+          tester,
+          () => tester
+              .widgetList<RawImage>(find.byType(RawImage))
+              .any((raw) => raw.image != null),
+        );
+        expect(
+          await tester.runAsync(() => cache.getFileFromCache(image.cacheKey)),
+          isNotNull,
+        );
+      }
+      expect(calls, [
+        'https://a.example.test/',
+        'https://b.example.test/',
+        null,
+      ]);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(
+        () => cache.dispose().timeout(const Duration(seconds: 10)),
+      );
+      client.close();
+      messenger.setMockMethodCallHandler(pathProvider, null);
+      root.deleteSync(recursive: true);
+    }
+  });
+
   for (final fromResizedCache in [false, true]) {
     final variant = fromResizedCache ? 'resized image' : 'original image';
     testWidgets('retry downloads once after a corrupt $variant', (

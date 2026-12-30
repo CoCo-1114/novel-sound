@@ -21,6 +21,23 @@ void main() {
   ]);
 
   group('LegadoHttpTtsRule', () {
+    test('按 Legado 默认语速 5 + 5 和音源 speed 基准换算 speakSpeed', () {
+      LegadoHttpTtsRule makeRule([int? speed]) => LegadoHttpTtsRule.fromJson({
+        'name': '语速测试',
+        'url': 'https://tts.example.com/?speed={{speakSpeed}}',
+        'speed': ?speed,
+      });
+      List<String> speeds(LegadoHttpTtsRule rule) => [
+        for (final rate in [0.5, 1.0, 1.5, 2.0, 3.0])
+          rule.expand('{{speakSpeed}}', text: '测试', rate: rate),
+      ];
+      expect(speeds(makeRule()), ['5', '10', '15', '20', '30']);
+      expect(speeds(makeRule(0)), ['5', '5', '8', '10', '15']);
+      final fast = makeRule(30).copyWith(name: '自定义');
+      final restored = LegadoHttpTtsRule.fromJson(fast.toJson());
+      expect(speeds(restored), ['18', '35', '53', '70', '85']);
+    });
+
     test('parses single rule and Legado array JSON with POST options', () {
       final json = jsonEncode([
         {
@@ -105,7 +122,9 @@ void main() {
     test(
       'blocks loopback by default and succeeds when allowLocalTarget=true',
       () async {
+        final requests = <Uri>[];
         server.listen((req) async {
+          requests.add(req.uri);
           req.response.headers.set('content-type', 'audio/mpeg');
           req.response.add(fakeMp3);
           await req.response.close();
@@ -131,8 +150,73 @@ void main() {
         );
         expect(audio.bytes, fakeMp3);
         expect(audio.contentType, 'audio/mpeg');
+        expect(requests.single.queryParameters['t'], '测试朗读');
       },
     );
+
+    test('表单、JSON 与纯文本请求独立处理音色和正文中的特殊字符', () async {
+      const text = '海风 & + "灯塔"\n100%\\';
+      const name = '海风"乙"\\A';
+      const id = 'A&B=x+2';
+      final bodies = <String>[];
+      final types = <String?>[];
+      server.listen((req) async {
+        bodies.add(await utf8.decoder.bind(req).join());
+        types.add(req.headers.contentType?.mimeType);
+        req.response.headers.set('content-type', 'audio/mpeg');
+        req.response.add(fakeMp3);
+        await req.response.close();
+      });
+      final synth = LegadoHttpTtsSynthesizer();
+      for (final options in [
+        {
+          'body':
+              'id={{currentToneID}}&name={{currentSpeakerName}}&q={{speakText}}'
+              '&e={{speakTextEncoded}}&j={{java.encodeURI(speakText)}}',
+        },
+        {
+          'headers': {'Content-Type': 'application/json; charset=utf-8'},
+          'body':
+              '{"data":{"id":{{currentToneID}},"name":"{{currentSpeakerName}}",'
+              '"q":"{{speakText}}","speed":{{speakSpeed}},"encoded":"{{speakTextEncoded}}"}}',
+        },
+        {'body': '{{currentToneID}}/{{speakText}}'},
+        {'body': 'q={{speakText}}', 'contentType': 'text/plain'},
+      ]) {
+        final descriptor = jsonEncode({'method': 'POST', ...options});
+        final rule = LegadoHttpTtsRule.fromJson({
+          'id': 'local',
+          'name': '本地',
+          'url': 'http://127.0.0.1:${server.port}/tts,$descriptor',
+          'speakers': [
+            {'name': name, 'toneID': id},
+          ],
+          'allowLocalTarget': true,
+        });
+        await synth.synthesize(rule: rule, text: text, rate: 1);
+      }
+      expect(types[0], 'application/x-www-form-urlencoded');
+      expect(Uri.splitQueryString(bodies[0]), {
+        'id': id,
+        'name': name,
+        'q': text,
+        'e': text,
+        'j': text,
+      });
+      expect(types[1], 'application/json');
+      expect(jsonDecode(bodies[1]), {
+        'data': {
+          'id': id,
+          'name': name,
+          'q': text,
+          'speed': 10,
+          'encoded': Uri.encodeComponent(text),
+        },
+      });
+      expect(bodies[2], '$id/$text');
+      expect(types[3], 'text/plain');
+      expect(bodies[3], 'q=$text');
+    });
 
     test(
       'parses inline base64 JSON audio and rejects redirects & cross-origin audioUrl',

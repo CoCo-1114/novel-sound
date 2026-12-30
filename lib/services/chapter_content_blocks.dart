@@ -111,14 +111,65 @@ class ChapterImage extends ChapterBlock {
   final String alt;
   final double? width;
   final double? height;
+  final String? _referer;
 
   const ChapterImage({
     required this.url,
+    this._referer,
     this.ideaIndex,
     this.alt = '',
     this.width,
     this.height,
   });
+
+  // Also validate restored cache entries. Never send the page path or query.
+  String? get referer => safeReferer(url, _referer);
+
+  Map<String, String>? get requestHeaders {
+    final origin = referer;
+    return origin == null ? null : {'Referer': origin};
+  }
+
+  String get cacheKey {
+    final origin = referer;
+    // Keep the query parseable for ChapterOfflineImages' signature renewal.
+    return origin == null ? url : 'chapter-image:$origin|$url';
+  }
+
+  static final _domain = RegExp(
+    r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$',
+  );
+  static final _unsafe = RegExp(r'[\x00-\x20\x7f\\]');
+
+  static String? safeReferer(String imageUrl, String? sourceUrl) {
+    if (sourceUrl == null) return null;
+    Uri? webUrl(String value) {
+      if (_unsafe.hasMatch(value)) return null;
+      final uri = Uri.tryParse(value);
+      if (uri == null ||
+          (uri.scheme != 'https' && uri.scheme != 'http') ||
+          uri.userInfo.isNotEmpty ||
+          uri.port < 1 ||
+          uri.port > 65535 ||
+          !_domain.hasMatch(uri.host) ||
+          uri.host.endsWith('.local') ||
+          uri.host.endsWith('.localhost') ||
+          uri.host.endsWith('.internal') ||
+          uri.host.endsWith('.home.arpa')) {
+        return null;
+      }
+      return uri;
+    }
+
+    final page = webUrl(sourceUrl);
+    final image = webUrl(imageUrl);
+    if (page == null ||
+        image == null ||
+        (page.scheme == 'https' && image.scheme == 'http')) {
+      return null;
+    }
+    return '${page.origin}/';
+  }
 
   double? get aspectRatio =>
       width != null && height != null ? width! / height! : null;

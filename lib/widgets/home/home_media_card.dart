@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
+import '../../services/legado_local_script.dart';
 import '../../services/poster_cache.dart';
 import '../../services/shelf_store.dart';
 import '../../services/theme_package.dart' show ThemePresentation;
@@ -45,6 +46,8 @@ String homeScoreText(double score) => score == score.roundToDouble()
 bool needsBookCoverPipeline(BuildContext context, MediaItem item) {
   if (!usesBookCover(item)) return false;
   if (BookCoverScope.of(context).value.active ||
+      LegadoLocalScript.forBook(item.id)?.image(item.cover, cover: true) !=
+          null ||
       (item.id.trim().isNotEmpty &&
           ShelfStore.instance.editedCoverOf(item) != null)) {
     return true;

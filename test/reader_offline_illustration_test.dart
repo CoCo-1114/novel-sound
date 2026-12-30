@@ -140,6 +140,95 @@ void main() {
     download.dispose();
   });
 
+  testWidgets('同址不同来源的插图独立缓存，补下失败的来源后离线重开', (tester) async {
+    const origin = 'https://reader.example.org/';
+    const image = ChapterImage(url: _url, referer: '${origin}chapter/1?part=2');
+    final png = base64Decode(_png64);
+    final download = ChapterDownload(
+      cache: store,
+      book: _book,
+      loader: (_) async => ChapterContent(
+        blocks: const [
+          ChapterParagraph('正文'),
+          ChapterImage(url: _url),
+          image,
+          image,
+        ],
+      ).toCacheText(),
+    );
+    addTearDown(download.dispose);
+    final requests = <http.Request>[];
+    var retrying = false;
+    MockClient client() => MockClient((request) async {
+      requests.add(request);
+      if (!retrying && request.headers.containsKey('referer')) {
+        return http.Response('unavailable', 503);
+      }
+      return http.Response.bytes(
+        png,
+        200,
+        headers: {'content-type': 'image/png'},
+      );
+    });
+    await tester.runAsync(() async {
+      await http.runWithClient(
+        () =>
+            download.start(startIndex: 0, count: 1, includeIllustrations: true),
+        client,
+      );
+      expect(requests, hasLength(2));
+      expect(requests.first.headers.containsKey('referer'), isFalse);
+      expect(requests.last.headers['referer'], origin);
+      expect(download.value.incompleteImages, 1);
+      expect(await store.offlineIllustration('book', 'chapter', _url), png);
+      expect(
+        await store.offlineIllustration('book', 'chapter', image.cacheKey),
+        isNull,
+      );
+      retrying = true;
+      await http.runWithClient(download.retryMissingIllustrations, client);
+      expect(download.value.incompleteImages, 0);
+      expect(requests, hasLength(3));
+      expect(requests.last.headers['referer'], origin);
+      expect(requests.every((r) => r.url.toString() == _url), isTrue);
+      await store.removeOfflineIllustration('book', 'chapter', _url);
+      await Hive.close();
+      store = ChapterCacheStore();
+      expect(await store.offlineIllustration('book', 'chapter', _url), isNull);
+      const renewed = ChapterImage(url: _renewed, referer: origin);
+      expect(
+        await store.offlineIllustration('book', 'chapter', renewed.cacheKey),
+        png,
+      );
+      expect(
+        await store.offlineIllustration('book', 'chapter', image.cacheKey),
+        png,
+      );
+    });
+    var offlineAttempts = 0;
+    final previousOverrides = HttpOverrides.current;
+    HttpOverrides.global = _Disconnected(() => offlineAttempts++);
+    addTearDown(() => HttpOverrides.global = previousOverrides);
+    await tester.runAsync(
+      () => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReaderDownloadedIllustration(
+              image: image,
+              scope: (cache: store, bookId: 'book', chapterId: 'chapter'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await _expectPainted(tester, find.byType(RawImage));
+    expect(offlineAttempts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(
+      () => Hive.close().timeout(const Duration(seconds: 10)),
+    );
+  });
+
   test('startup migration preserves downloaded image bytes', () async {
     const boxName = 'chapter_offline_images_v1';
     const encryptedName = '${boxName}_enc';

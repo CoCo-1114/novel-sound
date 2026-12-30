@@ -462,8 +462,11 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     SystemTtsPlayback? replacing,
   }) async {
     if (httpRule == null) requireSystemTtsSupport();
+    bool authorized() =>
+        httpRule == null ||
+        identical(httpRule, LegadoHttpTtsStore.instance.selectedRule);
     final next = _queue.then((_) async {
-      if (!mounted || book.chapters.isEmpty) return false;
+      if (!mounted || book.chapters.isEmpty || !authorized()) return false;
       // Rule loading and media ownership are asynchronous. Never replace a
       // newer session or use a position captured before the queue drained.
       if (replacing != null && (replacing.closed || replacing != _tts)) {
@@ -472,7 +475,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
       final resumeAt = replacing?.enginePosition;
       await _closeCurrent();
       await _closeTts();
-      if (!mounted) return false;
+      if (!mounted || !authorized()) return false;
       late final SystemTtsPlayback session;
       session = SystemTtsPlayback(
         book,

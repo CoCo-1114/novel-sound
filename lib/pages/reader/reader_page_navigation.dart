@@ -784,6 +784,34 @@ extension _ReaderPageNavigation on _ReaderPageState {
     await widget.onSwitchBookSource!(context, chapter, anchor);
   }
 
+  Future<void> _legadoBookEvent(
+    LegadoBookEvent event, {
+    ReaderPage? book,
+    int? index,
+  }) async {
+    final current = book ?? widget;
+    final script = LegadoLocalScript.forBook(current.bookId);
+    if (script == null) return;
+    final chapters = book == null && event != LegadoBookEvent.startRead
+        ? _chapters
+        : current.chapters;
+    if (chapters.isEmpty) return;
+    final selected = (index ?? _index).clamp(0, chapters.length - 1);
+    final message = await script.dispatch(
+      event,
+      title: current.title,
+      author: current.shelfItem?.author ?? '',
+      chapterTitle: chapters[selected].title,
+      chapterIndex: selected,
+    );
+    if (message != null &&
+        event != LegadoBookEvent.endRead &&
+        mounted &&
+        widget.bookId == current.bookId) {
+      _showMessage('书源提示：$message');
+    }
+  }
+
   Future<void> _showClassicMore() async {
     if (_moreChapterReady != null) return;
     _pauseAutoTurn();
@@ -835,6 +863,9 @@ extension _ReaderPageNavigation on _ReaderPageState {
                     canDetails: _canOpenReaderDetails,
                     canRefreshChapter: _canRefreshCurrentOnlineChapter,
                     canSwitchSource: widget.onSwitchBookSource != null,
+                    hasSourceButton:
+                        LegadoLocalScript.forBook(widget.bookId)?.hasButton ??
+                        false,
                     refreshingChapter: _refreshingCurrentChapter,
                   ),
                 ),
@@ -881,6 +912,10 @@ extension _ReaderPageNavigation on _ReaderPageState {
         await _refreshCurrentOnlineChapter();
       case 'switch-source':
         await _switchBookSource();
+      case 'source-button':
+        await _legadoBookEvent(LegadoBookEvent.clickCustomButton);
+      case 'long-source-button':
+        await _legadoBookEvent(LegadoBookEvent.longClickCustomButton);
     }
   }
 

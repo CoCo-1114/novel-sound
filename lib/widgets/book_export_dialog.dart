@@ -240,7 +240,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
   BookExportRangeMode _rangeMode = BookExportRangeMode.all;
   TxtEncoding _encoding = TxtEncoding.utf8;
   TxtExportBody _body = TxtExportBody.original;
-  bool _showTxtAdvanced = false;
+  bool _showAdvanced = false;
 
   final _startController = TextEditingController(text: '1');
   final _endController = TextEditingController(text: '1');
@@ -656,10 +656,8 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                     ),
                   ],
                 ),
-                if (_format == BookExportFormat.txt) ...[
-                  const SizedBox(height: 8),
-                  _buildTxtAdvancedOptions(palette, accentFill),
-                ],
+                const SizedBox(height: 8),
+                _buildAdvancedOptions(palette),
                 const SizedBox(height: 18),
                 _sectionTitle(
                   widget.media.isEmpty ? '章节范围' : '小说章节范围',
@@ -875,7 +873,8 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
     ),
   );
 
-  Widget _buildTxtAdvancedOptions(HomePalette palette, Color accentFill) {
+  Widget _buildAdvancedOptions(HomePalette palette) {
+    final isTxt = _format == BookExportFormat.txt;
     final encodingLabel = switch (_encoding) {
       TxtEncoding.utf8 => 'UTF-8',
       TxtEncoding.utf8Bom => 'UTF-8 BOM',
@@ -893,21 +892,25 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
       child: Column(
         children: [
           InkWell(
-            key: const Key('export_txt_advanced_toggle'),
+            key: isTxt
+                ? const Key('export_txt_advanced_toggle')
+                : const Key('export_epub_advanced_toggle'),
             borderRadius: BorderRadius.circular(12),
-            onTap: () => setState(() => _showTxtAdvanced = !_showTxtAdvanced),
+            onTap: () => setState(() => _showAdvanced = !_showAdvanced),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      'TXT 编码与正文：$encodingLabel · $bodyLabel',
+                      isTxt
+                          ? 'TXT 编码与正文：$encodingLabel · $bodyLabel'
+                          : 'EPUB 正文：$bodyLabel',
                       style: TextStyle(fontSize: 12.5, color: palette.ink),
                     ),
                   ),
                   Icon(
-                    _showTxtAdvanced
+                    _showAdvanced
                         ? LucideIcons.chevron_up
                         : LucideIcons.chevron_down,
                     size: 16,
@@ -917,38 +920,40 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
               ),
             ),
           ),
-          if (_showTxtAdvanced) ...[
+          if (_showAdvanced) ...[
             Divider(height: 1, color: palette.line),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    '编码格式',
-                    style: TextStyle(fontSize: 12, color: palette.muted),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final option in const [
-                        (TxtEncoding.utf8, 'UTF-8'),
-                        (TxtEncoding.utf8Bom, 'UTF-8 BOM'),
-                        (TxtEncoding.gbk, 'GBK'),
-                        (TxtEncoding.utf16Le, 'UTF-16 LE'),
-                        (TxtEncoding.utf16Be, 'UTF-16 BE'),
-                      ])
-                        ChoiceChip(
-                          label: Text(option.$2),
-                          selected: _encoding == option.$1,
-                          onSelected: (_) =>
-                              setState(() => _encoding = option.$1),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
+                  if (isTxt) ...[
+                    Text(
+                      '编码格式',
+                      style: TextStyle(fontSize: 12, color: palette.muted),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final option in const [
+                          (TxtEncoding.utf8, 'UTF-8'),
+                          (TxtEncoding.utf8Bom, 'UTF-8 BOM'),
+                          (TxtEncoding.gbk, 'GBK'),
+                          (TxtEncoding.utf16Le, 'UTF-16 LE'),
+                          (TxtEncoding.utf16Be, 'UTF-16 BE'),
+                        ])
+                          ChoiceChip(
+                            label: Text(option.$2),
+                            selected: _encoding == option.$1,
+                            onSelected: (_) =>
+                                setState(() => _encoding = option.$1),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   Text(
                     '正文内容',
                     style: TextStyle(fontSize: 12, color: palette.muted),

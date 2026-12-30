@@ -7,6 +7,7 @@ import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
 import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/detail/detail_reviews_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_ideas_sheet.dart';
@@ -239,5 +240,50 @@ void main() {
     expect(service.requests, [null, '3', '3']);
     expect(find.text('书评 3-0'), findsOneWidget);
     expect(find.text('书评 1-9'), findsOneWidget);
+  });
+
+  testWidgets('书评打开后删除书源，翻页、重试和重新打开均不执行旧规则', (tester) async {
+    final store = LegadoSourceStore.instance;
+    store.resetForTest();
+    addTearDown(store.resetForTest);
+    await store.upsertAll([_source]);
+    final service = _ReviewsService();
+    addTearDown(service.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoBookDetailPage(
+          source: _source,
+          book: _book,
+          service: service,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final reviews = find.byKey(const Key('legado_detail_reviews'));
+    await tester.tap(reviews);
+    await tester.pumpAndSettle();
+    expect(service.requests, [null]);
+    await store.remove(_source.sourceId);
+    final list = find.descendant(
+      of: find.byType(DetailReviewsSheet),
+      matching: find.byType(ListView),
+    );
+    await tester.drag(list, const Offset(0, -1500));
+    await tester.pumpAndSettle();
+    expect(service.requests, [null]);
+    expect(find.text('书评 1-9'), findsOneWidget);
+    final retry = find.text('加载失败，点击重试');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(service.requests, [null]);
+    expect(find.text('书评 1-9'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(reviews);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('detail_reviews_state')), findsOneWidget);
+    expect(service.requests, [null]);
+    expect(tester.takeException(), isNull);
   });
 }

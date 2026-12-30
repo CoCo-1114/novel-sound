@@ -62,6 +62,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
   LegadoSourcePreview? _preview;
   String? _origin;
   List<LegadoImportRow> _rows = const [];
+  int _nonTextCount = 0;
   final _byStatus = <_ImportStatus, List<LegadoImportRow>>{};
   _ImportStatus? _filter;
   bool _keepName = true;
@@ -112,6 +113,7 @@ class _PreviewSheetState extends State<_PreviewSheet> {
         _preview = result;
         _rows = rows;
         for (final row in rows) {
+          if (!row.incoming.isTextSource) _nonTextCount++;
           (_byStatus[_ImportStatus.of(row)] ??= []).add(row);
           if (row.selectedByDefault) _selected.add(row.incoming.bookSourceUrl);
         }
@@ -291,6 +293,10 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                               '新增 $added · 更新 $updates · 跳过 ${preview.skipped}',
                               style: theme.textTheme.titleSmall,
                             ),
+                            if (_nonTextCount > 0)
+                              Text(
+                                '其中 $_nonTextCount 个非文本书源仅供管理和导出，无法用于小说搜索或阅读。',
+                              ),
                             if (hasLocal)
                               const Text('按地址匹配，默认只勾选新增或更新时间较新的书源。'),
                             for (final reason in preview.skippedReasons.entries)
@@ -368,6 +374,13 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                         final source = row.incoming;
                         final url = source.bookSourceUrl;
                         final local = row.local;
+                        final subtitle = [
+                          if (!source.isTextSource) source.managementLabel,
+                          if (local != null &&
+                              local.bookSourceName != source.bookSourceName)
+                            '本地：${local.bookSourceName}',
+                          url,
+                        ];
                         return CheckboxListTile(
                           key: ValueKey('preview-$url'),
                           controlAffinity: ListTileControlAffinity.leading,
@@ -378,12 +391,8 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                             overflow: TextOverflow.ellipsis,
                           ),
                           subtitle: Text(
-                            local != null &&
-                                    local.bookSourceName !=
-                                        source.bookSourceName
-                                ? '本地：${local.bookSourceName}\n$url'
-                                : url,
-                            maxLines: 2,
+                            subtitle.join('\n'),
+                            maxLines: source.isTextSource ? 2 : 3,
                             overflow: TextOverflow.ellipsis,
                           ),
                           secondary: Text(

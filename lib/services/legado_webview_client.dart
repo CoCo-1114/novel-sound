@@ -118,11 +118,21 @@ class LegadoWebViewClient {
   LegadoWebViewClient._();
 
   static const MethodChannel _channel = MethodChannel('fqapp/legado_webview');
+  static int _nextRequestId = 0;
 
   /// Test hook allowing unit tests to verify WebView routing, cookie isolation,
   /// and desktop degradation without requiring a device platform channel.
   @visibleForTesting
   static LegadoWebViewHandler? debugHandler;
+
+  /// Override only the native renderer. The normal HTTP transport, session
+  /// checks, redirects and cancellation are still exercised in this mode.
+  @visibleForTesting
+  static MethodChannel? debugNativeChannel;
+
+  /// Native WebViews render the response to a POST. A custom handler owns
+  /// the whole request, including any form submission.
+  static bool get requiresPostDocument => debugHandler == null;
 
   /// Hosts belonging to the built-in Fanqie account login flow. Legado WebView
   /// fetch strictly refuses to read, write, or clear cookies for these hosts.
@@ -136,9 +146,10 @@ class LegadoWebViewClient {
   ];
 
   static bool isProtectedHost(String urlOrHost) {
-    final host = (Uri.tryParse(urlOrHost)?.host ?? urlOrHost)
-        .trim()
-        .toLowerCase();
+    final uri = Uri.tryParse(urlOrHost.trim());
+    final host = (uri?.hasAuthority == true ? uri!.host : urlOrHost.trim())
+        .toLowerCase()
+        .replaceFirst(RegExp(r'\.+$'), '');
     if (host.isEmpty) return false;
     for (final suffix in _protectedHostSuffixes) {
       if (host == suffix || host.endsWith('.$suffix')) return true;
@@ -149,6 +160,51 @@ class LegadoWebViewClient {
   static bool get isNativeSupportedPlatform =>
       !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
+  static Future<String?> defaultUserAgent() async {
+    if (!isNativeSupportedPlatform && debugNativeChannel == null) return null;
+    try {
+      final ua = await (debugNativeChannel ?? _channel).invokeMethod<String>(
+        'defaultUserAgent',
+      );
+      return ua == null || ua.trim().isEmpty ? null : ua;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (error) {
+      debugPrint('无法读取 WebView 用户代理，${error.code}');
+      return null;
+    }
+  }
+
+  /// Refuse a background or unsupported request before submitting its POST.
+  static void checkAvailable(LegadoBookSource source, String url) {
+    final probe = LegadoBackgroundProbe.current;
+    if (probe != null) {
+      // Keep the probe invalidated even when a nested script catches this.
+      probe._requiresInteraction = true;
+      probe.check();
+    }
+    if (debugHandler != null) return;
+    if (!isNativeSupportedPlatform && debugNativeChannel == null) {
+      throw LegadoWebViewUnavailableException(
+        '当前桌面端（${Platform.operatingSystem}）未提供原生 WebView 抓取环境，'
+        '无法执行「${source.bookSourceName}」的 WebView 渲染/人机验证（已明确降级，未伪装成功）。',
+      );
+    }
+    if (isProtectedHost(url)) {
+      throw const LegadoWebViewUnavailableException('书源 WebView 不能访问应用账号所在的站点');
+    }
+  }
+
+  static Future<void> _cancelNative(MethodChannel channel, int id) async {
+    try {
+      await channel.invokeMethod<void>('cancel', {'requestId': id});
+    } on PlatformException catch (error) {
+      debugPrint('取消书源 WebView 失败，${error.code}');
+    } on MissingPluginException {
+      // The host may already have been detached.
+    }
+  }
+
   static Future<LegadoWebViewResult> fetch({
     required LegadoBookSource source,
     BackendRequest? request,
@@ -158,6 +214,8 @@ class LegadoWebViewClient {
     String? body,
     String? js,
     String? sourceRegex,
+    bool matchNavigation = false,
+    Duration? timeout,
     int webViewDelayTime = 0,
     String? title,
     Map<String, String> headers = const {},
@@ -170,26 +228,25 @@ class LegadoWebViewClient {
 
     // A native WebView may outlive the originating search. Stop waiting and
     // discard its late cookies even when the platform cannot close the view.
-    Future<T> waitForPage<T>(Future<T> page) => request == null
-        ? page
-        : Future.any([
-            page,
-            request.whenCancelled.then<T>(
-              (_) => throw http.RequestAbortedException(),
-            ),
-          ]);
+    Future<T> waitForPage<T>(Future<T> page) {
+      final pending = request == null
+          ? page
+          : Future.any<T>([
+              page,
+              request.whenCancelled.then<T>(
+                (_) => throw http.RequestAbortedException(),
+              ),
+            ]);
+      final limit =
+          timeout ?? (interactive ? null : const Duration(seconds: 60));
+      return limit == null ? pending : pending.timeout(limit);
+    }
 
     checkCancelled();
-    final probe = LegadoBackgroundProbe.current;
-    if (probe != null) {
-      // Some optional JS rules catch platform errors. Keep this probe
-      // invalidated so its partial directory cannot be committed later.
-      probe._requiresInteraction = true;
-      probe.check();
-    }
     final activeStore = store ?? LegadoSourceStore.instance;
     final version = activeStore.sessionVersion(source.sourceKey);
     final targetUrl = (url ?? '').trim();
+    checkAvailable(source, targetUrl);
     final useSourceState =
         source.enabledCookieJar &&
         source.sharesOrigin(Uri.tryParse(targetUrl)) &&
@@ -221,33 +278,39 @@ class LegadoWebViewClient {
         ),
       );
     } else {
-      if (!isNativeSupportedPlatform) {
-        throw LegadoWebViewUnavailableException(
-          '当前桌面端（${Platform.operatingSystem}）未提供原生 WebView 抓取环境，'
-          '无法执行「${source.bookSourceName}」的 WebView 渲染/人机验证（已明确降级，未伪装成功）。',
+      if (method.toUpperCase() == 'POST' && html == null) {
+        throw const LegadoWebViewUnavailableException(
+          'WebView POST 缺少待渲染的响应页面',
         );
       }
+      final channel = debugNativeChannel ?? _channel;
+      final id = ++_nextRequestId;
       try {
         // Legado webJs accepts both a final JS expression and a function body.
         final evaluate = scriptForEvaluation(js);
         final raw = await waitForPage(
-          _channel.invokeMapMethod<String, dynamic>('fetch', {
+          channel.invokeMapMethod<String, dynamic>('fetch', {
+            'requestId': id,
             'sourceName': source.bookSourceName,
             'sourceUrl': source.bookSourceUrl,
             'sourceKey': source.sourceKey,
             'url': targetUrl,
             'html': html ?? '',
+            'loadHtml': html != null,
             'method': method.toUpperCase(),
-            'body': body ?? '',
             'js': evaluate,
             'sourceRegex': sourceRegex ?? '',
+            'matchNavigation': matchNavigation,
             'webViewDelayTime': webViewDelayTime.clamp(0, 30000),
             'title': (title != null && title.trim().isNotEmpty)
                 ? title.trim()
                 : '${source.bookSourceName} · WebView',
             'headers': headers,
+            'allowCookies': useSourceState,
             'initialCookie': initialCookie,
             'interactive': interactive,
+            'timeoutMs':
+                timeout?.inMilliseconds ?? (interactive ? null : 60000),
           }),
         );
         if (raw == null) {
@@ -256,14 +319,25 @@ class LegadoWebViewClient {
             cancelled: true,
           );
         }
+        final renderedUrl = (raw['url'] ?? '').toString();
         result = LegadoWebViewResult(
-          url: (raw['url'] ?? targetUrl).toString(),
+          url:
+              renderedUrl.isEmpty ||
+                  (html != null && renderedUrl == 'about:blank')
+              ? targetUrl
+              : renderedUrl,
           html: (raw['html'] ?? '').toString(),
           cookieHeader: (raw['cookie'] ?? '').toString(),
           jsResult: (raw['jsResult'] ?? '').toString(),
           overrideUrl: (raw['overrideUrl'] ?? '').toString(),
           statusCode: (raw['statusCode'] as num?)?.toInt() ?? 200,
         );
+      } on TimeoutException {
+        unawaited(_cancelNative(channel, id));
+        rethrow;
+      } on http.RequestAbortedException {
+        unawaited(_cancelNative(channel, id));
+        rethrow;
       } on MissingPluginException {
         throw LegadoWebViewUnavailableException(
           '当前平台未注册原生 WebView 抓取通道（fqapp/legado_webview），已明确降级。',

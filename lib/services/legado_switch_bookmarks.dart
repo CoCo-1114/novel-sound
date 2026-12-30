@@ -118,7 +118,7 @@ Future<({ReaderMarkMoves moves, int retained})> planLegadoBookmarks({
       target = match == sampleIndex
           ? ReaderSourceText(
               chapter.title,
-              ChapterContent.fromPlainText(sample),
+              ChapterContent.fromCacheText(sample),
             )
           : await _cachedText(to, newId, chapter.title);
       if (target != null) {

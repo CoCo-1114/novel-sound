@@ -18,6 +18,7 @@ Future<String> illustrationDiagnostics({
   required bool heifBridge,
   required BaseCacheManager? cache,
   String? resizedKey,
+  String? cacheKey,
 }) async {
   final stage = timedOut
       ? '等待首帧超时'
@@ -50,7 +51,7 @@ Future<String> illustrationDiagnostics({
   final cacheLines = cache == null
       ? ['缓存：由图片提供器管理']
       : await Future.wait([
-          _cacheEntry(cache, url, '原图缓存'),
+          _cacheEntry(cache, cacheKey ?? url, '原图缓存'),
           if (resizedKey != null) _cacheEntry(cache, resizedKey, '缩放缓存'),
         ]);
   return [

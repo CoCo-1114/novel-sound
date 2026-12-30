@@ -377,7 +377,7 @@ class AggregatedNovelSearchService {
 
   static Future<List<LegadoBookSource>> _loadLegadoSources() async {
     await LegadoSourceStore.instance.init();
-    return LegadoSourceStore.instance.enabledSources;
+    return LegadoSourceStore.instance.searchableSources;
   }
 
   static Future<Map<String, dynamic>> _defaultCancellableShuqiSearch(
@@ -554,9 +554,7 @@ class AggregatedNovelSearchService {
     }
     for (final source in legadoSources.where(
       (source) =>
-          source.enabled &&
-          source.bookSourceType == 0 &&
-          source.supportsSearch &&
+          source.canSearchNovels &&
           selected(NovelSearchProvider.legado, source.sourceId) &&
           (includeLegado == null || includeLegado(source)),
     )) {

@@ -31,10 +31,18 @@ class ReaderIllustrationBookScope extends InheritedWidget {
   const ReaderIllustrationBookScope({
     super.key,
     required this.bookId,
+    this.offlineOnly = false,
     required super.child,
   });
 
   final String bookId;
+  final bool offlineOnly;
+
+  static bool offlineOnlyOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<ReaderIllustrationBookScope>()
+          ?.offlineOnly ??
+      false;
 
   static String? bookIdOf(BuildContext context) => context
       .dependOnInheritedWidgetOfExactType<ReaderIllustrationBookScope>()
@@ -42,7 +50,7 @@ class ReaderIllustrationBookScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(ReaderIllustrationBookScope oldWidget) =>
-      oldWidget.bookId != bookId;
+      oldWidget.bookId != bookId || oldWidget.offlineOnly != offlineOnly;
 }
 
 class ReaderIllustration extends StatefulWidget {
@@ -51,6 +59,10 @@ class ReaderIllustration extends StatefulWidget {
   /// Siblings of the tapped thumbnail, scoped to one visible attachment group.
   final ({List<ChapterImage> images, int index})? gallery;
   final ReaderImageProviderFactory? providerFactory;
+
+  /// A custom decoder backed by an original in [PosterCache]. It must stay
+  /// active when retrying a corrupt offline copy, including in fullscreen.
+  final ReaderImageProviderFactory? networkProviderFactory;
   final String? bookId;
 
   /// Overrides the ordinary image cache for isolated tests.
@@ -94,6 +106,7 @@ class ReaderIllustration extends StatefulWidget {
     required this.image,
     this.gallery,
     this.providerFactory,
+    this.networkProviderFactory,
     this.bookId,
     this.cacheManager,
     this.onRetryProviderFailure,
@@ -247,7 +260,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
     setState(() => _saving = true);
     String? message;
     try {
-      final saved = await _effectiveSaver.saveUrl(widget.image.url);
+      final saved = await _effectiveSaver.saveChapterImage(widget.image);
       message = CommentImageSaver.feedbackMessage(saved);
     } on ImageSaveException catch (error) {
       if (!error.cancelled) {
@@ -323,7 +336,9 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
 
   ImageProvider<Object> _createProvider() {
     final base =
-        widget.providerFactory?.call(widget.image) ?? _defaultProvider();
+        widget.providerFactory?.call(widget.image) ??
+        widget.networkProviderFactory?.call(widget.image) ??
+        _defaultProvider();
     // 墨水屏：包一层灰度抖动处理，彩色插图不再靠屏幕自己量化。
     if (einkModeNotifier.value) return EinkImageProvider(base);
     return base;
@@ -342,6 +357,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
   /// as an ordinary one.
   bool get _usesHeifBridge =>
       widget.providerFactory == null &&
+      widget.networkProviderFactory == null &&
       _fileUri == null &&
       !_isEpubResource &&
       widget.allowHeifBridge &&
@@ -361,6 +377,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
 
   bool get _usesOrdinaryCache =>
       widget.providerFactory == null &&
+      widget.networkProviderFactory == null &&
       _fileUri == null &&
       !_isEpubResource &&
       !_usesHeifBridge;
@@ -370,7 +387,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
 
   // Keep in sync with ImageCacheManager.getImageFile in flutter_cache_manager.
   String get _ordinaryResizedKey =>
-      'resized_w${_decodeWidth}_h${_decodeHeight}_${widget.image.url}';
+      'resized_w${_decodeWidth}_h${_decodeHeight}_${widget.image.cacheKey}';
 
   ImageProvider<Object> _defaultProvider() {
     final url = widget.image.url;
@@ -390,14 +407,23 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
       );
     }
     if (widget.allowHeifBridge && shouldUseHeifBridge(url)) {
+      final image = widget.image;
       return HeifIllustrationProvider(
-        url,
+        image.cacheKey,
+        loader: image.referer == null
+            ? null
+            : (_) => loadCachedIllustrationBytes(
+                url,
+                cache: PosterCacheHeifCache.chapter(image),
+              ),
         maxWidth: _decodeWidth,
         maxHeight: _decodeHeight,
       );
     }
     return CachedNetworkImageProvider(
       url,
+      headers: widget.image.requestHeaders,
+      cacheKey: widget.image.cacheKey,
       maxWidth: _decodeWidth,
       maxHeight: _decodeHeight,
       // 与海报共用 PosterCache（2000 对象 / 256MiB）：默认的
@@ -409,8 +435,9 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
   @override
   void didUpdateWidget(covariant ReaderIllustration oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.image.url != widget.image.url ||
+    if (oldWidget.image.cacheKey != widget.image.cacheKey ||
         oldWidget.providerFactory != widget.providerFactory ||
+        oldWidget.networkProviderFactory != widget.networkProviderFactory ||
         oldWidget.bookId != widget.bookId ||
         oldWidget.cacheManager != widget.cacheManager ||
         oldWidget.allowHeifBridge != widget.allowHeifBridge ||
@@ -430,7 +457,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
     // re-downloading would only spend traffic to fail the same way. Reading the
     // cached file again still picks up a system that has since gained the
     // decoder, so the retry stays useful.
-    final url = widget.image.url;
+    final key = widget.image.cacheKey;
     final attempt = _attempt;
     // Match the Image dimensions below; EinkImageKey includes configuration.size.
     final configuration = createLocalImageConfiguration(
@@ -439,17 +466,19 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
     );
     setState(() => _retrying = true);
     try {
-      // Injected providers own their own source; the original code left their
-      // cache alone and so does this.
+      // An offline provider owns its copy. A network transform reads the
+      // original file directly and never creates an ordinary resized entry.
       await Future.wait<void>([
         if (_permanentFailure == null) ...[
           if (widget.providerFactory == null) ...[
-            if (_usesHeifBridge)
-              PosterCache.instance.removeFile(url)
+            if (widget.networkProviderFactory != null)
+              _ordinaryCache.removeFile(key)
+            else if (_usesHeifBridge)
+              PosterCache.instance.removeFile(key)
             else if (_usesOrdinaryCache) ...[
               // The ordinary provider checks the sized entry first, then the
               // original. Both keys belong to the cache passed to the provider.
-              _ordinaryCache.removeFile(url),
+              _ordinaryCache.removeFile(key),
               _ordinaryCache.removeFile(_ordinaryResizedKey),
             ],
           ] else if (widget.onRetryProviderFailure != null)
@@ -489,6 +518,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
     try {
       final report = await illustrationDiagnostics(
         url: widget.image.url,
+        cacheKey: widget.image.cacheKey,
         error: error,
         timedOut: timedOut,
         attempt: _attempt + 1,
@@ -523,6 +553,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
           image: widget.image,
           gallery: gallery,
           providerFactory: widget.providerFactory,
+          networkProviderFactory: widget.networkProviderFactory,
           bookId: _resourceBookId,
           cacheManager: widget.cacheManager,
           allowHeifBridge: widget.allowHeifBridge,
@@ -641,6 +672,7 @@ class _IllustrationFullscreenPage extends StatefulWidget {
     required this.image,
     required this.gallery,
     required this.providerFactory,
+    required this.networkProviderFactory,
     required this.bookId,
     required this.cacheManager,
     required this.allowHeifBridge,
@@ -653,6 +685,7 @@ class _IllustrationFullscreenPage extends StatefulWidget {
   final ChapterImage image;
   final ({List<ChapterImage> images, int index})? gallery;
   final ReaderImageProviderFactory? providerFactory;
+  final ReaderImageProviderFactory? networkProviderFactory;
   final String? bookId;
   final PosterCache? cacheManager;
   final bool allowHeifBridge;
@@ -728,7 +761,7 @@ class _IllustrationFullscreenPageState
     setState(() => _saving = true);
     String? message;
     try {
-      final saved = await _effectiveSaver.saveUrl(_image.url);
+      final saved = await _effectiveSaver.saveChapterImage(_image);
       message = CommentImageSaver.feedbackMessage(saved);
     } on ImageSaveException catch (error) {
       if (!error.cancelled) {
@@ -938,6 +971,7 @@ class _IllustrationFullscreenPageState
       key: ValueKey(index),
       image: widget.gallery?.images[index] ?? widget.image,
       providerFactory: _providerFactory,
+      networkProviderFactory: widget.networkProviderFactory,
       bookId: widget.bookId,
       cacheManager: widget.cacheManager,
       allowFullscreen: false,

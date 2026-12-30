@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show ImageByteFormat;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
@@ -47,22 +49,24 @@ class ResumeCard extends StatefulWidget {
 }
 
 class _ResumeCardState extends State<ResumeCard> {
+  static const _coverWidth = 36.0;
   Future<Color?>? _coverColor;
   static final _colors = <String, Future<Color?>>{};
   String? _source;
 
   void _updateColor(bool disabled) {
-    final source = widget.style == ResumeStyle.tinted && !disabled
-        ? ShelfCoverImage.tintSource(context, widget.now.item)
+    final artwork = widget.style == ResumeStyle.tinted && !disabled
+        ? ShelfCoverImage.tintArtwork(context, widget.now.item, _coverWidth)
         : null;
+    final source = artwork?.decoded?.url ?? artwork?.source;
     if (source == _source) return;
     _source = source;
     _coverColor = source == null || source.isEmpty
         ? null
-        : _cachedColor(source);
+        : _cachedColor(source, artwork?.decoded);
   }
 
-  Future<Color?> _cachedColor(String cover) {
+  Future<Color?> _cachedColor(String cover, ImageProvider? decoded) {
     final existing = _colors.remove(cover);
     if (existing != null) {
       _colors[cover] = existing;
@@ -71,7 +75,7 @@ class _ResumeCardState extends State<ResumeCard> {
     if (_colors.length >= 32) _colors.remove(_colors.keys.first);
     // Share in-flight work, but allow a later visit to retry after a
     // temporary download failure or a change in network policy.
-    final pending = _colors[cover] = _loadColor(cover);
+    final pending = _colors[cover] = _loadColor(cover, decoded);
     pending.then((color) {
       if (color == null && identical(_colors[cover], pending)) {
         _colors.remove(cover);
@@ -80,9 +84,40 @@ class _ResumeCardState extends State<ResumeCard> {
     return pending;
   }
 
-  Future<Color?> _loadColor(String cover) async {
+  // Read the same decoded frame as ShelfCoverImage. Do not download or
+  // execute the source's image rule twice just to derive the card color.
+  Future<Color?> _frameColor(ImageProvider provider) async {
+    final stream = provider.resolve(createLocalImageConfiguration(context));
+    final frame = Completer<ImageInfo>();
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (info, _) {
+        stream.removeListener(listener);
+        frame.complete(info);
+      },
+      onError: (error, stack) {
+        stream.removeListener(listener);
+        frame.completeError(error, stack);
+      },
+    );
+    stream.addListener(listener);
+    final info = await frame.future;
+    try {
+      final bytes = await info.image.toByteData(
+        format: ImageByteFormat.rawRgba,
+      );
+      return bytes == null
+          ? null
+          : AudioPageTheme.dominantFromRgba(bytes.buffer.asUint8List());
+    } finally {
+      info.dispose();
+    }
+  }
+
+  Future<Color?> _loadColor(String cover, ImageProvider? decoded) async {
     if (cover.trim().isEmpty) return null;
     try {
+      if (decoded != null) return await _frameColor(decoded);
       if (isRemoteCover(cover)) return await fetchCoverDominant(cover);
       // Local artwork may be a missing file, SVG or imported document.
       if (!RegExp(
@@ -222,7 +257,9 @@ class _ResumeCardState extends State<ResumeCard> {
     return LayoutBuilder(
       builder: (context, constraints) {
         // AnimatedPositioned can still be at bookmark width on expansion.
-        if (constraints.maxWidth < 180) return Center(child: _cover(36, 48));
+        if (constraints.maxWidth < 180) {
+          return Center(child: _cover(_coverWidth, 48));
+        }
         final compact =
             constraints.maxWidth < 280 ||
             MediaQuery.textScalerOf(context).scale(13) > 19;
@@ -238,7 +275,7 @@ class _ResumeCardState extends State<ResumeCard> {
               ),
               child: Row(
                 children: [
-                  _cover(capsule ? 25 : 36, capsule ? 32 : 48),
+                  _cover(capsule ? 25 : _coverWidth, capsule ? 32 : 48),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(

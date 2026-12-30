@@ -247,6 +247,14 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     );
     if (!mounted || action == null) return;
     switch (action) {
+      case ShelfQuickAction.details:
+        await LegadoReaderBridge.openFromShelfOrHistory(
+          context,
+          entry.item,
+          detailsOnly: true,
+          connectivity: widget.connectivity,
+          cache: widget.cacheStore,
+        );
       case ShelfQuickAction.pinToggle:
         await _togglePinSingle(entry);
       case ShelfQuickAction.editInfo:

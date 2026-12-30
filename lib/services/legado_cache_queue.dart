@@ -10,7 +10,6 @@ import '../models/media_item.dart';
 import 'app_log.dart';
 import 'chapter_cache_store.dart';
 import 'chapter_download.dart';
-import 'chapter_text_formatter.dart';
 import 'legado_book_service.dart';
 import 'legado_http_client.dart';
 import 'legado_reader_bridge.dart';
@@ -28,13 +27,15 @@ bool canSkipLegadoFetchError(Object error) => switch (error) {
   _ => false,
 };
 
-/// Only the scoped book id and the original, ordered chapter ids are journaled.
+/// Journal chapter IDs and image opt-in. Once text is complete, only the
+/// original count and chapters awaiting an explicit image retry are needed.
 /// Reuse the existing book, catalogue and source stores. No rules, headers,
 /// chapter bodies or expiring request URLs are copied into the queue.
 class LegadoCacheQueue {
   static final instance = LegadoCacheQueue();
   static const _name = 'legado_pending_downloads_v1';
   final _tracked = <String, ChapterDownload>{};
+  final _imageReports = Expando<ChapterDownloadState>();
   final unavailable = ValueNotifier<bool>(false);
   Box<dynamic>? _box;
   Future<void> _writes = Future.value();
@@ -55,7 +56,12 @@ class LegadoCacheQueue {
     WholeBookDownload.changes.addListener(_changed);
     for (final id in box.keys.whereType<String>().toList()) {
       try {
-        final raw = box.get(id);
+        final entry = box.get(id);
+        final raw = entry is Map ? entry['chapters'] : entry;
+        final images = entry is Map && entry['illustrations'] == true;
+        final retry = entry is Map && images
+            ? entry['imageRetryBatchSize']
+            : null;
         if (raw is! List || raw.isEmpty || raw.any((v) => v is! String)) {
           await box.delete(id);
           continue;
@@ -77,6 +83,21 @@ class LegadoCacheQueue {
           continue;
         }
         final ids = await store.cachedChapterIds(id);
+        int? retrySize;
+        if (retry != null) {
+          if (retry is! int || retry < targets.length) {
+            await box.delete(id);
+            continue;
+          }
+          retrySize = retry;
+          // Clearing a cached chapter must not turn a picture retry into
+          // a new text request for that chapter.
+          targets.removeWhere((c) => !ids.contains(c.itemId));
+          if (targets.isEmpty) {
+            await box.delete(id);
+            continue;
+          }
+        }
         final load = _RestoredTextLoader(
           id,
           service ?? LegadoBookService.instance,
@@ -87,9 +108,14 @@ class LegadoCacheQueue {
           targets: targets,
           cachedCount: targets.where((c) => ids.contains(c.itemId)).length,
           loader: load.call,
+          includeIllustrations: images,
+          imageRetryBatchSize: retrySize,
           canSkipFetchError: canSkipLegadoFetchError,
         );
-        if (task != null) _tracked[id] = task;
+        if (task != null) {
+          _tracked[id] = task;
+          if (retrySize != null) _imageReports[task] = task.value;
+        }
       } catch (error, stack) {
         AppLog.w('cache', '无法恢复书源缓存任务', error: error, stack: stack);
       }
@@ -102,15 +128,36 @@ class LegadoCacheQueue {
     if (identical(task, _tracked[id])) return;
     _tracked[id] = task;
     final ids = [for (final c in targets) c.itemId];
-    _write((box) => box.put(id, ids));
+    final entry = task.includeIllustrations
+        ? {'chapters': ids, 'illustrations': true}
+        : ids;
+    _write((box) => box.put(id, entry));
   }
 
   void _changed() {
     _tracked.removeWhere((id, task) {
+      final state = task.value;
       if (identical(WholeBookDownload.taskForBook(id), task) &&
-          !task.value.isCompleted &&
-          !task.value.cancelled) {
-        return false;
+          !state.cancelled) {
+        if (!state.isCompleted) return false;
+        if (task.includeIllustrations &&
+            state.missingIllustrationChapters.isNotEmpty) {
+          // Changes are shared by all books. Write this report only once,
+          // even when another download publishes every chapter separately.
+          if (!identical(_imageReports[task], state)) {
+            _imageReports[task] = state;
+            _write(
+              (box) => box.put(id, {
+                'chapters': [
+                  for (final c in state.missingIllustrationChapters) c.itemId,
+                ],
+                'illustrations': true,
+                'imageRetryBatchSize': state.total,
+              }),
+            );
+          }
+          return false;
+        }
       }
       _write((box) => box.delete(id));
       return true;
@@ -147,8 +194,9 @@ class _RestoredTextLoader {
   final String id;
   final LegadoBookService service;
   LegadoBookItem? _book;
-  Future<LegadoReaderCatalogue>? _directory;
+  Future<(LegadoBookItem, LegadoReaderCatalogue)>? _directory;
   LegadoBookSource? _source;
+  int? _login;
 
   Future<String> call(Chapter chapter) async {
     final book = _book ??= await LegadoReaderBridge.loadRememberedBook(id);
@@ -162,31 +210,29 @@ class _RestoredTextLoader {
     LegadoReaderCatalogue.requireEnabled(source);
     return LegadoBookService.withSession(source, () async {
       LegadoReaderCatalogue.requireEnabled(source);
-      if (!identical(_source, source)) {
+      final login = service.directoryLogin(source);
+      if (!identical(_source, source) || login != _login) {
         _directory = null;
         _source = source;
+        _login = login;
       }
-      final pending = _directory ??= () async {
-        if (source.needsBookInitialization) {
-          await service.bookInfo(source, book);
-        }
-        return LegadoReaderCatalogue(await service.toc(source, book));
-      }();
-      final LegadoReaderCatalogue catalogue;
+      final pending = _directory ??= LegadoReaderCatalogue.resolve(
+        source,
+        book,
+        service,
+      );
+      final (LegadoBookItem, LegadoReaderCatalogue) resolved;
       try {
-        catalogue = await pending;
+        resolved = await pending;
       } catch (_) {
         if (identical(pending, _directory)) _directory = null;
         rethrow;
       }
+      final (detail, catalogue) = resolved;
       if (catalogue.chapterFor(chapter.itemId) == null) {
         throw StateError('目录已变化，请在书籍详情重新选择章节');
       }
-      final text = await catalogue.load(source, book, chapter, service);
-      return ChapterContent.fromPlainText(
-        text,
-        illustrationsChecked: true,
-      ).toCacheText();
+      return catalogue.load(source, detail, chapter, service, forCache: true);
     });
   }
 }

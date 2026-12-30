@@ -158,6 +158,30 @@ void main() {
   });
 
   group('HeifIllustrationProvider', () {
+    testWidgets('native HEIF decode skips the Windows bridge', (tester) async {
+      await tester.runAsync(() async {
+        var bridgeCalls = 0;
+        const url = 'https://example.test/transformed';
+        final provider = HeifIllustrationProvider(
+          url,
+          allowHeifBridge: false,
+          loader: (_) async => heifHeader(['heic']),
+          decoder: (_, _, _) async {
+            bridgeCalls++;
+            return _solidPng;
+          },
+        );
+        expect(provider, isNot(const HeifIllustrationProvider(url)));
+        // A header without any pixels is invalid for the engine. The stub
+        // bridge would have returned a decodable PNG if called by mistake.
+        await expectLater(
+          _resolve(provider),
+          throwsA(isNot(isA<ReaderImageFailure>())),
+        );
+        expect(bridgeCalls, 0);
+      });
+    });
+
     testWidgets('decodes HEIF through the injected decoder', (tester) async {
       await tester.runAsync(() async {
         var decodeCalls = 0;

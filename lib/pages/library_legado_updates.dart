@@ -17,9 +17,11 @@ class _LegadoUpdateReport extends ChangeNotifier {
     if (running) return '书源查更 $checked/$total';
     final count = results.values.fold<int>(0, (n, row) => n + row.added.length);
     final failed = failures.length;
+    final changed = results.values.where((row) => row.notice != null).length;
     return [
       '已查 ${results.length} 本',
       '新增 $count 章',
+      if (changed > 0) '目录变动 $changed 本',
       if (failed > 0) '失败 $failed 本',
     ].join(' · ');
   }
@@ -306,7 +308,7 @@ class _LegadoUpdateSheetState extends State<_LegadoUpdateSheet> {
       final rows = report.results.values.toList();
       final ready = [
         for (final row in rows)
-          if (row.added.isNotEmpty && !_queued.contains(row.item.id)) row,
+          if (row.canCacheAdded && !_queued.contains(row.item.id)) row,
       ];
       return SafeArea(
         top: false,
@@ -395,8 +397,13 @@ class _LegadoUpdateSheetState extends State<_LegadoUpdateSheet> {
           Text(error, style: TextStyle(color: theme.colorScheme.error))
         else ...[
           Text('最新章节 · ${row.latest}'),
-          if (row.added.isEmpty)
+          if (row.latestTag.isNotEmpty) Text(row.latestTag),
+          if (row.notice case final notice?)
+            Text(notice)
+          else if (row.added.isEmpty)
             Text(row.baselineMissing ? '已记录当前目录，下次查更可比较新增章节' : '暂无新增'),
+          if (!row.canCacheAdded && row.added.isNotEmpty)
+            Text('已确认新增 ${row.added.length} 章'),
         ],
         if (_errors[item.id] case final message?)
           Text(message, style: TextStyle(color: theme.colorScheme.error)),
@@ -406,7 +413,7 @@ class _LegadoUpdateSheetState extends State<_LegadoUpdateSheet> {
             icon: const Icon(Icons.swap_horiz),
             label: const Text('换源'),
           )
-        else if (row.added.isNotEmpty)
+        else if (row.canCacheAdded)
           TextButton.icon(
             onPressed: enabled && !queued ? () => _start([row]) : null,
             icon: Icon(queued ? Icons.check : Icons.download_outlined),

@@ -8,6 +8,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:http/http.dart' as http;
 
 import 'app_log.dart';
+import 'chapter_content_blocks.dart';
 import 'desktop_platform.dart';
 import 'platform_channel.dart';
 import 'poster_cache.dart';
@@ -326,20 +327,27 @@ class CommentImageSaver {
     }
   }
 
-  Future<Uint8List> _fetchRawBytes(Uri uri, String url) async {
+  Future<Uint8List> _fetchRawBytes(Uri uri, ChapterImage image) async {
+    final url = image.url;
     if (bytesLoader != null) {
       return bytesLoader!(url).timeout(fetchTimeout);
     }
 
     // 1. Prefer cached original full-resolution bytes (preserves GIF/WebP animation).
-    final cachedOriginal = await _tryReadCacheKey(url);
+    final key = image.cacheKey;
+    final headers = image.requestHeaders;
+    final cachedOriginal = await _tryReadCacheKey(key);
     if (cachedOriginal != null) return cachedOriginal;
 
     // 2. Fetch through PosterCache so the original stays cached for reuse.
     Object? lastError;
     StackTrace? lastStack;
     try {
-      final file = await _cache.getSingleFile(url).timeout(fetchTimeout);
+      final file =
+          await (headers == null
+                  ? _cache.getSingleFile(url)
+                  : _cache.getSingleFile(url, key: key, headers: headers))
+              .timeout(fetchTimeout);
       final bytes = await file.readAsBytes();
       if (bytes.isNotEmpty) return bytes;
     } on TimeoutException {
@@ -360,7 +368,9 @@ class CommentImageSaver {
     final ownedClient = httpClient == null;
     final client = httpClient ?? http.Client();
     try {
-      final response = await client.get(uri).timeout(fetchTimeout);
+      final response = await client
+          .get(uri, headers: headers)
+          .timeout(fetchTimeout);
       if (response.statusCode >= 200 &&
           response.statusCode < 300 &&
           response.bodyBytes.isNotEmpty) {
@@ -389,8 +399,8 @@ class CommentImageSaver {
     // 4. Offline last-resort fallback: if the CDN signature expired after the
     //    image was already decoded into PosterCache's resized slots, salvage it.
     for (final fallbackKey in [
-      'resized_w2048_h4096_$url',
-      'resized_w480_h600_$url',
+      'resized_w2048_h4096_$key',
+      'resized_w480_h600_$key',
     ]) {
       final fallbackBytes = await _tryReadCacheKey(fallbackKey);
       if (fallbackBytes != null) return fallbackBytes;
@@ -399,7 +409,11 @@ class CommentImageSaver {
     Error.throwWithStackTrace(lastError, lastStack ?? StackTrace.current);
   }
 
-  Future<SavedImageResult> saveUrl(String url) async {
+  Future<SavedImageResult> saveUrl(String url) =>
+      saveChapterImage(ChapterImage(url: url));
+
+  Future<SavedImageResult> saveChapterImage(ChapterImage image) async {
+    final url = image.url;
     final uri = Uri.tryParse(url);
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
       throw const ImageSaveException('图片地址无效，无法保存');
@@ -407,7 +421,7 @@ class CommentImageSaver {
 
     final Uint8List bytes;
     try {
-      bytes = await _fetchRawBytes(uri, url);
+      bytes = await _fetchRawBytes(uri, image);
     } on TimeoutException {
       throw const ImageSaveException('下载图片超时，请稍后重试');
     } on Object catch (error, stack) {
@@ -428,7 +442,7 @@ class CommentImageSaver {
     }
 
     final fileName = buildCommentImageFileName(
-      url: url,
+      url: image.cacheKey,
       format: format,
       now: _clock(),
     );

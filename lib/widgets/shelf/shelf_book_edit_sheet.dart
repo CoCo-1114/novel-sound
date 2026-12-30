@@ -16,6 +16,7 @@ import 'shelf_design.dart';
 import 'shelf_legado_actions.dart';
 
 enum ShelfQuickAction {
+  details,
   pinToggle,
   editInfo,
   switchSource,
@@ -81,6 +82,14 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
                 ),
               ),
             const Divider(height: 1),
+            if (community)
+              ListTile(
+                key: const Key('shelf-quick-details'),
+                leading: const Icon(LucideIcons.book_open),
+                title: const Text('书籍详情'),
+                onTap: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.details),
+              ),
             ListTile(
               key: const Key('shelf-quick-pin'),
               leading: Icon(pinned ? LucideIcons.pin_off : LucideIcons.pin),
@@ -177,6 +186,7 @@ Future<ShelfCoverDraft?> showShelfCoverEditor(
   required MediaItem item,
   required ShelfRecord? saved,
   ShelfCoverDraft? draft,
+  Future<ShelfCoverDraft?> Function(BuildContext)? browseCovers,
 }) => showModalBottomSheet<ShelfCoverDraft>(
   context: context,
   isScrollControlled: true,
@@ -186,6 +196,7 @@ Future<ShelfCoverDraft?> showShelfCoverEditor(
     coverStore: ShelfCoverStore.instance,
     sourceCover: item.cover,
     draft: draft,
+    browseCovers: browseCovers,
   ),
 );
 
@@ -268,12 +279,14 @@ class _ShelfBookEditSheet extends StatefulWidget {
     required this.coverStore,
     this.sourceCover,
     this.draft,
+    this.browseCovers,
   });
 
   final ShelfRecord record;
   final ShelfCoverStore coverStore;
   final String? sourceCover;
   final ShelfCoverDraft? draft;
+  final Future<ShelfCoverDraft?> Function(BuildContext)? browseCovers;
   bool get coverOnly => sourceCover != null;
 
   @override
@@ -334,20 +347,29 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
     super.dispose();
   }
 
-  Future<void> _pickCover() async {
+  Future<void> _pickCover({bool browse = false}) async {
     if (_pickingCover) return;
     setState(() {
       _pickingCover = true;
       _error = null;
     });
     try {
-      final picked = await widget.coverStore.pickNormalizedCover();
+      final ShelfCoverDraft? picked;
+      if (browse) {
+        picked = await widget.browseCovers!(context);
+      } else {
+        final image = await widget.coverStore.pickNormalizedCover();
+        picked = image == null
+            ? null
+            : ShelfCoverDraft.image(image.bytes, image.extension);
+      }
       if (!mounted || picked == null) return;
+      final selection = picked;
       setState(() {
-        _pickedCoverBytes = picked.bytes;
-        _pickedCoverExtension = picked.extension;
+        _pickedCoverBytes = selection.picked?.bytes;
+        _pickedCoverExtension = selection.picked?.extension;
         _coverCleared = false;
-        _cover.text = '本地图片（已选择）';
+        _cover.text = selection.picked == null ? selection.link : '本地图片（已选择）';
       });
     } catch (error) {
       if (mounted) {
@@ -552,9 +574,17 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
                                 icon: const Icon(LucideIcons.image, size: 15),
                                 label: Text(_pickingCover ? '选取中…' : '本地封面'),
                               ),
+                              if (widget.browseCovers != null)
+                                OutlinedButton(
+                                  key: const Key('book-edit-browse-covers'),
+                                  onPressed: _pickingCover
+                                      ? null
+                                      : () => _pickCover(browse: true),
+                                  child: const Text('同书封面与相册'),
+                                ),
                               TextButton(
                                 key: const Key('book-edit-clear-cover'),
-                                onPressed: _clearCover,
+                                onPressed: _pickingCover ? null : _clearCover,
                                 child: const Text('恢复默认'),
                               ),
                             ],

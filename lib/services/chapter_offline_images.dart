@@ -21,8 +21,7 @@ class ChapterOfflineImages {
   static String _digest(String value) =>
       sha256.convert(utf8.encode(value)).toString();
 
-  static String _key(String bookId, String chapterId, String url) {
-    var identity = url;
+  static String _identity(String url) {
     try {
       final uri = Uri.parse(url);
       // A refreshed chapter may have a new signed URL for the same image.
@@ -30,13 +29,18 @@ class ChapterOfflineImages {
       final params = Map<String, List<String>>.of(uri.queryParametersAll)
         ..remove('x-expires')
         ..remove('x-signature');
-      identity = uri
-          .removeFragment()
-          .replace(queryParameters: params)
-          .toString();
+      return uri.removeFragment().replace(queryParameters: params).toString();
     } on FormatException {
       // Exact matching still works for a legacy URL that cannot be normalized.
+      return url;
     }
+  }
+
+  static bool sameResource(String a, String b) =>
+      a == b || _identity(a) == _identity(b);
+
+  static String _key(String bookId, String chapterId, String url) {
+    final identity = _identity(url);
     return '${_digest(bookId)}:${_digest(jsonEncode([chapterId, identity]))}';
   }
 

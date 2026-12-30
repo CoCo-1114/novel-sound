@@ -47,7 +47,11 @@ List<MediaItem> immersivePicks(
   return [...items.where(matches), ...items.where((item) => !matches(item))];
 }
 
-typedef SourcePoster = ({MediaItem item, VoidCallback open});
+typedef SourcePoster = ({
+  MediaItem item,
+  VoidCallback open,
+  VoidCallback? details,
+});
 
 class WindowsHongguoHome extends ConsumerStatefulWidget {
   const WindowsHongguoHome({
@@ -88,7 +92,7 @@ class WindowsHongguoHome extends ConsumerStatefulWidget {
 class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
   bool _initialLoading = true;
   bool _sourceFailed = false;
-  Map<MediaItem, VoidCallback> _posters = {};
+  Map<MediaItem, SourcePoster> _posters = {};
 
   Future<void> _loadSource() async {
     final loader = widget.loadPosters;
@@ -98,7 +102,7 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
       final posters = await loader();
       if (!mounted) return;
       setState(() {
-        _posters = {for (final poster in posters) poster.item: poster.open};
+        _posters = {for (final poster in posters) poster.item: poster};
         _sourceFailed = false;
       });
     } catch (_) {
@@ -498,6 +502,7 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
       );
     }
     final item = items[index];
+    final poster = _posters[item];
     return Semantics(
       button: true,
       label: '打开${item.title}',
@@ -518,7 +523,7 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
           clipBehavior: Clip.antiAlias,
           color: const Color(0xff24242c),
           child: InkWell(
-            onTap: _posters[item] ?? () => widget.onOpen(item),
+            onTap: poster?.open ?? () => widget.onOpen(item),
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -532,6 +537,20 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                     ),
                   ),
                 ),
+                if (poster?.details case final details?)
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: IconButton.filled(
+                      tooltip: '查看详情',
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.black54,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: details,
+                      icon: const Icon(LucideIcons.info, size: 18),
+                    ),
+                  ),
                 Positioned(
                   left: 12,
                   right: 10,

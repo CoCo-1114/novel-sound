@@ -89,6 +89,100 @@ void main() {
     LegadoWebViewClient.debugHandler = null;
   });
 
+  test('connect 和 ajax 的表单同站跳转转为 GET，保留最终地址和响应状态', () async {
+    final seen = <String>[];
+    final base = await _serve((request, body) {
+      seen.add('${request.method} ${request.uri} $body');
+      if (request.uri.path == '/search') {
+        _redirect(request, int.parse(request.uri.query), '/result');
+      } else {
+        request.response.statusCode = 404;
+        request.response.write('end');
+      }
+    });
+    final service = _bookService();
+    final ctx = LegadoJsContext(source: _source(base), baseUrl: base);
+    for (final code in [301, 302, 303]) {
+      seen.clear();
+      final value = await service.jsEngine.eval('''
+        var url='/search?$code,{"method":"POST","body":"q=book"}';
+        var r=java.connect(url);
+        var second=java.ajax(url);
+        [r.code(),r.raw().request().url(),r.body(),second].join("|");
+      ''', ctx);
+      expect(value, '404|$base/result|end|end');
+      expect(seen, [
+        for (var i = 0; i < 2; i++) ...[
+          'POST /search?$code q=book',
+          'GET /result ',
+        ],
+      ]);
+    }
+  });
+
+  test('脚本 get、post 和 head 直接读取原始跳转，变量 get 保持同步', () async {
+    final seen = <String>[];
+    final base = await _serve((request, body) {
+      seen.add('${request.method} ${request.uri} $body');
+      if (request.uri.path == '/search') _redirect(request, 303, '/result');
+    });
+    final ctx = LegadoJsContext(source: _source(base), baseUrl: base);
+    final value = await _bookService().jsEngine.eval('''
+      java.put("name","local");
+      var g=java.get("/search",{});
+      var p=java.post("/search","q=book",{});
+      var h=java.head("/search",{});
+      if (g.headers().get("LOCATION") !== "/result" || Object.keys(g.headers()).includes("get")) throw Error("headers");
+      if (g.headers().get("missing") !== null || g.header("missing") !== "") throw Error("missing");
+      [g.code(),p.code(),h.code(),p.header("Location"),java.get("name"),g.statusCode()].join("|");
+    ''', ctx);
+    expect(value, '303|303|303|/result|local|303');
+    expect(seen, ['GET /search ', 'POST /search q=book', 'HEAD /search ']);
+  });
+
+  test('双参数 get 保留请求 URL 选项和响应脚本', () async {
+    final seen = <String>[];
+    final base = await _serve((request, body) {
+      seen.add('${request.method} ${request.uri}');
+      request.response.write('{"value":"ok"}');
+    });
+    final ctx = LegadoJsContext(source: _source(base), baseUrl: base);
+    final value = await _bookService().jsEngine.eval(r"""
+      const options = {js:'result.replace(/old$/, "new")',bodyJs:"JSON.parse(result).value"};
+      java.get('/old,' + JSON.stringify(options),{}).body()
+    """, ctx);
+    expect(value, 'ok');
+    expect(seen, ['GET /new']);
+  });
+
+  test('connect 脚本的 POST 不跨站跳转、不重放 307 或 308', () async {
+    final seen = <String>[];
+    final other = await _serve((request, body) {
+      seen.add('other');
+    });
+    final base = await _serve((request, body) {
+      seen.add('${request.method} ${request.uri} $body');
+      _redirect(request, int.parse(request.uri.query), '$other/result');
+    });
+    final engine = _bookService().jsEngine;
+    for (final code in [302, 307, 308]) {
+      final value = engine.eval('''
+        java.connect('/send?$code,{"method":"POST","body":"q=test"}').code()
+      ''', LegadoJsContext(source: _source(base), baseUrl: base));
+      if (code == 302) {
+        await expectLater(
+          value,
+          throwsA(predicate((e) => e.toString().contains('跨站跳转'))),
+        );
+      } else {
+        expect(await value, code);
+      }
+    }
+    expect(seen, [
+      for (final code in [302, 307, 308]) 'POST /send?$code q=test',
+    ]);
+  });
+
   test('搜索 403 明确提示拒绝访问，同一书源 JS 可继续读取原始状态和正文', () async {
     final base = await _serve((request, _) {
       request.response.statusCode = 403;

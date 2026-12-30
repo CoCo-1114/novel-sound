@@ -973,7 +973,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         if (await scope.cache.hasOfflineIllustrations(
           scope.bookId,
           scope.chapterId,
-          content.images.map((image) => image.url),
+          content.images.map((image) => image.cacheKey),
         )) {
           return;
         }

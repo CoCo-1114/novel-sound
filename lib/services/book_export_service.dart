@@ -18,6 +18,7 @@ import 'chapter_text_formatter.dart';
 import 'export_directory_preferences.dart';
 import 'imported_book_store.dart';
 import 'legado_book_service.dart';
+import 'legado_local_script.dart';
 import 'legado_reader_bridge.dart';
 import 'legado_reader_catalogue.dart';
 import 'legado_source_store.dart';
@@ -329,6 +330,7 @@ class BookExportCatalog {
     this.localCoverExtension,
     this.localCoverLoader,
     this.imageLoader,
+    this.chapterImageLoader,
   });
 
   final String readerId;
@@ -348,6 +350,7 @@ class BookExportCatalog {
   final String? localCoverExtension;
   final Future<BookExportCover?> Function()? localCoverLoader;
   final Future<Uint8List?> Function(String chapterId, String url)? imageLoader;
+  final EpubChapterImageLoader? chapterImageLoader;
 
   int get cachedCount => isLocal
       ? chapters.length
@@ -507,17 +510,16 @@ class BookExportSourceResolver {
         }
         LegadoReaderCatalogue.requireEnabled(src);
         if (catalogue == null) throw StateError('无法读取书源目录');
-        final entry = catalogue.chapterFor(chapter.itemId);
-        if (entry == null) throw StateError('未找到章节地址');
-        final content = await LegadoBookService.withSession(src, () {
-          LegadoReaderCatalogue.requireEnabled(src);
-          return LegadoBookService.instance.content(src, book, entry);
-        });
-        final text = content.paragraphs.isNotEmpty
-            ? content.paragraphs.join('\n')
-            : content.rawText;
-        if (text.trim().isEmpty) throw StateError('章节正文为空');
-        return text;
+        return LegadoBookService.withSession(
+          src,
+          () => catalogue.load(
+            src,
+            book,
+            chapter,
+            LegadoBookService.instance,
+            forCache: true,
+          ),
+        );
       }
 
       if (shuqiId != null) {
@@ -597,6 +599,23 @@ class BookExportSourceResolver {
       return fetched;
     }
 
+    Future<Uint8List?> loadImage(String chapterId, ChapterImage image) async {
+      // Only an explicit illustration download may fetch image bytes. The
+      // offline key isolates origins, while decode scripts need the real URL.
+      final bytes = await cache.offlineIllustration(
+        readerId,
+        chapterId,
+        image.cacheKey,
+      );
+      if (bytes == null || !LegadoReaderBridge.isLegadoItem(item)) {
+        return bytes;
+      }
+      final script = LegadoLocalScript.forBook(
+        readerId,
+      )?.image(image.url, cover: false);
+      return script == null ? bytes : await script.displayBytes(bytes);
+    }
+
     return BookExportCatalog(
       readerId: readerId,
       title: title,
@@ -608,7 +627,8 @@ class BookExportSourceResolver {
       offlineFallback: offlineFallback,
       chapterLoader: loadChapter,
       imageLoader: (chapterId, url) =>
-          cache.offlineIllustration(readerId, chapterId, url),
+          loadImage(chapterId, ChapterImage(url: url)),
+      chapterImageLoader: loadImage,
     );
   }
 
@@ -968,6 +988,7 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
     }
     return _runEpub(
       catalog: catalog,
+      body: txtOptions.body,
       chapters: selection.chapters,
       chapterNumbers: selection.chapterNumbers,
       fileName: fileName,
@@ -975,6 +996,28 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
       request: request,
       cancelSignal: cancelSignal,
     );
+  }
+
+  Future<ChapterContent> _readingBody(
+    BookExportCatalog catalog,
+    Chapter chapter,
+    String rawText,
+  ) async {
+    final injected = readingBodyTransformer;
+    if (injected != null) return injected(chapter, rawText);
+    await TextReplacementStore.instance.load();
+    final result = await TextReplacementEngine.instance.transform(
+      source: ChapterContent.fromCacheText(rawText),
+      chapterTitle: chapter.title,
+      snapshot: TextReplacementStore.instance.snapshot,
+      context: bookReplacementContext(
+        bookId: catalog.readerId,
+        bookTitle: catalog.title,
+        bookAuthor: catalog.author,
+      ),
+    );
+    if (result.error case final err?) throw StateError(err);
+    return result.content;
   }
 
   Future<BookExportResult> _runTxt({
@@ -993,23 +1036,8 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
     final exporter = BookTxtExport(
       directoryLoader: (_) async => chapters,
       chapterLoader: (chapter) => catalog.chapterLoader(chapter, request),
-      readingBodyTransformer: (chapter, rawText) async {
-        final injected = readingBodyTransformer;
-        if (injected != null) return injected(chapter, rawText);
-        await TextReplacementStore.instance.load();
-        final source = ChapterContent.fromCacheText(rawText);
-        final result = await TextReplacementEngine.instance.transform(
-          source: source,
-          chapterTitle: chapter.title,
-          snapshot: TextReplacementStore.instance.snapshot,
-          context: bookReplacementContext(
-            bookId: catalog.readerId,
-            bookTitle: catalog.title,
-          ),
-        );
-        if (result.error case final err?) throw StateError(err);
-        return result.content;
-      },
+      readingBodyTransformer: (chapter, rawText) =>
+          _readingBody(catalog, chapter, rawText),
       sink: capturingSink,
       timeout: timeout,
     );
@@ -1067,6 +1095,7 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
 
   Future<BookExportResult> _runEpub({
     required BookExportCatalog catalog,
+    required TxtExportBody body,
     required List<Chapter> chapters,
     required List<int> chapterNumbers,
     required String fileName,
@@ -1194,11 +1223,18 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
         author: catalog.author,
         directoryLoader: (_) async => chapters,
         chapterLoader: (chapter) => catalog.chapterLoader(chapter, request),
+        readingBodyTransformer: body == TxtExportBody.reading
+            ? (chapter, rawText) => _readingBody(catalog, chapter, rawText)
+            : null,
         sourceResources: sourceResources,
         localArchiveLoader: catalog.localArchiveLoader,
         coverBytes: coverBytes,
         coverExtension: coverExtension,
         imageLoader: catalog.imageLoader,
+        chapterImageLoader: catalog.chapterImageLoader,
+        requireCompleteImagePages: LegadoReaderBridge.isLegadoBookId(
+          catalog.readerId,
+        ),
         fileNameOverride: fileName,
         chapterNumbers: chapterNumbers,
       );

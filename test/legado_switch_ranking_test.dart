@@ -207,6 +207,208 @@ void main() {
     expect(await LegadoCandidates.scores(original), isEmpty);
   });
 
+  test('旧署名候选和评分按同名同作者恢复，更新后不复活旧评分', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final old = _book(0).copyWith(name: '山河 作者：林一', author: '作 者：林一 著');
+    final other = _book(1).copyWith(name: '山河 林一 著', author: '作者：林一');
+    final current = old.copyWith(name: '山河', author: '林一');
+    final wrong = current.copyWith(author: '林二');
+    const key = '["山河作者林一","作者:林一著"]';
+    await prefs.setString(
+      'legado.switch.candidates.v1',
+      jsonEncode({
+        key: [
+          for (final book in [old, other, wrong])
+            {
+              'source': book.sourceUrl,
+              'url': book.bookUrl,
+              'name': book.name,
+              'author': book.author,
+            },
+        ],
+      }),
+    );
+    await prefs.setString(
+      'legado.switch.ratings.v1.$key',
+      jsonEncode({other.sourceUrl: 1}),
+    );
+    expect((await LegadoCandidates.load(current)).map((book) => book.bookUrl), [
+      current.bookUrl,
+      other.bookUrl,
+    ]);
+    expect(await LegadoCandidates.scores(old), {other.sourceUrl: 1});
+    expect(await LegadoCandidates.scores(current), {other.sourceUrl: 1});
+    expect(await LegadoCandidates.load(wrong), isEmpty);
+    expect(await LegadoCandidates.scores(wrong), isEmpty);
+    await LegadoCandidates.save(current, [other]);
+    expect(await LegadoCandidates.scores(other), {other.sourceUrl: 1});
+    await LegadoCandidates.rate(current, other.sourceUrl, 0);
+    expect(await LegadoCandidates.scores(old), isEmpty);
+    expect(await LegadoCandidates.load(old), hasLength(2));
+  });
+
+  test('旧署名多组候选优先规范组并去重，完整刷新才清理已核实旧组', () async {
+    final prefs = await SharedPreferences.getInstance();
+    const pref = 'legado.switch.candidates.v1';
+    const canonical = '["山河","林一"]';
+    const legacy = '["山河作者林一","林一"]';
+    const another = '["山河林一著","林一"]';
+    const damaged = '["山河","林二"]';
+    final a = _book(0).copyWith(name: '山河', author: '林一');
+    final b = _book(1).copyWith(name: '山河', author: '林一');
+    final c = _book(2).copyWith(name: '山河 作者：林一', author: '林一');
+    final d = _book(3).copyWith(name: '山河 林一 著', author: '林一');
+    Map<String, String> row(LegadoBookItem book) => {
+      'source': book.sourceUrl,
+      'url': book.bookUrl,
+      'name': book.name,
+      'author': book.author,
+      'last': book.lastChapter,
+    };
+    Map<String, dynamic> cache() =>
+        jsonDecode(prefs.getString(pref)!) as Map<String, dynamic>;
+    await prefs.setString(
+      pref,
+      jsonEncode({
+        legacy: [row(c), row(b.copyWith(name: c.name, lastChapter: '旧章'))],
+        another: [row(d), row(c.copyWith(name: d.name))],
+        damaged: [row(c)],
+        canonical: [row(a), row(b)],
+      }),
+    );
+    final all = [a, b, c, d].map((item) => item.scopedBookId);
+    final loaded = await LegadoCandidates.load(c);
+    expect(loaded.map((item) => item.scopedBookId), all);
+    expect(loaded[1].lastChapter, b.lastChapter);
+    await LegadoCandidates.save(a, [b]);
+    expect(cache().keys, containsAll([canonical, legacy, another, damaged]));
+    expect(cache()[canonical], hasLength(4));
+    expect(
+      (await LegadoCandidates.load(d)).map((item) => item.scopedBookId),
+      all,
+    );
+    await LegadoCandidates.save(a, [b], replace: true);
+    expect(cache().keys, unorderedEquals([canonical, damaged]));
+    expect(cache()[damaged], [row(c)]);
+    expect((await LegadoCandidates.load(c)).map((item) => item.scopedBookId), [
+      a.scopedBookId,
+      b.scopedBookId,
+    ]);
+  });
+
+  test('旧评分键去掉空格后撞上另一笔名，保留已确认属于另一作者的评分', () async {
+    final old = _book(0).copyWith(name: '山河', author: '林一 著');
+    final other = _book(1).copyWith(name: '山河', author: '林一著');
+    await LegadoCandidates.rate(other, other.sourceUrl, 1);
+    // A single-edition work has no cached candidate group.
+    expect(await LegadoCandidates.load(other), isEmpty);
+    expect(await LegadoCandidates.scores(old), isEmpty);
+    await LegadoCandidates.save(other, [
+      _book(2).copyWith(name: '山河', author: '林一著'),
+    ]);
+    expect(await LegadoCandidates.load(other), hasLength(2));
+    expect(await LegadoCandidates.scores(old), isEmpty);
+    await LegadoCandidates.save(old, [
+      _book(3).copyWith(name: '山河', author: '林一'),
+    ], replace: true);
+    await LegadoCandidates.rate(old, old.sourceUrl, -1);
+    expect(await LegadoCandidates.scores(other), {other.sourceUrl: 1});
+    expect(await LegadoCandidates.scores(old), {old.sourceUrl: -1});
+    expect((await LegadoCandidates.load(other)).map((b) => b.author), [
+      '林一著',
+      '林一著',
+    ]);
+  });
+
+  test('新笔名命中另一作者的已存旧键时，两组评分和候选均保持独立', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final old = _book(0).copyWith(name: '山河', author: '林一 著');
+    final other = _book(1).copyWith(name: '山河', author: '林一著');
+    const key = '["山河","林一著"]';
+    await prefs.setString(
+      'legado.switch.candidates.v1',
+      jsonEncode({
+        key: [
+          for (final b in [old, _book(2)])
+            {
+              'name': old.name,
+              'author': old.author,
+              'source': b.sourceUrl,
+              'url': b.bookUrl,
+            },
+        ],
+      }),
+    );
+    await prefs.setString(
+      'legado.switch.ratings.v1.$key',
+      jsonEncode({old.sourceUrl: 1}),
+    );
+    expect(await LegadoCandidates.scores(other), isEmpty);
+    await LegadoCandidates.rate(other, other.sourceUrl, -1);
+    await LegadoCandidates.save(other, [
+      _book(3).copyWith(name: other.name, author: other.author),
+    ]);
+    expect(await LegadoCandidates.load(old), hasLength(2));
+    expect(await LegadoCandidates.scores(old), {old.sourceUrl: 1});
+    await LegadoCandidates.save(old, [
+      _book(2).copyWith(name: old.name, author: '林一'),
+    ], replace: true);
+    expect(await LegadoCandidates.scores(other), {other.sourceUrl: -1});
+    expect(await LegadoCandidates.scores(old), {old.sourceUrl: 1});
+    expect(await LegadoCandidates.load(other), hasLength(2));
+  });
+
+  test('旧署名候选键与首行不符时不迁移其他作品的评分', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final old = _book(0).copyWith(name: '山河 作者：林一', author: '林一');
+    final current = old.copyWith(name: '山河');
+    final other = current.copyWith(author: '林二');
+    const key = '["山河","林二"]';
+    await prefs.setString(
+      'legado.switch.candidates.v1',
+      jsonEncode({
+        key: [
+          {'name': old.name, 'author': old.author},
+        ],
+      }),
+    );
+    await LegadoCandidates.rate(other, old.sourceUrl, 1);
+    expect(await LegadoCandidates.scores(current), isEmpty);
+    await LegadoCandidates.rate(current, old.sourceUrl, -1);
+    expect(await LegadoCandidates.scores(other), {old.sourceUrl: 1});
+  });
+
+  testWidgets('旧署名书籍换源时按净书名查询并保留已核实的其他版本', (tester) async {
+    final old = _book(0).copyWith(name: '山河 作者：林一', author: '作者：林一');
+    final clean = _book(1).copyWith(name: '山河', author: '林一');
+    final queries = <String>[];
+    final search = AggregatedNovelSearchService(
+      legadoCatalogLoader: () async => [_sources[1]],
+      legadoSearchLoader: (source, query) async {
+        queries.add(query);
+        return [clean];
+      },
+    );
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final closed = showLegadoSwitchSheet(
+      tester.element(find.byType(Scaffold)),
+      source: _sources.first,
+      book: old,
+      service: service,
+      search: search,
+    );
+    await tester.pumpAndSettle();
+    expect(queries, ['山河']);
+    expect(find.text(clean.sourceName), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await closed;
+    expect((await LegadoCandidates.load(old)).map((book) => book.bookUrl), [
+      old.bookUrl,
+      clean.bookUrl,
+    ]);
+  });
+
   test('测速排序区分未测和实测，作者不明的候选始终单列在后', () {
     final a = _book(0);
     final b = _book(1);

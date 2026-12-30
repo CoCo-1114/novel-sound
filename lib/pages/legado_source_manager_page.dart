@@ -9,6 +9,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/app_popup_menu.dart';
+import '../widgets/detail/legado_file_download.dart';
 import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/expressive/expressive_status.dart';
@@ -18,6 +19,7 @@ import '../models/legado_book_source.dart';
 import '../services/legado_source_probe.dart';
 import '../widgets/legado_check_settings.dart';
 import 'legado_source_editor_page.dart';
+import 'legado_login_page.dart';
 import 'legado_source_debug_page.dart';
 import '../services/legado_source_io.dart';
 import '../services/legado_source_store.dart';
@@ -671,10 +673,10 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         ? (single == null ? _targets : [single])
         : _list.sources.where((s) => failedIds.contains(s.sourceId));
     final targets = scope
-        .where((s) => !quick || s.supportsSearch)
+        .where((s) => quick ? s.canSearchNovels : s.isTextSource)
         .toList(growable: false);
     if (targets.isEmpty) {
-      _snack(quick ? '选中范围内没有配置搜索的书源' : '没有可校验的书源');
+      _snack(quick ? '选中范围内没有已启用且可搜索的文本书源' : '没有可校验的文本书源');
       return;
     }
     FocusScope.of(context).unfocus();
@@ -1025,6 +1027,8 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           await _editRules(source: source);
         case 'duplicate':
           await _editRules(source: source, duplicate: true);
+        case 'download_file':
+          await showLegadoFileDownload(context, source: source);
         case 'debug':
           await Navigator.push<void>(
             context,
@@ -1047,6 +1051,14 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
           _showQrExportDialog(source);
         case 'copy':
           await _copy([source]);
+        case 'login':
+          final submitted = await Navigator.push<bool>(
+            context,
+            MaterialPageRoute(builder: (_) => LegadoLoginPage(source: source)),
+          );
+          if (mounted && submitted == true) {
+            _snack('已提交「${source.bookSourceName}」的登录设置');
+          }
         case 'clear_session':
           await _save(() async {
             await _store.clearSourceSession(source.sourceKey);
@@ -1065,30 +1077,39 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         value: 'duplicate',
         child: AppMenuLabel(Icons.copy_outlined, '复制书源'),
       ),
-      const PopupMenuItem(
-        value: 'debug',
-        child: AppMenuLabel(Icons.bug_report_outlined, '调试书源'),
-      ),
-      PopupMenuItem(
-        value: 'explore',
-        child: AppMenuLabel(
-          Icons.explore_outlined,
-          source.enabledExplore ? '关闭发现' : '开启发现',
+      if (source.isFileSource)
+        PopupMenuItem(
+          value: 'download_file',
+          enabled: source.enabled,
+          child: const AppMenuLabel(Icons.download_outlined, '下载电子书'),
         ),
-      ),
+      if (source.isTextSource) ...[
+        const PopupMenuItem(
+          value: 'debug',
+          child: AppMenuLabel(Icons.bug_report_outlined, '调试书源'),
+        ),
+        PopupMenuItem(
+          value: 'explore',
+          child: AppMenuLabel(
+            Icons.explore_outlined,
+            source.enabledExplore ? '关闭发现' : '开启发现',
+          ),
+        ),
+      ],
       const PopupMenuItem(
         value: 'details',
         child: AppMenuLabel(LucideIcons.info, '书源详情'),
       ),
-      if (source.supportsSearch)
+      if (source.canSearchNovels)
         const PopupMenuItem(
           value: 'quick',
           child: AppMenuLabel(LucideIcons.search, '快速校验搜索'),
         ),
-      const PopupMenuItem(
-        value: 'validate',
-        child: AppMenuLabel(LucideIcons.check, '按设置校验'),
-      ),
+      if (source.isTextSource)
+        const PopupMenuItem(
+          value: 'validate',
+          child: AppMenuLabel(LucideIcons.check, '按设置校验'),
+        ),
       const PopupMenuItem(
         value: 'qr',
         child: AppMenuLabel(LucideIcons.qr_code, '二维码分享'),
@@ -1097,6 +1118,11 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
         value: 'copy',
         child: AppMenuLabel(LucideIcons.copy, '复制 JSON'),
       ),
+      if (source.loginUrl.trim().isNotEmpty || source.loginUi.trim().isNotEmpty)
+        const PopupMenuItem(
+          value: 'login',
+          child: AppMenuLabel(Icons.login, '书源登录'),
+        ),
       const PopupMenuItem(
         value: 'clear_session',
         child: AppMenuLabel(
@@ -1448,9 +1474,12 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     final selected = _selection.contains(url);
     final host = Uri.tryParse(source.bookSourceUrl)?.host;
     final subtitle = [
+      if (!source.isTextSource) source.managementLabel,
       if (source.bookSourceGroup.isNotEmpty) source.bookSourceGroup,
-      if (source.bookSourceType != 0) source.typeLabel,
-      if (!source.enabledExplore && source.exploreUrl.isNotEmpty) '发现已关',
+      if (source.isTextSource &&
+          !source.enabledExplore &&
+          source.exploreUrl.isNotEmpty)
+        '发现已关',
       host == null || host.isEmpty ? source.bookSourceUrl : host,
     ].join(' · ');
     final shape = groupedRowShape(index, total);

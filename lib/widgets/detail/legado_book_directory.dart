@@ -46,6 +46,7 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
   int _cacheRequest = 0;
   bool _searching = false;
   bool _reverse = false;
+  bool _hasTags = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -102,8 +103,10 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
 
   void _indexChapters() {
     _readable.clear();
+    _hasTags = false;
     _Entry? volume;
     for (final (index, chapter) in widget.chapters.indexed) {
+      if (chapter.tag.isNotEmpty) _hasTags = true;
       if (chapter.isVolume) {
         volume = _Entry(index);
       } else {
@@ -149,7 +152,8 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
     }
   }
 
-  double get _rowHeight => 32 + MediaQuery.textScalerOf(context).scale(20);
+  double get _rowHeight =>
+      32 + MediaQuery.textScalerOf(context).scale(_hasTags ? 44 : 20);
 
   void _position({bool current = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -261,7 +265,9 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
           padding: const EdgeInsets.symmetric(horizontal: 16),
           alignment: Alignment.centerLeft,
           child: Text(
-            chapter.title,
+            chapter.tag.isEmpty
+                ? chapter.title
+                : '${chapter.title} · ${chapter.tag}',
             style: theme.textTheme.titleSmall,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -279,6 +285,9 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
           ? const Icon(Icons.menu_book, semanticLabel: '当前章节')
           : null,
       title: Text(chapter.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: chapter.tag.isEmpty
+          ? null
+          : Text(chapter.tag, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: _cached.contains(entry.id)
           ? const Icon(
               Icons.offline_pin_outlined,

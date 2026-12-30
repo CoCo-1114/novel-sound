@@ -99,6 +99,15 @@ const sourceEditorSections = <String, Map<String, String>>{
   },
 };
 
+/// Identifies a form control without parsing a localized validation message.
+class LegadoFieldError extends FormatException {
+  const LegadoFieldError(this.section, this.field, String message)
+    : super(message);
+
+  final String section;
+  final String field;
+}
+
 class LegadoSourceDraft {
   LegadoSourceDraft(Map<String, dynamic> original)
     : data = jsonDecode(jsonEncode(original)) as Map<String, dynamic>;
@@ -163,7 +172,17 @@ class LegadoSourceDraft {
   }
 
   factory LegadoSourceDraft.parse(String raw) {
-    final decoded = jsonDecode(raw);
+    // Dart decodes out-of-range exponents as infinity, which cannot be
+    // encoded again by the formatter or the source store.
+    final decoded = jsonDecode(
+      raw,
+      reviver: (key, value) {
+        if (value is num && !value.isFinite) {
+          throw const FormatException('JSON 数值超出可表示范围，请检查数字和指数');
+        }
+        return value;
+      },
+    );
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('请填写单个书源 JSON 对象');
     }
@@ -178,7 +197,11 @@ class LegadoSourceDraft {
       if (value != null && value is! String) throw FormatException('$key 应为文本');
       if (requireIdentity &&
           (value == null || (value as String).trim().isEmpty)) {
-        throw const FormatException('请填写书源名称和地址');
+        throw LegadoFieldError(
+          '基本',
+          key,
+          '请填写${sourceEditorSections['基本']![key]}',
+        );
       }
     }
     if (data.keys.any((key) => key.startsWith('_fq'))) {
@@ -186,7 +209,11 @@ class LegadoSourceDraft {
     }
     for (final key in numbers) {
       if (data[key] != null && data[key] is! int) {
-        throw FormatException('$key 应为整数');
+        throw LegadoFieldError(
+          '基本',
+          key,
+          '${sourceEditorSections['基本']![key]}应为整数',
+        );
       }
     }
     for (final key in switches) {
@@ -227,7 +254,7 @@ class LegadoSourceDraft {
 
   LegadoBookSource source() {
     validate();
-    return LegadoBookSource.tryFromJson(data)!;
+    return LegadoBookSource.fromJson(data);
   }
 
   String pretty() => const JsonEncoder.withIndent('  ').convert(data);

@@ -2,7 +2,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/legado_book_source.dart';
 import '../services/legado_source_editor.dart';
+import '../services/legado_source_probe.dart';
 import '../services/legado_source_store.dart';
+import '../widgets/expressive/expressive_feedback.dart';
+import '../widgets/home/home_design.dart';
+import '../widgets/legado_editor_fields.dart';
+import '../widgets/legado_editor_json.dart';
+import '../widgets/legado_editor_navigation.dart';
+import '../widgets/legado_source_manager_ui.dart';
+import '../widgets/settings/settings_widgets.dart';
 import 'legado_source_debug_page.dart';
 
 class LegadoSourceEditorPage extends StatefulWidget {
@@ -22,7 +30,12 @@ class _LegadoSourceEditorPageState extends State<LegadoSourceEditorPage> {
   final _json = TextEditingController();
   late LegadoSourceDraft _draft;
   String _section = '基本';
-  bool _raw = false;
+  final _fields = GlobalKey<LegadoEditorFieldsState>();
+  late final Map<String, dynamic> _initialData;
+  bool _edited = false;
+  bool _confirmingExit = false;
+  bool get _raw => _section == 'JSON';
+  int? _errorOffset;
   bool _saving = false;
   String? _error;
 
@@ -34,7 +47,7 @@ class _LegadoSourceEditorPageState extends State<LegadoSourceEditorPage> {
     final source =
         widget.source ??
         const LegadoBookSource(bookSourceName: '', bookSourceUrl: '');
-    _draft = LegadoSourceDraft(source.toJson());
+    _initialData = source.toJson();
     if (widget.duplicate) {
       final installed = LegadoSourceStore.instance.sources
           .map((s) => s.bookSourceUrl)
@@ -45,10 +58,11 @@ class _LegadoSourceEditorPageState extends State<LegadoSourceEditorPage> {
       while (installed.contains(address)) {
         address = '$base${++suffix}';
       }
-      _draft.data['bookSourceName'] =
+      _initialData['bookSourceName'] =
           '${source.bookSourceName} 副本${suffix == 1 ? '' : suffix}';
-      _draft.data['bookSourceUrl'] = address;
+      _initialData['bookSourceUrl'] = address;
     }
+    _draft = LegadoSourceDraft(_initialData);
   }
 
   @override
@@ -57,48 +71,161 @@ class _LegadoSourceEditorPageState extends State<LegadoSourceEditorPage> {
     super.dispose();
   }
 
-  String _message(Object error) {
-    if (error is FormatException) {
-      final offset = error.offset;
-      if (offset != null && error.source is String) {
-        final line = (error.source as String)
-            .substring(0, offset)
-            .split('\n')
-            .length;
-        return 'JSON 第 $line 行格式错误，${error.message}';
-      }
-      return error.message;
-    }
-    return error is StateError ? error.message : error.toString();
+  void _clearError() {
+    _error = null;
+    _errorOffset = null;
+  }
+
+  void _changed() {
+    if (_edited && _error == null) return;
+    setState(() {
+      _edited = true;
+      _clearError();
+    });
   }
 
   LegadoSourceDraft _read() =>
       _raw ? LegadoSourceDraft.parse(_json.text) : _draft;
 
-  void _toggleJson({bool formatOnly = false}) {
+  // Restoring a cleared field re-inserts the key at the end of its map.
+  // Key order and indentation are immaterial, list order is significant.
+  static bool _sameJson(Object? a, Object? b) {
+    if (a is Map && b is Map) {
+      return a.length == b.length &&
+          a.keys.every(
+            (key) => b.containsKey(key) && _sameJson(a[key], b[key]),
+          );
+    }
+    if (a is List && b is List) {
+      return a.length == b.length &&
+          a.asMap().entries.every(
+            (entry) => _sameJson(entry.value, b[entry.key]),
+          );
+    }
+    return a == b;
+  }
+
+  bool get _hasChanges {
+    if (!_edited) return false;
     try {
-      final next = _read();
-      if (formatOnly) next.validate();
-      if (!_raw || formatOnly) _json.text = next.pretty();
-      setState(() {
-        _draft = next;
-        _error = null;
-        if (!formatOnly) _raw = !_raw;
-      });
-      if (formatOnly) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('JSON 格式正确')));
-      }
-    } catch (error) {
-      setState(() => _error = _message(error));
+      return !_sameJson(_read().data, _initialData);
+    } on FormatException {
+      // An incomplete JSON edit is still a draft worth protecting.
+      return true;
     }
   }
+
+  Future<void> _confirmExit() async {
+    if (_saving || _confirmingExit) return;
+    _confirmingExit = true;
+    try {
+      final discard =
+          !_hasChanges ||
+          await showSettingsConfirmDialog(
+            context: context,
+            title: '放弃未保存的修改？',
+            message: '退出后，本次编辑的内容将丢失。',
+            cancelLabel: '继续编辑',
+            confirmLabel: '放弃修改',
+            destructive: true,
+            scrollable: true,
+          );
+      if (mounted && discard) Navigator.pop(context);
+    } finally {
+      _confirmingExit = false;
+    }
+  }
+
+  void _reveal(String section, String field) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _section == section) _fields.currentState?.reveal(field);
+    });
+  }
+
+  void _report(Object error) {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _saving = false;
+      _errorOffset = null;
+      if (error is FormatException) {
+        final offset = error.offset;
+        if (_raw && offset != null && error.source == _json.text) {
+          _errorOffset = offset;
+          final line =
+              '\n'.allMatches(_json.text.substring(0, offset)).length + 1;
+          final hint = switch (error.message) {
+            'Unexpected character' => '请检查此处的字符、引号或逗号',
+            'Unexpected end of input' => '内容不完整，请检查引号和括号是否成对',
+            'Unterminated string' => '字符串缺少结束引号',
+            'Unrecognized string escape' => '转义字符无效',
+            _ => error.message,
+          };
+          _error = 'JSON 第 $line 行格式错误，$hint';
+        } else {
+          _error = error.message;
+        }
+        if (!_raw && error is LegadoFieldError) {
+          _section = error.section;
+          _reveal(error.section, error.field);
+        }
+      } else {
+        _error = error is StateError ? error.message : error.toString();
+      }
+    });
+  }
+
+  void _format() {
+    try {
+      final parsed = _read()..validate();
+      _json.text = parsed.pretty();
+      setState(_clearError);
+      showAppNotice(context, 'JSON 格式正确');
+    } on FormatException catch (error) {
+      _report(error);
+    }
+  }
+
+  void _select(String section, {String? field}) {
+    if (_saving || (section == _section && field == null)) return;
+    FocusScope.of(context).unfocus();
+    try {
+      // Do not leave the JSON editor or replace the draft on a parse error.
+      if (_raw) _draft = _read();
+      if (section == 'JSON') _json.text = _draft.pretty();
+      setState(() {
+        _section = section;
+        _clearError();
+      });
+      if (field != null) _reveal(section, field);
+    } on FormatException catch (error) {
+      _report(error);
+    }
+  }
+
+  Future<void> _findField() async {
+    FocusScope.of(context).unfocus();
+    final target = await Navigator.push<EditorField>(
+      context,
+      MaterialPageRoute(builder: (_) => const LegadoEditorFieldPicker()),
+    );
+    if (mounted && target != null) {
+      _select(target.section, field: target.field);
+    }
+  }
+
+  static const _debugSteps = {
+    '请求': LegadoCheckStep.domain,
+    '搜索': LegadoCheckStep.search,
+    '发现': LegadoCheckStep.explore,
+    '详情': LegadoCheckStep.info,
+    '目录': LegadoCheckStep.toc,
+    '正文': LegadoCheckStep.content,
+  };
 
   Future<void> _submit({bool debug = false}) async {
     if (_saving) return;
     FocusScope.of(context).unfocus();
-    setState(() => _error = null);
+    setState(_clearError);
     try {
       var source = _read().source();
       final old = _original;
@@ -108,32 +235,32 @@ class _LegadoSourceEditorPageState extends State<LegadoSourceEditorPage> {
         if (!changedUrl && old != null) {
           source = source.copyWith(variantName: old.variantName);
         }
+        LegadoCheckStep? editStep;
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) => LegadoSourceDebugPage(source: source),
+            builder: (_) => LegadoSourceDebugPage(
+              source: source,
+              initialStep: _debugSteps[_section],
+              onEditStep: (step) => editStep = step,
+            ),
           ),
         );
+        final target = editStep;
+        if (mounted && target != null) {
+          _select(_debugSteps.entries.firstWhere((e) => e.value == target).key);
+        }
         return;
       }
       if (changedUrl) {
-        final confirm = await showDialog<bool>(
+        final confirmed = await showSettingsConfirmDialog(
           context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('地址已更改'),
-            content: const Text('将另存为新书源，原书源及书架记录继续保留。'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('返回编辑'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('另存'),
-              ),
-            ],
-          ),
+          title: '地址已更改',
+          message: '将另存为新书源，原书源及书架记录继续保留。',
+          cancelLabel: '返回编辑',
+          confirmLabel: '另存',
+          scrollable: true,
         );
-        if (confirm != true || !mounted) return;
+        if (!confirmed || !mounted) return;
       }
       setState(() => _saving = true);
       if (source.lastUpdateTime == (widget.source?.lastUpdateTime ?? 0)) {
@@ -144,168 +271,146 @@ class _LegadoSourceEditorPageState extends State<LegadoSourceEditorPage> {
       await LegadoSourceStore.instance.saveEdited(source, original: old);
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
-      if (mounted) {
-        setState(() {
-          _saving = false;
-          _error = _message(error);
-        });
-      }
+      if (mounted) _report(error);
     }
   }
 
-  Widget _field(String key, String label) {
-    final value = _draft.get(_section, key);
-    final fieldKey = ValueKey('source-$_section-$key');
-    if (LegadoSourceDraft.switches.contains(key)) {
-      return SwitchListTile(
-        key: fieldKey,
-        contentPadding: EdgeInsets.zero,
-        title: Text(label),
-        subtitle: Text(key),
-        value: value == true,
-        onChanged: (v) => setState(() => _draft.set(_section, key, v)),
+  Widget _editor(BuildContext context, {required double availableHeight}) {
+    if (_raw) {
+      return LegadoEditorJson(
+        controller: _json,
+        enabled: !_saving,
+        onChanged: _changed,
+        onFormat: _format,
+        error: _error,
+        errorOffset: _errorOffset,
       );
     }
-    final numeric = LegadoSourceDraft.numbers.contains(key);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: TextFormField(
-        key: fieldKey,
-        initialValue: value?.toString() ?? '',
-        autocorrect: false,
-        enableSuggestions: false,
-        minLines: 1,
-        maxLines: numeric ? 1 : 7,
-        keyboardType: numeric
-            ? const TextInputType.numberWithOptions(signed: true)
-            : TextInputType.multiline,
-        decoration: InputDecoration(
-          labelText: label,
-          helperText: key,
-          alignLabelWithHint: true,
-          border: const OutlineInputBorder(),
+    return Column(
+      children: [
+        if (_error case final message?)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: availableHeight / 3),
+            child: SingleChildScrollView(
+              child: Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    message,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Expanded(
+          child: LegadoEditorFields(
+            key: _fields,
+            draft: _draft,
+            section: _section,
+            enabled: !_saving,
+            onChanged: _changed,
+          ),
         ),
-        onChanged: (text) => _draft.set(_section, key, text),
-      ),
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final fields = sourceEditorSections[_section]!;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          widget.duplicate
-              ? '复制书源'
-              : widget.source == null
-              ? '新建书源'
-              : '编辑书源',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        actions: [
-          IconButton(
-            tooltip: '调试书源',
-            onPressed: _saving ? null : () => _submit(debug: true),
-            icon: const Icon(Icons.bug_report_outlined),
+    final palette = HomePalette.of(context);
+    final title = widget.duplicate
+        ? '复制书源'
+        : widget.source == null
+        ? '新建书源'
+        : '编辑书源';
+    return PopScope<Object?>(
+      canPop: !_edited && !_saving,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) _confirmExit();
+      },
+      child: Scaffold(
+        backgroundColor: palette.canvas,
+        appBar: AppBar(
+          backgroundColor: palette.canvas,
+          surfaceTintColor: Colors.transparent,
+          titleSpacing: 4,
+          title: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(title, maxLines: 1),
           ),
-          TextButton(
-            onPressed: _saving ? null : _submit,
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        child: Column(
-          children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  for (final section in ['JSON', ...sourceEditorSections.keys])
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(section),
-                        selected: _raw
-                            ? section == 'JSON'
-                            : section == _section,
-                        onSelected: _saving
-                            ? null
-                            : (selected) {
-                                if (!selected) return;
-                                FocusScope.of(context).unfocus();
-                                if (_raw || section == 'JSON') _toggleJson();
-                                if (!_raw && section != 'JSON') {
-                                  setState(() => _section = section);
-                                }
-                              },
-                      ),
-                    ),
-                ],
-              ),
+          actions: [
+            IconButton(
+              tooltip: '查找字段',
+              onPressed: _saving ? null : _findField,
+              icon: const Icon(Icons.search),
             ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.all(10),
-                child: Text(
-                  _error!,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ),
-            if (_saving) const LinearProgressIndicator(),
-            Expanded(
-              child: _raw
-                  ? Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        children: [
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton.icon(
-                              icon: const Icon(Icons.check),
-                              label: const Text('校验并格式化'),
-                              onPressed: () => _toggleJson(formatOnly: true),
-                            ),
-                          ),
-                          Expanded(
-                            child: TextField(
-                              key: const ValueKey('source-json'),
-                              controller: _json,
-                              expands: true,
-                              maxLines: null,
-                              minLines: null,
-                              textAlignVertical: TextAlignVertical.top,
-                              autocorrect: false,
-                              enableSuggestions: false,
-                              style: const TextStyle(
-                                fontFamily: 'monospace',
-                                fontSize: 14,
-                              ),
-                              decoration: const InputDecoration(
-                                border: OutlineInputBorder(),
-                                hintText: '填写单个书源 JSON 对象',
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  : ListView(
-                      key: PageStorageKey(_section),
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-                      children: [
-                        for (final field in fields.entries)
-                          _field(field.key, field.value),
-                      ],
-                    ),
+            IconButton(
+              tooltip: '调试书源',
+              onPressed: _saving ? null : () => _submit(debug: true),
+              icon: const Icon(Icons.bug_report_outlined),
+            ),
+            TextButton(
+              onPressed: _saving ? null : _submit,
+              child: const Text('保存'),
             ),
           ],
+          bottom: _saving
+              ? const PreferredSize(
+                  preferredSize: Size.fromHeight(4),
+                  child: LinearProgressIndicator(semanticsLabel: '正在保存书源'),
+                )
+              : null,
+        ),
+        body: LegadoSourceManagerBackdrop(
+          child: SafeArea(
+            top: false,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1140),
+                child: LayoutBuilder(
+                  builder: (context, bounds) {
+                    // Keep the input in place as the keyboard animates in.
+                    // Short landscape windows have room beside it, not above it.
+                    final short = bounds.maxHeight < 200;
+                    final wide =
+                        bounds.maxWidth >= 840 ||
+                        (short && bounds.maxWidth >= 600);
+                    final navigation = LegadoEditorNavigation(
+                      vertical: wide,
+                      selected: _section,
+                      onSelect: _saving ? null : _select,
+                    );
+                    return Flex(
+                      direction: wide ? Axis.horizontal : Axis.vertical,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (wide)
+                          SizedBox(width: 190, child: navigation)
+                        else if (!short ||
+                            MediaQuery.viewInsetsOf(context).bottom == 0)
+                          navigation,
+                        Expanded(
+                          child: _editor(
+                            context,
+                            availableHeight: bounds.maxHeight,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

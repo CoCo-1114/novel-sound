@@ -49,10 +49,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     return 0;
   }
 
-  /// [fromPage] 从当前页第一段起播、不弹引擎面板：圆钮听书与同步胶囊
-  /// 「从本页听」共用。
+  /// [fromPage] 从当前页第一段起播；默认引擎可用时不弹面板。
+  /// 圆钮听书与同步胶囊「从本页听」共用。
   ///
-  /// [chooseSource] 用于设置里的「听书方式」，即使已有默认引擎也允许重选。
+  /// [chooseSource] 用于底部「朗读」和设置里的「听书方式」，允许重选。
   Future<void> _openListening({
     int? fromMs,
     int? textId,
@@ -75,8 +75,24 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     var pickedSource = false;
     var useHttp = _defaultListenEngineIsHttp;
     var system = _defaultListenEngineIsSystem;
-    if (chooseSource || (!system && !useHttp)) {
-      if (fromPage) {
+    var selectSource = chooseSource;
+    if (useHttp && !selectSource) {
+      _setState(() => _openingListening = true);
+      try {
+        await LegadoHttpTtsStore.instance.load();
+        if (!mounted || chapterId != _chapter.itemId) return;
+        // A stale HTTP preference must not trap the quick-play entry in a
+        // repeated configuration error. Let the user choose another source.
+        selectSource = LegadoHttpTtsStore.instance.selectedRule == null;
+      } catch (e) {
+        if (mounted) _showMessage(SystemTts.errorMessage(e));
+        return;
+      } finally {
+        if (mounted) _setState(() => _openingListening = false);
+      }
+    }
+    if (selectSource || (!system && !useHttp)) {
+      if (fromPage && !selectSource) {
         await _openUpstreamListening(
           fromMs: fromMs,
           textId: textId,
@@ -118,7 +134,12 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
           AudioPreferences.instance.setListenEngine(ListenEngine.smart),
         );
       }
-      await _openUpstreamListening(fromMs: fromMs, textId: textId);
+      await _openUpstreamListening(
+        fromMs: fromMs,
+        textId: textId,
+        openPage: !fromPage,
+        keepControls: keepControls,
+      );
       return;
     }
     _setState(() => _openingListening = true);

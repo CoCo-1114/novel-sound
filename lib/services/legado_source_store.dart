@@ -88,6 +88,7 @@ class LegadoSourceStore extends ChangeNotifier {
   Map<String, LegadoBookSource>? _bookIndex;
   static final _bookIdPattern = RegExp(r'^legado:([0-9a-f]{12}):[0-9a-f]{16}$');
   final Map<String, LegadoSourceCheckResult> _checkResults = {};
+  final Map<String, LegadoBookSource> _checkedSources = {};
   final Map<String, _SourceCookies> _cookieCache = {};
   final Map<String, int> _sessionVersions = {};
   final _loginVersions = <String, int>{};
@@ -414,8 +415,16 @@ class LegadoSourceStore extends ChangeNotifier {
     _bookIndex = null;
     for (final url in invalidate) {
       _checkResults.remove(url);
+      _checkedSources.remove(url);
     }
     _checkResults.addAll(checks);
+    if (checks.isNotEmpty) {
+      for (final source in next) {
+        if (checks.containsKey(source.sourceId)) {
+          _checkedSources[source.sourceId] = source;
+        }
+      }
+    }
     if (_activeSourceUrl != null && activeSource == null) {
       _activeSourceUrl = null;
       try {
@@ -567,20 +576,158 @@ class LegadoSourceStore extends ChangeNotifier {
 
   Future<int> removeAll(Iterable<String> sourceUrls) {
     final selected = sourceUrls.toSet();
-    return _write(() async {
-      final targets = _sources
-          .where((s) => selected.contains(s.sourceId))
-          .toList();
-      if (targets.isEmpty) return 0;
-      await _commit([
-        for (final s in _sources)
-          if (!selected.contains(s.sourceId)) s,
-      ], invalidate: selected);
-      for (final s in targets) {
-        await clearSourceSession(s.sourceKey);
-      }
-      return targets.length;
+    return _write(() => _removeSources(selected));
+  }
+
+  /// Delete only the records shown in a confirmation. A replacement with the
+  /// same ID, including deletion followed by import, belongs to a new snapshot.
+  Future<int> removeUnchangedSources(Iterable<LegadoBookSource> selected) {
+    final snapshot = selected.toList(growable: false);
+    return _write(() {
+      final installed = {
+        for (final source in _sources) source.sourceId: source,
+      };
+      return _removeSources({
+        for (final source in snapshot)
+          if (identical(installed[source.sourceId], source)) source.sourceId,
+      });
     });
+  }
+
+  /// Only the latest published rule failure can authorize cleanup. Metadata
+  /// edits retain their visible check label but invalidate this confirmation.
+  Future<int> removeFailedSources(Iterable<LegadoSourceCheckResult> results) {
+    final snapshot = results.toList(growable: false);
+    return _write(() {
+      final installed = {
+        for (final source in _sources) source.sourceId: source,
+      };
+      return _removeSources({
+        for (final result in snapshot)
+          if (result.failed &&
+              identical(_checkResults[result.sourceUrl], result) &&
+              _checkedSources[result.sourceUrl] != null &&
+              identical(
+                installed[result.sourceUrl],
+                _checkedSources[result.sourceUrl],
+              ))
+            result.sourceUrl,
+      });
+    });
+  }
+
+  /// Legacy named variants can share an identical full URL and definition.
+  /// Ordinary imports already deduplicate IDs. Never merge paths, fragments,
+  /// rule variants, authentication settings, or unknown extension fields.
+  List<LegadoBookSource> duplicateSources(Iterable<LegadoBookSource> scope) {
+    final installed = {for (final source in _sources) source.sourceId: source};
+    return [
+      for (final pair in _duplicatePairs(scope))
+        if (identical(installed[pair.original.sourceId], pair.original) &&
+            identical(installed[pair.copy.sourceId], pair.copy))
+          pair.copy,
+    ];
+  }
+
+  /// Recheck both sides of each confirmed pair inside the edit queue. If the
+  /// original was replaced, removed, or edited, its copy remains installed.
+  Future<int> removeDuplicateSources(
+    Iterable<LegadoBookSource> selected, {
+    required Iterable<LegadoBookSource> scope,
+  }) {
+    final chosen = Set<LegadoBookSource>.identity()..addAll(selected);
+    final pairs = _duplicatePairs(scope);
+    return _write(() {
+      final installed = {
+        for (final source in _sources) source.sourceId: source,
+      };
+      final definitions = Map<LegadoBookSource, String>.identity();
+      String definition(LegadoBookSource source) =>
+          definitions.putIfAbsent(source, () => _duplicateKey(source));
+      return _removeSources({
+        for (final pair in pairs)
+          if (chosen.contains(pair.copy) &&
+              identical(installed[pair.original.sourceId], pair.original) &&
+              identical(installed[pair.copy.sourceId], pair.copy) &&
+              definition(pair.original) == definition(pair.copy))
+            pair.copy.sourceId,
+      });
+    });
+  }
+
+  List<({LegadoBookSource original, LegadoBookSource copy})> _duplicatePairs(
+    Iterable<LegadoBookSource> scope,
+  ) {
+    final byUrl = <String, List<LegadoBookSource>>{};
+    final seen = <String>{};
+    for (final source in scope) {
+      if (!seen.add(source.sourceId)) continue;
+      byUrl.putIfAbsent(source.bookSourceUrl, () => []).add(source);
+    }
+    final pairs = <({LegadoBookSource original, LegadoBookSource copy})>[];
+    for (final sameUrl in byUrl.values) {
+      // The common case has one record per full URL. Avoid serializing large
+      // rule definitions when no duplicate can exist for that address.
+      if (sameUrl.length < 2) continue;
+      final groups = <String, List<LegadoBookSource>>{};
+      for (final source in sameUrl) {
+        groups.putIfAbsent(_duplicateKey(source), () => []).add(source);
+      }
+      for (final group in groups.values) {
+        if (group.length < 2) continue;
+        final original =
+            group.where((source) => source.variantName == null).firstOrNull ??
+            group.first;
+        for (final source in group) {
+          if (!identical(source, original)) {
+            pairs.add((original: original, copy: source));
+          }
+        }
+      }
+    }
+    return pairs;
+  }
+
+  static String _duplicateKey(LegadoBookSource source) {
+    final definition = source.toJson();
+    for (final field in const [
+      'bookSourceName',
+      'bookSourceGroup',
+      'bookSourceComment',
+      'customOrder',
+      'lastUpdateTime',
+      'respondTime',
+      'weight',
+    ]) {
+      definition.remove(field);
+    }
+    return jsonEncode(_orderedJson(definition));
+  }
+
+  static Object? _orderedJson(Object? value) {
+    if (value is Map) {
+      final keys = value.keys.cast<String>().toList()..sort();
+      return {for (final key in keys) key: _orderedJson(value[key])};
+    }
+    if (value is List) return [for (final item in value) _orderedJson(item)];
+    return value;
+  }
+
+  // Called only from an existing write operation so all removal paths share
+  // persistence, active-source invalidation, notifications and session cleanup.
+  Future<int> _removeSources(Set<String> selected) async {
+    final targets = _sources
+        .where((s) => selected.contains(s.sourceId))
+        .toList();
+    if (targets.isEmpty) return 0;
+    await _commit([
+      for (final s in _sources)
+        if (!selected.contains(s.sourceId)) s,
+    ], invalidate: selected);
+    for (final source in targets) {
+      await clearSourceSession(source.sourceKey);
+    }
+    return targets.length;
   }
 
   Future<void> setActiveSource(String? sourceUrl) => _write(() async {
@@ -940,6 +1087,7 @@ class LegadoSourceStore extends ChangeNotifier {
     _sources.clear();
     _bookIndex = null;
     _checkResults.clear();
+    _checkedSources.clear();
     _cookieCache.clear();
     _sessionVersions.clear();
     _loginVersions.clear();

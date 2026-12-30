@@ -13,6 +13,7 @@ import 'package:fqapp/pages/legado_source_manager_page.dart';
 import 'package:fqapp/services/legado_source_io.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/legado_source_probe.dart';
+import 'package:fqapp/widgets/home/home_chip.dart';
 
 const _alpha = LegadoBookSource(
   bookSourceName: '甲站',
@@ -209,6 +210,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> checkBySettings(WidgetTester tester, {bool wait = true}) async {
+    await tap(tester, find.text('书源检测'));
+    final custom = find.text('按设置校验');
+    await tester.ensureVisible(custom);
+    await tester.tap(custom);
+    if (wait) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+  }
+
   testWidgets('读取失败显示可重试提示，不显示可覆盖数据的空书源界面', (tester) async {
     await store.upsertAll([_alpha]);
     store.resetForTest();
@@ -328,8 +342,8 @@ void main() {
     await store.upsertAll([_alpha, _gamma]);
     await open(tester, validator: (s) async => _failed(s));
     for (final group in ['常用', '备用']) {
-      await tap(tester, find.widgetWithText(ChoiceChip, group));
-      await tap(tester, find.byTooltip('批量校验失效源'));
+      await tap(tester, find.widgetWithText(HomeChip, group));
+      await checkBySettings(tester);
       expect(find.textContaining('共 1 个，可用 0 个，失效 1 个'), findsOneWidget);
     }
     await tap(tester, find.text('禁用失效源'));
@@ -341,7 +355,7 @@ void main() {
     await store.upsertAll([_alpha, _beta, _gamma]);
     await open(tester);
     expect(find.byType(TextField), findsNothing);
-    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tap(tester, find.widgetWithText(HomeChip, '常用'));
     await tap(tester, find.byTooltip('搜索书源'));
     expect(
       tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
@@ -357,7 +371,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('已选 1 个'), findsOneWidget);
-    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.byType(HomeChip), findsNothing);
     expect(find.byType(TextField), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -422,8 +436,8 @@ void main() {
         );
       },
     );
-    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
-    await tap(tester, find.byTooltip('批量校验失效源'));
+    await tap(tester, find.widgetWithText(HomeChip, '常用'));
+    await checkBySettings(tester);
     expect(tested, [_alpha.sourceId, _beta.sourceId]);
     await tap(tester, find.text('重试失败项'));
     expect(tested, [_alpha.sourceId, _beta.sourceId, _beta.sourceId]);
@@ -455,8 +469,8 @@ void main() {
         );
       },
     );
-    await tap(tester, find.widgetWithText(ChoiceChip, '搜索失效'));
-    await tap(tester, find.byTooltip('批量校验失效源'));
+    await tap(tester, find.widgetWithText(HomeChip, '搜索失效'));
+    await checkBySettings(tester);
     expect(tested, [_alpha.sourceId, _beta.sourceId]);
     expect(find.text('甲站'), findsNothing);
     expect(find.text('乙站'), findsOneWidget);
@@ -478,7 +492,7 @@ void main() {
         return _failed(source);
       },
     );
-    await tap(tester, find.byTooltip('批量校验失效源'));
+    await checkBySettings(tester);
     await store.upsertAll([_alpha.copyWith(bookSourceName: '新甲站')]);
     await store.recordCheckResult(
       _failed(_beta),
@@ -489,10 +503,10 @@ void main() {
     await tap(tester, find.text('重试失败项'));
     expect(tested, [_gamma.sourceId]);
     expect(find.text('禁用失效源'), findsOneWidget);
-    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tap(tester, find.widgetWithText(HomeChip, '常用'));
     expect(find.text('重试失败项'), findsNothing);
     expect(find.text('禁用失效源'), findsNothing);
-    await tap(tester, find.byTooltip('批量校验失效源'));
+    await checkBySettings(tester);
     expect(find.text('重试失败项'), findsOneWidget);
     await tap(tester, find.byTooltip('搜索书源'));
     await tester.enterText(find.byType(TextField), '乙站');
@@ -503,6 +517,9 @@ void main() {
   });
 
   testWidgets('停止校验保存已完成结果，忽略迟到响应和待处理书源', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(supportsAnnounce: false);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await store.upsertAll([_alpha, _beta, _gamma]);
     await const LegadoCheckOptions(concurrency: 1).save();
     final second = Completer<LegadoSourceCheckResult>();
@@ -515,9 +532,7 @@ void main() {
         return _failed(s);
       },
     );
-    await tester.tap(find.byTooltip('批量校验失效源'));
-    await tester.pump();
-    await tester.pump();
+    await checkBySettings(tester, wait: false);
     expect(find.text('校验 1/3'), findsOneWidget);
     expect(find.text('正在校验'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
@@ -527,8 +542,14 @@ void main() {
     expect(tested, [_alpha.bookSourceUrl, _beta.bookSourceUrl]);
     expect(store.checkResultOf(_alpha.bookSourceUrl), isNotNull);
     expect(store.checkResultOf(_beta.bookSourceUrl), isNull);
-    expect(find.textContaining('校验已停止'), findsOneWidget);
+    final banner = find.textContaining('校验已停止');
+    expect(banner, findsOneWidget);
+    expect(MediaQuery.supportsAnnounceOf(tester.element(banner)), isFalse);
+    expect(tester.getSemantics(banner).flagsCollection.isLiveRegion, isTrue);
     expect(find.text('正在校验'), findsNothing);
+    await tap(tester, find.byTooltip('关闭检测结果'));
+    expect(find.textContaining('校验已停止'), findsNothing);
+    expect(store.checkResultOf(_alpha.bookSourceUrl), isNotNull);
   });
 
   testWidgets('窄屏大字下长按、反选和筛选全选不改变其他分组', (tester) async {
@@ -550,7 +571,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView), const Offset(-500, 0));
     await tester.pumpAndSettle();
-    final group = find.widgetWithText(ChoiceChip, '常用').hitTestable();
+    final group = find.widgetWithText(HomeChip, '常用').hitTestable();
     expect(group, findsOneWidget);
     await tester.tap(group);
     await tester.pumpAndSettle();
@@ -581,7 +602,7 @@ void main() {
     await tap(tester, find.byTooltip('搜索书源'));
     await tester.enterText(find.byType(TextField), '候选');
     await tester.pumpAndSettle();
-    await tap(tester, find.byTooltip('批量校验失效源'));
+    await checkBySettings(tester);
     expect(find.text('重试失败项').hitTestable(), findsOneWidget);
     Future<void> scrollDown() async {
       await tester.drag(find.byType(CustomScrollView), const Offset(0, -650));
@@ -593,7 +614,7 @@ void main() {
     expect(find.text('重试失败项').hitTestable(), findsNothing);
     // Do not call ensureVisible here. Both controls must remain reachable
     // after scrolling well past the summary and the first row.
-    final group = find.widgetWithText(ChoiceChip, '备用').hitTestable();
+    final group = find.widgetWithText(HomeChip, '备用').hitTestable();
     expect(group, findsOneWidget);
     await tester.tap(group);
     await tester.pumpAndSettle();
@@ -668,7 +689,7 @@ void main() {
     await tester.enterText(field, 'needle');
     await tester.pumpAndSettle();
     expect(find.text('筛选 2'), findsOneWidget);
-    await tap(tester, find.widgetWithText(ChoiceChip, '已启用'));
+    await tap(tester, find.widgetWithText(HomeChip, '已启用'));
     expect(find.text('筛选 1'), findsOneWidget);
     expect(find.text('站点0'), findsOneWidget);
   });
@@ -676,7 +697,7 @@ void main() {
   testWidgets('多选期间书源外部更新时刷新分组、选择范围与启禁用状态', (tester) async {
     await store.upsertAll([_alpha, _beta.copyWith(enabled: false), _gamma]);
     await open(tester);
-    await tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await tap(tester, find.widgetWithText(HomeChip, '常用'));
     await tap(tester, find.text('多选'));
     await tap(tester, find.text('全选'));
     bool active(String label) => tester
@@ -697,7 +718,7 @@ void main() {
     expect(find.text('已启用 2 / 3'), findsOneWidget);
     await store.setGroup(_alpha.sourceId, '备用');
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(ChoiceChip, '常用'), findsNothing);
+    expect(find.widgetWithText(HomeChip, '常用'), findsNothing);
     expect(find.text('乙站'), findsOneWidget);
   });
 

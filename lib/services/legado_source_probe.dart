@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -38,8 +39,20 @@ class LegadoCheckOptions {
 
   static const quick = LegadoCheckOptions(
     steps: {LegadoCheckStep.search},
-    timeout: Duration(seconds: 15),
+    concurrency: 16,
+    timeout: Duration(seconds: 10),
     markGroups: false,
+  );
+
+  static const standard = LegadoCheckOptions(
+    steps: {LegadoCheckStep.search, LegadoCheckStep.info, LegadoCheckStep.toc},
+    concurrency: 8,
+    timeout: Duration(seconds: 30),
+  );
+
+  static const deep = LegadoCheckOptions(
+    concurrency: 4,
+    timeout: Duration(seconds: 90),
   );
 
   final Set<LegadoCheckStep> steps;
@@ -48,6 +61,20 @@ class LegadoCheckOptions {
   final String keyword;
   final bool markGroups;
   static const _key = 'fq_legado_check_options_v1';
+
+  LegadoCheckOptions copyWith({
+    Set<LegadoCheckStep>? steps,
+    int? concurrency,
+    Duration? timeout,
+    String? keyword,
+    bool? markGroups,
+  }) => LegadoCheckOptions(
+    steps: steps ?? this.steps,
+    concurrency: concurrency ?? this.concurrency,
+    timeout: timeout ?? this.timeout,
+    keyword: keyword ?? this.keyword,
+    markGroups: markGroups ?? this.markGroups,
+  );
 
   static Future<LegadoCheckOptions> load() async {
     final raw = (await SharedPreferences.getInstance()).getString(_key);
@@ -418,16 +445,75 @@ class LegadoSourceProbe {
   }
 }
 
-/// Distribute the next unclaimed source to each free worker. Stopping closes
-/// all clients and discards any responses that arrive after cancellation.
+/// Workers share a global limit and rotate ready hosts. A busy host never
+/// holds an idle worker while another host has pending sources.
+/// Pausing leaves in-flight checks running and stops claiming new sources.
 class LegadoCheckBatch {
+  LegadoCheckBatch({int maxConcurrentPerHost = 2})
+    : maxConcurrentPerHost = maxConcurrentPerHost.clamp(1, 64);
+
+  final int maxConcurrentPerHost;
   final _active = <LegadoSourceProbe>{};
+  final _validators = <Completer<LegadoSourceCheckResult?>>{};
   bool _closed = false;
+  bool _paused = false;
+  var _changed = Completer<void>();
+
+  bool get paused => _paused;
+
+  void _wakeWorkers() {
+    final changed = _changed;
+    _changed = Completer<void>();
+    changed.complete();
+  }
+
+  void pause() {
+    if (!_closed) _paused = true;
+  }
+
+  void resume() {
+    if (_closed || !_paused) return;
+    _paused = false;
+    _wakeWorkers();
+  }
 
   void close() {
+    if (_closed) return;
     _closed = true;
+    _paused = false;
+    _wakeWorkers();
     for (final probe in _active) {
       probe.close();
+    }
+    for (final validator in _validators) {
+      if (!validator.isCompleted) validator.complete(null);
+    }
+  }
+
+  Future<LegadoSourceCheckResult?> _validate(
+    LegadoBookSource source,
+    LegadoCheckOptions options,
+    Future<LegadoSourceCheckResult> Function(LegadoBookSource) validator,
+  ) async {
+    final result = Completer<LegadoSourceCheckResult?>();
+    _validators.add(result);
+    // A custom validator has no cancellation interface. Stop waiting on close
+    // and consume late values/errors without publishing them to the caller.
+    unawaited(
+      Future<LegadoSourceCheckResult>.sync(() => validator(source)).then<void>(
+        (value) {
+          if (!result.isCompleted) result.complete(value);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!result.isCompleted) result.completeError(error, stack);
+        },
+      ),
+    );
+    try {
+      return await result.future.timeout(options.timeout);
+    } finally {
+      _validators.remove(result);
+      if (!result.isCompleted) result.complete(null);
     }
   }
 
@@ -438,17 +524,50 @@ class LegadoCheckBatch {
     required void Function(LegadoBookSource, LegadoSourceCheckResult) onResult,
     Future<LegadoSourceCheckResult> Function(LegadoBookSource)? validator,
   }) async {
-    var index = 0;
+    if (_closed || targets.isEmpty) return;
+    final hosts = <String, _LegadoCheckHost>{};
+    for (final source in targets) {
+      final host = Uri.tryParse(
+        source.bookSourceUrl.trim(),
+      )?.host.toLowerCase();
+      final key = host == null || host.isEmpty
+          ? 'invalid:${source.sourceId}'
+          : host;
+      (hosts[key] ??= _LegadoCheckHost()).sources.add(source);
+    }
+    final ready = Queue<_LegadoCheckHost>();
+    void schedule(_LegadoCheckHost host) {
+      if (!host.queued &&
+          host.sources.isNotEmpty &&
+          host.active < maxConcurrentPerHost) {
+        host.queued = true;
+        ready.addLast(host);
+      }
+    }
+
+    for (final host in hosts.values) {
+      schedule(host);
+    }
+    var remaining = targets.length;
     Future<void> worker() async {
-      while (!_closed && index < targets.length) {
-        final source = targets[index++];
-        onStart?.call(source);
+      while (!_closed && remaining > 0) {
+        if (_paused || ready.isEmpty) {
+          await _changed.future;
+          continue;
+        }
+        final host = ready.removeFirst()..queued = false;
+        final source = host.sources.removeFirst();
+        --remaining;
+        ++host.active;
+        schedule(host);
         final timer = Stopwatch()..start();
-        LegadoSourceCheckResult result;
+        LegadoSourceCheckResult? result;
         LegadoSourceProbe? probe;
         try {
+          onStart?.call(source);
+          if (_closed) return;
           if (validator != null) {
-            result = await validator(source).timeout(options.timeout);
+            result = await _validate(source, options, validator);
           } else {
             probe = LegadoSourceProbe();
             _active.add(probe);
@@ -469,8 +588,11 @@ class LegadoCheckBatch {
             probe.close();
             _active.remove(probe);
           }
+          --host.active;
+          schedule(host);
+          _wakeWorkers();
         }
-        if (!_closed) onResult(source, result);
+        if (!_closed && result != null) onResult(source, result);
       }
     }
 
@@ -483,4 +605,10 @@ class LegadoCheckBatch {
         worker(),
     ]);
   }
+}
+
+class _LegadoCheckHost {
+  final sources = Queue<LegadoBookSource>();
+  int active = 0;
+  bool queued = false;
 }

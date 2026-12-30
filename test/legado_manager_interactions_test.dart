@@ -14,6 +14,7 @@ import 'package:fqapp/pages/legado_source_manager_page.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_source_probe.dart';
 import 'package:fqapp/services/legado_source_store.dart';
+import 'package:fqapp/widgets/home/home_chip.dart';
 
 const _source = LegadoBookSource(
   bookSourceName: '海棠书屋',
@@ -57,13 +58,13 @@ void main() {
     ]);
     await tester.pumpWidget(const MaterialApp(home: LegadoSourceManagerPage()));
     await tester.pumpAndSettle();
-    await _tap(tester, find.widgetWithText(ChoiceChip, '分组 · 全部'));
+    await _tap(tester, find.widgetWithText(HomeChip, '分组 · 全部'));
     expect(find.text('海棠书屋'), findsOneWidget);
     expect(find.text('春江书社'), findsNothing);
-    await _tap(tester, find.widgetWithText(ChoiceChip, '分组 · 「分组 · 全部」'));
+    await _tap(tester, find.widgetWithText(HomeChip, '分组 · 「分组 · 全部」'));
     expect(find.text('海棠书屋'), findsNothing);
     expect(find.text('春江书社'), findsOneWidget);
-    await _tap(tester, find.widgetWithText(ChoiceChip, '全部'));
+    await _tap(tester, find.widgetWithText(HomeChip, '全部'));
     expect(find.text('海棠书屋'), findsOneWidget);
     expect(find.text('春江书社'), findsOneWidget);
     expect(find.text('山海文库'), findsOneWidget);
@@ -89,7 +90,7 @@ void main() {
       _others.map((s) => s.sourceId),
     );
     expect(find.text('海棠书屋'), findsOneWidget);
-    await _tap(tester, find.widgetWithText(ChoiceChip, '已启用'));
+    await _tap(tester, find.widgetWithText(HomeChip, '已启用'));
     expect(find.text('海棠书屋'), findsNothing);
     expect(find.text('春江书社'), findsOneWidget);
     expect(find.text('山海文库'), findsOneWidget);
@@ -211,7 +212,8 @@ void main() {
         const MaterialApp(home: LegadoSourceManagerPage()),
       );
       await tester.pumpAndSettle();
-      await _tap(tester, find.byTooltip('批量校验失效源'));
+      await _tap(tester, find.text('书源检测'));
+      await _tap(tester, find.text('按设置校验'));
     }, () => MockClient((_) async => http.Response('<p>nothing</p>', 200)));
     final check = store.checkResultOf(_source.sourceId)!;
     expect(check.ok, isFalse);
@@ -254,7 +256,8 @@ void main() {
           const MaterialApp(home: LegadoSourceManagerPage()),
         );
         await tester.pumpAndSettle();
-        await _tap(tester, find.byTooltip('批量校验失效源'));
+        await _tap(tester, find.text('书源检测'));
+        await _tap(tester, find.text('按设置校验'));
       },
       () => MockClient((request) async {
         requests.add('${request.url.host}${request.url.path}');
@@ -434,7 +437,7 @@ void main() {
     ]);
     await tester.pumpWidget(const MaterialApp(home: LegadoSourceManagerPage()));
     await tester.pumpAndSettle();
-    await _tap(tester, find.widgetWithText(ChoiceChip, '常用'));
+    await _tap(tester, find.widgetWithText(HomeChip, '常用'));
     await tester.longPress(find.text('海棠书屋'));
     await tester.pumpAndSettle();
     expect(find.text('已选 1 个'), findsOneWidget);

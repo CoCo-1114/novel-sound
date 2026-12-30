@@ -16,6 +16,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/legado_source_io.dart';
 import 'package:fqapp/services/legado_source_store.dart';
+import 'package:fqapp/widgets/home/home_chip.dart';
 
 img.Image _renderCode(QrCode qrCode) {
   final qrImage = QrImage(qrCode);
@@ -292,7 +293,7 @@ void main() {
           const FakeAccessibilityFeatures(highContrast: true);
       await t.pumpAndSettle();
       expect(
-        t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '全部')).selected,
+        t.widget<HomeChip>(find.widgetWithText(HomeChip, '全部')).selected,
         isTrue,
       );
       expect(t.takeException(), isNull);
@@ -339,7 +340,10 @@ void main() {
       expect(find.text('社区测试源A'), findsOneWidget);
       expect(find.text('失效测试源B'), findsOneWidget);
 
-      await tester.tap(find.byTooltip('批量校验失效源'));
+      await tester.tap(find.text('书源检测'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('按设置校验'));
+      await tester.tap(find.text('按设置校验'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('可用 1 个，网络或站点异常 1 个，失效 1 个'), findsOneWidget);

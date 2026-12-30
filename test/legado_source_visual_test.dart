@@ -358,6 +358,16 @@ void main() {
       );
       await _capture(tester, 'sources-manager-$style');
       expect(find.text('松风书院').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('书源检测'));
+      await _capture(tester, 'sources-modes-$style');
+      expect(find.text('快速检测').hitTestable(), findsOneWidget);
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('书源处理'));
+      await _capture(tester, 'sources-process-$style');
+      expect(find.text('规则失效 1').hitTestable(), findsOneWidget);
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('搜索书源'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '常用');

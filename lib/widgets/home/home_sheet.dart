@@ -153,14 +153,18 @@ class HomeSheetFrame extends StatelessWidget {
     child: Row(
       children: [
         Expanded(
-          child: Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: palette.ink,
-              fontSize: titleFontSize,
-              fontWeight: FontWeight.w600,
+          child: Semantics(
+            namesRoute: true,
+            header: true,
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: palette.ink,
+                fontSize: titleFontSize,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -181,11 +185,13 @@ class HomeSheetFrame extends StatelessWidget {
 ///
 /// 与直接调用 `showModalBottomSheet` 的差别：配色 / 圆角 / 拖拽柄 / 关闭
 /// 按钮全部统一，调用方只给标题与内容。[children] 构建的是内容列，等宽
-/// 排列；需要局部刷新时在 children 里放 `StatefulBuilder`。
+/// 排列；需要局部刷新时在 children 里放 `StatefulBuilder`。[body] 可接管
+/// 滚动与内容内边距，供懒加载长列表和固定操作区使用，与 [children] 二选一。
 Future<T?> showHomeSheet<T>({
   required BuildContext context,
   required String title,
-  required List<Widget> children,
+  List<Widget>? children,
+  Widget? body,
   String? closeTooltip,
   double maxHeightFactor = 0.82,
   EdgeInsetsGeometry contentPadding = const EdgeInsets.fromLTRB(20, 4, 20, 16),
@@ -193,6 +199,7 @@ Future<T?> showHomeSheet<T>({
   Key? scrollKey,
   bool useRootNavigator = false,
 }) {
+  assert((body == null) != (children == null));
   final palette = HomePalette.of(context);
   final topRadius = HomeSheetFrame.effectiveRadius(context, palette);
   final panelCustomized =
@@ -209,15 +216,17 @@ Future<T?> showHomeSheet<T>({
         labels: M3ESideSheetLabels(close: close, back: '返回', scrim: '关闭'),
         body: Material(
           type: MaterialType.transparency,
-          child: SingleChildScrollView(
-            key: scrollKey,
-            padding: contentPadding,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: children,
-            ),
-          ),
+          child:
+              body ??
+              SingleChildScrollView(
+                key: scrollKey,
+                padding: contentPadding,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: children!,
+                ),
+              ),
         ),
       );
     }
@@ -245,6 +254,7 @@ Future<T?> showHomeSheet<T>({
         maxHeightFactor: maxHeightFactor,
         contentPadding: contentPadding,
         scrollKey: scrollKey,
+        body: body,
         children: children,
       ),
     );
@@ -266,6 +276,7 @@ Future<T?> showHomeSheet<T>({
       contentPadding: contentPadding,
       showHandle: showHandle,
       scrollKey: scrollKey,
+      body: body,
       children: children,
     ),
   );

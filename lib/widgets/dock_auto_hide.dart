@@ -145,30 +145,33 @@ class _DockAutoHideSlideState extends State<DockAutoHideSlide> {
         // TalkBack/VoiceOver 用户可读到并激活「看不见」的 tab 按钮，产生无
         // 视觉来源的页面切换。hidden 时一并屏蔽语义与指针命中，只保留布局
         // 槽位（extendBody 下 dock 槽位高度不变）。
-        return ExcludeSemantics(
-          key: DockAutoHideSlide.excludeKeyOf(_instance),
+        return ExcludeFocus(
           excluding: hidden,
-          child: IgnorePointer(
-            key: DockAutoHideSlide.ignoreKeyOf(_instance),
-            ignoring: hidden,
-            child: AnimatedSlide(
-              offset: Offset(0, hidden ? 1 : 0),
-              // 系统「减弱动态效果」或墨水屏下直接落位，不跑 500ms 滑出。
-              duration: instant
-                  ? Duration.zero
-                  : DockAutoHideSlide.slideDuration,
-              curve: Curves.easeInOutCubicEmphasized,
-              onEnd: instant
-                  ? null
-                  : () {
-                      if (mounted && widget.hide.value && !_parked) {
-                        setState(() => _parked = true);
-                      }
-                    },
-              // Binary opacity preserves the slot and skips paint completely at zero.
-              child: TickerMode(
-                enabled: !_parked,
-                child: Opacity(opacity: _parked ? 0 : 1, child: child!),
+          child: ExcludeSemantics(
+            key: DockAutoHideSlide.excludeKeyOf(_instance),
+            excluding: hidden,
+            child: IgnorePointer(
+              key: DockAutoHideSlide.ignoreKeyOf(_instance),
+              ignoring: hidden,
+              child: AnimatedSlide(
+                offset: Offset(0, hidden ? 1 : 0),
+                // 系统「减弱动态效果」或墨水屏下直接落位，不跑 500ms 滑出。
+                duration: instant
+                    ? Duration.zero
+                    : DockAutoHideSlide.slideDuration,
+                curve: Curves.easeInOutCubicEmphasized,
+                onEnd: instant
+                    ? null
+                    : () {
+                        if (mounted && widget.hide.value && !_parked) {
+                          setState(() => _parked = true);
+                        }
+                      },
+                // Binary opacity preserves the slot and skips paint completely at zero.
+                child: TickerMode(
+                  enabled: !_parked,
+                  child: Opacity(opacity: _parked ? 0 : 1, child: child!),
+                ),
               ),
             ),
           ),

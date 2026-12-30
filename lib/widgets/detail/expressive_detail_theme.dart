@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../../services/audio_page_theme.dart';
+import '../expressive/expressive_motion.dart';
 
 /// Resolve once per cover, keeping the user's surface colors and text styles.
 class ExpressiveDetailTheme extends StatefulWidget {
@@ -41,7 +42,9 @@ class _ExpressiveDetailThemeState extends State<ExpressiveDetailTheme> {
                 brightness: theme.brightness,
               );
         return AnimatedTheme(
-          duration: const Duration(milliseconds: 300),
+          duration: expressiveMotionEnabled(context)
+              ? const Duration(milliseconds: 300)
+              : Duration.zero,
           data: theme.copyWith(
             colorScheme: theme.colorScheme.copyWith(
               primary: colors.primary,

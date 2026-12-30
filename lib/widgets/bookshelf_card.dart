@@ -1106,19 +1106,37 @@ class BookshelfListCard extends StatelessWidget {
               ),
             ),
             if (progress != null)
-              SizedBox(
-                key: const Key('shelf-list-progress'),
-                height: ShelfTokens.listProgressHeight,
-                width: double.infinity,
-                child: Stack(
-                  children: [
-                    ColoredBox(color: palette.line),
-                    FractionallySizedBox(
-                      widthFactor: progress!.clamp(0, 1),
-                      alignment: Alignment.centerLeft,
-                      child: ColoredBox(color: HomePalette.accentOf(context)),
-                    ),
-                  ],
+              Padding(
+                padding: palette.useMinimalLayout(context)
+                    ? EdgeInsets.fromLTRB(
+                        (editing ? 22 + ShelfTokens.spaceM : 0) +
+                            ShelfTokens.screenPadding +
+                            ShelfTokens.listCoverWidth +
+                            ShelfTokens.spaceM,
+                        0,
+                        ShelfTokens.screenPadding,
+                        0,
+                      )
+                    : EdgeInsets.zero,
+                child: SizedBox(
+                  key: const Key('shelf-list-progress'),
+                  height: ShelfTokens.listProgressHeight,
+                  width: double.infinity,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(
+                        color: palette.useMinimalLayout(context)
+                            ? palette.soft
+                            : palette.line,
+                      ),
+                      FractionallySizedBox(
+                        widthFactor: progress!.clamp(0, 1),
+                        alignment: Alignment.centerLeft,
+                        child: ColoredBox(color: HomePalette.accentOf(context)),
+                      ),
+                    ],
+                  ),
                 ),
               ),
           ],

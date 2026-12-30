@@ -467,6 +467,17 @@ void main() {
       expect(t.takeException(), isNull);
     });
 
+    testWidgets('study group chip uses the small corner shape in LibraryPage', (
+      t,
+    ) async {
+      await _pumpLibrary(t, style: AppThemeStyle.study);
+      final group = find.byKey(const Key('shelf-group-chip'));
+      final button = t.widget<TextButton>(
+        find.descendant(of: group, matching: find.byType(TextButton)).first,
+      );
+      final shape = button.style!.shape!.resolve({})! as RoundedRectangleBorder;
+      expect(shape.borderRadius, BorderRadius.circular(5));
+    });
     testWidgets('moving search does not duplicate the store action', (t) async {
       await _pumpLibrary(t);
       final search = find.byKey(const Key('library-search-button'));

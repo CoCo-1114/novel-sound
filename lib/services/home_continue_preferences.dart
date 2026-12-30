@@ -18,16 +18,16 @@ class HomeContinuePreferences {
   /// 被关掉的那本书的来源限定内容键；null 表示没关过。
   final ValueNotifier<String?> dismissedId = ValueNotifier<String?>(null);
 
-  bool _loaded = false;
+  Future<void>? _loading;
 
   static String idOf(MediaItem item) =>
       ShelfIdentity.contentKeyFor(item.kind, item.id, source: item.source);
 
   bool isDismissed(MediaItem item) => dismissedId.value == idOf(item);
 
-  Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
+  Future<void> load() => _loading ??= _read();
+
+  Future<void> _read() async {
     try {
       final sp = await SharedPreferences.getInstance();
       dismissedId.value = sp.getString(_key);
@@ -52,7 +52,7 @@ class HomeContinuePreferences {
   /// 换掉的初值不会被已加载过的实例重新读取。
   @visibleForTesting
   void resetForTest() {
-    _loaded = false;
+    _loading = null;
     dismissedId.value = null;
   }
 }

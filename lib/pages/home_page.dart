@@ -22,6 +22,7 @@ import '../services/drama_feature_preferences.dart';
 import '../services/frame_stats.dart';
 import '../services/shell_visibility.dart';
 import '../services/home_continue_preferences.dart';
+import '../services/resume_settings.dart';
 import '../services/home_page_affinity.dart';
 import '../services/legado_source_store.dart';
 import '../services/library_store.dart';
@@ -41,6 +42,7 @@ import '../widgets/home/home_feed_states.dart';
 import '../widgets/home/home_masthead.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_reading_row.dart';
+import '../widgets/home/resume_overlay.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/home/poster_grid.dart';
 import '../widgets/home/home_skeleton.dart';
@@ -60,7 +62,7 @@ import 'home_provider.dart';
 /// ```
 /// 搜索行（固定）
 /// 分类条（固定，仅下方内容横滑）
-/// 继续阅读          ← 只有「推荐」且有阅读史：一行字，无封面无卡面
+/// 继续阅读          ← 推荐页有阅读史时默认悬浮，可切回顶部横幅
 /// 排行榜            ← 上游 RankCellV3，横滑大封面 + 名次
 /// 为你推荐 / 分类名  ← 统一的书籍网格
 /// 流尾 / 加载中 / 重试
@@ -209,11 +211,22 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 进度换书，所以页面自己订阅盒子的变更。
   Listenable? _historyListenable;
 
+  bool _resumeReady = false;
+
+  Future<void> _loadResume() async {
+    await Future.wait([
+      ResumeSettings.instance.load(),
+      HomeContinuePreferences.instance.load(),
+    ]);
+    if (mounted) setState(() => _resumeReady = true);
+  }
+
   @override
   void initState() {
     super.initState();
     DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     ShellLayoutStore.instance.addListener(_onLocalDataChanged);
+    ResumeSettings.instance.addListener(_onLocalDataChanged);
     final store = LibraryStore.instance;
     if (store.isInitialized) {
       _historyListenable = store.historyListenable
@@ -223,7 +236,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     HomeContinuePreferences.instance.dismissedId.addListener(
       _onLocalDataChanged,
     );
-    unawaited(HomeContinuePreferences.instance.load());
+    unawaited(_loadResume());
     unawaited(PluginManager.instance.init());
     unawaited(
       LegadoSourceStore.instance.init().catchError((Object error) {
@@ -362,6 +375,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
     DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     ShellLayoutStore.instance.removeListener(_onLocalDataChanged);
+    ResumeSettings.instance.removeListener(_onLocalDataChanged);
     _tabProgress.dispose();
     super.dispose();
   }
@@ -500,7 +514,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
 
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
-    return Scaffold(
+    final page = Scaffold(
       backgroundColor: palette.canvas,
       body: ThemeBackdrop(
         child: Align(
@@ -694,6 +708,51 @@ class _HomePageState extends ConsumerState<HomePage> {
         ),
       ),
     );
+    return _withResume(state, page);
+  }
+
+  // Pagination rebuilds the feed often. Resolve the current book only once
+  // per local revision, never once per page appended to the recommendation list.
+  int _readingRevision = -1;
+  ReadingNow? _recent;
+
+  Widget _withResume(HomeState state, Widget child) {
+    // Keep the feed subtree stable across tab changes and settings updates.
+    return ValueListenableBuilder<int?>(
+      valueListenable: shellVisibleTab,
+      child: child,
+      builder: (context, tab, feed) {
+        final active =
+            _resumeReady &&
+            _routeVisible &&
+            (tab == null || tab == widget.shellIndex) &&
+            state.tabIndex == 0 &&
+            usingDefaultBookSource;
+        final options = ResumeSettings.instance.value;
+        final enabled = ShellLayoutStore.instance.value.continueReading;
+        final now =
+            active &&
+                enabled &&
+                options.style != ResumeStyle.banner &&
+                options.style != ResumeStyle.off
+            ? _readingNow(state)
+            : null;
+        return ResumeOverlay(
+          active: active,
+          options: enabled ? options : options.copyWith(style: ResumeStyle.off),
+          now: now,
+          bottomInset: MediaQuery.paddingOf(context).bottom,
+          onOpen: () {
+            if (now != null) {
+              unawaited(
+                _resumeItem(now.item, resumeAudio: now.item.kind == 'audio'),
+              );
+            }
+          },
+          child: feed!,
+        );
+      },
+    );
   }
 
   // A height-only resize can also change the column count and card direction.
@@ -819,7 +878,11 @@ class _HomePageState extends ConsumerState<HomePage> {
 
     final items = _visibleItems(state);
     if (items.isNotEmpty) _hadContent = true;
-    final now = _readingNow(state);
+    // Only an inline banner replaces a book in the feed. A temporary
+    // floating card must not remove its title from the recommendations.
+    final now = ResumeSettings.instance.value.style == ResumeStyle.banner
+        ? _readingNow(state)
+        : null;
     final lead = now?.item;
     final blockBody = _blockBodySlivers(
       state,
@@ -890,7 +953,11 @@ class _HomePageState extends ConsumerState<HomePage> {
         !ShellLayoutStore.instance.value.continueReading) {
       return null;
     }
-    final now = latestReadingNow();
+    if (_readingRevision != _localRevision) {
+      _readingRevision = _localRevision;
+      _recent = latestReadingNow();
+    }
+    final now = _recent;
     if (now == null) return null;
     return HomeContinuePreferences.instance.isDismissed(now.item) ? null : now;
   }
@@ -1072,10 +1139,19 @@ class _HomePageState extends ConsumerState<HomePage> {
       return HomeSectionLabel(code: _gridCode(state), title: _gridTitle(state));
     }
     final compact = PosterGrid.horizontal(context);
+    final classic = HomePalette.of(context).useClassicLayout(context);
     return HomeSectionHeader(
       title: _gridTitle(state),
-      topPadding: compact ? 8 : homeSectionGap,
-      bottomPadding: compact ? 8 : homeHeaderGap,
+      topPadding: compact
+          ? 8
+          : classic
+          ? 24
+          : homeSectionGap,
+      bottomPadding: compact
+          ? 8
+          : classic
+          ? 12
+          : homeHeaderGap,
     );
   }
 
@@ -1231,7 +1307,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     openBookDetail(context, item, coverTag: coverTag);
   }
 
-  Future<void> _resumeItem(MediaItem item) async {
+  Future<void> _resumeItem(MediaItem item, {bool resumeAudio = false}) async {
     final offlineOnly =
         item.kind == 'manga' && !(await currentConnectivity()).online;
     if (!mounted) return;
@@ -1245,6 +1321,11 @@ class _HomePageState extends ConsumerState<HomePage> {
       return;
     }
     if (!mounted) return;
-    await openBookDetail(context, item, entry: BookOpenEntry.shelf);
+    await openBookDetail(
+      context,
+      item,
+      entry: BookOpenEntry.shelf,
+      resume: resumeAudio,
+    );
   }
 }

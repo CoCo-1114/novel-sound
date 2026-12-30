@@ -1084,6 +1084,7 @@ class _Volume {
       sideAuthor: _text(
         item.author,
         TextStyle(
+          fontFamilyFallback: const ['Home Serif'],
           fontSize: scaler.scale(8),
           height: 1.2,
           fontWeight: FontWeight.w500,

@@ -82,7 +82,13 @@ class MinimalShellDock extends StatelessWidget {
         child: Padding(
           padding: EdgeInsets.only(bottom: bottomInset),
           child: SizedBox(
-            height: _barHeight,
+            height:
+                _barHeight +
+                (MediaQuery.textScalerOf(
+                          context,
+                        ).clamp(maxScaleFactor: 2).scale(11) -
+                        14.3)
+                    .clamp(0.0, double.infinity),
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 480),
@@ -155,7 +161,7 @@ class _MinimalDockItem extends StatelessWidget {
           highlightColor: Colors.transparent,
           child: Center(
             child: MediaQuery.withClampedTextScaling(
-              maxScaleFactor: 1.3,
+              maxScaleFactor: 2,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [

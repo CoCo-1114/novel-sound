@@ -12,11 +12,48 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fqapp/widgets/dock_auto_hide.dart';
+import 'package:fqapp/widgets/keyboard_navigation_target.dart';
+import 'package:flutter/services.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late DockAutoHide hide;
+  testWidgets('hidden dock loses focus and cannot activate until revealed', (
+    t,
+  ) async {
+    final hidden = DockAutoHide();
+    addTearDown(hidden.dispose);
+    var taps = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          bottomNavigationBar: DockAutoHideSlide(
+            hide: hidden,
+            reduceMotion: true,
+            child: KeyboardNavigationTarget(
+              onActivate: () => taps++,
+              focusColor: Colors.black,
+              child: const Text('书架'),
+            ),
+          ),
+        ),
+      ),
+    );
+    final node = Focus.of(t.element(find.text('书架')));
+    node.requestFocus();
+    await t.pump();
+    expect(node.hasFocus, isTrue);
+    hidden.value = true;
+    await t.pumpAndSettle();
+    expect(node.canRequestFocus, isFalse);
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(taps, 0);
+    hidden.reveal();
+    await t.pumpAndSettle();
+    expect(node.canRequestFocus, isTrue);
+  });
 
   Future<GlobalKey> pumpShell(
     WidgetTester tester, {

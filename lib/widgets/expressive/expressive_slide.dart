@@ -26,18 +26,60 @@ class ExpressiveSlide extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (!enabled || !expressiveInteractions(context)) return child;
+    return _ActiveSlide(this);
+  }
+}
+
+class _ActiveSlide extends StatefulWidget {
+  const _ActiveSlide(this.slide);
+  final ExpressiveSlide slide;
+
+  @override
+  State<_ActiveSlide> createState() => _ExpressiveSlideState();
+}
+
+// Slidable also calls close() itself when the parent list starts scrolling.
+class _SlideController extends SlidableController {
+  _SlideController(super.vsync);
+  bool animate = true;
+  @override
+  Future<void> close({Duration? duration, Curve curve = Curves.ease}) {
+    if (!animate) return super.close(duration: Duration.zero, curve: curve);
+    return duration == null
+        ? super.close(curve: curve)
+        : super.close(duration: duration, curve: curve);
+  }
+}
+
+class _ExpressiveSlideState extends State<_ActiveSlide>
+    with SingleTickerProviderStateMixin {
+  late final _controller = _SlideController(this);
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ExpressiveSlide(:child, :inPager, :commands, :destructiveLast) =
+        widget.slide;
+    final animate = expressiveMotionEnabled(context);
+    _controller.animate = animate;
+    final customDrag = inPager || !animate;
     final c = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, box) {
         return ClipRect(
           child: Slidable(
-            enabled: !inPager,
+            controller: _controller,
+            enabled: !customDrag,
             endActionPane: ActionPane(
               extentRatio: (commands.length * 76 / box.maxWidth).clamp(
                 .12,
                 .82,
               ),
-              motion: const DrawerMotion(),
+              motion: animate ? const DrawerMotion() : const BehindMotion(),
               children: [
                 for (final (index, action) in commands.indexed)
                   CustomSlidableAction(
@@ -55,7 +97,15 @@ class ExpressiveSlide extends StatelessWidget {
                         : index.isEven
                         ? c.onSecondaryContainer
                         : c.onTertiaryContainer,
-                    onPressed: (_) => action.run(),
+                    autoClose: animate,
+                    onPressed: (context) {
+                      if (!animate) {
+                        unawaited(
+                          Slidable.of(context)!.close(duration: Duration.zero),
+                        );
+                      }
+                      action.run();
+                    },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: Column(
@@ -75,7 +125,7 @@ class ExpressiveSlide extends StatelessWidget {
                   ),
               ],
             ),
-            child: inPager
+            child: customDrag
                 ? Builder(
                     builder: (context) {
                       final controller = Slidable.of(context)!;
@@ -90,7 +140,11 @@ class ExpressiveSlide extends StatelessWidget {
                                 (drag) => drag
                                   ..gestureSettings =
                                       MediaQuery.gestureSettingsOf(context)
-                                  ..configure(controller, box.maxWidth),
+                                  ..configure(
+                                    controller,
+                                    box.maxWidth,
+                                    animate,
+                                  ),
                               ),
                         },
                         child: child,
@@ -123,7 +177,10 @@ class _EndPaneDrag extends HorizontalDragGestureRecognizer {
       globalDistanceMoved.abs() > (lastPosition.global.dy - _startY).abs() &&
       super.hasSufficientGlobalDistanceToAccept(kind, slop);
 
-  void configure(SlidableController controller, double width) {
+  void configure(SlidableController controller, double width, bool animate) {
+    Future<void> close() => animate
+        ? controller.close()
+        : controller.close(duration: Duration.zero);
     _controller = controller;
     dragStartBehavior = DragStartBehavior.down;
     onDown = (details) => _startY = details.globalPosition.dy;
@@ -141,13 +198,17 @@ class _EndPaneDrag extends HorizontalDragGestureRecognizer {
           ? controller.ratio.abs() >= controller.endActionPaneExtentRatio / 2
           : velocity > 0;
       if (open) {
-        unawaited(controller.openCurrentActionPane());
+        unawaited(
+          animate
+              ? controller.openCurrentActionPane()
+              : controller.openCurrentActionPane(duration: Duration.zero),
+        );
       } else {
-        unawaited(controller.close());
+        unawaited(close());
       }
     };
     onCancel = () {
-      if (_dragging) unawaited(controller.close());
+      if (_dragging) unawaited(close());
       _dragging = false;
     };
   }

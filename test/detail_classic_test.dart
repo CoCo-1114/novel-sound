@@ -17,6 +17,8 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/ai_reading/settings/ai_book_settings_page.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
+import 'package:fqapp/widgets/detail/expressive_detail_theme.dart';
+import 'package:fqapp/widgets/tablet_layout.dart';
 import 'package:fqapp/pages/comic_download_sheet.dart';
 import 'package:fqapp/pages/drama_download_sheet.dart';
 import 'package:fqapp/pages/reader_page.dart';
@@ -315,8 +317,11 @@ void main() {
     testWidgets(
       'Expressive novel hides absent stats and keeps tablet and classic geometry',
       (tester) async {
+        final tablet = ValueNotifier(false);
+        addTearDown(tablet.dispose);
         final store = await _pumpClassic(
           tester,
+          tablet: tablet,
           size: const Size(320, 800),
           brightness: Brightness.dark,
         );
@@ -324,6 +329,38 @@ void main() {
         await store.select(AppThemeStyle.expressive);
         await tester.pumpAndSettle();
         final cover = find.byType(DetailCoverTile);
+        tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(
+          tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+        await tester.pumpAndSettle();
+        final colorTheme = find.byType(ExpressiveDetailTheme);
+        expect(colorTheme, findsOneWidget);
+        expect(
+          tester
+              .widget<AnimatedTheme>(
+                find
+                    .descendant(
+                      of: colorTheme,
+                      matching: find.byType(AnimatedTheme),
+                    )
+                    .first,
+              )
+              .duration,
+          Duration.zero,
+        );
+        expect(tester.takeException(), isNull);
+        tester.view.physicalSize = const Size(1024, 700);
+        tablet.value = true;
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('detail_classic_page')), findsNothing);
+        expect(colorTheme, findsOneWidget);
+        expect(tester.takeException(), isNull);
+        tablet.value = false;
+        tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue();
+        tester.view.physicalSize = const Size(320, 800);
+        await tester.pumpAndSettle();
         expect(tester.getSize(cover), const Size(100, 140));
         expect(find.byKey(const Key('detail_rating_line')), findsNothing);
         expect(find.byKey(const Key('detail_progress_bar')), findsNothing);
@@ -1415,6 +1452,7 @@ void main() {
 }
 
 Widget _host({
+  ValueNotifier<bool>? tablet,
   required AppThemeStyleStore store,
   required Widget home,
   Brightness brightness = Brightness.light,
@@ -1441,8 +1479,12 @@ Widget _host({
     return MaterialApp(
       navigatorObservers: observers,
       theme: theme,
-      builder: (context, child) =>
-          AppUiScope(store: store, child: child ?? const SizedBox.shrink()),
+      builder: (context, child) => AppUiScope(
+        store: store,
+        child: tablet == null
+            ? child ?? const SizedBox.shrink()
+            : TabletLayout(preference: tablet, child: child!),
+      ),
       home: _captureClassicDetail
           ? RepaintBoundary(key: _classicDetailCaptureKey, child: home)
           : home,
@@ -1452,6 +1494,7 @@ Widget _host({
 
 Future<AppThemeStyleStore> _pumpClassic(
   WidgetTester tester, {
+  ValueNotifier<bool>? tablet,
   MediaItem? item,
   Size size = const Size(393, 852),
   Brightness brightness = Brightness.light,
@@ -1481,6 +1524,7 @@ Future<AppThemeStyleStore> _pumpClassic(
     _host(
       store: store,
       brightness: brightness,
+      tablet: tablet,
       observers: observer == null ? const [] : [observer],
       home: DetailPage(
         item: book,

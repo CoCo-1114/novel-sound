@@ -183,7 +183,7 @@ class HomeSectionHeader extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 19,
+                fontSize: palette.useMinimalLayout(context) ? 18 : 19,
                 height: 1.25,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.3,

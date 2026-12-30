@@ -31,7 +31,7 @@ import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/services/shell_visibility.dart';
-import 'package:fqapp/widgets/home/home_reading_row.dart';
+import 'package:fqapp/widgets/home/resume_card.dart';
 import 'package:fqapp/widgets/lazy_indexed_stack.dart';
 import 'package:fqapp/widgets/shelf/book_collection_tiles.dart';
 import 'package:fqapp/widgets/wenku/wenku_reveal.dart';
@@ -1553,11 +1553,11 @@ void main() {
                 ),
         );
         await pumpReaderAndSettle(tester);
-        // 首页把在读的书收进顶部「继续阅读」一行（书名和章节在同一段文案里），
+        // 首页把在读的书收进悬浮续读卡片，
         // 书架仍是带封面的条目；两边各自点进阅读页。
         final recent = entry == '书架'
             ? find.byKey(const ValueKey('shelf-book-book:recent-book'))
-            : find.byType(HomeContinueRow);
+            : find.byType(ResumeCard);
         await tester.ensureVisible(recent);
         await pumpReaderAndSettle(tester);
         await tester.tap(recent);

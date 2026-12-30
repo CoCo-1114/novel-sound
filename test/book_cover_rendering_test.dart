@@ -108,6 +108,37 @@ void main() {
   }
 
   testWidgets(
+    'resume tint follows template selection without fetching hidden artwork',
+    (tester) async {
+      final item = book();
+      String? source;
+      await tester.pumpWidget(
+        host(
+          Builder(
+            builder: (context) {
+              source = ShelfCoverImage.tintSource(context, item);
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      expect(source, url);
+      await store.save(const BookCoverOptions(preferTemplate: true));
+      await tester.pump();
+      expect(source, isNull);
+      await store.save(
+        BookCoverOptions(
+          custom: true,
+          preferTemplate: true,
+          day: CoverDesign(spec: ThemeCoverSpec(defaultCoverPath: png.path)),
+        ),
+      );
+      await tester.pump();
+      expect(source, png.path);
+    },
+  );
+
+  testWidgets(
     'unknown or mobile network only checks disk once, wifi requests once, decode failure falls back',
     (t) async {
       await store.save(const BookCoverOptions(custom: true, wifiOnly: true));

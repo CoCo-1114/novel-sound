@@ -114,7 +114,13 @@ class ClassicSearchSuggestionList extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: homeGutter),
               child: Row(
                 children: [
-                  Icon(LucideIcons.search, size: 14, color: palette.muted),
+                  Icon(
+                    LucideIcons.search,
+                    size: 14,
+                    color: palette.useStudyLayout(context)
+                        ? palette.accentText
+                        : palette.muted,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: _SuggestionText(
@@ -394,7 +400,9 @@ class _HotRow extends StatelessWidget {
                 Text(
                   entry.hotValue,
                   style: TextStyle(
-                    color: palette.muted,
+                    color: palette.useStudyLayout(context)
+                        ? palette.accentText
+                        : palette.muted,
                     fontSize: 11,
                     height: 1.2,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -428,7 +436,9 @@ class _HotBadge extends StatelessWidget {
       child: Text(
         text,
         style: TextStyle(
-          color: palette.muted,
+          color: palette.useStudyLayout(context)
+              ? palette.accentText
+              : palette.muted,
           fontSize: 9.5,
           height: 1.2,
           fontWeight: FontWeight.w600,
@@ -585,7 +595,9 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
                 minimumSize: const Size(0, 44),
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                foregroundColor: palette.muted,
+                foregroundColor: palette.useStudyLayout(context)
+                    ? palette.accentText
+                    : palette.muted,
               ),
               child: useExpressivePhoneSearch(context)
                   ? const Row(
@@ -707,7 +719,9 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
                         child: Icon(
                           LucideIcons.x,
                           size: 13,
-                          color: palette.muted,
+                          color: palette.useStudyLayout(context)
+                              ? palette.accentText
+                              : palette.muted,
                         ),
                       ),
                     ),

@@ -403,6 +403,17 @@ void main() {
       expect(store.themes, isEmpty);
     },
   );
+  testWidgets('appearance opens the resume card preview', (tester) async {
+    await mount(tester);
+    final entry = find.byKey(const ValueKey('appearance-resume-card'));
+    await tester.ensureVisible(entry);
+    await tester.pumpAndSettle();
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('resume-preview')), findsOneWidget);
+    expect(find.text('封面取色卡片'), findsOneWidget);
+  });
+
   testWidgets('type, scale and material propagate and survive reload', (
     tester,
   ) async {

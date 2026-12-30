@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/book_comment.dart';
@@ -15,6 +16,21 @@ import 'support/fakes.dart';
 /// archive header + sections, inline volume catalogue, cache marks, dock, and
 /// the same components on the 书旗 detail page.
 void main() {
+  testWidgets('archive detail cover opens with keyboard activation', (
+    tester,
+  ) async {
+    await _pumpDetail(tester);
+    final cover = find.byKey(const Key('detail_cover_button'));
+    final artwork = find
+        .descendant(of: cover, matching: find.byType(ClipRRect))
+        .first;
+    Focus.of(tester.element(artwork)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('detail_cover_viewer')), findsOneWidget);
+  });
+
   testWidgets('detail uses the archive header, sections and glass dock', (
     tester,
   ) async {

@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
+import '../book_cover_template.dart' show usesBookCover;
 import 'home_design.dart';
 import 'home_loading_indicator.dart';
 import 'home_media_card.dart';
@@ -58,6 +59,8 @@ class ClassicHomeRankRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final minimal = palette.useMinimalLayout(context);
     final scaler = MediaQuery.textScalerOf(context);
     final boardRowHeight = math.max(_minTapSize, scaler.scale(13) * 1.2 + 16);
     final railHeight =
@@ -68,10 +71,17 @@ class ClassicHomeRankRail extends StatelessWidget {
         (scaler.scale(11) * 1.3).ceilToDouble();
     return Semantics(
       container: true,
-      label: title,
+      label: minimal ? null : title,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (minimal && title.trim().isNotEmpty)
+            HomeSectionHeader(
+              title: title,
+              gutter: gutter,
+              topPadding: 16,
+              bottomPadding: 0,
+            ),
           Padding(
             padding: const EdgeInsets.only(top: _rankTopInset),
             child: SizedBox(
@@ -311,7 +321,12 @@ class _BoardChips extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final tonal = palette.useExpressiveLayout(context);
-    final selectedColor = tonal ? palette.accentText : palette.canvas;
+    final minimal = palette.useMinimalLayout(context);
+    final selectedColor = minimal
+        ? palette.ink
+        : tonal
+        ? palette.accentText
+        : palette.canvas;
     final duration = palette.eink || MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 180);
@@ -347,7 +362,7 @@ class _BoardChips extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 14),
                           decoration: BoxDecoration(
                             color: !tonal && index == selectedIndex
-                                ? palette.ink
+                                ? (minimal ? palette.soft : palette.ink)
                                 : Colors.transparent,
                             borderRadius: BorderRadius.circular(18),
                           ),
@@ -358,11 +373,9 @@ class _BoardChips extends StatelessWidget {
                               duration: duration,
                               curve: Curves.easeOutCubic,
                               style: TextStyle(
-                                fontFamily: palette.isExpressive
-                                    ? DefaultTextStyle.of(
-                                        context,
-                                      ).style.fontFamily
-                                    : null,
+                                fontFamily: DefaultTextStyle.of(
+                                  context,
+                                ).style.fontFamily,
                                 fontSize: 13,
                                 height: 1.2,
                                 fontWeight: index == selectedIndex
@@ -545,6 +558,7 @@ class _RankCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final classic = palette.useClassicLayout(context);
     final scaler = MediaQuery.textScalerOf(context);
     final meta = _rankMeta(item);
     return HomePressable(
@@ -581,7 +595,9 @@ class _RankCard extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 11,
                   height: 1.3,
-                  color: palette.muted,
+                  color: classic && palette.dark
+                      ? const Color(0xFFB5B1AC)
+                      : palette.muted,
                 ),
               ),
             ],
@@ -600,6 +616,11 @@ class _RankCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final study = palette.useStudyLayout(context);
+    // A failed or pending URL also paints the vertical fallback title.
+    final reserveTitle =
+        usesBookCover(item) && !needsBookCoverPipeline(context, item);
     return SizedBox(
       width: _rankCardWidth,
       height: _rankCoverHeight,
@@ -609,27 +630,34 @@ class _RankCover extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             StoryCover(item: item, cacheWidth: 200),
-            if (rank <= 3)
+            if (rank <= 3 || study)
               Positioned(
-                left: 6,
+                left: reserveTitle ? null : 6,
+                right: reserveTitle ? 6 : null,
                 top: 6,
                 child: Container(
+                  constraints: const BoxConstraints(maxWidth: 60),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
                     vertical: 3,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xB3000000),
-                    borderRadius: BorderRadius.circular(6),
+                    color: study ? palette.surface : const Color(0xB3000000),
+                    borderRadius: BorderRadius.circular(study ? 2 : 6),
                   ),
-                  child: Text(
-                    'TOP $rank',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      height: 1.1,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.2,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      study
+                          ? '榜 ${rank.toString().padLeft(2, '0')}'
+                          : 'TOP $rank',
+                      style: TextStyle(
+                        color: study ? palette.accentText : Colors.white,
+                        fontSize: 10,
+                        height: 1.1,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.2,
+                      ),
                     ),
                   ),
                 ),

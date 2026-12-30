@@ -14,6 +14,7 @@ import '../services/app_theme.dart';
 import '../services/renderer_capabilities.dart';
 import 'app_motion.dart';
 import 'dock_liquid_mark.dart';
+import 'keyboard_navigation_target.dart';
 import 'home/home_design.dart';
 
 class ClassicShellDock extends StatefulWidget {
@@ -363,7 +364,11 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     final borderRadius = BorderRadius.circular(_dockRadius);
     final navBar = SizedBox(
       key: const ValueKey('classic-navigation-bar'),
-      height: _dockHeight,
+      height:
+          _dockHeight +
+          (MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 2).scale(11) -
+                  14.3)
+              .clamp(0.0, double.infinity),
       child: Padding(
         padding: const EdgeInsets.all(_innerInset),
         child: LayoutBuilder(
@@ -545,12 +550,14 @@ class _ClassicDockDestination extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final classic = palette.useClassicLayout(context);
+    final largeText = MediaQuery.textScalerOf(context).scale(11) > 15;
     final unselectedColor = eink
         ? Colors.black
         : palette.custom != null
         ? palette.muted
         : glassDark
-        ? Colors.white.withValues(alpha: .65)
+        ? Colors.white.withValues(alpha: classic ? .74 : .65)
         : palette.muted;
     final iconColor = selected
         ? (eink ? Colors.white : HomePalette.accentOf(context))
@@ -564,46 +571,55 @@ class _ClassicDockDestination extends StatelessWidget {
               ? HomePalette.accentOf(context)
               : palette.accentText)
         : unselectedColor;
-    return Semantics(
-      container: true,
-      label: label,
-      button: true,
-      selected: selected,
-      excludeSemantics: true,
-      // 无障碍激活动作：手势在子级 GestureDetector 上，不注册语义动作时
-      // TalkBack 能读出「按钮/已选择」但双击无法激活，须显式补 onTap。
-      onTap: onTap,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        // down：位移从按下点起算，背景跟手不丢 slop 内的起始位移。
-        dragStartBehavior: DragStartBehavior.down,
+    return KeyboardNavigationTarget(
+      onActivate: onTap,
+      focusColor: iconColor,
+      child: Semantics(
+        container: true,
+        label: label,
+        button: true,
+        selected: selected,
+        excludeSemantics: true,
+        // 无障碍激活动作：手势在子级 GestureDetector 上，不注册语义动作时
+        // TalkBack 能读出「按钮/已选择」但双击无法激活，须显式补 onTap。
         onTap: onTap,
-        onHorizontalDragStart: onHorizontalDragStart,
-        onHorizontalDragUpdate: onHorizontalDragUpdate,
-        onHorizontalDragEnd: onHorizontalDragEnd,
-        onHorizontalDragCancel: onHorizontalDragCancel,
-        child: Center(
-          child: MediaQuery.withClampedTextScaling(
-            maxScaleFactor: 1.3,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 图标 22 → 20（issue #478）：胶囊从 64 收到 56 后，内层只剩
-                // 48dp，图标缩回 20 才能让内容块（20 + 2 + 16）上下各留 5dp
-                // 呼吸，而不是贴着选中背景的 4dp 内缩边。
-                Icon(icon, size: 20, color: iconColor),
-                const SizedBox(height: 2),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: labelColor,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          // down：位移从按下点起算，背景跟手不丢 slop 内的起始位移。
+          dragStartBehavior: DragStartBehavior.down,
+          onTap: onTap,
+          onHorizontalDragStart: onHorizontalDragStart,
+          onHorizontalDragUpdate: onHorizontalDragUpdate,
+          onHorizontalDragEnd: onHorizontalDragEnd,
+          onHorizontalDragCancel: onHorizontalDragCancel,
+          child: Center(
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 2,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 图标 22 → 20（issue #478）：胶囊从 64 收到 56 后，内层只剩
+                  // 48dp，图标缩回 20 才能让内容块（20 + 2 + 16）上下各留 5dp
+                  // 呼吸，而不是贴着选中背景的 4dp 内缩边。
+                  Icon(
+                    icon,
+                    size: classic && !largeText ? 21 : 20,
+                    color: iconColor,
                   ),
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: classic && !largeText ? 11.5 : 11,
+                      height: classic ? 1.2 : null,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: labelColor,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

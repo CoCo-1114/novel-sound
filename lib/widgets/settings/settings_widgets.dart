@@ -250,6 +250,7 @@ class SurfacePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final expressive = palette.isExpressive && !palette.eink;
+    final minimal = palette.useMinimalLayout(context) && !palette.oled;
     final effectiveRadius = radiusOf(context, radius);
     final body = Padding(padding: padding, child: child);
     if (!ink) {
@@ -257,7 +258,7 @@ class SurfacePanel extends StatelessWidget {
         decoration: BoxDecoration(
           color: palette.surface,
           borderRadius: BorderRadius.circular(effectiveRadius),
-          border: expressive
+          border: expressive || minimal
               ? null
               : Border.all(color: palette.line, width: 0.6),
         ),
@@ -269,7 +270,7 @@ class SurfacePanel extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(effectiveRadius),
-        side: expressive
+        side: expressive || minimal
             ? BorderSide.none
             : BorderSide(color: palette.line, width: 0.6),
       ),

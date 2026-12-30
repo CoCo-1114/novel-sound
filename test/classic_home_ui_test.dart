@@ -182,8 +182,8 @@ void main() {
         tester.getRect(search).left,
         lessThan(tester.getRect(category).left),
       );
-      expect(tester.getSize(search).height, 44);
-      expect(tester.getSize(category), const Size(44, 44));
+      expect(tester.getSize(search).height, 48);
+      expect(tester.getSize(category), const Size(48, 48));
       final searchIcon = tester.widget<Icon>(
         find.descendant(of: search, matching: find.byIcon(LucideIcons.search)),
       );
@@ -352,6 +352,65 @@ void main() {
     },
   );
 
+  testWidgets('minimal rank heading is announced once', (t) async {
+    await t.pumpWidget(
+      MaterialApp(
+        theme: _theme(AppThemeStyle.minimal),
+        home: Scaffold(
+          body: ClassicHomeRankRail(
+            title: '排行榜',
+            names: const [],
+            selectedIndex: 0,
+            books: [_book(1)],
+            loading: false,
+            onSelect: (_) {},
+            onOpen: (_) {},
+            onMore: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.text('排行榜'), findsOneWidget);
+    final node = t.getSemantics(find.text('排行榜'));
+    expect('排行榜'.allMatches(node.label).length, 1);
+  });
+
+  testWidgets(
+    'study rank badges reserve vertical fallback titles even with URLs',
+    (t) async {
+      await t.pumpWidget(
+        MaterialApp(
+          theme: _theme(AppThemeStyle.study),
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+            child: Scaffold(
+              body: ClassicHomeRankRail(
+                title: '排行榜',
+                names: const [],
+                selectedIndex: 0,
+                books: [
+                  _book(1),
+                  _book(2),
+                  _book(3),
+                  _book(
+                    4,
+                  ).copyWith(cover: 'https://example.invalid/failed.jpg'),
+                ],
+                loading: false,
+                onSelect: (_) {},
+                onOpen: (_) {},
+                onMore: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      final cover = t.getRect(find.byKey(const ValueKey('rank:book:榜书-4')));
+      final badge = t.getRect(find.text('榜 04'));
+      expect(badge.left, greaterThan(cover.left + 30));
+      expect(badge.right, lessThanOrEqualTo(cover.right));
+    },
+  );
   testWidgets(
     'classic TOP covers are a multi-cover 100x140 rail; each opens on one tap',
     (tester) async {
@@ -1899,8 +1958,22 @@ void main() {
           expect(find.text('默认书源'), findsNothing);
           expect(find.bySemanticsLabel('当前书源：默认书源，切换书源'), findsNothing);
 
-          final searchRect = tester.getRect(search);
-          final categoryRect = tester.getRect(category);
+          // The 48dp hit targets extend beyond the unchanged 44dp faces.
+          Rect surfaceRect(Finder target) => tester.getRect(
+            find
+                .descendant(
+                  of: target,
+                  matching: find.byWidgetPredicate(
+                    (widget) =>
+                        widget is DecoratedBox &&
+                        widget.decoration is BoxDecoration &&
+                        (widget.decoration as BoxDecoration).border != null,
+                  ),
+                )
+                .first,
+          );
+          final searchRect = surfaceRect(search);
+          final categoryRect = surfaceRect(category);
           expect(searchRect.left, 16);
           expect(categoryRect.left - searchRect.right, 8);
           expect(categoryRect.right, size.width - 16);

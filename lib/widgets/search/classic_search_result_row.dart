@@ -13,11 +13,13 @@ import 'search_media_tile.dart';
 class ClassicSearchResultRow extends StatelessWidget {
   final MediaItem item;
   final VoidCallback onTap;
+  final String query;
 
   const ClassicSearchResultRow({
     super.key,
     required this.item,
     required this.onTap,
+    this.query = '',
   });
 
   @override
@@ -74,6 +76,7 @@ class ClassicSearchResultRow extends StatelessWidget {
         ),
       );
     }
+    final classic = palette.useClassicLayout(context);
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -86,13 +89,15 @@ class ClassicSearchResultRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                item.title,
+              Text.rich(
+                _titleSpan(palette, classic),
+                semanticsLabel: item.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: palette.ink,
                   fontSize: 15,
+                  height: classic ? 1.4 : null,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -104,12 +109,49 @@ class ClassicSearchResultRow extends StatelessWidget {
                 ].join(' · '),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: palette.muted, fontSize: 11.5),
+                style: TextStyle(
+                  color: classic && palette.dark
+                      ? const Color(0xFFB5B1AC)
+                      : palette.muted,
+                  fontSize: classic ? 12 : 11.5,
+                  height: classic ? 1.35 : null,
+                ),
               ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  TextSpan _titleSpan(HomePalette palette, bool classic) {
+    final keyword = query.trim();
+    if (!classic || keyword.isEmpty) return TextSpan(text: item.title);
+    final matches = RegExp(
+      RegExp.escape(keyword),
+      caseSensitive: false,
+    ).allMatches(item.title);
+    final spans = <InlineSpan>[];
+    var start = 0;
+    for (final match in matches) {
+      if (match.start > start) {
+        spans.add(TextSpan(text: item.title.substring(start, match.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: item.title.substring(match.start, match.end),
+          style: TextStyle(
+            color: palette.accentText,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+      start = match.end;
+    }
+    if (start == 0) return TextSpan(text: item.title);
+    if (start < item.title.length) {
+      spans.add(TextSpan(text: item.title.substring(start)));
+    }
+    return TextSpan(children: spans);
   }
 }

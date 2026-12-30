@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/bookshelf_card.dart';
 import 'package:fqapp/widgets/shelf/shelf_design.dart';
@@ -190,11 +192,16 @@ void main() {
   testWidgets('列表行有进度时渲染 3dp 进度条，无进度时不存在', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.light,
+          style: AppThemeStyle.minimal,
+        ),
         home: Scaffold(
           body: ListView(
             children: [
               BookshelfListCard(
                 item: _item('有进度'),
+                editing: true,
                 progress: 0.35,
                 progressText: '第12章 · 35%',
                 onTap: () {},
@@ -209,6 +216,14 @@ void main() {
     final bar = find.byKey(const Key('shelf-list-progress'));
     expect(bar, findsOneWidget);
     expect(tester.getSize(bar).height, ShelfTokens.listProgressHeight);
+    expect(tester.getTopLeft(bar).dx, tester.getTopLeft(find.text('有进度')).dx);
+    final layers = find.descendant(of: bar, matching: find.byType(ColoredBox));
+    expect(tester.getSize(layers.first), tester.getSize(bar));
+    expect(tester.getSize(layers.last).height, 3);
+    expect(
+      tester.getSize(layers.last).width,
+      closeTo(tester.getSize(bar).width * .35, .01),
+    );
     // 进度条属于第一行（「有进度」），不影响第二行。
     expect(
       tester.getTopLeft(bar).dy,

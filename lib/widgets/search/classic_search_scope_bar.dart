@@ -132,25 +132,28 @@ class ClassicSearchScopeBar extends StatelessWidget {
           _tab(context, palette, index, height, duration),
       ],
     );
-    return IgnorePointer(
-      ignoring: shuqi,
-      child: Opacity(
-        opacity: shuqi ? 0.38 : 1,
-        child: ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (bounds) {
-            // 尾缘 20dp 渐隐；内容宽度不足 20dp 时保持不透明，兼容 RTL。
-            final fadeStart = bounds.width > fadeWidth
-                ? (bounds.width - fadeWidth) / bounds.width
-                : 1.0;
-            return LinearGradient(
-              begin: rtl ? Alignment.centerRight : Alignment.centerLeft,
-              end: rtl ? Alignment.centerLeft : Alignment.centerRight,
-              colors: const [Colors.black, Colors.black, Colors.transparent],
-              stops: [0, fadeStart, 1],
-            ).createShader(bounds);
-          },
-          child: list,
+    return ExcludeFocus(
+      excluding: shuqi,
+      child: IgnorePointer(
+        ignoring: shuqi,
+        child: Opacity(
+          opacity: shuqi ? 0.38 : 1,
+          child: ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (bounds) {
+              // 尾缘 20dp 渐隐；内容宽度不足 20dp 时保持不透明，兼容 RTL。
+              final fadeStart = bounds.width > fadeWidth
+                  ? (bounds.width - fadeWidth) / bounds.width
+                  : 1.0;
+              return LinearGradient(
+                begin: rtl ? Alignment.centerRight : Alignment.centerLeft,
+                end: rtl ? Alignment.centerLeft : Alignment.centerRight,
+                colors: const [Colors.black, Colors.black, Colors.transparent],
+                stops: [0, fadeStart, 1],
+              ).createShader(bounds);
+            },
+            child: list,
+          ),
         ),
       ),
     );
@@ -168,9 +171,11 @@ class ClassicSearchScopeBar extends StatelessWidget {
     return Semantics(
       button: true,
       selected: isSelected,
-      onTap: () => onSelectCategory(index),
+      enabled: !shuqi,
+      onTap: shuqi ? null : () => onSelectCategory(index),
       child: InkWell(
-        onTap: () => onSelectCategory(index),
+        onTap: shuqi ? null : () => onSelectCategory(index),
+        canRequestFocus: !shuqi,
         borderRadius: BorderRadius.circular(10),
         splashFactory: NoSplash.splashFactory,
         highlightColor: Colors.transparent,

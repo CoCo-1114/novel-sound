@@ -15,6 +15,7 @@ import '../widgets/expressive/expressive_button_group.dart';
 import '../widgets/settings/settings_presentation.dart';
 import '../widgets/settings/settings_widgets.dart';
 import 'theme_editor_page.dart';
+import 'resume_settings_page.dart';
 import 'theme_page.dart';
 
 /// The mode selects a workspace, while the style store owns the actual
@@ -539,6 +540,17 @@ class _AppearancePageState extends State<AppearancePage> {
                         prefs.font,
                         AppearancePreferences.fonts,
                         prefs.setFont,
+                      ),
+                    ),
+                    SettingsRow(
+                      key: const ValueKey('appearance-resume-card'),
+                      title: '续读卡片',
+                      subtitle: '卡片样式、自动收起与展示行为',
+                      icon: LucideIcons.book_open,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const ResumeSettingsPage(),
+                        ),
                       ),
                     ),
                   ],

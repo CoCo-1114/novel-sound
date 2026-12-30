@@ -102,8 +102,8 @@ class _AppSearchFieldState extends State<AppSearchField> {
             builder: (context, value, _) => value.text.isEmpty
                 ? const SizedBox(width: 12)
                 : SizedBox(
-                    width: 40,
-                    height: 46,
+                    width: widget.embedded ? 48 : 40,
+                    height: widget.embedded ? 48 : 46,
                     child: ArchiveIconButton(
                       tooltip: appText(context, widget.clearTooltip),
                       onPressed: () {

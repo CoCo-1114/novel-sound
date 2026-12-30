@@ -1280,7 +1280,7 @@ class _SearchPageState extends State<SearchPage> {
     }
     return Builder(
       builder: (context) => WenkuPage(
-        extraHeight: _tabsHeight(context),
+        extraHeight: _archiveExtraHeight(context),
         header: KeyedSubtree(
           key: _archiveHeaderKey,
           child: Builder(builder: (context) => _header(context)),
@@ -1301,7 +1301,7 @@ class _SearchPageState extends State<SearchPage> {
                 // the scroll viewport starts below the search capsule and rows
                 // only pass under the segmented tabs.
                 child: Padding(
-                  padding: EdgeInsets.only(top: _tabsHeight(context)),
+                  padding: EdgeInsets.only(top: _archiveExtraHeight(context)),
                   child: _content(context, feed),
                 ),
               ),
@@ -1316,6 +1316,15 @@ class _SearchPageState extends State<SearchPage> {
   /// vertical gutters.
   double _tabsHeight(BuildContext context) =>
       math.max(48, MediaQuery.textScalerOf(context).scale(14) * 1.4 + 12) + 16;
+
+  double _archiveBarHeight(BuildContext context) =>
+      math.max(48, MediaQuery.textScalerOf(context).scale(14) * 1.25 + 16);
+  double _archiveToolbarHeight(BuildContext context) =>
+      math.max(FrostedHeader.toolbarHeight, _archiveBarHeight(context));
+  double _archiveExtraHeight(BuildContext context) =>
+      _tabsHeight(context) +
+      _archiveToolbarHeight(context) -
+      FrostedHeader.toolbarHeight;
 
   /// Upstream body inset inside the padded plane (status bar + toolbar + 20).
   double _bodyTopInset(BuildContext context) =>
@@ -1332,7 +1341,7 @@ class _SearchPageState extends State<SearchPage> {
       child: Column(
         children: [
           SizedBox(
-            height: FrostedHeader.toolbarHeight,
+            height: _archiveToolbarHeight(context),
             child: Center(child: _focusRing(_searchBar(context), 23)),
           ),
           SizedBox(height: _tabsHeight(context), child: _tabs(context)),
@@ -1353,15 +1362,13 @@ class _SearchPageState extends State<SearchPage> {
     ),
   );
 
-  /// Upstream expanded search plate: one 46dp glass capsule holding a 44dp
-  /// search glyph, the embedded field and a 46dp close button.
   Widget _searchBar(BuildContext context) => LiquidGlass(
     key: const ValueKey('expanded-search-bar'),
     radius: 23,
     elevated: false,
     touchPosition: .94,
     child: SizedBox(
-      height: 46,
+      height: _archiveBarHeight(context),
       child: Row(
         children: [
           const SizedBox(
@@ -1382,8 +1389,8 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ),
           SizedBox(
-            width: 46,
-            height: 46,
+            width: 48,
+            height: 48,
             child: ArchiveIconButton(
               key: const ValueKey('inline-search-close'),
               tooltip: '收起搜索',
@@ -1936,8 +1943,9 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   double _searchHeight(HomePalette palette) {
-    if (!palette.builtInExpressive) return HomeHero.searchBarHeight;
-    return MediaQuery.textScalerOf(context).scale(16) > 20 ? 56 : 48;
+    final base = palette.builtInExpressive ? 48.0 : HomeHero.searchBarHeight;
+    final textHeight = MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16;
+    return textHeight > base ? textHeight : base;
   }
 
   /// 经典搜索页：AppBar 里的书源入口与实色搜索框 + 范围条 + 内容区。
@@ -2142,7 +2150,7 @@ class _SearchPageState extends State<SearchPage> {
         ],
       );
     }
-    final height = minimal ? 44.0 : HomeHero.searchBarHeight;
+    final height = _searchHeight(palette);
     final radius = minimal ? 16.0 : HomeHero.searchBarRadius;
     return Container(
       key: const ValueKey('expanded-search-bar'),
@@ -2528,6 +2536,7 @@ class _SearchPageState extends State<SearchPage> {
                                       item.id,
                                     )),
                                     item: item,
+                                    query: _idQuery == null ? _query : '',
                                     onTap: () => _openItem(item),
                                   ),
                           );

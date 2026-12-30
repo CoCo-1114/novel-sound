@@ -1,3 +1,7 @@
+import 'package:fqapp/services/resume_settings.dart';
+import 'package:fqapp/widgets/home/home_reading_row.dart';
+import 'package:fqapp/widgets/home/resume_card.dart';
+import 'package:fqapp/widgets/home/resume_overlay.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -499,6 +503,37 @@ void main() {
     expect(find.byKey(toggle), findsNothing);
   });
 
+  testWidgets('home resume yields to the cold-start listening controls', (
+    tester,
+  ) async {
+    ResumeOverlay.resetForTest();
+    await _mount(
+      tester,
+      recent: (app) => RecentListen(
+        bookId: 'book',
+        title: 'book',
+        cover: '',
+        progress: .5,
+        request: () async => app.page(),
+      ),
+      home: ResumeOverlay(
+        now: ReadingNow.fromHistory({
+          'kind': 'audio',
+          'id': 'book',
+          'title': 'book',
+        }),
+        active: true,
+        options: const ResumeOptions(seconds: 0),
+        bottomInset: 72,
+        onOpen: () {},
+        child: const Scaffold(),
+      ),
+    );
+    await _flush(tester);
+    expect(find.byKey(toggle), findsOneWidget);
+    expect(find.byType(ResumeCard), findsNothing);
+  });
+
   testWidgets('a cold start offers the last listened book on the home shell', (
     tester,
   ) async {
@@ -570,6 +605,7 @@ Future<_Harness> _mount(
   WidgetTester tester, {
   RecentListen Function(_Harness app)? recent,
   ThemeData? theme,
+  Widget? home,
 }) async {
   final app = _Harness();
   final routes = AudioFloatingRoutes(defaultBottomInset: 72);
@@ -594,7 +630,7 @@ Future<_Harness> _mount(
           child: child!,
         ),
       ),
-      home: const Scaffold(body: Text('书架')),
+      home: home ?? const Scaffold(body: Text('书架')),
     ),
   );
   return app;

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../models/media_item.dart';
+import '../../models/shelf_identity.dart';
 import '../../services/app_theme.dart';
 import '../../services/book_cover_preferences.dart';
 import '../book_cover_template.dart';
@@ -293,6 +294,41 @@ class ShelfCoverFallback extends StatelessWidget {
 /// raster files, SVG files, the e-ink grayscale filter and a caller-provided
 /// fallback.
 class ShelfCoverImage extends StatelessWidget {
+  /// An empty source selects the local placeholder/template, also for tinting.
+  static String preferredSource(BuildContext context, MediaItem item) {
+    if (!usesBookCover(item)) return item.cover.trim();
+    final options = BookCoverScope.of(context).value;
+    final edited = item.id.trim().isEmpty
+        ? null
+        : ShelfStore.instance.editedCoverOf(item);
+    return edited ?? (options.preferTemplate ? '' : item.cover.trim());
+  }
+
+  static String? _themePath(BuildContext context, MediaItem item) {
+    if (einkModeNotifier.value) return null;
+    final seed = item.id.trim().isNotEmpty
+        ? '${item.kind}:${item.id.trim()}'
+        : item.title.trim();
+    return Theme.of(
+      context,
+    ).extension<ThemePresentation>()?.covers.resolveCoverPath(seed);
+  }
+
+  /// Generated templates have no bitmap. Never fetch a hidden original for them.
+  static String? tintSource(BuildContext context, MediaItem item) {
+    final source = preferredSource(context, item);
+    if (source.isNotEmpty) return source;
+    final options = BookCoverScope.of(context).value;
+    if (!options.custom || !usesBookCover(item)) {
+      return _themePath(context, item);
+    }
+    final design = options.design(Theme.of(context).brightness);
+    final seed = item.id.trim().isEmpty
+        ? item.title
+        : ShelfIdentity.contentKeyOf(item);
+    return design.spec.resolveCoverPath(seed);
+  }
+
   const ShelfCoverImage({
     super.key,
     required this.item,
@@ -334,24 +370,11 @@ class ShelfCoverImage extends StatelessWidget {
     final brightness = Theme.of(context).brightness;
     final design = options.custom ? options.design(brightness) : null;
     final baseFallback = fallback ?? _fallback();
-    final overridePath = editingCover
-        ? item.cover.trim()
-        : usesBookCover(item) && item.id.trim().isNotEmpty
-        ? ShelfStore.instance.editedCoverOf(item)
-        : null;
     final original = item.cover.trim();
-    final preferred = overridePath ?? (options.preferTemplate ? '' : original);
+    final preferred = editingCover ? original : preferredSource(context, item);
     final ratio = MediaQuery.devicePixelRatioOf(context);
     final decode = decodeWidth ?? shelfCoverDecodeWidth(width, ratio);
-    final coverSpec =
-        design?.spec ??
-        (einkModeNotifier.value
-            ? null
-            : Theme.of(context).extension<ThemePresentation>()?.covers);
-    final seedKey = item.id.trim().isNotEmpty
-        ? '${item.kind}:${item.id.trim()}'
-        : item.title.trim();
-    final themeCoverPath = coverSpec?.resolveCoverPath(seedKey);
+    final themeCoverPath = design == null ? _themePath(context, item) : null;
     final Widget placeholder =
         design != null || (options.active && themeCoverPath == null)
         ? BookCoverTemplate(

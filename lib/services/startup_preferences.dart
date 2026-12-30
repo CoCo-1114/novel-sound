@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'desktop_platform.dart' show isWindowsDesktop;
 import 'drama_feature_preferences.dart';
 import 'shell_layout.dart';
+import 'resume_settings.dart';
 
 /// Root tab shown when the app starts.
 enum StartupPage {
@@ -58,6 +59,7 @@ class StartupPreferences {
   /// instance. Never throws on missing or wrong-typed legacy values.
   void load(SharedPreferences preferences) {
     ShellLayoutStore.instance.load(preferences);
+    ResumeSettings.instance.loadFrom(preferences);
     defaultPage.value = StartupPage.fromStorage(
       preferences.get(defaultPageKey),
     );

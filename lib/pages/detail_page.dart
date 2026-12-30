@@ -843,7 +843,7 @@ class _DetailPageState extends State<DetailPage> {
     // the phone layout has a 经典/档案 split (frosted header + archive sections +
     // dock vs the old AppBar + hero + 目录 preview + fixed read bar).
     if (desktop) {
-      return AnnotatedRegion<SystemUiOverlayStyle>(
+      final page = AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlay,
         child: Scaffold(
           backgroundColor: palette.canvas,
@@ -854,16 +854,24 @@ class _DetailPageState extends State<DetailPage> {
             child: ThemeContainerSurface(
               slot: 'detail',
               surfaceColor: palette.canvas,
-              child: _desktopBody(palette),
+              child: palette.builtInExpressive
+                  ? Builder(
+                      builder: (context) =>
+                          _desktopBody(HomePalette.of(context)),
+                    )
+                  : _desktopBody(palette),
             ),
           ),
         ),
       );
+      return palette.builtInExpressive
+          ? ExpressiveDetailTheme(cover: widget.item.cover, child: page)
+          : page;
     }
     if (classic) {
       return AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlay,
-        child: useExpressiveControls(context, palette)
+        child: palette.builtInExpressive
             ? ExpressiveDetailTheme(
                 cover: widget.item.cover,
                 child: Builder(

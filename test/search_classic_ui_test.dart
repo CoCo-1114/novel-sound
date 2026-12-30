@@ -22,6 +22,8 @@ import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/search_history_store.dart';
 import 'package:fqapp/widgets/home/home_hero.dart';
+import 'package:fqapp/widgets/home/home_design.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/search/classic_search_content_toolbar.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
@@ -51,6 +53,47 @@ void main() {
     PluginManager.instance.resetForTest();
     LegadoSourceStore.instance.resetForTest();
   });
+
+  for (final style in AppThemeStyle.values) {
+    testWidgets('large search input grows with 3x text on $style', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 800);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(
+        AppUiHost(
+          store: _store(style),
+          home: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(3)),
+              child: SearchPage(
+                initialQuery: '山海',
+                searchLoader:
+                    (query, {required tabType, required offset}) async => [
+                      SearchTab(title: '综合', items: const [], hasMore: false),
+                    ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final input = style == AppThemeStyle.expressive
+          ? find.byType(M3ESearchBar)
+          : find.byKey(const ValueKey('expanded-search-bar'));
+      expect(t.getSize(input).height, greaterThanOrEqualTo(63));
+      if (style == AppThemeStyle.archive) {
+        expect(
+          t.getSize(find.byKey(const ValueKey('inline-search-close'))),
+          const Size.square(48),
+        );
+        expect(t.getSize(find.byTooltip('清空')), const Size.square(48));
+      }
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'M3 narrow dark search keeps loading and empty states accessible',
@@ -1027,6 +1070,71 @@ void main() {
     expect(find.text('过期作品'), findsNothing);
     expect(find.text('新词作品'), findsOneWidget);
     expect(find.text('加载失败，点击重试'), findsNothing);
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('classic filter contrast on the actual panel $brightness', (
+      t,
+    ) async {
+      await t.pumpWidget(
+        AppUiHost(
+          store: _store(AppThemeStyle.classic),
+          brightness: brightness,
+          home: SearchPage(
+            initialQuery: '山海',
+            searchLoader: _loader(
+              (query, {required tabType, required offset}) => [
+                SearchTab(
+                  title: '综合',
+                  items: [_item('abc', '山海')],
+                  hasMore: false,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('search-filter-toggle')));
+      await t.pumpAndSettle();
+      final label = find.text('评分不限');
+      final text = t.widget<Text>(label).style!.color!;
+      final option = t.widget<Container>(
+        find.ancestor(of: label, matching: find.byType(Container)).first,
+      );
+      final fill = (option.decoration! as BoxDecoration).color!;
+      expect(
+        ThemeColors.contrast(
+          text,
+          Color.alphaBlend(fill, HomePalette.of(t.element(label)).surface),
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+    });
+  }
+  testWidgets('study history and suggestions use ink accents', (t) async {
+    await t.pumpWidget(
+      _host(
+        AppThemeStyle.study,
+        SearchPage(
+          historyStore: _MemoryHistory(['修仙']),
+          suggestLoader: (q) async => const [SearchSuggestion(text: '修仙小说')],
+          hotSearchLoader: () async => const HotSearch(entries: []),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final clear = find.text('清空');
+    final accent = HomePalette.of(t.element(clear)).accentText;
+    expect(DefaultTextStyle.of(t.element(clear)).style.color, accent);
+    await t.enterText(find.byKey(const Key('search-input')), '修');
+    await t.pump(const Duration(milliseconds: 350));
+    await t.pumpAndSettle();
+    final icon = find.descendant(
+      of: find.byKey(const ValueKey('search_suggestion_修仙小说')),
+      matching: find.byIcon(LucideIcons.search),
+    );
+    expect(t.widget<Icon>(icon).color, accent);
   });
 
   testWidgets('classic discovery keeps history, hot words and suggestions', (

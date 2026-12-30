@@ -43,6 +43,7 @@ class HomeChip extends StatelessWidget {
     final palette = HomePalette.of(context);
     final themeLabel = Theme.of(context).textTheme.labelLarge;
     final minimal = palette.isMinimal;
+    final builtInMinimal = palette.useMinimalLayout(context);
     // eink 下 palette.ink = 黑、palette.canvas = 白，下面两行自然得到
     // 黑底白字 / 白底黑字；非 eink 沿用搜索页的 soft → ink 选中。
     final inline = style != HomeChipStyle.standard;
@@ -65,7 +66,11 @@ class HomeChip extends StatelessWidget {
     } else {
       background = selected
           ? palette.ink
-          : (minimal ? palette.surface : palette.soft);
+          : (builtInMinimal
+                ? palette.soft
+                : minimal
+                ? palette.surface
+                : palette.soft);
       foreground = selected ? palette.canvas : palette.ink;
     }
     final labelStyle = inline
@@ -83,7 +88,7 @@ class HomeChip extends StatelessWidget {
           );
     final side = palette.eink && !selected
         ? const BorderSide(color: Colors.black)
-        : minimal && !selected && !inline
+        : minimal && !builtInMinimal && !selected && !inline
         ? BorderSide(color: palette.line, width: 0.6)
         : BorderSide.none;
     final OutlinedBorder shape = minimal

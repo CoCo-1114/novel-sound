@@ -336,6 +336,7 @@ class _ClassicGroupChip extends StatelessWidget {
         triggerMode: TooltipTriggerMode.manual,
         child: _ClassicToolbarPill(
           palette: palette,
+          group: true,
           active: active,
           onTap: onTap,
           child: Row(
@@ -415,7 +416,9 @@ class _ClassicGroupChip extends StatelessWidget {
 
 /// Keep ink on the visible capsule and let Material pad the touch target.
 class _ClassicToolbarPill extends StatelessWidget {
+  final bool group;
   const _ClassicToolbarPill({
+    this.group = false,
     super.key,
     required this.palette,
     required this.onTap,
@@ -447,7 +450,9 @@ class _ClassicToolbarPill extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         visualDensity: VisualDensity.standard,
         tapTargetSize: MaterialTapTargetSize.padded,
-        shape: const StadiumBorder(),
+        shape: group && palette.useStudyLayout(context)
+            ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(5))
+            : const StadiumBorder(),
         side: palette.eink || (active && !tonal)
             ? BorderSide(
                 color: accent ? HomePalette.accentOf(context) : palette.line,

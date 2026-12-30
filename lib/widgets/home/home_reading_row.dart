@@ -27,6 +27,7 @@ class ReadingNow {
   final String detail;
 
   final double progress;
+  final bool progressKnown;
 
   /// The fallback detail already contains the percentage when no chapter is saved.
   final bool detailIsProgress;
@@ -37,6 +38,7 @@ class ReadingNow {
     required this.detail,
     required this.progress,
     this.detailIsProgress = false,
+    this.progressKnown = true,
   });
 
   factory ReadingNow.fromHistory(Map<String, dynamic> entry) {
@@ -75,6 +77,7 @@ class ReadingNow {
       verb: audio ? '继续收听' : '继续阅读',
       detail: detail,
       progress: value,
+      progressKnown: snapshot.wholeFraction != null,
       detailIsProgress: chapter.isEmpty && percent != null && percent > 0,
     );
   }

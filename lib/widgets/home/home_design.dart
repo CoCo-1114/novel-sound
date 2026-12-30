@@ -47,6 +47,28 @@ class HomePalette {
       ? _scheme ??
             AppTheme.expressiveScheme(dark ? Brightness.dark : Brightness.light)
       : null;
+  // isClassic also includes the other non-archive layouts.
+  bool useClassicLayout(BuildContext context) =>
+      style == AppThemeStyle.classic &&
+      custom == null &&
+      !eink &&
+      !MediaQuery.highContrastOf(context);
+
+  bool useArchiveLayout(BuildContext context) =>
+      isArchive &&
+      custom == null &&
+      !eink &&
+      !MediaQuery.highContrastOf(context);
+
+  bool useMinimalLayout(BuildContext context) =>
+      isMinimal &&
+      custom == null &&
+      !eink &&
+      !MediaQuery.highContrastOf(context);
+
+  bool useStudyLayout(BuildContext context) =>
+      isStudy && custom == null && !eink && !MediaQuery.highContrastOf(context);
+
   bool get isStudy => style == AppThemeStyle.study;
   bool get isArchive => style == AppThemeStyle.archive;
 
@@ -82,7 +104,7 @@ class HomePalette {
       return dark ? const Color(0xFF111113) : const Color(0xFFF2F3F5);
     }
     if (isStudy) {
-      return dark ? const Color(0xFF17191A) : const Color(0xFFF5F1E8);
+      return dark ? const Color(0xFF151E20) : const Color(0xFFF5F1E8);
     }
     if (style == AppThemeStyle.classic) {
       return dark ? const Color(0xFF151517) : const Color(0xFFF6F6F6);
@@ -97,7 +119,7 @@ class HomePalette {
     if (isExpressive) return _expressive!.surface;
     if (isMinimal) return dark ? const Color(0xFF1B1B1E) : Colors.white;
     if (isStudy) {
-      return dark ? const Color(0xFF222527) : const Color(0xFFFBF8F2);
+      return dark ? const Color(0xFF202C2E) : const Color(0xFFFBF8F2);
     }
     if (style == AppThemeStyle.classic) {
       return dark ? const Color(0xFF242427) : Colors.white;
@@ -125,9 +147,9 @@ class HomePalette {
       : isExpressive
       ? _expressive!.onSurfaceVariant
       : isMinimal
-      ? (dark ? const Color(0xFF9A9AA2) : const Color(0xFF6B7280))
+      ? (dark ? const Color(0xFF9A9AA2) : const Color(0xFF636A77))
       : isStudy
-      ? (dark ? const Color(0xFFA8A39B) : const Color(0xFF75706A))
+      ? (dark ? const Color(0xFFA8A39B) : const Color(0xFF6B655F))
       : style == AppThemeStyle.classic
       ? (dark ? const Color(0xFFA7A39E) : const Color(0xFF706C66))
       : (dark ? const Color(0xFFB7B7B7) : const Color(0xFF6E6D68));
@@ -169,7 +191,7 @@ class HomePalette {
       return dark ? const Color(0xFF252529) : const Color(0xFFEAECEF);
     }
     if (isStudy) {
-      return dark ? const Color(0xFF2A2D2F) : const Color(0xFFEEE8DC);
+      return dark ? const Color(0xFF293739) : const Color(0xFFEEE8DC);
     }
     if (style == AppThemeStyle.classic) {
       return dark ? const Color(0xFF202023) : const Color(0xFFF1EEE9);
@@ -188,7 +210,7 @@ class HomePalette {
       return dark ? const Color(0xFF2C2C31) : const Color(0xFFE5E7EB);
     }
     if (isStudy) {
-      return dark ? const Color(0xFF34383A) : const Color(0xFFE4DDD0);
+      return dark ? const Color(0xFF3B4D50) : const Color(0xFFE4DDD0);
     }
     if (style == AppThemeStyle.classic) {
       return dark ? const Color(0xFF333336) : const Color(0xFFE8E4DE);
@@ -212,31 +234,15 @@ class HomePalette {
       ? custom!.card
       : isExpressive
       ? _expressive!.surfaceContainerHighest
-      : isMinimal
+      : isMinimal || isStudy
       ? surface
       : (dark ? const Color(0xFF2A2A2E) : const Color(0xFFFFFFFF));
 
-  /// 官方搜索框提示字色 `skin_color_search_bar_text_v3_light` = #66000000。
-  Color get searchBarText => eink
-      ? Colors.black
-      : custom != null
-      ? custom!.muted
-      : isMinimal || isExpressive
-      ? muted
-      : (dark ? const Color(0xFF8E8A85) : const Color(0x66000000));
+  /// Secondary copy remains readable against both the canvas and card fills.
+  Color get searchBarText => muted;
 
-  /// 官方正文次级色 `skin_color_gray_40_light` = **#66000000**（60% 黑）。
-  ///
-  /// 官方信息层级是「纯黑标题 + 60% 黑正文」两档；此前实现用的是
-  /// `#262522` + `#706C66` 两档实色灰，整体偏灰，与官方观感不同。
-  /// 暗色下按同一「次级」语义给 60% 白。
-  Color get body => eink
-      ? Colors.black
-      : custom != null
-      ? custom!.muted
-      : isExpressive
-      ? muted
-      : (dark ? const Color(0x99FFFFFF) : const Color(0x66000000));
+  /// Story summaries share the opaque secondary text palette.
+  Color get body => muted;
 }
 
 /// 底部弹层（bottom sheet）的底色。

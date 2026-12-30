@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../app_motion.dart';
 import '../home/home_design.dart';
 import 'detail_style.dart';
 
@@ -112,7 +113,7 @@ class ClassicDetailReadBar extends StatelessWidget {
           M3ESplitButtonItem(value: true, child: '从头开始'),
         ],
       );
-      if (MediaQuery.disableAnimationsOf(context)) {
+      if (!AppMotion.enabled(context)) {
         final theme = M3ETheme.of(context);
         readButton = M3ETheme(
           data: theme.copyWith(

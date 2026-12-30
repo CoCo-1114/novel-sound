@@ -166,6 +166,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('更新'), findsNothing);
     expect(find.byType(ShelfSelectionMark), findsOneWidget);
+    final mark = tester.widget<Container>(
+      find
+          .descendant(
+            of: find.byType(ShelfSelectionMark),
+            matching: find.byType(Container),
+          )
+          .first,
+    );
+    expect(
+      (mark.decoration! as BoxDecoration).borderRadius,
+      BorderRadius.circular(4),
+    );
   });
 
   testWidgets('编辑态选中进入语义', (tester) async {

@@ -62,6 +62,7 @@ import 'src/archive_shelf_loading.dart';
 import 'src/archive_scroll_simulation.dart';
 import 'src/archive_spine_title.dart';
 import 'src/performance_preferences.dart';
+import '../home/home_design.dart' show HomePalette;
 import 'wenku_archive.dart';
 import 'wenku_glass.dart';
 import 'wenku_loading.dart';
@@ -119,6 +120,8 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   ScrollController? _scroll;
   late final _WavePose _pose;
   late final ValueNotifier<int> _active;
+  // The visible slot wraps even when the rounded logical lane stays constant.
+  late final ValueNotifier<int> _centerSlot;
   int? _targetIndex;
 
   /// Post-frame lane jump requested by `didUpdateWidget`.
@@ -171,6 +174,7 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     );
     _entrance.addListener(_pose.inkChanged);
     _active = ValueNotifier(initialIndex);
+    _centerSlot = ValueNotifier(_pose.focus.round());
   }
 
   @override
@@ -232,6 +236,7 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       _pose.move(_pose.logicalFocus);
     }
     _active.value = _pose.logicalFocus.round();
+    _centerSlot.value = _pose.focus.round();
     if (widget.reduceMotion) _finishEntrance();
   }
 
@@ -258,6 +263,7 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   void _scrolled() {
     if (_scroll?.hasClients != true) return;
     _pose.move(_scroll!.offset / _pose.pitch);
+    _centerSlot.value = _pose.focus.round();
     final lane = _pose.logicalFocus.round();
     if (_active.value != lane) {
       _active.value = lane;
@@ -281,7 +287,7 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
   }
 
   void _tap(int index) {
-    if (!widget.interactive) {
+    if (widget.selecting || !widget.interactive) {
       _open(index);
       return;
     }
@@ -349,6 +355,7 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
     _entrance.dispose();
     _pose.dispose();
     _active.dispose();
+    _centerSlot.dispose();
     super.dispose();
   }
 
@@ -600,6 +607,7 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       final item = entry.item;
       final read = entry.read;
       final direct = widget.directReading;
+      final checked = widget.selected.contains(entry.identity);
       final progress = entry.fraction?.clamp(0.0, 1.0);
       final colors = Theme.of(context).colorScheme;
       final muted = colors.onSurfaceVariant;
@@ -721,10 +729,18 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
               alignment: Alignment.centerLeft,
               child: GlassPillButton(
                 key: const ValueKey('archive-shelf-wide-open'),
-                icon: direct
+                icon: widget.selecting
+                    ? (checked
+                          ? Icons.check_box
+                          : Icons.check_box_outline_blank)
+                    : direct
                     ? CupertinoIcons.play_fill
                     : CupertinoIcons.arrow_up_right,
-                label: direct ? (read ? '继续阅读' : '开始阅读') : '查看详情',
+                label: widget.selecting
+                    ? (checked ? '取消勾选' : '勾选')
+                    : direct
+                    ? (read ? '继续阅读' : '开始阅读')
+                    : '查看详情',
                 onPressed: () => _open(_pose.focus.round()),
               ),
             ),
@@ -761,11 +777,21 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       spine: spine,
       child: child,
     );
-    Widget longPress(Widget child) => GestureDetector(
-      behavior: HitTestBehavior.deferToChild,
-      onLongPress: widget.onLongPress == null ? null : () => _longPress(entry),
-      child: child,
-    );
+    Widget longPress(Widget child, {bool coverFace = false}) =>
+        ValueListenableBuilder<int>(
+          valueListenable: _centerSlot,
+          child: GestureDetector(
+            behavior: HitTestBehavior.deferToChild,
+            onLongPress: widget.onLongPress == null
+                ? null
+                : () => _longPress(entry),
+            child: child,
+          ),
+          builder: (context, active, child) => ExcludeFocus(
+            excluding: !coverFace || index != active,
+            child: child!,
+          ),
+        );
     return _BookVolume(
       key: ValueKey('archive-slot-$index'),
       pose: _pose,
@@ -775,6 +801,9 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
       height: height,
       dark: dark,
       label: item.title,
+      selecting: widget.selecting,
+      checked: widget.selected.contains(entry.identity),
+      interactive: widget.interactive,
       direction: Directionality.of(context),
       onTap: tap,
       onLongPress: widget.onLongPress == null ? null : () => _longPress(entry),
@@ -901,6 +930,7 @@ class ArchiveFileCarouselState extends State<ArchiveFileCarousel>
                     ],
                   ),
                 ),
+                coverFace: true,
               ),
             ),
           ),
@@ -926,7 +956,12 @@ class _ArchiveSelectionMark extends StatelessWidget {
           width: 20,
           height: 20,
           decoration: BoxDecoration(
-            shape: BoxShape.circle,
+            shape: HomePalette.of(context).useArchiveLayout(context)
+                ? BoxShape.rectangle
+                : BoxShape.circle,
+            borderRadius: HomePalette.of(context).useArchiveLayout(context)
+                ? BorderRadius.circular(4)
+                : null,
             color: selected
                 ? Theme.of(context).colorScheme.onSurface
                 : Colors.black.withValues(alpha: .18),
@@ -1745,6 +1780,9 @@ class _BookVolume extends MultiChildRenderObjectWidget {
     required this.dark,
     required this.label,
     required this.direction,
+    required this.selecting,
+    required this.checked,
+    required this.interactive,
     required this.onTap,
     this.onLongPress,
     required super.children,
@@ -1755,6 +1793,7 @@ class _BookVolume extends MultiChildRenderObjectWidget {
   final bool dark;
   final String label;
   final TextDirection direction;
+  final bool selecting, checked, interactive;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   @override
@@ -1768,6 +1807,9 @@ class _BookVolume extends MultiChildRenderObjectWidget {
         dark,
         label,
         direction,
+        selecting,
+        checked,
+        interactive,
         onTap,
         onLongPress,
       );
@@ -1784,6 +1826,9 @@ class _BookVolume extends MultiChildRenderObjectWidget {
     dark,
     label,
     direction,
+    selecting,
+    checked,
+    interactive,
     onTap,
     onLongPress,
   );
@@ -1805,6 +1850,9 @@ class ArchiveBoxDepthRender extends RenderBox
     this._dark,
     this._label,
     this._direction,
+    this._selecting,
+    this._checked,
+    this._interactive,
     this._onTap,
     this._onLongPress,
   ) {
@@ -1823,6 +1871,7 @@ class ArchiveBoxDepthRender extends RenderBox
   bool _dark;
   String _label;
   TextDirection _direction;
+  bool _selecting, _checked, _interactive;
   VoidCallback _onTap;
   VoidCallback? _onLongPress;
   late final TapGestureRecognizer _capTap;
@@ -1917,6 +1966,9 @@ class ArchiveBoxDepthRender extends RenderBox
     bool dark,
     String label,
     TextDirection direction,
+    bool selecting,
+    bool checked,
+    bool interactive,
     VoidCallback onTap,
     VoidCallback? onLongPress,
   ) {
@@ -1941,6 +1993,9 @@ class ArchiveBoxDepthRender extends RenderBox
     _dark = dark;
     _label = label;
     _direction = direction;
+    _selecting = selecting;
+    _checked = checked;
+    _interactive = interactive;
     _onTap = onTap;
     _onLongPress = onLongPress;
     _changed();
@@ -2081,11 +2136,19 @@ class ArchiveBoxDepthRender extends RenderBox
     super.describeSemanticsConfiguration(config);
     config.isSemanticBoundary = true;
     config.isButton = true;
-    config.isSelected = debugSelected;
+    if (_selecting) {
+      config.isChecked = _checked;
+    } else {
+      config.isSelected = debugSelected;
+    }
     config.label = _label;
     config.textDirection = _direction;
     config.onTap = _onTap;
-    config.hint = debugSelected ? '中心档案，点按打开书籍' : '点按滚动到中心';
+    config.hint = _selecting
+        ? (_checked ? '点按取消勾选' : '点按勾选')
+        : !_interactive || debugSelected
+        ? '点按打开书籍'
+        : '点按滚动到中心';
   }
 
   @override

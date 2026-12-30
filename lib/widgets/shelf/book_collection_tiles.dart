@@ -26,6 +26,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../home/home_design.dart' show HomePalette;
 import '../../models/media_item.dart';
 import '../../models/shuqi_book.dart';
 import '../../services/app_style_tokens.dart';
@@ -75,7 +76,12 @@ class ShelfSelectionMark extends StatelessWidget {
           width: 20,
           height: 20,
           decoration: BoxDecoration(
-            shape: BoxShape.circle,
+            shape: HomePalette.of(context).useArchiveLayout(context)
+                ? BoxShape.rectangle
+                : BoxShape.circle,
+            borderRadius: HomePalette.of(context).useArchiveLayout(context)
+                ? BorderRadius.circular(4)
+                : null,
             color: selected
                 ? Theme.of(context).colorScheme.onSurface
                 : Colors.black.withValues(alpha: .18),

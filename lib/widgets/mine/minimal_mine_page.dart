@@ -110,43 +110,58 @@ class MinimalMinePage extends StatelessWidget {
                     onOpen: onOpenEntry,
                     previewCount: wide ? 5 : 3,
                   );
-            final toolsCard = SettingsGroupCard(
-              indent: 48,
+            final toolsCard = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SettingsRow(
-                  icon: LucideIcons.rss,
-                  title: 'RSS 订阅',
-                  onTap: () => _push(context, const RssSubscriptionsPage()),
-                ),
-                SettingsRow(
-                  icon: LucideIcons.chart_bar,
-                  title: '阅读统计',
-                  onTap: () => _push(context, const ReadingStatisticsPage()),
-                ),
-                SettingsRow(
-                  icon: LucideIcons.hard_drive_download,
-                  title: '离线缓存',
-                  onTap: () => _showCacheChoices(context),
-                ),
-                SettingsRow(
-                  icon: LucideIcons.archive_restore,
-                  title: '备份与导入',
-                  onTap: () => _push(context, const LibraryBackupPage()),
+                if (palette.useMinimalLayout(context))
+                  const SettingsGroupLabel(title: '阅读与资料', first: true),
+                SettingsGroupCard(
+                  indent: 48,
+                  children: [
+                    SettingsRow(
+                      icon: LucideIcons.rss,
+                      title: 'RSS 订阅',
+                      onTap: () => _push(context, const RssSubscriptionsPage()),
+                    ),
+                    SettingsRow(
+                      icon: LucideIcons.chart_bar,
+                      title: '阅读统计',
+                      onTap: () =>
+                          _push(context, const ReadingStatisticsPage()),
+                    ),
+                    SettingsRow(
+                      icon: LucideIcons.hard_drive_download,
+                      title: '离线缓存',
+                      onTap: () => _showCacheChoices(context),
+                    ),
+                    SettingsRow(
+                      icon: LucideIcons.archive_restore,
+                      title: '备份与导入',
+                      onTap: () => _push(context, const LibraryBackupPage()),
+                    ),
+                  ],
                 ),
               ],
             );
-            final systemCard = SettingsGroupCard(
-              indent: 48,
+            final systemCard = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SettingsRow(
-                  icon: LucideIcons.settings,
-                  title: '应用设置',
-                  onTap: () => _push(context, const SettingsPage()),
-                ),
-                SettingsRow(
-                  icon: LucideIcons.info,
-                  title: '关于',
-                  onTap: () => _push(context, const AboutPage()),
+                if (palette.useMinimalLayout(context))
+                  const SettingsGroupLabel(title: '应用', first: true),
+                SettingsGroupCard(
+                  indent: 48,
+                  children: [
+                    SettingsRow(
+                      icon: LucideIcons.settings,
+                      title: '应用设置',
+                      onTap: () => _push(context, const SettingsPage()),
+                    ),
+                    SettingsRow(
+                      icon: LucideIcons.info,
+                      title: '关于',
+                      onTap: () => _push(context, const AboutPage()),
+                    ),
+                  ],
                 ),
               ],
             );
@@ -275,34 +290,27 @@ class MinimalReadingOverviewCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
                 '今日阅读',
                 style: TextStyle(fontSize: 12.5, color: palette.muted),
               ),
-              if (showStatsLink) ...[
-                const Spacer(),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _push(context, const ReadingStatisticsPage()),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '统计详情',
-                        style: TextStyle(fontSize: 12.5, color: palette.muted),
-                      ),
-                      const SizedBox(width: 2),
-                      Icon(
-                        LucideIcons.chevron_right,
-                        size: 15,
-                        color: palette.muted,
-                      ),
-                    ],
+              if (showStatsLink)
+                TextButton.icon(
+                  onPressed: () =>
+                      _push(context, const ReadingStatisticsPage()),
+                  style: TextButton.styleFrom(
+                    foregroundColor: palette.muted,
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
                   ),
+                  iconAlignment: IconAlignment.end,
+                  icon: const Icon(LucideIcons.chevron_right, size: 15),
+                  label: const Text('统计详情', style: TextStyle(fontSize: 12.5)),
                 ),
-              ],
             ],
           ),
           const SizedBox(height: 6),
@@ -364,8 +372,7 @@ class _MetricCell extends StatelessWidget {
       children: [
         Text(
           value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 14.5,
             height: 1.25,
@@ -438,7 +445,11 @@ class _MinimalHeatmapCardState extends State<MinimalHeatmapCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
               Text(
                 '阅读热力图',
@@ -448,21 +459,21 @@ class _MinimalHeatmapCardState extends State<MinimalHeatmapCard> {
                   color: palette.ink,
                 ),
               ),
-              const Spacer(),
-              for (final (i, date) in [
-                dates.first,
-                dates[56],
-                dates.last,
-              ].indexed) ...[
-                if (i > 0) const SizedBox(width: 10),
-                Text('${date.month}月', style: labelStyle),
-              ],
+              Wrap(
+                spacing: 10,
+                children: [
+                  for (final date in [dates.first, dates[56], dates.last])
+                    Text('${date.month}月', style: labelStyle),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 10),
           LayoutBuilder(
             builder: (context, constraints) {
-              const weekdayWidth = 14.0;
+              final weekdayWidth = MediaQuery.textScalerOf(
+                context,
+              ).scale(10).clamp(14.0, 24.0);
               const labelGap = 6.0;
               const cols = 16;
               final gridAvail = (constraints.maxWidth - weekdayWidth - labelGap)
@@ -483,9 +494,12 @@ class _MinimalHeatmapCardState extends State<MinimalHeatmapCard> {
                           SizedBox(
                             height: cellSize,
                             child: Center(
-                              child: Text(
-                                _weekdayLabels[row],
-                                style: labelStyle,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  _weekdayLabels[row],
+                                  style: labelStyle,
+                                ),
                               ),
                             ),
                           ),
@@ -575,7 +589,8 @@ class _MinimalHeatmapCardState extends State<MinimalHeatmapCard> {
   ) {
     final date = dates[index];
     final future = date.isAfter(today);
-    final level = future ? 0 : readingHeatLevel(widget.stats.minutesOn(date));
+    final minutes = widget.stats.minutesOn(date);
+    final level = future ? 0 : readingHeatLevel(minutes);
     final heat = palette.eink ? Colors.black : HomePalette.accentOf(context);
     final color = switch (level) {
       1 => heat.withValues(alpha: 0.20),
@@ -586,22 +601,30 @@ class _MinimalHeatmapCardState extends State<MinimalHeatmapCard> {
     };
     final selected = !future && date == shown;
     final outline = palette.eink && level == 0 && !future;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: future ? null : () => setState(() => _picked = date),
-      child: SizedBox.square(
-        dimension: size,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(3.5),
-            border: selected
-                ? Border.all(color: palette.ink, width: 1.2)
-                : outline
-                ? Border.all(color: Colors.black, width: 0.6)
-                : null,
-          ),
+    final cell = SizedBox.square(
+      dimension: size,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(3.5),
+          border: selected
+              ? Border.all(color: palette.ink, width: 1.2)
+              : outline
+              ? Border.all(color: Colors.black, width: 0.6)
+              : null,
         ),
+      ),
+    );
+    if (future) return cell;
+    return Semantics(
+      label: '${date.year}年${date.month}月${date.day}日',
+      value: minutes > 0 ? formatReadingDuration(minutes) : '未阅读',
+      button: true,
+      selected: selected,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => _picked = date),
+        child: cell,
       ),
     );
   }

@@ -36,6 +36,7 @@ void main() {
     Size size = const Size(400, 900),
     bool settle = true,
     bool disableAnimations = false,
+    double textScale = 1,
   }) async {
     einkModeNotifier.value = eink;
     addTearDown(() => einkModeNotifier.value = false);
@@ -50,6 +51,7 @@ void main() {
         home: MediaQuery(
           data: MediaQueryData(
             size: size,
+            textScaler: TextScaler.linear(textScale),
             disableAnimations: disableAnimations,
           ),
           child: Scaffold(
@@ -134,6 +136,21 @@ void main() {
 
   Rect selectionRect(WidgetTester tester) =>
       tester.getRect(find.byKey(const ValueKey('classic-dock-selection')));
+
+  testWidgets('large text grows the dock and keeps labels at scale two', (
+    tester,
+  ) async {
+    await pumpDock(tester, selectedIndex: 0, textScale: 2);
+    expect(tester.takeException(), isNull);
+    expect(
+      tester
+          .getSize(find.byKey(const ValueKey('classic-navigation-bar')))
+          .height,
+      greaterThan(56),
+    );
+    final label = find.text('首页');
+    expect(MediaQuery.textScalerOf(tester.element(label)).scale(11), 22);
+  });
 
   testWidgets('outer capsule nests the selection backdrop concentrically', (
     tester,

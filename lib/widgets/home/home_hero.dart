@@ -134,12 +134,13 @@ class _HomeHeroState extends State<HomeHero> {
               : Colors.white)
         : palette.ink;
     // Borrow space from the outer insets for 48dp targets around 44dp surfaces.
-    final extra = palette.builtInExpressive ? 2.0 : 0.0;
+    const extra = 2.0;
     final trailing = widget.onCategory == null ? 0.0 : extra;
     const insets = HomeHero.searchBarVerticalInsets;
     final barHeight = largeExpressive ? 56.0 : HomeHero.searchBarHeight;
     final barRadius = largeExpressive ? 28.0 : HomeHero.searchBarRadius;
-    final barBorder = largeExpressive
+    final minimal = palette.useMinimalLayout(context);
+    final barBorder = largeExpressive || minimal
         ? null
         : Border.all(
             color: contrast ? palette.ink : palette.line,

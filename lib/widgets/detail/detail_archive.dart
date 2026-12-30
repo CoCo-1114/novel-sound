@@ -32,6 +32,7 @@ import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../copyable_text.dart';
 import '../home/home_media_card.dart';
+import '../home/home_design.dart' show HomePalette;
 import '../wenku/src/easy_glass.dart';
 import '../wenku/wenku_ui.dart';
 import 'detail_cover_tile.dart' show showDetailCover;
@@ -106,24 +107,28 @@ class DetailArchiveIdentity extends StatelessWidget {
     return Semantics(
       button: true,
       label: '查看小说封面',
-      child: GestureDetector(
-        key: const Key('detail_cover_button'),
-        // fqapp's viewer also shows the generated fallback artwork, so the
-        // cover stays tappable even when the payload has no image URL.
-        onTap: () => showDetailCover(context, item),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(
-            AppStyleTokens.of(context).coverRadius,
-          ),
-          child: SizedBox(
-            width: width,
-            height: height,
-            child: item.cover.isEmpty && !needsBookCoverPipeline(context, item)
-                ? fallback
-                : StoryCover(
-                    item: item,
-                    cacheWidth: (width * 3).round().clamp(1, 1200),
-                  ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const Key('detail_cover_button'),
+          // fqapp's viewer also shows the generated fallback artwork, so the
+          // cover stays tappable even when the payload has no image URL.
+          onTap: () => showDetailCover(context, item),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(
+              AppStyleTokens.of(context).coverRadius,
+            ),
+            child: SizedBox(
+              width: width,
+              height: height,
+              child:
+                  item.cover.isEmpty && !needsBookCoverPipeline(context, item)
+                  ? fallback
+                  : StoryCover(
+                      item: item,
+                      cacheWidth: (width * 3).round().clamp(1, 1200),
+                    ),
+            ),
           ),
         ),
       ),
@@ -141,6 +146,8 @@ class DetailArchiveIdentity extends StatelessWidget {
     final meta = _metaParts();
     final updated = _updateLabel;
     final rating = _ratingLine(context);
+    final palette = HomePalette.of(context);
+    final archive = palette.useArchiveLayout(context);
     final rank = detail?.rankLabel ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -222,8 +229,12 @@ class DetailArchiveIdentity extends StatelessWidget {
           _RankLabel(label: rank),
         ],
         if (AppStyleTokens.of(context).showDecorativeCodes) ...[
-          const SizedBox(height: 12),
-          ArchiveCode(detailArchiveFileCode(item.id), inverse: true),
+          SizedBox(height: archive ? 8 : 12),
+          ArchiveCode(
+            detailArchiveFileCode(item.id),
+            inverse: !archive,
+            color: archive ? palette.muted : null,
+          ),
         ],
       ],
     );
@@ -974,6 +985,8 @@ class DetailArchiveDockUnderlay extends StatelessWidget {
         WenkuTheme.isEinkOf(context) ||
         MediaQuery.highContrastOf(context) ||
         !PerformanceScope.of(context).edgeBlur;
+    final palette = HomePalette.of(context);
+    final archive = palette.useArchiveLayout(context);
     final plateau = DockLayout.bottomPaddingOf(context, viewPadding: true);
     return SizedBox(
       height: height,
@@ -981,6 +994,20 @@ class DetailArchiveDockUnderlay extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
+            if (plain && archive)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [
+                      palette.canvas,
+                      palette.canvas.withValues(alpha: 0),
+                    ],
+                    stops: [0.55, 1],
+                  ),
+                ),
+              ),
             if (!plain)
               EasyScrollEdge(
                 blur: GlassAppearance.of(context).blur,

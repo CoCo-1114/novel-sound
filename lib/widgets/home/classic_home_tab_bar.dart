@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../sliding_tab_indicator.dart';
+import '../keyboard_navigation_target.dart';
 import '../expressive/expressive_button_group.dart';
 import 'home_design.dart';
 
@@ -274,7 +275,8 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
                         // The selected background is one block that slides
                         // with the underline, so the whole selection travels
                         // as a single object.
-                        if (!palette.isExpressive)
+                        if (!palette.isExpressive &&
+                            !palette.useStudyLayout(context))
                           AnimatedPositioned(
                             key: const ValueKey('home_tab_selection_block'),
                             left:
@@ -290,7 +292,9 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
                             child: IgnorePointer(
                               child: DecoratedBox(
                                 decoration: BoxDecoration(
-                                  color: palette.isMinimal
+                                  color: palette.useMinimalLayout(context)
+                                      ? palette.soft
+                                      : palette.isMinimal
                                       ? palette.surface
                                       : palette.ink.withValues(
                                           alpha: palette.dark ? 0.10 : 0.055,
@@ -298,7 +302,9 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
                                   borderRadius: BorderRadius.circular(
                                     palette.isMinimal ? 12 : 10,
                                   ),
-                                  border: palette.isMinimal
+                                  border:
+                                      palette.isMinimal &&
+                                          !palette.useMinimalLayout(context)
                                       ? Border.all(
                                           color: palette.line,
                                           width: 0.6,
@@ -370,7 +376,9 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
                             curve: Curves.easeOutCubic,
                             child: Container(
                               decoration: BoxDecoration(
-                                color: palette.ink,
+                                color: palette.useStudyLayout(context)
+                                    ? palette.accentText
+                                    : palette.ink,
                                 borderRadius: BorderRadius.circular(
                                   ClassicHomeTabBar.indicatorRadius,
                                 ),
@@ -454,7 +462,9 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
     fontWeight: palette.isMinimal
         ? (selected ? FontWeight.w600 : FontWeight.w400)
         : (selected ? FontWeight.w700 : FontWeight.w500),
-    color: selected ? palette.ink : palette.muted,
+    color: selected
+        ? (palette.useStudyLayout(context) ? palette.accentText : palette.ink)
+        : palette.muted,
     height: 1,
   );
 
@@ -467,46 +477,50 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
   ) {
     final selected = index == widget.selectedIndex;
     final category = widget.categories[index];
-    return Semantics(
-      selected: selected,
-      button: true,
-      label: category.label,
-      excludeSemantics: true,
-      onTap: () => widget.onSelect(index),
-      child: GestureDetector(
-        key: (widget.tabKeys != null && index < widget.tabKeys!.length)
-            ? widget.tabKeys![index]
-            : ValueKey('home_category_$index'),
-        behavior: HitTestBehavior.opaque,
+    return KeyboardNavigationTarget(
+      onActivate: () => widget.onSelect(index),
+      focusColor: palette.ink,
+      child: Semantics(
+        selected: selected,
+        button: true,
+        label: category.label,
+        excludeSemantics: true,
         onTap: () => widget.onSelect(index),
-        child: SizedBox(
-          height: rowHeight,
-          child: AnimatedContainer(
-            duration: duration,
-            curve: Curves.easeOutCubic,
-            width: width,
-            decoration: BoxDecoration(
-              // The selected background is a single block that slides with the
-              // underline (see [_slidingBackground]), so it is drawn by the
-              // bar and not by the tab itself.
-              color: Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: selected && palette.eink
-                    ? palette.ink
-                    : Colors.transparent,
-              ),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                AnimatedDefaultTextStyle(
-                  duration: duration,
-                  curve: Curves.easeOutCubic,
-                  style: _labelStyle(selected, palette),
-                  child: Text(category.label, maxLines: 1),
+        child: GestureDetector(
+          key: (widget.tabKeys != null && index < widget.tabKeys!.length)
+              ? widget.tabKeys![index]
+              : ValueKey('home_category_$index'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => widget.onSelect(index),
+          child: SizedBox(
+            height: rowHeight,
+            child: AnimatedContainer(
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              width: width,
+              decoration: BoxDecoration(
+                // The selected background is a single block that slides with the
+                // underline (see [_slidingBackground]), so it is drawn by the
+                // bar and not by the tab itself.
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: selected && palette.eink
+                      ? palette.ink
+                      : Colors.transparent,
                 ),
-              ],
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  AnimatedDefaultTextStyle(
+                    duration: duration,
+                    curve: Curves.easeOutCubic,
+                    style: _labelStyle(selected, palette),
+                    child: Text(category.label, maxLines: 1),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

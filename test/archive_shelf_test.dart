@@ -1,6 +1,9 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'dart:ui' show CheckedState, SemanticsActionEvent;
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
@@ -86,6 +89,134 @@ void _tapCover(WidgetTester tester, int slot) {
 }
 
 void main() {
+  testWidgets('wide selection action reflects checked state', (t) async {
+    await _setSurface(t, const Size(1000, 800));
+    final entry = _entry('a');
+    for (final checked in [false, true]) {
+      ArchiveShelfEntry? hit;
+      await t.pumpWidget(
+        _app(
+          ArchiveFileCarousel(
+            entries: [entry, _entry('b')],
+            directReading: true,
+            selecting: true,
+            interactive: false,
+            selected: {if (checked) entry.identity},
+            onOpen: (e) => hit = e,
+          ),
+          disableAnimations: true,
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text(checked ? '取消勾选' : '勾选'));
+      expect(hit, same(entry));
+    }
+  });
+  testWidgets('keyboard follows physical cover across repeated lane boundary', (
+    t,
+  ) async {
+    await _setSurface(t, const Size(390, 800));
+    ArchiveShelfEntry? hit;
+    final entries = [_entry('a'), _entry('b'), _entry('c')];
+    await t.pumpWidget(
+      _app(
+        ArchiveFileCarousel(
+          entries: entries,
+          directReading: false,
+          repeatFill: true,
+          showChrome: false,
+          initialIndex: 2,
+          onOpen: (e) => hit = e,
+        ),
+        disableAnimations: true,
+      ),
+    );
+    await t.pumpAndSettle();
+    final pos = t
+        .stateList<ScrollableState>(find.byType(Scrollable))
+        .firstWhere((s) => s.position.axis == Axis.horizontal)
+        .position;
+    final pitch = pos.pixels / 2;
+    expect(pitch, greaterThan(0));
+    pos.jumpTo(2.65 * pitch);
+    await t.pump();
+    pos.jumpTo(3 * pitch);
+    await t.pumpAndSettle();
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pump();
+    expect(hit, same(entries.first));
+  });
+  testWidgets('3D edit semantics use checked identity and toggle action', (
+    tester,
+  ) async {
+    final entries = [_entry('a'), _entry('b')];
+    ArchiveShelfEntry? activated;
+    await tester.pumpWidget(
+      _app(
+        ArchiveFileCarousel(
+          directReading: false,
+          entries: entries,
+          repeatFill: false,
+          selecting: true,
+          interactive: false,
+          selected: {entries[1].identity},
+          onOpen: (entry) => activated = entry,
+        ),
+        disableAnimations: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final first = tester.getSemantics(
+      find.byKey(const ValueKey('archive-slot-0')),
+    );
+    final second = tester.getSemantics(
+      find.byKey(const ValueKey('archive-slot-1')),
+    );
+    expect(
+      first.getSemanticsData().flagsCollection.isChecked,
+      CheckedState.isFalse,
+    );
+    expect(
+      second.getSemanticsData().flagsCollection.isChecked,
+      CheckedState.isTrue,
+    );
+    expect(second.getSemanticsData().hint, '点按取消勾选');
+    tester.binding.performSemanticsAction(
+      SemanticsActionEvent(
+        type: SemanticsAction.tap,
+        viewId: tester.view.viewId,
+        nodeId: second.id,
+      ),
+    );
+    await tester.pump();
+    expect(activated, same(entries[1]));
+  });
+
+  testWidgets('central 3D cover opens with keyboard activation', (
+    tester,
+  ) async {
+    var opened = 0;
+    await tester.pumpWidget(
+      _app(
+        ArchiveFileCarousel(
+          directReading: false,
+          entries: [_entry('a')],
+          showChrome: false,
+          onOpen: (_) => opened++,
+        ),
+        disableAnimations: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    Focus.of(tester.element(find.text('NO.001').first)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(opened, 1);
+  });
+
   testWidgets('空表不渲染滚动条', (tester) async {
     var opened = false;
     await tester.pumpWidget(

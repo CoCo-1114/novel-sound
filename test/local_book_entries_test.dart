@@ -1,3 +1,4 @@
+import 'package:fqapp/services/home_continue_preferences.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -29,7 +30,11 @@ import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/services/system_tts.dart';
+import 'package:fqapp/services/resume_settings.dart';
+import 'package:fqapp/services/shell_layout.dart';
 import 'package:fqapp/widgets/home/home_reading_row.dart';
+import 'package:fqapp/widgets/home/resume_card.dart';
+import 'package:fqapp/widgets/home/resume_overlay.dart';
 import 'package:fqapp/widgets/shelf/shelf_book_edit_sheet.dart';
 
 import 'support/fakes.dart';
@@ -606,7 +611,13 @@ void main() {
   testWidgets('home continue reading opens the local book in the reader', (
     tester,
   ) async {
+    ResumeOverlay.resetForTest();
     final book = await prepareLocalBook(tester, 'home');
+    final dismissed = HomeContinuePreferences.instance;
+    await addLocalHistory(tester, book);
+    await dismissed.dismiss(latestReadingNow()!.item);
+    dismissed.resetForTest();
+    addTearDown(dismissed.resetForTest);
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await addLocalHistory(tester, book);
     await pumpReaderWidget(
@@ -643,9 +654,35 @@ void main() {
       ),
     );
     await pumpReaderAndSettle(tester);
-    final row = find.byType(HomeContinueRow);
+    final row = find.byType(ResumeCard);
+    expect(row, findsNothing);
+    // A restored dismissal must not claim the launch before an eligible book.
+    dismissed.dismissedId.value = null;
+    await tester.pumpAndSettle();
+    expect(tester.widget<ResumeCard>(row).style, ResumeStyle.tinted);
+    expect(find.byType(HomeContinueRow), findsNothing);
+    final layout = ShellLayoutStore.instance;
+    final settings = ResumeSettings.instance;
+    final original = layout.value;
+    final options = settings.value;
+    addTearDown(() {
+      layout.value = original;
+      settings.value = options;
+      ResumeOverlay.resetForTest();
+    });
+    layout.value = original.copyWith(continueReading: false);
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    expect(find.byType(HomeContinueRow), findsNothing);
+    settings.value = options.copyWith(style: ResumeStyle.banner);
+    layout.value = original;
+    await tester.pumpAndSettle();
+    expect(find.byType(HomeContinueRow), findsOneWidget);
+    expect(row, findsNothing);
+    settings.value = options;
+    await tester.pumpAndSettle();
     expect(row, findsOneWidget);
-    await tester.ensureVisible(row);
+    expect(find.byType(HomeContinueRow), findsNothing);
     await pumpReaderAndSettle(tester);
     await tester.tap(row);
     await waitFor(tester, find.byType(ReaderPage));

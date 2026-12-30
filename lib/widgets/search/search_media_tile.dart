@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/media_item.dart';
 import '../../models/shuqi_book.dart';
 import '../../services/app_style_tokens.dart';
+import '../home/home_design.dart';
 import '../home/home_media_card.dart';
 import '../media_card.dart';
 import '../wenku/wenku_archive.dart';
@@ -43,6 +44,8 @@ class SearchNovelRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final style = AppStyleTokens.of(context);
+    final palette = HomePalette.of(context);
+    final archive = palette.useArchiveLayout(context);
     final pixelRatio = MediaQuery.devicePixelRatioOf(context);
     return Semantics(
       button: true,
@@ -76,7 +79,7 @@ class SearchNovelRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (style.showDecorativeCodes) ...[
+                    if (style.showDecorativeCodes && !archive) ...[
                       ArchiveCode(_fileCode(item)),
                       const SizedBox(height: 4),
                     ],
@@ -104,6 +107,10 @@ class SearchNovelRow extends StatelessWidget {
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
+                    if (archive && style.showDecorativeCodes) ...[
+                      const SizedBox(height: 6),
+                      ArchiveCode(_fileCode(item), color: palette.muted),
+                    ],
                   ],
                 ),
               ),

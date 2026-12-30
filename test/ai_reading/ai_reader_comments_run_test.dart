@@ -143,18 +143,12 @@ void main() {
     expect(content, contains('第1段'));
   });
 
-  test('没有留言时不带这一段', () async {
-    final requests = await run(const []);
-    final system =
-        (requests.first['messages'] as List).first as Map<String, dynamic>;
-    expect((system['content'] as String), isNot(contains('以下是读者对这一章的留言')));
-  });
-
-  test('标点问题会写进请求', () async {
+  test('没有留言时请求省略留言段，仍包含标点问题', () async {
     final requests = await run(const []);
     final system =
         (requests.first['messages'] as List).first as Map<String, dynamic>;
     final content = system['content'] as String;
+    expect(content, isNot(contains('以下是读者对这一章的留言')));
     expect(content, contains('【标点检查】'));
     expect(content, contains('第1段'));
   });

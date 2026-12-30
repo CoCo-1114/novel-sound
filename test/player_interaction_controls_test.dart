@@ -281,7 +281,6 @@ void _expectClearScreen() {
   expect(find.byTooltip('返回'), findsNothing);
   expect(find.byKey(const ValueKey('video-controls')), findsNothing);
   expect(find.byKey(const ValueKey('player-catalog-bar')), findsNothing);
-  expect(find.byKey(const ValueKey('player-follow-button')), findsNothing);
   expect(find.byKey(const ValueKey('player-fullscreen-pill')), findsNothing);
   expect(find.byKey(const ValueKey('video-seek')), findsNothing);
   expect(find.byKey(const ValueKey('landscape-seek')), findsNothing);

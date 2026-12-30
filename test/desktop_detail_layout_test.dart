@@ -202,7 +202,6 @@ void main() {
     // 评分只在横向作品信息中出现一次。
     expect(find.byKey(const Key('detail_rating_line')), findsOneWidget);
     expect(find.text('9.5'), findsOneWidget);
-    expect(find.byKey(const Key('detail_score_card')), findsNothing);
     expect(find.text('还没有读者评论'), findsOneWidget);
     expect(
       tester

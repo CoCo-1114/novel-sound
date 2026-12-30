@@ -203,25 +203,17 @@ void main() {
       );
     });
 
-    testWidgets('the title still opens the series without a collect button', (
-      tester,
-    ) async {
+    testWidgets('the title opens the series', (tester) async {
       var opens = 0;
       await pump(tester, onOpenSeries: () => opens++);
       await tester.tap(find.byKey(const ValueKey('story-panel-series-title')));
       await tester.pump();
       expect(opens, 1);
-      expect(find.byKey(const ValueKey('story-panel-collect')), findsNothing);
-      expect(find.text('收藏'), findsNothing);
-      expect(find.text('已收藏'), findsNothing);
     });
 
-    testWidgets('without callbacks the header has no arrow and no collect', (
-      tester,
-    ) async {
+    testWidgets('without callbacks the header has no arrow', (tester) async {
       await pump(tester);
       expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
-      expect(find.byKey(const ValueKey('story-panel-collect')), findsNothing);
     });
   });
 

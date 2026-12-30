@@ -44,15 +44,8 @@ void main() {
 
   tearDown(() async {
     await groups.whenIdle();
-    await Hive.close().timeout(
-      const Duration(seconds: 10),
-      onTimeout: () => const <void>[],
-    );
-    try {
-      await directory.delete(recursive: true);
-    } catch (_) {
-      // Temp directory cleanup is noise.
-    }
+    await Hive.close().timeout(const Duration(seconds: 10));
+    await directory.delete(recursive: true);
   });
 
   Future<void> pumpPage(WidgetTester tester) async {
@@ -94,7 +87,8 @@ void main() {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
-      await tester.pump();
+      // Advance the page's automatic scroll so off-screen rows are built.
+      await tester.pump(const Duration(milliseconds: 100));
       if (expected.evaluate().isNotEmpty) break;
     }
     await tester.pumpAndSettle();

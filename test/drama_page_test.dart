@@ -38,13 +38,13 @@ import 'package:fqapp/widgets/dock_auto_hide.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 import 'support/controlled_player.dart';
+import 'support/fakes.dart' show completeReaderIo;
 
 MediaItem _item(
   String label, {
   String kind = 'video',
   String ep = '',
   String intro = '',
-  int followerCount = 0,
   List<String> categories = const [],
 }) => MediaItem(
   id: label,
@@ -55,20 +55,16 @@ MediaItem _item(
   ep: ep,
   kind: kind,
   intro: intro,
-  followerCount: followerCount,
   categories: categories,
 );
 
 /// A notifier whose stream answers with `perTab` items per tab_type, so a test
 /// can tell which channel a feed is actually reading. The drama tab's override
 /// has to open on the 短剧 channel the way the real `dramaProvider` does.
-/// [intro]/[followerCount]/[categories] decorate the first card so the info
-/// panel cases can exercise the chips, the intro and the removed rail count.
 HomeNotifier _notifier({
   int perTab = 1,
   int initialTabIndex = 0,
   String intro = '',
-  int followerCount = 0,
   List<String> categories = const [],
 }) => HomeNotifier(
   initialTabIndex: initialTabIndex,
@@ -80,7 +76,6 @@ HomeNotifier _notifier({
             '$tabType-$index',
             ep: index == 0 ? '全12集' : '',
             intro: index == 0 ? intro : '',
-            followerCount: index == 0 ? followerCount : 0,
             categories: index == 0 ? categories : const [],
           ),
       ],
@@ -97,24 +92,17 @@ ProviderScope _scope({
   required Widget child,
   int perTab = 1,
   String intro = '',
-  int followerCount = 0,
   List<String> categories = const [],
 }) => ProviderScope(
   overrides: [
     homeProvider.overrideWith(
-      () => _notifier(
-        perTab: perTab,
-        intro: intro,
-        followerCount: followerCount,
-        categories: categories,
-      ),
+      () => _notifier(perTab: perTab, intro: intro, categories: categories),
     ),
     dramaProvider.overrideWith(
       () => _notifier(
         perTab: perTab,
         initialTabIndex: dramaTabIndex,
         intro: intro,
-        followerCount: followerCount,
         categories: categories,
       ),
     ),
@@ -217,6 +205,7 @@ late Directory _hiveDir;
 void main() {
   // 本地列表和播放回归共用存储；开箱 I/O 保持在 fake-async 区外。
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     // 频道选择是进程级静态态：上一个用例点过「收藏」就会带进下一个用例的
     // 冷启动恢复，必须先清掉。
     DramaChannelPreferences.reset();
@@ -240,19 +229,11 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
     DesktopPlatform.fullscreen.value = false;
     PlayerStyleConfig.instance = PlayerStyleConfig.defaults;
-    await Hive.close().timeout(
-      const Duration(seconds: 10),
-      onTimeout: () => const <void>[],
-    );
-    try {
-      await _hiveDir.delete(recursive: true);
-    } catch (_) {
-      // Temp dirs live under the system temp folder; a failed cleanup is noise.
-    }
+    await Hive.close();
+    await _hiveDir.delete(recursive: true);
   });
 
-  testWidgets('短剧频道与完整播放页移除追剧点赞分享，播放与选集仍可用', (tester) async {
-    SharedPreferences.setMockInitialValues({});
+  testWidgets('短剧播放手势只切换播放状态，不写入点赞和书架，选集仍可用', (tester) async {
     const nativeChannel = MethodChannel('fqapp/native_player');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       nativeChannel,
@@ -269,7 +250,6 @@ void main() {
     final seams = _Seams(failContent: false);
     await tester.pumpWidget(
       _scope(
-        followerCount: 1200,
         child: MaterialApp(
           home: seams.page(
             directoryLoader: (id, tab) async => [
@@ -280,10 +260,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('drama_follow_button')), findsNothing);
-    expect(find.byKey(const Key('drama_like_button')), findsNothing);
-    expect(find.text('追剧'), findsNothing);
-    expect(find.text('点赞'), findsNothing);
     await tester.tap(find.byKey(const Key('drama_episode_pill')));
     await _flush(tester);
     await tester.pump(const Duration(milliseconds: 400));
@@ -295,13 +271,6 @@ void main() {
       await _flush(tester);
     }
     expect(chrome().enabled, isTrue);
-    for (final key in [
-      'player-follow-button',
-      'player-like-button',
-      'player-share-button',
-    ]) {
-      expect(find.byKey(ValueKey(key)), findsNothing);
-    }
     expect(find.byKey(const ValueKey('player-comment-button')), findsOneWidget);
     final player = seams.players.last;
     player.calls.clear();
@@ -315,9 +284,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
       expect(player.playing, gesture == 1);
     }
-    expect(find.byKey(const ValueKey('player-like-animation')), findsNothing);
-    expect(DiggStore.instance.containsItem(_item('8-0')), isFalse);
-    expect(ShelfStore.instance.containsItem(_item('8-0')), isFalse);
+    final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+    final playing = _item(page.bookId, kind: page.kind);
+    expect(DiggStore.instance.containsItem(playing), isFalse);
+    expect(ShelfStore.instance.containsItem(playing), isFalse);
     expect(player.calls.where((call) => call == 'pause'), hasLength(1));
     expect(player.calls.where((call) => call == 'play'), hasLength(1));
     await tester.pump(const Duration(milliseconds: 301));
@@ -334,7 +304,6 @@ void main() {
       find.byKey(const ValueKey('story-episode-0')).hitTestable(),
       findsOneWidget,
     );
-    expect(find.byKey(const ValueKey('story-panel-collect')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await _flush(tester);
   });
@@ -397,7 +366,6 @@ void main() {
   testWidgets(
     'macOS feed wheel over volume adjusts the current episode without paging',
     (tester) async {
-      SharedPreferences.setMockInitialValues({});
       PlayerPanelPreferences.resetVolumeForTesting();
       addTearDown(() {
         PlayerPanelPreferences.resetVolumeForTesting();
@@ -448,7 +416,6 @@ void main() {
   testWidgets(
     'macOS feed keeps explicit mute while the first player is being created',
     (tester) async {
-      SharedPreferences.setMockInitialValues({});
       PlayerPanelPreferences.resetVolumeForTesting();
       addTearDown(() {
         PlayerPanelPreferences.resetVolumeForTesting();
@@ -494,7 +461,6 @@ void main() {
   testWidgets('feed keeps playing through inactive, pauses on hidden', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
     const nativeChannel = MethodChannel('fqapp/native_player');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       nativeChannel,
@@ -545,7 +511,6 @@ void main() {
   // 不许把这次暂停当成可见性暂停撤销。桌面端已有同款用例；Android 的回
   // 前台续播此前无条件执行，同样会推翻手动暂停。
   testWidgets('feed：手动暂停后切后台再回来不许自动续播', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -601,7 +566,6 @@ void main() {
   // 回前台无条件续播掩盖了这个空洞；只认「可见性暂停」后，若不把激活中的
   // 意图也记账，回前台就没人把意图置真，激活收尾时跳过 play，卡片冻住。
   testWidgets('feed：激活未完成时切后台，回来仍自动续播', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -684,14 +648,10 @@ void main() {
     // 才保留频道条右端这一处入口。
     expect(find.byKey(const Key('drama_strip_search_button')), findsNothing);
 
-    // 全屏卡片保留底部观看与信息入口，用户移除了右侧追剧、点赞栏。
     expect(find.byKey(const Key('drama_feed')), findsOneWidget);
     // 默认频道是推荐（tab_type 16）：首帧加载的就是 16 的流，不再先打
     // provider 初始的短剧 tab（8）再被频道表整换。
     expect(find.text('16-0 作品'), findsOneWidget);
-    expect(find.byKey(const Key('drama_follow_button')), findsNothing);
-    expect(find.text('追剧'), findsNothing);
-    expect(find.byKey(const Key('drama_like_button')), findsNothing);
     expect(find.text('观看完整短剧'), findsNothing);
     expect(find.text('查看剧集'), findsNothing);
     // 官方卡片底部唯一的一颗按钮是居中的「观看全集」药丸（`ad9.xml`，文案
@@ -725,6 +685,7 @@ void main() {
     // 挂载在 8.3s 结束，这里泵到 8.7s。
     await tester.pump(const Duration(seconds: 3, milliseconds: 700));
     expect(find.text('上滑查看更多视频'), findsNothing);
+    await completeReaderIo(tester, Hive.box(SwipeGuideStore.boxName).flush);
     expect(tester.takeException(), isNull);
   });
 
@@ -1138,8 +1099,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('上滑查看更多视频'), findsNothing);
-    // 冲刷页面里 markShown 留下的真实异步写，别把它带进 tearDown 的 Hive.close。
-    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    // 写入跨越真实文件 I/O 和组件时钟，退出测试前等待写入完成。
+    await completeReaderIo(tester, Hive.box(SwipeGuideStore.boxName).flush);
     expect(tester.takeException(), isNull);
   });
 
@@ -1202,7 +1163,6 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
     }
-    SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -1413,7 +1373,6 @@ void main() {
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    SharedPreferences.setMockInitialValues({});
 
     final seams = _Seams(failContent: false);
     await tester.pumpWidget(
@@ -1549,7 +1508,6 @@ void main() {
       _scope(
         perTab: 1,
         intro: '一个长生却会老的穿越者的故事简介，足够长到需要截断才能看到展开按钮',
-        followerCount: 46000,
         categories: const ['喜剧'],
         child: MaterialApp(home: _Seams().page()),
       ),
@@ -1558,8 +1516,6 @@ void main() {
 
     // 药丸：夹具 ep='全12集' 不是纯数字，按官方 ≤1 分支显示「观看全片」。
     expect(find.text('观看全片'), findsOneWidget);
-    // 即使回包仍有追剧人数，短剧也不再显示追剧入口或计数。
-    expect(find.text('4.6万'), findsNothing);
     // 分类 chip（`d6f.xml` 的 `hdm` 行，12sp 白字 #33FFFFFF 底）。
     expect(find.text('喜剧'), findsOneWidget);
     // 简言行默认 2 行截断，带「展开」；点开后全文显示、「展开」消失。
@@ -1631,8 +1587,6 @@ void main() {
     expect(slideWidget().offset, Offset.zero, reason: '切 tab 后底栏必须保持可见');
     expect(find.byType(DramaPage), findsOneWidget);
     expect(find.byKey(const Key('drama_feed')), findsOneWidget);
-    // 用户已移除右侧追剧入口。
-    expect(find.text('追剧'), findsNothing);
 
     // 浅色外观下：推荐是视频流，dock 仍是深色玻璃；切到看剧（浅色页）后
     // dock 跟着回浅色，不能页面是奶白、dock 还是一条黑的。
@@ -1674,7 +1628,6 @@ void main() {
       // Hive 是真实文件 IO，必须逃出 FakeAsync 时区（runAsync），否则
       // await 永不完成——这正是这用例第一次跑挂满 10 分钟的原因。
       await tester.runAsync(() async {
-        SharedPreferences.setMockInitialValues({});
         final now = DateTime.now().millisecondsSinceEpoch;
         final history = await Hive.openBox<dynamic>('history');
         await history.put('d-video', {
@@ -1827,7 +1780,6 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       await tester.runAsync(() async {
-        SharedPreferences.setMockInitialValues({});
         await LibraryStore.instance.init();
         await ShelfStore.instance.init();
         await ShelfStore.instance.clear();
@@ -1883,11 +1835,8 @@ void main() {
       await tester.tap(find.byKey(const Key('drama_shelf_delete')));
       await tester.pumpAndSettle();
       expect(find.text('确认删除吗？'), findsNothing);
-      // Hive 的写 Future 在真实异步里完成（删除即时生效于内存，revision
-      // 通知却等持久化 resolve），测试的 fake-async 需要放行真实时钟。
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
+      // 删除即时生效于内存，revision 通知要等持久化完成。
+      await completeReaderIo(tester, Hive.box(ShelfStore.boxName).flush);
       await tester.pumpAndSettle();
       // 官方删除成功后 500ms 才退编辑（postInForeground 500ms），先推时间
       // 触发这个 Timer，避免测试收尾时报 Timer 挂起。
@@ -1998,7 +1947,6 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    SharedPreferences.setMockInitialValues({});
     DramaChannelPreferences.reset();
     DramaChannelPreferences.load(await SharedPreferences.getInstance());
 
@@ -2340,7 +2288,6 @@ void main() {
   testWidgets('feed 卡片标题行「剧名 >」进剧集详情页，点选集经目录推播放页', (tester) async {
     // 官方 ql3/v0.a1()：feed 信息区标题点击 enter_from="title"，落点
     // series_detail（此前误接成播放/暂停，用户真机反馈点不动）。
-    SharedPreferences.setMockInitialValues({});
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
@@ -2407,7 +2354,6 @@ void main() {
   });
 
   testWidgets('Windows 短剧直接显示推荐 feed 与计数', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -2428,7 +2374,6 @@ void main() {
   });
 
   testWidgets('桌面 feed 滚轮切剧：一次一集，600ms 冷却内不重复触发', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -2471,7 +2416,6 @@ void main() {
   });
 
   testWidgets('桌面 feed：手动暂停后切窗口/最小化再回来都不许自动恢复', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -2549,7 +2493,6 @@ void main() {
   });
 
   testWidgets('桌面 feed：播放中被最小化是可见性暂停，切回自动恢复', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -2597,7 +2540,6 @@ void main() {
   });
 
   testWidgets('桌面窄窗 feed：不停靠面板，剧名回标题栏', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(900, 700));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -2622,7 +2564,6 @@ void main() {
   });
 
   testWidgets('桌面全屏 feed：面板、顶栏与计数条都不出现', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     DesktopPlatform.fullscreen.value = true;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2660,7 +2601,6 @@ void main() {
   });
 
   testWidgets('桌面 feed 顶栏只剩频道条一行，搜索入口收敛到频道条图标', (tester) async {
-    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -2690,7 +2630,6 @@ void main() {
       ..physicalSize = const Size(800, 390);
     addTearDown(tester.view.reset);
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
       _scope(perTab: 4, child: MaterialApp(home: _Seams().page())),
     );
@@ -2718,7 +2657,6 @@ void main() {
 
     // 频道选择的单例跨用例存活：先清掉上一个用例写回的频道，否则起手就
     // 不是「推荐」。
-    SharedPreferences.setMockInitialValues({});
     DramaChannelPreferences.reset();
     DramaChannelPreferences.load(await SharedPreferences.getInstance());
 
@@ -2769,7 +2707,6 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    SharedPreferences.setMockInitialValues({});
     DramaChannelPreferences.reset();
     DramaChannelPreferences.load(await SharedPreferences.getInstance());
 
@@ -2839,7 +2776,6 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
 
-    SharedPreferences.setMockInitialValues({});
     DramaChannelPreferences.reset();
     DramaChannelPreferences.load(await SharedPreferences.getInstance());
 
@@ -2881,7 +2817,6 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    SharedPreferences.setMockInitialValues({});
     DramaChannelPreferences.reset();
     DramaChannelPreferences.load(await SharedPreferences.getInstance());
 

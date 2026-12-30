@@ -133,7 +133,7 @@ void main() {
   }
 
   testWidgets(
-    'download sheet removes standalone illustration row; cancel and barrier dismiss discard toggle; confirm remembers and honors choice',
+    'cancel and barrier dismiss discard the illustration choice, confirmation saves and applies it',
     (tester) async {
       final png = base64Decode(_png64);
       final fetchedChapters = <String>[];
@@ -141,16 +141,11 @@ void main() {
 
       await pumpDetail(tester, fetchedChapters: fetchedChapters);
 
-      // 1. 打开下载面板：不再存在「整本下载（含插图）」独立入口
+      // 1. 打开下载面板
       await tester.tap(find.byKey(const Key('detail_action_下载')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('detail_download_sheet')), findsOneWidget);
       expect(find.byKey(const Key('detail_download_all')), findsOneWidget);
-      expect(
-        find.byKey(const Key('detail_download_with_illustrations')),
-        findsNothing,
-      );
-      expect(find.text('整本下载（含插图）'), findsNothing);
       expect(find.byKey(const Key('detail_download_cached')), findsOneWidget);
 
       // 2. 点击「整本下载」弹出确认弹窗，「包含插图」默认未勾选

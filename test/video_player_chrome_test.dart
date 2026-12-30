@@ -473,10 +473,6 @@ void main() {
     expect(find.text('00:00:20'), findsOneWidget);
     expect(find.text('00:02:00'), findsOneWidget);
     expect(find.byKey(const ValueKey('landscape-seek')), findsOneWidget);
-    // 用户已移除追剧、点赞，横屏也不能残留入口。
-    expect(find.byKey(const ValueKey('landscape-follow')), findsNothing);
-    expect(find.text('追剧'), findsNothing);
-    expect(find.byKey(const ValueKey('landscape-like')), findsNothing);
     // 下一集 → 切到第二集（`a.java:963-976` 的 setCurrentItem 语义）。
     await tester.tap(find.byKey(const ValueKey('landscape-next')));
     await tester.pump();
@@ -2016,7 +2012,6 @@ void main() {
   });
 
   testWidgets('横屏顶栏：两行标题 + 更多入口，锁贴右缘垂直中点', (tester) async {
-    var comments = 0;
     final player = FakeNativePlayer()..isPlaying = true;
     await tester.pumpWidget(
       _app(
@@ -2024,7 +2019,6 @@ void main() {
         shortSeries: true,
         title: '深夜噩梦',
         seriesStatus: '已完结',
-        onComments: () => comments++,
         landscapeLockEnabled: true,
       ),
     );
@@ -2035,13 +2029,7 @@ void main() {
 
     expect(find.text('深夜噩梦｜第1集'), findsOneWidget);
     expect(find.text('全2集 · 已完结'), findsOneWidget);
-    // 横屏顶栏只剩 返回 / 标题 / 更多：评论入口已移除（竖屏右栏仍在）。
     expect(find.byTooltip('更多'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('landscape-comment-button')),
-      findsNothing,
-    );
-    expect(comments, 0);
     // 锁改到右缘垂直中点（B站横屏同位置），不再吊在顶栏下面。
     final lock = tester.getRect(find.byKey(const ValueKey('landscape-lock')));
     expect(lock.center.dy, closeTo(300, 1));

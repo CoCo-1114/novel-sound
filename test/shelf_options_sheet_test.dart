@@ -151,7 +151,7 @@ void main() {
     expect(find.byKey(const ValueKey('grid-density-auto')), findsNothing);
   });
 
-  testWidgets('重复填充开关回传新值', (tester) async {
+  testWidgets('重复填充开关回传新值，面板不暴露 followCollection 开关', (tester) async {
     final changes = <BookShelfPreferences>[];
     await tester.pumpWidget(
       _host(
@@ -165,6 +165,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('跟随下方分类与排序'), findsNothing);
     final toggle = find.descendant(
       of: find.byKey(const ValueKey('shelf-repeat-fill')),
       matching: find.byType(AppGlassSwitch),
@@ -173,22 +174,6 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(changes.single.repeatFill, isFalse);
-  });
-
-  testWidgets('选项面板不暴露 followCollection 开关', (tester) async {
-    await tester.pumpWidget(
-      _host(
-        ShelfViewOptions(
-          mode: BookCollectionMode.shelfList,
-          onModeChanged: (_) {},
-          density: const BookGridDensity.auto(),
-          onDensityChanged: (_) {},
-          onPreferencesChanged: (_) {},
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('跟随下方分类与排序'), findsNothing);
   });
 
   testWidgets('shelf 目标只显示立体区参数，collection 目标只显示列表/宫格', (tester) async {

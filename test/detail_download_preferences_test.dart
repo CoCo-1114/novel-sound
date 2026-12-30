@@ -69,7 +69,6 @@ void main() {
   });
 
   test('defaults to false when no preference is persisted', () async {
-    expect(DetailDownloadPreferences.instance.includeIllustrations, isFalse);
     expect(await DetailDownloadPreferences.instance.load(), isFalse);
     expect(DetailDownloadPreferences.instance.includeIllustrations, isFalse);
   });

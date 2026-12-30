@@ -75,7 +75,6 @@ void main() {
                   );
           },
     );
-    expect(find.byType(TextField), findsNothing);
     // 服务端点赞数是只读内容，点击不会伪造计数或显示登录入口。
     await tester.tap(find.byIcon(Icons.thumb_up_alt_outlined));
     await tester.pump();
@@ -98,7 +97,6 @@ void main() {
       find.byKey(const ValueKey('playlet-comment-filter-全部')),
       findsOneWidget,
     );
-    expect(find.text('发布'), findsNothing);
   });
 
   testWidgets(
@@ -166,7 +164,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(requested, ['c1']);
       expect(find.text('讨论回复'), findsOneWidget);
-      expect(find.byType(TextField), findsNothing);
     },
   );
 

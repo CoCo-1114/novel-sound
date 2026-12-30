@@ -74,7 +74,10 @@ jobs:
       - name: Analyze and test desktop adapters
         run: |
           python3 scripts/test_verify_macos_bundle.py
-          flutter analyze --no-pub
+          # Both checks read the same resolved packages. Keep their diagnostics
+          # separate and require both to finish before building the app.
+          flutter analyze --no-pub >"$RUNNER_TEMP/macos-analyze.log" 2>&1 &
+          analyzer=$!
           tests=(
             test/desktop_platform_test.dart
             test/desktop_detail_layout_test.dart
@@ -82,7 +85,11 @@ jobs:
             test/desktop_volume_boost_test.dart
             test/desktop_video_gain_test.dart
           )
-          flutter test --no-pub "${tests[@]}"
+          status=0
+          flutter test --no-pub "${tests[@]}" || status=$?
+          wait "$analyzer" || status=$?
+          cat "$RUNNER_TEMP/macos-analyze.log"
+          exit "$status"
       - name: Build universal app, check architectures and package
         env:
           FQAPP_BUILD_CHANNEL: ci
@@ -160,6 +167,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The app and native binaries come from the arm64 build artifact.
+          sparse-checkout: scripts
           ref: >-
             ${{ github.event_name == 'workflow_dispatch' &&
             inputs.build_ref || github.sha }}

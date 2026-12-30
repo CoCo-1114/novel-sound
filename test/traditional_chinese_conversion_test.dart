@@ -193,7 +193,6 @@ void main() {
       );
 
       final simplifiedWidget = tester.widget<Text>(find.byType(AppText));
-      expect(simplifiedWidget, isA<Text>());
       expect(simplifiedWidget.data, '外观设置');
       expect(simplifiedWidget.semanticsLabel, '界面设置');
       expect(find.text('外观设置'), findsOneWidget);
@@ -210,7 +209,6 @@ void main() {
       );
 
       final traditionalWidget = tester.widget<Text>(find.byType(AppText));
-      expect(traditionalWidget, isA<Text>());
       expect(traditionalWidget.data, '外觀設置');
       expect(traditionalWidget.semanticsLabel, '介面設置');
       expect(find.text('外觀設置'), findsOneWidget);

@@ -89,7 +89,6 @@ void main() {
     test('the toast copy matches the official switch messages', () {
       expect(danmakuEnabledToast, '弹幕已开启');
       expect(danmakuDisabledToast, '弹幕已关闭，长按视频可开启');
-      expect(danmakuHint, '发条友善的弹幕吧');
     });
   });
 

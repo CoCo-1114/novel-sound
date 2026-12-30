@@ -27,9 +27,7 @@ void main() {
     );
   }
 
-  testWidgets('a phone holds three columns, a narrow one holds two', (
-    tester,
-  ) async {
+  testWidgets('普通字号下，书架从窄屏两列扩展到宽屏九列封顶', (tester) async {
     await pump(tester);
 
     // 400dp 屏减去 16dp 栏距后内容宽 368。
@@ -38,23 +36,8 @@ void main() {
     expect(homeShelfColumns(context, 328), 3);
     // 320dp 屏内容宽 288：三列时书名只剩四五个字，退到两列。
     expect(homeShelfColumns(context, 288), 2);
-  });
-
-  testWidgets('large type drops a 400-wide phone to two columns', (
-    tester,
-  ) async {
-    await pump(tester, textScale: 1.8);
-    expect(homeShelfColumns(context, 368), 2);
-  });
-
-  testWidgets('tablets and desktop widen the grid', (tester) async {
-    await pump(tester);
     expect(homeShelfColumns(context, 700), 4);
     expect(homeShelfColumns(context, 950), 5);
-  });
-
-  testWidgets('宽屏由六列长到九列封顶，再多出的宽度给卡片', (tester) async {
-    await pump(tester);
 
     // 与短剧页同一口径（一格 190dp）：默认窗口六列，全屏九列封顶。
     // 内容宽 = 窗口宽 - 32dp 栏距。
@@ -75,5 +58,12 @@ void main() {
     // 900–1130 这一段还没到六列的宽度，保持平板五列，否则一张卡只剩 140dp。
     expect(homeShelfColumns(context, 900), 5);
     expect(homeShelfColumns(context, 1100), 5);
+  });
+
+  testWidgets('large type drops a 400-wide phone to two columns', (
+    tester,
+  ) async {
+    await pump(tester, textScale: 1.8);
+    expect(homeShelfColumns(context, 368), 2);
   });
 }

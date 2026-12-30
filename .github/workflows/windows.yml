@@ -122,7 +122,7 @@ jobs:
             'test/about_page_test.dart', 'test/about_version_test.dart',
             'test/windows_update_check_test.dart',
             'test/windows_portable_search_test.dart',
-            'test/startup_prefs_failure_test.dart', 'test/app_bootstrap_test.dart',
+            'test/startup_prefs_failure_test.dart', 'test/windows_dpapi_key_store_test.dart',
             'test/windows_log_session_test.dart', 'test/windows_log_environment_test.dart',
             'test/windows_log_privacy_test.dart', 'test/log_viewer_page_test.dart',
             'test/desktop_detail_layout_test.dart', 'test/desktop_platform_test.dart',
@@ -139,7 +139,8 @@ jobs:
             'test/audio_listening_boundaries_test.dart', 'test/native_player_test.dart',
             'test/audio_preferences_test.dart', 'test/system_tts_test.dart',
             'test/system_tts_settings_visual_test.dart', 'test/reader_listen_capsule_test.dart',
-            'test/reader_illustration_heif_test.dart', 'test/comment_image_decode_test.dart',
+            'test/reader_illustration_heif_test.dart', 'test/reader_offline_illustration_test.dart',
+            'test/comment_image_decode_test.dart',
             'test/comment_reply_images_test.dart',
             'test/reader_illustration_retry_test.dart'
           )

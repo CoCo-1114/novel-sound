@@ -69,16 +69,11 @@ void main() {
     expect(find.text('发条评论，和大家一起讨论'), findsOneWidget);
   });
 
-  testWidgets('长列表无轨道和输入框，评论行恢复全幅宽度', (tester) async {
+  testWidgets('长列表评论行铺满两侧边距之间的宽度', (tester) async {
     await _pumpSheet(
       tester,
       load: (_, _) async => BookCommentPage(comments: _comments(12)),
     );
-
-    expect(find.byKey(const Key('reader-ideas-rail')), findsNothing);
-    expect(find.byKey(const Key('reader-ideas-composer')), findsNothing);
-    expect(find.byKey(const Key('reader-ideas-composer-icon')), findsNothing);
-    expect(find.text('写段评…'), findsNothing);
 
     final listFinder = find.byKey(const Key('reader-ideas-comments'));
     final list = tester.widget<ListView>(listFinder);

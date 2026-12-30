@@ -12,8 +12,6 @@ import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/reader/reader_appearance_sheet.dart';
-import 'package:fqapp/widgets/reader/reader_more_config_sheet.dart';
-import 'package:fqapp/widgets/reader/reader_menu_settings_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -69,91 +67,16 @@ void main() {
   );
 
   test(
-    'ReaderMenuSettings removes dead shells and migrates legacy prefs safely',
+    'ReaderMenuSettings filters obsolete actions from legacy preferences',
     () {
-      expect(
-        ReaderMenuSettings.defaults.containsKey('autoChangeSource'),
-        isFalse,
-      );
-      expect(
-        (ReaderMenuSettings.defaults['textSelectionActionOrder'] as List),
-        isNot(contains('dictionary')),
-      );
-
-      // Loading legacy JSON containing old dead keys must not throw and strips them.
       final migrated = ReaderMenuSettings.fromJson({
         'autoChangeSource': false,
         'textSelectionActionOrder': ['copy', 'dictionary', 'share'],
         'textSelectionDisabledActions': ['dictionary', 'edit'],
       });
       expect(migrated.toJson().containsKey('autoChangeSource'), isFalse);
-      expect(
-        migrated.strings('textSelectionActionOrder'),
-        isNot(contains('dictionary')),
-      );
-      expect(
-        migrated.strings('textSelectionDisabledActions'),
-        isNot(contains('dictionary')),
-      );
-      expect(
-        migrated.strings('textSelectionDisabledActions'),
-        contains('edit'),
-      );
-    },
-  );
-
-  testWidgets(
-    'dead shells autoChangeSource and dictionary are absent from UI',
-    (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Builder(
-              builder: (context) => Column(
-                children: [
-                  TextButton(
-                    onPressed: () => showReaderMoreConfigSheet(
-                      context: context,
-                      preset: ReaderThemePreset.light,
-                      settings: const ReaderMenuSettings(),
-                      onChanged: (_) {},
-                      onToolSelected: (_) {},
-                      onPageTurning: () {},
-                    ),
-                    child: const Text('more'),
-                  ),
-                  TextButton(
-                    onPressed: () => showReaderFloatingSettingsSheet(
-                      context: context,
-                      preset: ReaderThemePreset.light,
-                      settings: const ReaderMenuSettings(),
-                      onChanged: (_) {},
-                      style: const ReaderConfigValues(),
-                      onStyleChanged: (_) {},
-                    ),
-                    child: const Text('floating'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-
-      await tester.tap(find.text('more'));
-      await tester.pumpAndSettle();
-      expect(find.text('自动换源'), findsNothing);
-      Navigator.of(tester.element(find.text('更多设置'))).pop();
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('floating'));
-      await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('选中文字工具栏'),
-        200,
-        scrollable: find.byType(Scrollable).last,
-      );
-      expect(find.text('字典'), findsNothing);
+      expect(migrated.strings('textSelectionActionOrder'), ['copy', 'share']);
+      expect(migrated.strings('textSelectionDisabledActions'), ['edit']);
     },
   );
 

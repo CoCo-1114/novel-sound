@@ -296,7 +296,7 @@ void main() {
     },
   );
 
-  test('the core is initialized with the deployed runtime paths', () async {
+  test('the core receives deployed paths and listener port', () async {
     final transport = _FakeRustTransport();
     final backend = createBackend(transport: transport);
     await backend.start();
@@ -305,16 +305,6 @@ void main() {
     expect(transport.poolPath, endsWith('/backend/config/device_pool.json'));
     expect(transport.filterPath, endsWith('/backend/config/filter.json'));
     expect(transport.runtimeDir, endsWith('/backend'));
-    await backend.stop();
-  });
-
-  test('the listener port comes from the deployed config.json', () async {
-    final transport = _FakeRustTransport();
-    final backend = createBackend(transport: transport);
-    await backend.start();
-
-    // config.json is the single source of truth, so the deployed copy decides
-    // what the core binds rather than the transport constructor default.
     expect(transport.listenPort, 18921);
     await backend.stop();
   });

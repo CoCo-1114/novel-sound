@@ -67,6 +67,14 @@ void main() {
         initial: const ReaderPreferences(pageMode: ReaderPageMode.scroll),
       );
       await openReaderSettingsCategory(tester, 'turn');
+      expect(find.byType(ReaderMoreSettingsSheet), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(ReaderMoreSettingsSheet),
+          matching: find.byType(ReaderScrollModeSetting),
+        ),
+        findsNothing,
+      );
       await tester.tap(
         find.byKey(const ValueKey('reader-cross-chapter-replace')),
       );
@@ -106,25 +114,6 @@ void main() {
     );
     await openReaderSettingsCategory(tester, 'turn');
     expect(find.byType(ReaderScrollModeSetting), findsNothing);
-  });
-
-  testWidgets('more settings no longer duplicates the cross-chapter choices', (
-    tester,
-  ) async {
-    await _openSheet(
-      tester,
-      initial: const ReaderPreferences(pageMode: ReaderPageMode.scroll),
-    );
-    // 「翻页」分类里的行为面板就是原来的更多设置。
-    await openReaderSettingsCategory(tester, 'turn');
-    expect(find.byType(ReaderMoreSettingsSheet), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byType(ReaderMoreSettingsSheet),
-        matching: find.byType(ReaderScrollModeSetting),
-      ),
-      findsNothing,
-    );
   });
 }
 

@@ -6,9 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/models/video_fit.dart';
-import 'package:fqapp/widgets/player/playlet_comment_panel.dart';
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
@@ -37,33 +35,6 @@ void main() {
     final view = binding.platformDispatcher.views.first;
     view.resetPhysicalSize();
     view.resetDevicePixelRatio();
-  });
-
-  testWidgets('anonymous comments expose no unavailable editor', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: PlayletCommentPanel(
-            seriesId: 'series-1',
-            loader:
-                ({
-                  required sort,
-                  required count,
-                  required cursor,
-                  required tag,
-                }) async => const PlayletCommentPage(
-                  comments: [PlayletComment(id: 'c1', text: '这集好看')],
-                ),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('这集好看'), findsOneWidget);
-    expect(find.byType(TextField), findsNothing);
-    expect(find.text('发布'), findsNothing);
   });
 
   testWidgets('disabling the lock config restores controls while locked', (

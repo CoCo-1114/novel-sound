@@ -2020,7 +2020,6 @@ void main() {
           );
           expect(searchIcon.color, palette.accentFill);
           expect(find.byIcon(LucideIcons.layout_grid), findsOneWidget);
-          expect(find.byKey(const Key('home_theme_button')), findsNothing);
           expect(tester.takeException(), isNull);
         }
         await tester.binding.setSurfaceSize(null);

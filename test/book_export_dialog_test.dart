@@ -957,10 +957,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('detail_download_sheet')), findsOneWidget);
         expect(find.byKey(const Key('detail_download_all')), findsOneWidget);
-        expect(
-          find.byKey(const Key('detail_download_with_illustrations')),
-          findsNothing,
-        );
         expect(find.byKey(const Key('detail_export_book')), findsOneWidget);
 
         await tester.tap(find.byKey(const Key('detail_download_all')));
@@ -1027,10 +1023,6 @@ void main() {
 
         expect(find.byKey(const Key('detail_download_sheet')), findsOneWidget);
         expect(find.byKey(const Key('detail_download_all')), findsOneWidget);
-        expect(
-          find.byKey(const Key('detail_download_with_illustrations')),
-          findsNothing,
-        );
         expect(find.byKey(const Key('detail_export_book')), findsOneWidget);
 
         await tester.tap(find.byKey(const Key('detail_download_all')));

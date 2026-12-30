@@ -103,14 +103,9 @@ void main() {
     );
 
     test('compares by value so the sheet can mark the active row', () {
-      expect(
-        const SleepTimerChoice.minutes(15),
-        const SleepTimerChoice.minutes(15),
-      );
-      expect(
-        const SleepTimerChoice.minutes(15),
-        isNot(const SleepTimerChoice.minutes(30)),
-      );
+      const selected = SleepTimerChoice.minutes(15);
+      expect(SleepTimerChoice.minutes(selected.minutes!), selected);
+      expect(selected, isNot(const SleepTimerChoice.minutes(30)));
       expect(
         const SleepTimerChoice.off(),
         isNot(const SleepTimerChoice.endOfChapter()),

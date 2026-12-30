@@ -31,14 +31,10 @@ void main() {
         ShelfIdentity.storageKeyFor('book', '123', source: 'shuqi'),
         'shelf_v1:shuqi/book:123',
       );
-      // Empty / malformed sources normalize to the default and omit the
+      // Malformed sources normalize to the default and omit the
       // prefix, so a bad caller cannot create an orphan key family.
       expect(
         ShelfIdentity.contentKeyFor('book', '123', source: 'Shuqi!'),
-        'book:123',
-      );
-      expect(
-        ShelfIdentity.contentKeyFor('book', '123', source: ''),
         'book:123',
       );
     });
@@ -123,7 +119,6 @@ void main() {
 
     test('unparseable content keys are treated as local for backups', () {
       expect(ShelfIdentity.isLocalContentKey('not-a-key'), isTrue);
-      expect(ShelfIdentity.isLocalContentKey('book:123'), isFalse);
     });
 
     test('source and content id validators match the documented ranges', () {

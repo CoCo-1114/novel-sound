@@ -756,7 +756,7 @@ jobs:
   # Flutter SDK and resolved package config -- so it runs here in
   # parallel and drops ~5.5 minutes off the wall clock of the apk job.
   #
-  # It is NOT a reduced suite: the round-robin shards dynamically partition
+  # The size-weighted shards dynamically partition
   # every test/**/*_test.dart file (guarded for exact union equality, no skips
   # or duplicates), covering the same full run as `scripts/test_quick.sh --all`.
   dart-gate:
@@ -787,7 +787,7 @@ jobs:
           path: app
           persist-credentials: false
 
-      # The full suite includes all ten real FFI checks against the checked-in
+      # The full suite includes the real FFI checks against the checked-in
       # Linux core. A missing or mismatched release is an error, never a skip.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -830,7 +830,7 @@ jobs:
         continue-on-error: true
         run: bash scripts/check_line_budget.sh
 
-      # 动态按轮询将 test/ 下全部 *_test.dart 分片，并断言所有分片的并集与
+      # 按预计耗时将 test/ 下全部 *_test.dart 分片，并断言所有分片的并集与
       # 全量文件完全一致（无重复、无遗漏），确保新增测试文件不会悄悄漏跑。
       - name: Select and verify test shard
         env:
@@ -854,10 +854,23 @@ jobs:
           if not all_files:
               raise SystemExit('No *_test.dart files discovered under test/')
 
-          buckets = [
-              [f for idx, f in enumerate(all_files) if idx % shard_total == s]
-              for s in range(shard_total)
-          ]
+          # Fit to the per-file medians of ten full runs: ~2.4s to load,
+          # ~0.48s per widget test and ~0.19ms per byte, in byte units.
+          # A rough estimate only affects order, never test discovery.
+          weights = {}
+          for f in all_files:
+              source = pathlib.Path(f).read_bytes()
+              weights[f] = 13_000 + len(source) + 2600 * source.count(b'testWidgets(')
+          buckets = [[] for _ in range(shard_total)]
+          loads = [0] * shard_total
+          for rank, f in enumerate(sorted(all_files, key=weights.get, reverse=True)):
+              # Seed every shard before reserving ~1/4 of a shard for
+              # analysis and the integration bundle on runner zero.
+              if rank == shard_total:
+                  loads[0] += sum(weights.values()) // (4 * shard_total)
+              shard = loads.index(min(loads))
+              buckets[shard].append(f)
+              loads[shard] += weights[f]
           flattened = [f for bucket in buckets for f in bucket]
           if len(flattened) != len(set(flattened)):
               raise SystemExit('Duplicate test files detected across shards')

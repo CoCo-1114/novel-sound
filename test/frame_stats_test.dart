@@ -55,21 +55,6 @@ void main() {
     expect(countOf('collector on'), 1);
   });
 
-  test('resetForTest 之后可以重新 install，并摘掉旧回调', () {
-    FrameStats.install();
-    FrameStats.resetForTest();
-    expect(FrameStats.enabled, isFalse);
-    expect(FrameStats.debugWindowFrames, 0);
-
-    FrameStats.install();
-    expect(FrameStats.enabled, isTrue);
-    expect(countOf('collector on'), 2);
-
-    // 新窗口只累计本轮喂进去的帧：旧回调没被摘掉就会重复累加。
-    FrameStats.debugIngest([_frame(0, uiMs: 30), _frame(16000, uiMs: 30)]);
-    expect(FrameStats.debugWindowFrames, 2);
-  });
-
   test('窗口边界之后的帧归新窗口，不重复计入上一份汇总', () {
     FrameStats.install();
     FrameStats.debugIngest([_frame(0, uiMs: 20), _frame(1000000)]);

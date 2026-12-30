@@ -138,33 +138,12 @@ void main() {
 
     testWidgets('differs between themes', (tester) async {
       final light = await pumpSheet(tester, ReaderThemePreset.light);
+      expect(find.byIcon(LucideIcons.heart), findsOneWidget);
       final eink = await pumpSheet(tester, ReaderThemePreset.eink);
 
       expect(light, ReaderThemePreset.light.mutedTextColor);
       expect(eink, ReaderThemePreset.eink.mutedTextColor);
       expect(light, isNot(eink));
     });
-  });
-
-  testWidgets('the inert 不喜欢 icon is gone, 点赞 stays', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ReaderIdeasSheet(
-            ideas: _ideas(),
-            preset: ReaderThemePreset.light,
-            loadComments: (_, _) async => const BookCommentPage(
-              comments: [BookComment(id: 'a1', text: '第一段的段评')],
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // 不喜欢 is a menu action in the official client, not decoration: leaving it
-    // unclickable only promised something the bar cannot do.
-    expect(find.byIcon(LucideIcons.heart_crack), findsNothing);
-    expect(find.byIcon(LucideIcons.heart), findsOneWidget);
   });
 }

@@ -434,7 +434,7 @@ void main() {
         ),
       ),
     );
-    expect(find.byKey(const Key('detail_score_card')), findsNothing);
+    expect(find.byKey(const Key('detail_reviews_header')), findsOneWidget);
     expect(find.text('6.0'), findsNothing);
   });
 }

@@ -36,6 +36,43 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.source_sha || github.sha }}
 
+      # These downloads and checksums need only the Linux host. Overlap them
+      # with the independent Xcode/rootfs setup, outside the checkout.
+      - name: Prepare verified Darwin tools in parallel with iDroid
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/ios-tools"
+          cd "$RUNNER_TEMP/ios-tools"
+          fetch() {
+            curl -fsSL --retry 2 -o "$1" "$2"
+            printf '%s  %s\n' "$3" "$1" | sha256sum -c -
+          }
+
+          (
+            trap 'echo $? > ../ios-tools.status.tmp; mv ../ios-tools.status.tmp ../ios-tools.status' EXIT
+            fetch flutter.zip \
+              https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.0-stable.zip \
+              ed2d08a3e3c023e84cbe9316d21bd88fda6ee9552f90c1eb4da41a07c170fb35
+            unzip -q flutter.zip
+
+            fetch node.tar.gz \
+              https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.gz \
+              3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b
+            mkdir node
+            tar -xzf node.tar.gz --strip-components=1 -C node
+
+            fetch ruby.tar.gz \
+              https://github.com/Homebrew/homebrew-portable-ruby/releases/download/3.4.5/portable-ruby-3.4.5.arm64_big_sur.bottle.tar.gz \
+              20fa657858e44a4b39171d6e4111f8a9716eb62a78ebbd1491d94f90bb7b830a
+            tar -xzf ruby.tar.gz
+
+            fetch rustup-init \
+              https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-apple-darwin/rustup-init \
+              217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8
+            chmod +x rustup-init
+            rm flutter.zip node.tar.gz ruby.tar.gz
+          ) </dev/null >"$RUNNER_TEMP/ios-tools.log" 2>&1 &
+
       - name: Prepare iDroid and Xcode 27.3
         id: xcode
         uses: owngoal-dev/xcodebuild-linux-action-arm64@c0ca50d52c8bb23a05502d997573c8e765a6c0a5
@@ -44,40 +81,24 @@ jobs:
           mount-workspace: 'true'
           prepare-swiftpm: 'false'
 
-      # Stage Darwin binaries outside the project. Linux downloads and unpacks
-      # them, but only the guest executes them and generates Flutter paths.
-      - name: Stage macOS ARM64 tools in the guest
+      - name: Stage verified tools in the guest
         env:
           ROOT: ${{ steps.xcode.outputs.root }}
         run: |
           set -euo pipefail
-          mkdir -p "$ROOT/work/tools"
-          cd "$ROOT/work/tools"
-          fetch() {
-            curl -fsSL --retry 2 -o "$1" "$2"
-            printf '%s  %s\n' "$3" "$1" | sha256sum -c -
-          }
-
-          fetch flutter.zip \
-            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.50.0-stable.zip \
-            ed2d08a3e3c023e84cbe9316d21bd88fda6ee9552f90c1eb4da41a07c170fb35
-          unzip -q flutter.zip
-
-          fetch node.tar.gz \
-            https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.gz \
-            3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b
-          mkdir node
-          tar -xzf node.tar.gz --strip-components=1 -C node
-
-          fetch ruby.tar.gz \
-            https://github.com/Homebrew/homebrew-portable-ruby/releases/download/3.4.5/portable-ruby-3.4.5.arm64_big_sur.bottle.tar.gz \
-            20fa657858e44a4b39171d6e4111f8a9716eb62a78ebbd1491d94f90bb7b830a
-          tar -xzf ruby.tar.gz
-
-          fetch rustup-init \
-            https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-apple-darwin/rustup-init \
-            217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8
-          chmod +x rustup-init
+          cd "$RUNNER_TEMP"
+          while [[ ! -f ios-tools.status ]]; do
+            if (( SECONDS >= 300 )); then
+              cat ios-tools.log >&2
+              echo 'Timed out waiting for Darwin tools' >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          cat ios-tools.log
+          test "$(cat ios-tools.status)" = 0
+          mkdir -p "$ROOT/work"
+          mv -T ios-tools "$ROOT/work/tools"
 
       - name: Resolve dependencies and build in iDroid
         env:
@@ -121,29 +142,45 @@ jobs:
             simulator) sdk=iphonesimulator; rust_target=aarch64-apple-ios-sim ;;
             *) exit 2 ;;
           esac
-          xcrun --sdk "$sdk" --show-sdk-version
+          # The first SDK lookup can take ~40s. It and the pinned CocoaPods
+          # install only read the SDKs and Podfile.lock, so let Dart and Rust
+          # start while the guest resolves them. Only this subshell sets SDKROOT.
+          (
+            set -euo pipefail
+            stage "Check the target SDK"
+            xcrun --sdk "$sdk" --show-sdk-version
+            stage "Install CocoaPods from the Podfile.lock version"
+            ruby --version
+            macos_sdk="$(xcrun --sdk macosx --show-sdk-path)"
+            echo "macOS SDK for native gems: $macos_sdk"
+            test -f "$macos_sdk/usr/include/stdio.h"
+            SDKROOT="$macos_sdk" gem install cocoapods \
+              --version "$(awk '/^COCOAPODS:/ {print $2}' ios/Podfile.lock)" --no-document
+          ) &
+          pods_pid=$!
+
+          # The locked Rust target is independent of Dart and CocoaPods.
+          # build_ios.sh stages it after the background build succeeds.
+          stage "Prepare the native plugin host toolchain"
+          node --version
+          /work/tools/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable --target "$rust_target"
+          cargo --version
+          RUNNER_TEMP=/work bash scripts/ci_plugin_host.sh "ios-$target"
+
           flutter --version
 
           stage "Resolve locked Flutter dependencies"
           flutter config --no-enable-swift-package-manager
           flutter pub get --enforce-lockfile
 
-          stage "Install CocoaPods from the Podfile.lock version"
-          ruby --version
-          # The guest puts Xcode's clang directly on PATH. Native gems need
-          # the macOS SDK here, without exporting it to the iOS build.
-          macos_sdk="$(xcrun --sdk macosx --show-sdk-path)"
-          echo "macOS SDK for native gems: $macos_sdk"
-          test -f "$macos_sdk/usr/include/stdio.h"
-          SDKROOT="$macos_sdk" gem install cocoapods \
-            --version "$(awk '/^COCOAPODS:/ {print $2}' ios/Podfile.lock)" --no-document
+          stage "Require the target SDK and CocoaPods"
+          wait "$pods_pid"
           export PATH="$(ruby -rrubygems -e 'puts Gem.bindir'):$PATH"
           pod --version --allow-root
 
-          stage "Prepare the native plugin host toolchain"
-          node --version
-          /work/tools/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable --target "$rust_target"
-          cargo --version
+          stage "Check native plugin host build"
+          RUNNER_TEMP=/work bash scripts/ci_plugin_host.sh wait
+          export FQAPP_IOS_PLUGIN_HOST=/work/ci-plugin-host/host.a
 
           stage "Build and verify iOS $target"
           {

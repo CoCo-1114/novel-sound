@@ -392,6 +392,10 @@ void main() {
       expect(find.text('读者甲'), findsOneWidget);
       expect(find.text('4'), findsOneWidget);
       expect(find.text('回复 2'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('reader_reply_toggle_a1')),
+        findsNothing,
+      );
       expect(find.text('2024-02-29'), findsOneWidget);
       // The date stays below the body; the expandable reply affordance is on
       // its own row below the metadata line.
@@ -403,6 +407,7 @@ void main() {
         tester.getTopLeft(find.text('回复 2')).dy,
         greaterThan(tester.getTopLeft(find.text('2024-02-29')).dy),
       );
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('点「回复 N」就地展开回复，再点收起（issue #95）', (tester) async {
@@ -983,30 +988,6 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('收起'), findsOneWidget);
-    });
-
-    testWidgets('没有 replyLoader 时回复计数只读，不出现可点控件', (tester) async {
-      await pumpSheet(
-        tester,
-        load: (_, _) async => BookCommentPage(
-          comments: [
-            BookComment(
-              id: 'a1',
-              text: '只读',
-              userName: '读者甲',
-              replyCount: 2,
-              createdAt: DateTime(2024, 2, 29),
-            ),
-          ],
-        ),
-      );
-      expect(find.text('回复 2'), findsOneWidget);
-      // 离线调用方拿不到只有失败可能的控件。
-      expect(
-        find.byKey(const ValueKey('reader_reply_toggle_a1')),
-        findsNothing,
-      );
-      expect(tester.takeException(), isNull);
     });
 
     testWidgets('无二级评论时不出现回复入口，也不显示暂无回复（issue #173）', (tester) async {

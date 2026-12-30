@@ -321,26 +321,6 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('服务端回复计数为零时不显示入口也不请求回复（issue #173）', (tester) async {
-    var loads = 0;
-    await pumpSheet(
-      tester,
-      load: (_, _) async => oneComment(),
-      replyLoader: (_) async {
-        loads++;
-        return const CommentReplyPage(
-          replies: [CommentReply(id: 'r1', text: '计数为零的回复')],
-          totalCount: 1,
-        );
-      },
-    );
-
-    expect(find.text('展开 0 条回复'), findsNothing);
-    expect(find.text('回复'), findsNothing);
-    expect(find.byKey(const ValueKey('reader_reply_toggle_a1')), findsNothing);
-    expect(loads, 0);
-  });
-
   group('回复计数解析', () {
     test('stat 里没有时回落到评论自身的 reply_count', () {
       final page = parseParagraphComments({

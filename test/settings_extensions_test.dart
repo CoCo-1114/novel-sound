@@ -212,7 +212,6 @@ void main() {
         );
         expect(find.textContaining('暂未开放'), findsNothing);
         expect(find.text('内容源管理'), findsOneWidget);
-        expect(find.text('书源插件'), findsNothing);
         await _capture(
           tester,
           'extensions-${platform.name}-${brightness.name}',

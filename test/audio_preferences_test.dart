@@ -244,7 +244,6 @@ void main() {
   });
 
   test('defaults to background playback enabled', () async {
-    expect(AudioPreferences.instance.backgroundPlayback.value, true);
     await AudioPreferences.instance.load();
     expect(AudioPreferences.instance.backgroundPlayback.value, true);
   });
@@ -273,7 +272,6 @@ void main() {
   // 后，部分设备一直停在「缓冲中」且没有任何声音；1.0.121 正常。默认先退回
   // 内建 Sonic（1.0.121 的行为），WSOLA 只作为设置里的可选项。
   test('defaults the listen-mode rate engine to the built-in Sonic', () async {
-    expect(AudioPreferences.instance.rateEngine.value, AudioRateEngine.builtIn);
     await AudioPreferences.instance.load();
     expect(AudioPreferences.instance.rateEngine.value, AudioRateEngine.builtIn);
   });
@@ -299,7 +297,6 @@ void main() {
     expect(sp.getString('audio_rate_engine'), 'builtIn');
 
     AudioPreferences.instance.resetForTest();
-    expect(AudioPreferences.instance.rateEngine.value, AudioRateEngine.builtIn);
     await AudioPreferences.instance.load();
     expect(AudioPreferences.instance.rateEngine.value, AudioRateEngine.builtIn);
   });

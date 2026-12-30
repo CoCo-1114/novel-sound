@@ -151,7 +151,7 @@ void main() {
   });
 
   testWidgets(
-    'playback settings renders 3-column quick cards and a unified settings card without catalog',
+    'playback settings show three quick cards and a unified settings card',
     (tester) async {
       await _mount(tester, _Session());
       await tester.tap(find.byTooltip('更多'));
@@ -173,7 +173,6 @@ void main() {
       expect(rateRect.right, lessThan(timerRect.left));
       expect(timerRect.right, lessThan(toneRect.left));
 
-      // 下方单卡走统一 SettingsRow + SettingsSwitch，移除书籍目录和冗余「不跳过」副标题。
       expect(find.byType(SettingsRow), findsNWidgets(11));
       expect(find.text('AI 听书回顾'), findsOneWidget);
       expect(find.text('预加载与备用音色'), findsOneWidget);
@@ -193,8 +192,6 @@ void main() {
       await tester.tap(smart);
       await tester.pumpAndSettle();
       expect(tester.widget<SettingsSwitch>(toggle).value, isTrue);
-      expect(find.text('书籍目录'), findsNothing);
-      expect(find.text('不跳过'), findsNothing);
       expect(find.text('跳过片头'), findsOneWidget);
       expect(find.text('跳过片尾'), findsOneWidget);
       expect(find.text('自动下一章'), findsOneWidget);

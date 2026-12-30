@@ -1,8 +1,10 @@
 """Exercise the exact GitHub Actions gate code with simulated job results."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 
@@ -79,6 +81,30 @@ class GateTest(unittest.TestCase):
         self.assertLess(test_step.index("flutter test --no-pub"), test_step.index("shard_%s=success"))
         self.check_gate(["format", "dart"], ["format", "android"],
                         children={"dart_4": None}, ok=False)
+
+    def test_shards_partition_discovered_files_across_independent_runners(self):
+        workflow = Path(__file__).resolve().parents[1] / "workflows/android-apk.yml"
+        step = workflow.read_text().split("- name: Select and verify test shard\n")[1]
+        script = textwrap.dedent(step.split("python3 - <<'PY'\n")[1].split("\n          PY")[0])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "test/sub dir").mkdir(parents=True)
+            (root / "test/helper.dart").touch()
+            files = [f"test/sub dir/{i}_test.dart" for i in range(24)]
+            for i, name in enumerate(files):
+                (root / name).write_bytes(b"x" * (200_000 if i < 3 else 100))
+            assigned = []
+            for index in range(len(SHARDS)):
+                subprocess.run(
+                    [sys.executable, "-I", "-c", script], cwd=root, check=True,
+                    env=dict(os.environ, RUNNER_TEMP=temp, SHARD_INDEX=str(index),
+                             SHARD_TOTAL=str(len(SHARDS))), capture_output=True,
+                )
+                data = (root / f"dart-test-shard-{index}.nul").read_bytes()
+                assigned.append(data.decode().removesuffix("\0").split("\0"))
+            self.assertCountEqual(files, [f for shard in assigned for f in shard])
+            # Three expensive suites should occupy separate runners.
+            self.assertEqual(sum(bool(set(files[:3]).intersection(s)) for s in assigned), 3)
 
     def test_merge_source_and_metadata(self):
         self.assertIn("source_sha: ${{ github.sha }}", WORKFLOW)

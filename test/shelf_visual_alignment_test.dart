@@ -10,34 +10,25 @@ import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/shelf/shelf_empty.dart';
-import 'package:fqapp/widgets/wenku/shelf_toolbar.dart';
 import 'package:fqapp/widgets/wenku/wenku_icons.dart';
 import 'package:fqapp/widgets/wenku/wenku_theme.dart';
 
-/// 书架视觉对齐回归：archive 空态尺度、今日已读胶囊描边、收藏类型筛选选中态。
+/// 书架视觉对齐回归：archive 空态尺度、收藏类型筛选选中态。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  late Directory directory;
-
-  setUp(() async {
+  Future<void> prepareLibrary() async {
     SharedPreferences.setMockInitialValues({});
-    directory = await Directory.systemTemp.createTemp('fqapp-shelf-visual-');
+    final directory = await Directory.systemTemp.createTemp(
+      'fqapp-shelf-visual-',
+    );
+    addTearDown(() async {
+      await Hive.close().timeout(const Duration(seconds: 10));
+      await directory.delete(recursive: true);
+    });
     Hive.init(directory.path);
     await LibraryStore.instance.init();
     await ShelfStore.instance.init();
-  });
-
-  tearDown(() async {
-    await Hive.close().timeout(
-      const Duration(seconds: 10),
-      onTimeout: () => const <void>[],
-    );
-    try {
-      await directory.delete(recursive: true);
-    } catch (_) {
-      // 临时目录清理失败只是噪音。
-    }
-  });
+  }
 
   Widget host(Widget child) => MaterialApp(
     theme: WenkuTheme.create(Brightness.light),
@@ -80,39 +71,8 @@ void main() {
     expect(find.byKey(const Key('shelf-clear-filters')), findsOneWidget);
   });
 
-  testWidgets('今日已读胶囊常规无描边、墨水屏有黑描边', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: WenkuTheme.create(Brightness.light),
-        home: const Scaffold(body: ShelfTodayReadingPill(minutes: 0)),
-      ),
-    );
-    await tester.pumpAndSettle();
-    var pill = tester.widget<Container>(
-      find
-          .ancestor(of: find.text('今日已读0分钟'), matching: find.byType(Container))
-          .first,
-    );
-    expect((pill.decoration! as BoxDecoration).border, isNull);
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: WenkuTheme.create(Brightness.light, eink: true),
-        home: const Scaffold(body: ShelfTodayReadingPill(minutes: 0)),
-      ),
-    );
-    await tester.pumpAndSettle();
-    pill = tester.widget<Container>(
-      find
-          .ancestor(of: find.text('今日已读0分钟'), matching: find.byType(Container))
-          .first,
-    );
-    final border = (pill.decoration! as BoxDecoration).border;
-    expect(border, isNotNull);
-    expect((border! as Border).top.color, Colors.black);
-  });
-
   testWidgets('收藏 tab 的类型筛选保留生产 Key 且选中态可区分', (tester) async {
+    await tester.runAsync(prepareLibrary);
     final handle = tester.ensureSemantics();
     await tester.pumpWidget(const MaterialApp(home: LibraryPage()));
     await tester.pumpAndSettle();

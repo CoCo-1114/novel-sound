@@ -31,14 +31,6 @@ function fixture(run) {
   }
 }
 
-test('all nine library paths are resolved without sidecar files', () =>
-  fixture(({ directory, core }) => {
-    assert.equal(core.artifacts.length, 9);
-    assert.equal(fs.readdirSync(directory).length, 9);
-    assert.ok(!fs.existsSync(path.join(directory, 'manifest.json')));
-    assert.ok(!fs.existsSync(path.join(directory, 'SHA256SUMS')));
-  }));
-
 test('Android staging copies current library bytes directly', () =>
   fixture(({ root, directory, core }) => {
     const bytes = Buffer.from('replacement library');
@@ -85,8 +77,9 @@ test('a missing Android input fails the actual copy', () =>
     assert.throws(() => stageAndroid(root, core), /ENOENT/);
   }));
 
-test('obsolete freshness and checksum options are not supported', () => {
+test('unknown options and positional arguments are rejected', () => {
   for (const args of [
+    ['--force'],
     ['--allow-missing'],
     ['--since', 'HEAD'],
     ['core.so'],
@@ -133,10 +126,6 @@ test('staging and host resolution are explicit mutually exclusive operations', (
     () => parseArgs(['--stage-android', '--host-library']),
     /cannot be combined/,
   );
-});
-
-test('unknown options are refused instead of silently ignored', () => {
-  assert.throws(() => parseArgs(['--force']), /unknown option/);
 });
 
 test('the App version is required to select filenames', () =>

@@ -178,15 +178,13 @@ void main() {
   });
 
   testWidgets(
-    'empty plugin manager offers ZIP import without a repair prompt',
+    'empty plugin manager explains how to import additional sources',
     (tester) async {
       await tester.pumpWidget(const MaterialApp(home: PluginManagerPage()));
       await tester.pumpAndSettle();
       expect(manager.plugins, isEmpty);
       expect(find.text('内容源插件'), findsOneWidget);
       expect(find.text('导入 ZIP'), findsOneWidget);
-      expect(find.text('恢复默认'), findsNothing);
-      expect(find.text('插件商店'), findsNothing);
       expect(find.textContaining('默认书源无需插件'), findsOneWidget);
     },
   );

@@ -19,22 +19,17 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('shows the id and hides itself when empty', (tester) async {
+    testWidgets('shows a selectable id and hides when empty', (tester) async {
       await pump(tester, id: '7675233261169167422');
       expect(find.byKey(const Key('detail_id_row')), findsOneWidget);
       expect(find.text('7675233261169167422'), findsOneWidget);
+      expect(
+        tester.widget(find.byKey(const Key('detail_id_text'))),
+        isA<SelectableText>(),
+      );
 
       await pump(tester, id: '');
       expect(find.byKey(const Key('detail_id_row')), findsNothing);
-    });
-
-    testWidgets('the id is selectable', (tester) async {
-      await pump(tester, id: '123');
-      expect(find.byKey(const Key('detail_id_text')), findsOneWidget);
-      expect(
-        tester.widget<SelectableText>(find.byKey(const Key('detail_id_text'))),
-        isA<SelectableText>(),
-      );
     });
 
     testWidgets('copying puts the id on the clipboard', (tester) async {

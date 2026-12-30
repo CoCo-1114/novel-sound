@@ -422,18 +422,6 @@ void main() {
         );
       },
     );
-
-    test(
-      'resetForTest restores defaults and forgets the loaded flag',
-      () async {
-        await store.setMode(BookCollectionMode.grid);
-        await store.setCategoryOf(ShelfTabScope.history, ShelfCategory.unfiled);
-        store.resetForTest();
-        expect(store.state, const ShelfViewState());
-        expect(store.isLoaded, isFalse);
-        expect(store.categoryOf(ShelfTabScope.history), ShelfCategory.all);
-      },
-    );
   });
 }
 

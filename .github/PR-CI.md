@@ -11,7 +11,7 @@
 | 桌面专用组件 | 格式、Dart 全量及 Windows、macOS、Linux |
 | 其他 | 格式、Dart 全量及五个平台 |
 
-设置页和经典书架标题栏会追加 Windows 和 Linux。书架同步工具栏会追加 Windows 和 macOS。共享 Apple PR 准备动作由 macOS 构建使用，`scripts/ci_plugin_host.sh` 同时触发 Android 和 macOS。只有明确列入 `scripts/ci_changes.py` 的工具和工作流可以缩小范围。
+设置页和经典书架标题栏会追加 Windows 和 Linux。书架同步工具栏会追加 Windows 和 macOS。共享 Apple PR 准备动作由 macOS 构建使用，`scripts/ci_plugin_host.sh` 同时触发 Android、macOS、iOS 真机包和模拟器。只有明确列入 `scripts/ci_changes.py` 的工具和工作流可以缩小范围。
 
 涉及 HEIF 解码的封面和插图组件还会运行 Windows 检查。根目录 LICENSE 会打包进桌面应用，走全量检查。
 
@@ -21,6 +21,8 @@
 - `ci:android`、`ci:ios`、`ci:windows`、`ci:macos`、`ci:linux` 添加对应平台。标签无法关闭自动选中的任务。
 
 PR 产物在 **PR validation** 运行页下载。Dart 分片由 Android 工作流承载，因此只有 Dart 测试时也能看到 Android 任务组，APK 和运行时会跳过。iOS 任务组可以只编译模拟器。
+
+六个 Dart 分片按文件大小、组件测试数量和每个文件的启动开销估算用时，优先分配耗时较长的文件。分片 0 还负责静态分析和集成入口编译。每次运行都会核对全部文件恰好被分配一次。清理已有用例时可参考[真实回归用例与失败记录](test-audit-2026-12.md)。
 
 **CI Gate** 汇总格式和五个平台工作流。要求 Dart 时，分片 0 到 5 必须分别报告测试成功。计划不完整，或计划内工作流及其 Dart、APK、Android 运行时、iOS 模拟器和真机任务失败、取消或意外跳过均不通过。PR 历史、EPUB、原生、插件和更新等专项工作流仍独立触发，合并前也要查看其结果。仓库的分支保护未自动修改。
 

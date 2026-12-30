@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/models/channel_tab.dart';
 import 'package:fqapp/models/home_cell.dart';
 
 /// 用真机抓到的 `build/home_raw.json` 验证解析层：顶栏分类与区块都要出来。
@@ -26,24 +27,12 @@ void main() {
     final tabItems = data['tab_item'] as List;
 
     // 顶栏：官方用服务端 title 当名字、tab_type 当身份。
-    final titles = <String>[];
-    Map<String, dynamic>? bookstore;
-    for (final raw in tabItems) {
-      final tab = raw as Map<String, dynamic>;
-      final type = tab['tab_type'];
-      final title = tab['title'];
-      if (type is num && title is String && title.isNotEmpty) {
-        titles.add(title);
-      }
-      if (type?.toString() == '2') bookstore = tab;
-    }
-    expect(titles, contains('推荐'));
-    expect(titles, contains('小说'));
-    expect(titles, contains('经典'));
-    expect(titles, isNot(contains('漫剧'))); // 服务端根本没有这个分类
-    expect(bookstore, isNotNull);
-
-    final cells = parseHomeCells(bookstore!);
+    final tabs = ChannelTab.listFromPayload(payload);
+    expect(tabs.map((tab) => tab.title), containsAll(['推荐', '小说', '经典']));
+    final bookstore = tabItems.whereType<Map<String, dynamic>>().firstWhere(
+      (tab) => tab['tab_type']?.toString() == '$kChannelRecommend',
+    );
+    final cells = parseHomeCells(bookstore);
     expect(cells.length, 2);
     expect(cells[0].showType, 511); // RankCellV3 排行榜
     expect(cells[0].name, '排行榜');
@@ -57,7 +46,6 @@ void main() {
     // 抓到过「16个老书虫在看」），钉字面值会随上游内容天天变，所以只验槽位形状：
     // 两个槽位都在，末位是热度类指标。
     final firstRankBook = cells[0].flatten().first;
-    expect(firstRankBook.rankTags, isNotEmpty);
     expect(firstRankBook.rankTags.length, greaterThanOrEqualTo(2));
     expect(firstRankBook.rankTags.first, isNotEmpty);
     expect(firstRankBook.rankTags.last, contains('热度'));

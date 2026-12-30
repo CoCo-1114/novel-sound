@@ -12,7 +12,7 @@ import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart';
 
 /// 短剧详情改版的回归：跟随应用主题、选集上移、50 集分段 / 倒序 /
-/// 一段先给 24 格、区块标题右对齐、无 tab 行、顶栏无标题、
+/// 一段先给 24 格、区块标题右对齐、原著小说区块、顶栏无标题、
 /// 空详情容错与桌面剧评卡限宽。
 ///
 /// 既有行为仍在 `series_detail_page_test.dart`。
@@ -294,7 +294,7 @@ void main() {
     );
   });
 
-  testWidgets('没有基本信息/剧评/原著小说吸顶 tab，原著小说直接是一个区块', (tester) async {
+  testWidgets('原著小说区块显示书名与立即阅读入口', (tester) async {
     await pumpSeriesDetail(
       tester,
       detail: seriesDetailFixture(
@@ -305,9 +305,6 @@ void main() {
       ),
       episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
     );
-    // 版式稿里没有 tab 行：区块标题直接连着内容。
-    expect(find.byKey(const ValueKey('series-detail-tabs')), findsNothing);
-    expect(find.text('基本信息'), findsNothing);
     await scrollToWidget(tester, find.text('立即阅读'));
     expect(find.text('原著小说'), findsOneWidget);
     expect(find.text('三国：他们的武将技不太对劲'), findsOneWidget);

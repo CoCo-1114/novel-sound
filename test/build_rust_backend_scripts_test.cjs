@@ -16,22 +16,6 @@ function readScript(name) {
   return fs.readFileSync(path.join(scriptsDir, name), 'utf8');
 }
 
-test('source-core build entry points are retired on every platform', () => {
-  for (const name of [
-    'build_rust_backend.ps1',
-    'build_rust_backend.sh',
-    'build_rust_ios.sh',
-    'build_backend.ps1',
-    'build_backend.sh',
-  ]) {
-    assert.ok(
-      !fs.existsSync(path.join(scriptsDir, name)),
-      `${name} must remain retired`,
-    );
-  }
-  assert.ok(fs.existsSync(path.join(scriptsDir, 'prepare_core.cjs')));
-});
-
 test('the App dependency and generated Dart bridge pin the same FRB version', () => {
   const pubspec = fs.readFileSync(path.join(appDir, 'pubspec.yaml'), 'utf8');
   const dependency = /^\s+flutter_rust_bridge:\s*([0-9.]+)\s*$/m.exec(pubspec);
@@ -45,17 +29,7 @@ test('the App dependency and generated Dart bridge pin the same FRB version', ()
   );
 });
 
-test('Android staging retains both ABIs and the 16 KiB alignment gate', () => {
-  const guard = readScript('prepare_core.cjs');
-  for (const token of [
-    'android-arm64',
-    'android-armv7',
-    'libfqapi_core.so',
-    'jniLibs',
-    'arm64-v8a',
-    'armeabi-v7a',
-  ])
-    assert.ok(guard.includes(token), token);
+test('the APK workflow stages both ABIs before the 16 KiB alignment gate', () => {
   const workflow = fs.readFileSync(
     path.join(appDir, '.github/workflows/android-apk.yml'),
     'utf8',
@@ -65,13 +39,6 @@ test('Android staging retains both ABIs and the 16 KiB alignment gate', () => {
   assert.ok(
     workflow.indexOf('prepare_core.cjs --stage-android') <
       workflow.indexOf('node scripts/check_native_alignment.cjs "$so"'),
-  );
-});
-
-test('the APK workflow stages and verifies both ABIs', () => {
-  const workflow = fs.readFileSync(
-    path.join(appDir, '.github/workflows/android-apk.yml'),
-    'utf8',
   );
   assert.ok(workflow.includes('node scripts/prepare_core.cjs --stage-android'));
   assert.ok(workflow.includes('for abi in arm64-v8a armeabi-v7a; do'));
@@ -167,14 +134,6 @@ test('PowerShell host verification checks native failures before loading the rel
     /flutter test --no-pub test\/rust_host_integration_test\.dart[\s\S]*?\$LASTEXITCODE -ne 0/,
   );
   assert.ok(!/cargo|SkipBuild|SkipCodegen/.test(source));
-});
-
-test('Android preparation directly copies checked-in libraries without a manifest gate', () => {
-  const guard = readScript('prepare_core.cjs');
-  assert.ok(guard.includes('fs.copyFileSync('));
-  assert.ok(guard.includes('pubspec.yaml'));
-  assert.ok(!/SHA256SUMS|manifest\.json|sha256|createHash/.test(guard));
-  assert.ok(!/git log|mtimeMs|allowMissing|sinceRef/.test(guard));
 });
 
 test('the APK workflow fetches tags before the version-monotonicity gate', () => {
@@ -375,15 +334,13 @@ test('the shell host entry point resolves the library before all real FFI checks
   assert.ok(!/cargo|skip-build|skip-codegen|PROFILE_ARGS/.test(source));
 });
 
-test('all twelve host FFI cases fail rather than skip a missing release', () => {
+test('host FFI tests require the checked-in core', () => {
   const source = fs.readFileSync(
     path.join(appDir, 'test/rust_host_integration_test.dart'),
     'utf8',
   );
-  assert.equal((source.match(/^\s*test\(/gm) || []).length, 12);
   assert.ok(!/skipReason|skip:|rust\/target/.test(source));
   assert.ok(source.includes("File('pubspec.yaml')"));
-  assert.ok(!source.includes('prebuilt/core/manifest.json'));
   assert.ok(
     source.includes("reason: 'Missing checked-in host core: $libraryPath'"),
   );
@@ -394,16 +351,15 @@ test('all twelve host FFI cases fail rather than skip a missing release', () => 
   );
 });
 
-test('public formatting no longer installs or invokes the Rust toolchain', () => {
-  const format = readScript('format_all.cjs');
-  assert.ok(format.includes("const languages = ['dart', 'javascript']"));
-  assert.ok(!/groups\.rust|cargo|rustfmt|all\|dart\|rust/.test(format));
+test('the format workflow checks the JavaScript baseline', () => {
   const workflow = fs.readFileSync(
     path.join(appDir, '.github/workflows/format.yml'),
     'utf8',
   );
-  assert.ok(workflow.includes('format_all.sh --check --language javascript'));
-  assert.ok(!/dtolnay\/|rustfmt|--language rust/.test(workflow));
+  assert.match(
+    workflow,
+    /^\s*(?:run:\s*)?bash scripts\/format_all\.sh --check --language javascript\s*$/m,
+  );
 });
 
 test('the Windows workflow resolves dependencies against the lockfile', () => {

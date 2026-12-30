@@ -264,13 +264,4 @@ void main() {
     expect(actor.rolePrefix, '演员说：');
     expect(plain.rolePrefix, '热评：');
   });
-
-  test('official copy constants match the decompiled strings', () {
-    expect(shareCopyLinkLabel, '复制链接');
-    expect(shareCopiedToast, '链接已复制，快去分享吧');
-    expect(shareUnavailableToast, '网络错误，请重试');
-    expect(danmakuEnabledToast, '弹幕已开启');
-    expect(danmakuDisabledToast, '弹幕已关闭，长按视频可开启');
-    expect(danmakuHint, '发条友善的弹幕吧');
-  });
 }

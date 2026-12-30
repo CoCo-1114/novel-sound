@@ -12,10 +12,6 @@ void main() {
 
   tearDown(() => LanSharePreferences.instance.resetForTest());
 
-  test('sharing is off before anything is read', () {
-    expect(LanSharePreferences.instance.enabled.value, isFalse);
-  });
-
   test('a missing key loads as off', () async {
     await LanSharePreferences.instance.load();
     expect(LanSharePreferences.instance.enabled.value, isFalse);
@@ -24,16 +20,11 @@ void main() {
   test('setEnabled persists across a reload', () async {
     await LanSharePreferences.instance.setEnabled(true);
     expect(LanSharePreferences.instance.enabled.value, isTrue);
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getBool(LanSharePreferences.key), isTrue);
 
     // A fresh process reads the stored value rather than the default.
     LanSharePreferences.instance.resetForTest();
-    expect(LanSharePreferences.instance.enabled.value, isFalse);
-    await LanSharePreferences.instance.load();
-    expect(LanSharePreferences.instance.enabled.value, isTrue);
-  });
-
-  test('load picks up a value written earlier', () async {
-    SharedPreferences.setMockInitialValues({LanSharePreferences.key: true});
     await LanSharePreferences.instance.load();
     expect(LanSharePreferences.instance.enabled.value, isTrue);
   });

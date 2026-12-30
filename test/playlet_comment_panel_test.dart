@@ -55,7 +55,10 @@ void main() {
               'tag': tag,
             });
             return PlayletCommentPage(
-              comments: [comment('c1'), comment('c2')],
+              comments: [
+                comment('c1', text: '这集好看'),
+                comment('c2'),
+              ],
               totalCount: 2,
             );
           },
@@ -66,6 +69,9 @@ void main() {
     expect(find.byKey(const ValueKey('playlet-comment-c1')), findsOneWidget);
     expect(find.byKey(const ValueKey('playlet-comment-c2')), findsOneWidget);
     expect(find.byKey(const ValueKey('playlet-comment-total')), findsOneWidget);
+    expect(find.text('这集好看'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('发布'), findsNothing);
     // 关闭键用 Lucide x，和统一点层保持同一套图标。
     expect(
       find.descendant(

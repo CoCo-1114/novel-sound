@@ -983,7 +983,6 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await _flush(tester);
     expect(player.disposed, isFalse);
-    expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
     expect(find.text('播放出错，请稍后重试'), findsNothing);
     expect(ListeningSession.instance.chapterId, '1');
     expect(ListeningSession.instance.playing, isFalse);
@@ -1005,7 +1004,6 @@ void main() {
         );
         await _flush(tester);
         expect(find.text('播放出错，请稍后重试'), findsOneWidget);
-        expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
         await tester.pump(const Duration(seconds: 5));
         await _flush(tester);
         expect(find.text('播放出错，请稍后重试'), findsOneWidget);
@@ -1027,7 +1025,6 @@ void main() {
     final row = tester.widget<AudioTimeSeekRow>(find.byType(AudioTimeSeekRow));
     row.onChanged!(30000);
     await _flush(tester);
-    expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
     await tester.pump(const Duration(seconds: 5));
     await _flush(tester);
     row.onChangeEnd!(30000);
@@ -1055,7 +1052,6 @@ void main() {
       expect(ListeningSession.instance.chapterId, background ? '2' : '1');
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await _flush(tester);
-      expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
     });
   }
 
@@ -1439,7 +1435,6 @@ void main() {
       await _flush(tester);
       expect(player.disposed, isFalse);
       expect(player.isPlaying, isFalse);
-      expect(find.byKey(const Key('audio_advance_banner')), findsNothing);
       expect(ListeningSession.instance.bookId, 'boundary-book');
       expect(ListeningSession.instance.chapterId, '1');
       expect(ListeningSession.instance.playing, isFalse);

@@ -102,7 +102,7 @@ def targets_for(path):
         if path in inputs:
             return common | {platform}
     if path == "scripts/ci_plugin_host.sh":
-        return common | {"android", "macos"}
+        return common | {"android", "macos", "ios"}
     if path in {"scripts/test_quick.sh", "scripts/check_line_budget.sh"}:
         return common
     root, _, name = path.partition("/")

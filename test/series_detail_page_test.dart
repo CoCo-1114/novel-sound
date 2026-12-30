@@ -426,18 +426,6 @@ void main() {
     expect(ShelfStore.instance.contains('video', 'series-1'), isFalse);
   });
 
-  testWidgets('移除不可用的评分与更多入口', (tester) async {
-    await pumpSeriesDetail(
-      tester,
-      detail: seriesDetailFixture(),
-      episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
-      comments: commentsFixture(),
-    );
-    expect(find.byKey(const ValueKey('series-detail-rate-card')), findsNothing);
-    expect(find.text('看5分钟参与评分'), findsNothing);
-    expect(find.byKey(const ValueKey('series-detail-more')), findsNothing);
-  });
-
   testWidgets('长简介折叠 3 行且没有展开链接：点正文本身展开 / 收起', (tester) async {
     const longIntro =
         '被公司开除的范理拒绝内耗，转身开起下午才营业的早餐店。凭真材实料和'

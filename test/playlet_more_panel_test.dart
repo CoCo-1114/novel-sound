@@ -184,14 +184,12 @@ void main() {
     // 官方 aae.xml 底部整行「取消」（@string/biu）。
     expect(find.text('取消'), findsOneWidget);
     expect(find.byType(ChoiceChip), findsNothing);
-    expect(find.text('分享'), findsNothing);
     // 倍速入口全页只有一个：这套用例的 surface 是竖屏 catalog 形态，底栏
     // 不显示当前档，入口就留在面板里（点开档位弹层）。
     final panel = find.byKey(const ValueKey('player-more-panel'));
     expect(find.byKey(const ValueKey('player-more-rate-row')), findsOneWidget);
     expect(find.byKey(const ValueKey('player-rate-text')), findsNothing);
     // 档位不再内联铺在面板里：只剩行尾那一个当前档文案。
-    expect(find.byKey(const ValueKey('player-more-rate-scroll')), findsNothing);
     expect(
       find.descendant(of: panel, matching: find.text('0.75x')),
       findsNothing,

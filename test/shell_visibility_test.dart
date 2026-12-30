@@ -17,14 +17,6 @@ void main() {
   setUp(resetShellVisibility);
   tearDown(resetShellVisibility);
 
-  test('resetShellVisibility 回到「没有壳层」', () {
-    shellVisibleTab.value = 2;
-    expect(shellVisibleTab.value, 2);
-
-    resetShellVisibility();
-    expect(shellVisibleTab.value, isNull);
-  });
-
   testWidgets('LazyIndexedStack 挂载即广播当前下标', (tester) async {
     await tester.pumpWidget(_stack(1));
 

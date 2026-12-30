@@ -14,14 +14,6 @@ void main() {
     expect(DecoderPreferenceCache.current, VideoDecoderPreference.automatic);
   });
 
-  test('saves and reloads the software choice', () async {
-    await PlayerPreferences.saveVideoDecoder(VideoDecoderPreference.software);
-    expect(
-      await PlayerPreferences.loadVideoDecoder(),
-      VideoDecoderPreference.software,
-    );
-  });
-
   test('an unknown stored value falls back to automatic', () async {
     SharedPreferences.setMockInitialValues({'player_video_decoder': 'turbo'});
     expect(

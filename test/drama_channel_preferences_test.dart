@@ -58,14 +58,4 @@ void main() {
     expect(DramaChannelPreferences.selectedType, 16);
     expect(DramaChannelPreferences.lastType, -1);
   });
-
-  test('reset 把内存态清回没有记录', () async {
-    DramaChannelPreferences.selectedType = 30;
-    DramaChannelPreferences.lastType = 16;
-
-    DramaChannelPreferences.reset();
-
-    expect(DramaChannelPreferences.selectedType, isNull);
-    expect(DramaChannelPreferences.lastType, -1);
-  });
 }

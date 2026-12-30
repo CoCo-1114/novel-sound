@@ -318,24 +318,21 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets(
-    'the more panel offers exactly one rate entry, no auto-advance row',
-    (tester) async {
-      final session = _Session();
-      await _mount(tester, session);
-      await tester.tap(find.byTooltip('更多'));
-      await tester.pumpAndSettle();
-      // 倍速入口全页只有一处：底栏显示当前档时点它直接开档位弹层，面板里就
-      // 不再放倍速行；底栏没有当前档（catalog 形态）时反过来。
-      final entries =
-          find.byKey(const ValueKey('player-rate-text')).evaluate().length +
-          find.byKey(const ValueKey('player-more-rate-row')).evaluate().length;
-      expect(entries, 1, reason: '倍速入口要么在底栏、要么在面板，只能有一个');
-      expect(find.byKey(const ValueKey('player-auto-advance')), findsNothing);
-      expect(find.text('自动连播'), findsNothing);
-      await _unmount(tester);
-    },
-  );
+  testWidgets('opening the more panel keeps exactly one rate entry', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    // 倍速入口全页只有一处：底栏显示当前档时点它直接开档位弹层，面板里就
+    // 不再放倍速行；底栏没有当前档（catalog 形态）时反过来。
+    final entries =
+        find.byKey(const ValueKey('player-rate-text')).evaluate().length +
+        find.byKey(const ValueKey('player-more-rate-row')).evaluate().length;
+    expect(entries, 1, reason: '倍速入口要么在底栏、要么在面板，只能有一个');
+    await _unmount(tester);
+  });
 
   testWidgets('completion waits for an in-flight paging gesture to settle', (
     tester,

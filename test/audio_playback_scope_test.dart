@@ -103,8 +103,6 @@ void main() {
       expect(player.disposed, isFalse);
       expect(player.isPlaying, isTrue);
       expect(ListeningSession.instance.playing, isTrue);
-      // 官方没有迷你播放条：离开听书页后只保活，不另挂控制条。
-      expect(find.byKey(const ValueKey('audio-mini-open')), findsNothing);
 
       app.open();
       await _flush(tester);

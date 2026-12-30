@@ -324,24 +324,11 @@ void main() {
 
       await tester.tap(find.byKey(const Key('reader_ideas_more_c1')));
       await tester.pumpAndSettle();
+      expect(find.text('复制'), findsOneWidget);
       await tester.tap(find.byKey(const Key('reader_ideas_more_copy')));
       await tester.pumpAndSettle();
 
       expect(written, ['要复制的正文']);
-    });
-
-    testWidgets('菜单里没有无接口支撑的举报/屏蔽/不喜欢', (tester) async {
-      await _pumpSheet(
-        tester,
-        comments: [const BookComment(id: 'c1', text: '评论')],
-      );
-
-      await tester.tap(find.byKey(const Key('reader_ideas_more_c1')));
-      await tester.pumpAndSettle();
-      expect(find.text('复制'), findsOneWidget);
-      expect(find.text('举报'), findsNothing);
-      expect(find.text('屏蔽'), findsNothing);
-      expect(find.text('不喜欢'), findsNothing);
     });
   });
 }

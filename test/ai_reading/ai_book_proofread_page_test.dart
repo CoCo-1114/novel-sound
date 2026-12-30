@@ -394,7 +394,6 @@ void main() {
     expect(harness.runner.entries, isEmpty);
     expect(harness.requester.calls, hasLength(1));
     expect(find.byKey(const ValueKey('ai_proofread_continue')), findsOneWidget);
-    expect(find.byKey(const ValueKey('ai_proofread_continue')), findsOneWidget);
     expect(find.text('继续校对'), findsOneWidget);
     expect(find.text('已停止'), findsOneWidget);
   });

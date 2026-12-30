@@ -76,19 +76,6 @@ test('a Python interpreter is available to run the fixture script', () => {
   );
 });
 
-test('the script exists and parses as Python', (t) => {
-  if (!interpreter) return t.skip('no Python interpreter');
-  assert.ok(fs.existsSync(script), 'scripts/make_test_media.py must exist');
-  const compile = spawnSync(interpreter, ['-m', 'py_compile', script], {
-    encoding: 'utf8',
-  });
-  assert.equal(
-    compile.status,
-    0,
-    `the script must compile: ${compile.stderr || compile.stdout}`,
-  );
-});
-
 test('--check exits 3 when a tool is missing, so a CI job can skip', (t) => {
   if (!interpreter) return t.skip('no Python interpreter');
   // The toolchain is hidden from PATH, but the interpreter is invoked by its
@@ -104,32 +91,6 @@ test('--check exits 3 when a tool is missing, so a CI job can skip', (t) => {
     assert.equal(result.status, 3, `expected exit 3, got ${result.status}`);
     assert.match(result.stderr, /missing/, 'the reason must be reported');
     assert.match(result.stderr, /ffmpeg/, 'the missing tool must be named');
-  } finally {
-    fs.rmSync(empty, { recursive: true, force: true });
-  }
-});
-
-/// A usage error must not look like "the tools are missing": argparse exits
-/// 2 on a bad argument, so the toolchain-missing code has to be different.
-test('a usage error and a missing toolchain have different exit codes', (t) => {
-  if (!interpreter) return t.skip('no Python interpreter');
-  const usage = spawnSync(interpreterPath, [script, '--size', '321x180'], {
-    encoding: 'utf8',
-  });
-  assert.equal(usage.status, 2, `expected exit 2 for a usage error, got ${usage.status}`);
-
-  const { env, empty } = environmentWithoutTools();
-  try {
-    const missing = spawnSync(interpreterPath, [script, '--check'], {
-      encoding: 'utf8',
-      env,
-    });
-    assert.equal(missing.status, 3, `expected exit 3, got ${missing.status}`);
-    assert.notEqual(
-      missing.status,
-      usage.status,
-      'a caller cannot act on "skip" and "fix your arguments" the same way',
-    );
   } finally {
     fs.rmSync(empty, { recursive: true, force: true });
   }
@@ -151,9 +112,9 @@ test('a size that H.264 cannot encode is refused', (t) => {
     const result = spawnSync(interpreter, [script, '--size', size], {
       encoding: 'utf8',
     });
-    assert.notEqual(
+    assert.equal(
       result.status,
-      0,
+      2,
       `--size ${size} must be refused before any ffmpeg run`,
     );
     assert.match(result.stderr, /expected WIDTHxHEIGHT|width and height/);

@@ -18,8 +18,20 @@ revision="$(git rev-parse HEAD 2>/dev/null || true)"
 build_channel="${FQAPP_BUILD_CHANNEL:-local}"
 build_sha="${FQAPP_BUILD_SHA:-$revision}"
 
+stage_plugin_host() {
+  local mode="$1" output="$ROOT/ios/Frameworks/$2/libfq_plugin_host.a"
+  # Each iDroid runner prepares exactly one target. Local dual builds
+  # must compile both archives because their ARM64 slices differ.
+  if [[ "$target" == "$mode" && -n "${FQAPP_IOS_PLUGIN_HOST:-}" ]]; then
+    test -s "$FQAPP_IOS_PLUGIN_HOST"
+    cp "$FQAPP_IOS_PLUGIN_HOST" "$output"
+  else
+    node scripts/build_plugin_host.cjs "--ios-$mode" --out="$output"
+  fi
+}
+
 if [[ "$target" == "all" || "$target" == "device" ]]; then
-  node scripts/build_plugin_host.cjs --ios-device --out="$ROOT/ios/Frameworks/iphoneos/libfq_plugin_host.a"
+  stage_plugin_host device iphoneos
   flutter build ios --release --no-codesign --no-pub \
     --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
     --dart-define="FQAPP_BUILD_SHA=$build_sha" \
@@ -45,7 +57,7 @@ if [[ "$target" == "all" || "$target" == "device" ]]; then
 fi
 
 if [[ "$target" == "all" || "$target" == "simulator" ]]; then
-  node scripts/build_plugin_host.cjs --ios-simulator --out="$ROOT/ios/Frameworks/iphonesimulator/libfq_plugin_host.a"
+  stage_plugin_host simulator iphonesimulator
   flutter build ios --simulator --debug --no-codesign --no-pub \
     --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
     --dart-define="FQAPP_BUILD_SHA=$build_sha" \

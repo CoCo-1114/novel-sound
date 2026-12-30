@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/audio/voice_settings_sheet.dart';
-import 'package:fqapp/widgets/home/home_sheet.dart';
 
 void main() {
   Future<void> pump(
@@ -86,7 +85,6 @@ void main() {
     // 的底色 + 上缘发丝线，纯黑画布上 barrier 叠不出变暗，否则面板和背景
     // 连成一片。
     final frame = find.byKey(const Key('voice_settings_surface'));
-    expect(tester.widget<HomeSheetFrame>(frame), isA<HomeSheetFrame>());
     final container = tester.widget<AnimatedContainer>(
       find.descendant(of: frame, matching: find.byType(AnimatedContainer)),
     );

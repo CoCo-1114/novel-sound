@@ -223,8 +223,6 @@ void main() {
       expect(find.text('偏好设置'), findsOneWidget);
       expect(find.text('数据与扩展'), findsOneWidget);
       expect(find.text('内容源与扩展'), findsOneWidget);
-      expect(find.text('同步设置'), findsNothing);
-      expect(find.text('短剧设置'), findsNothing);
       expect(tester.takeException(), isNull);
       await _capture(
         tester,

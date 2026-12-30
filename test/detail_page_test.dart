@@ -674,13 +674,12 @@ void main() {
     );
     await pumpReaderAndSettle(tester);
     expect(find.text('重试'), findsOneWidget);
-    expect(find.text('从缓存阅读'), findsNothing);
     await tester.tap(find.byKey(const Key('detail_action_下载')));
     await pumpReaderAndSettle(tester);
     expect(find.text('暂无本地缓存'), findsOneWidget);
   });
 
-  testWidgets('离线时目录还没回来就先给出「从缓存阅读」', (tester) async {
+  testWidgets('离线时目录仍在加载也能从下载弹层打开缓存章节', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final cache = MemoryChapterCache();
     await cache.saveBook(
@@ -717,8 +716,6 @@ void main() {
       await tester.pump();
     }
     expect(find.text('正在加载书籍与目录'), findsOneWidget);
-    expect(find.text('从缓存阅读'), findsNothing);
-    // 加载中底栏仍在：下载弹层里的离线缓存就是原来的入口。
     await tester.tap(find.byKey(const Key('detail_action_下载')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));

@@ -34,7 +34,8 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(ci.plan([".github/workflows/android-apk.yml", ".github/workflows/windows.yml",
                                   ".github/workflows/release.yml", "scripts/verify_macos_bundle.py"]),
                          {"format", "dart", "android", "windows", "macos"})
-        self.assertEqual(ci.plan(["scripts/ci_plugin_host.sh"]), {"format", "dart", "android", "macos"})
+        self.assertEqual(ci.plan(["scripts/ci_plugin_host.sh"]),
+                         {"format", "dart", "android", "macos", "ios", "simulator"})
         self.assertEqual(ci.plan(["scripts/test_quick.sh"]), {"format", "dart"})
         self.assertEqual(ci.plan([".github/workflows/linux.yml", "pubspec.lock"]), ci.FULL)
 

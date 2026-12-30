@@ -210,6 +210,8 @@ void main() {
   });
 
   group('ShelfStore cover refresh & DetailPage writeback', () {
+    tearDownAll(disposeReaderPortTestConfiguration);
+
     late Directory tempDir;
 
     setUp(() async {
@@ -314,7 +316,7 @@ void main() {
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         messenger.setMockMethodCallHandler(nativeChannel, (_) async => null);
         addTearDown(() async {
-          await pumpReaderWidget(tester, const SizedBox.shrink());
+          await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump(const Duration(seconds: 11));
           messenger.setMockMethodCallHandler(nativeChannel, null);
         });
@@ -338,7 +340,7 @@ void main() {
           ep: '',
           kind: 'book',
         );
-        await tester.runAsync(() => ShelfStore.instance.add(book));
+        await completeReaderIo(tester, () => ShelfStore.instance.add(book));
 
         await pumpReaderWidget(
           tester,
@@ -366,9 +368,10 @@ void main() {
         expect(ShelfStore.instance.recordOf(book)!.item.cover, freshCover);
         expect(ShelfStore.instance.recordOf(book)!.item.creationStatus, 0);
 
-        // User-edited cover must not be overwritten by DetailPage.
+        // DetailPage queues a Hive write in the widget zone. Keep that zone
+        // moving while the next real write waits for the same box.
         const userCover = 'https://custom.example/user-edited.jpg';
-        await tester.runAsync(() async {
+        await completeReaderIo(tester, () async {
           final existing = ShelfStore.instance.recordOf(book)!;
           await ShelfStore.instance.updateRecord(
             existing.copyWith(
@@ -377,7 +380,7 @@ void main() {
             ),
           );
         });
-        await pumpReaderWidget(tester, const SizedBox.shrink());
+        await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
 
         await pumpReaderWidget(
@@ -424,8 +427,8 @@ void main() {
           DateTime.now().toUtc().add(const Duration(days: 60)),
           sig: 'series-fresh',
         );
-        await tester.runAsync(() => ShelfStore.instance.add(drama));
-        await pumpReaderWidget(tester, const SizedBox.shrink());
+        await completeReaderIo(tester, () => ShelfStore.instance.add(drama));
+        await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
 
         await pumpReaderWidget(
@@ -449,7 +452,7 @@ void main() {
           ),
         );
         await pumpReaderAndSettle(tester);
-        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await completeReaderIo(tester, Hive.box(ShelfStore.boxName).flush);
         expect(
           ShelfStore.instance.recordOf(drama)!.item.cover,
           freshSeriesCover,

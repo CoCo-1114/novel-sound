@@ -67,6 +67,5 @@ void main() {
     // 默认 48 胶囊 + 上下各 4 留白 = 56；dense 44 + 3 = 50。
     expect(base, 56);
     expect(dense, 50);
-    expect(base - dense, 6);
   });
 }

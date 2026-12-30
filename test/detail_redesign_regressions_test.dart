@@ -73,9 +73,6 @@ void main() {
     );
     expect(find.text('8.7'), findsOneWidget);
     expect(find.textContaining('12.4万人在读'), findsOneWidget);
-    // 旧版在书评区又放了一张评分卡。
-    expect(find.byKey(const Key('detail_score_card')), findsNothing);
-    expect(find.byKey(const Key('detail_stats_row')), findsNothing);
   });
 
   testWidgets('the bottom bar stays mounted and disabled while loading', (
@@ -284,8 +281,6 @@ void main() {
         findsOneWidget,
       );
     }
-    // 标签不再留在简介下面。
-    expect(find.byKey(const Key('detail_tag_chips')), findsNothing);
   });
 
   testWidgets('the hero omits rank and update when there is no data', (
@@ -402,19 +397,12 @@ void main() {
     tester,
   ) async {
     await _pumpBook(tester);
-    // 改版后页面上没有额外的缓存入口，下载弹层承载这两个行为。
-    expect(find.byKey(const Key('detail_read_cached')), findsNothing);
     await tester.tap(find.byKey(const Key('detail_action_下载')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('detail_download_sheet')), findsOneWidget);
     expect(find.byKey(const Key('detail_download_all')), findsOneWidget);
-    expect(
-      find.byKey(const Key('detail_download_with_illustrations')),
-      findsNothing,
-    );
     expect(find.byKey(const Key('detail_download_cached')), findsOneWidget);
     expect(find.text('整本下载'), findsOneWidget);
-    expect(find.text('整本下载（含插图）'), findsNothing);
     expect(find.text('离线缓存'), findsOneWidget);
   });
 

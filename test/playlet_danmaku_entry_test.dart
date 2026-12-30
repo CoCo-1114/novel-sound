@@ -79,7 +79,6 @@ void main() {
         hasTapAction: true,
       ),
     );
-    expect(find.text('发弹幕'), findsNothing);
     expect(find.byType(TextField), findsNothing);
   });
 
@@ -90,10 +89,6 @@ void main() {
     await tester.pumpAndSettle();
     await openMore(tester);
     expect(find.byKey(const ValueKey('player-more-danmaku-row')), findsNothing);
-    expect(
-      find.byKey(const ValueKey('player-more-danmaku-send')),
-      findsNothing,
-    );
   });
 
   testWidgets('the danmaku layer renders only for short series', (

@@ -537,7 +537,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(channels, ['recommend']);
       expect(find.byType(ClassicHomeRankRail), findsOneWidget);
-      expect(find.text('书源切换入口'), findsNothing);
       expect(find.text('排行榜'), findsNothing);
       expect(find.text('更多'), findsOneWidget);
       expect(find.text('128万热度'), findsOneWidget);
@@ -571,7 +570,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ClassicHomeRankRail), findsNothing);
       expect(find.text('为你推荐'), findsNothing);
-      expect(find.text('书源切换入口'), findsNothing);
       await tester.tap(find.text('推荐'));
       await tester.pumpAndSettle();
       expect(find.text('榜首作品-peak'), findsOneWidget);

@@ -133,6 +133,33 @@ class LegadoHttpTtsStore extends ChangeNotifier {
     await _persist(next, selectedId: wasSelected ? null : _selectedId);
   });
 
+  String exportJson([Set<String>? ids]) =>
+      const JsonEncoder.withIndent('  ').convert([
+        for (final rule in _rules)
+          if (ids == null || ids.contains(rule.id)) rule.toJson(),
+      ]);
+
+  Future<void> deleteMany(
+    Set<String> ids, {
+    required List<LegadoHttpTtsRule> expected,
+  }) => _enqueue(() async {
+    if (!identical(_rules, expected)) throw StateError('规则已发生变化，请重新选择');
+    final next = _rules.where((rule) => !ids.contains(rule.id)).toList();
+    if (next.length == _rules.length) return;
+    await _persist(
+      next,
+      selectedId: ids.contains(_selectedId) ? null : _selectedId,
+    );
+  });
+
+  LegadoHttpTtsImport planRefreshAll(
+    Map<String, List<LegadoHttpTtsRule>> sources,
+  ) => LegadoHttpTtsImport.refreshAll(
+    previous: _rules,
+    selectedId: _selectedId,
+    sources: sources,
+  );
+
   Future<void> _revokeSelection() async {
     _selectedId = null;
     notifyListeners();

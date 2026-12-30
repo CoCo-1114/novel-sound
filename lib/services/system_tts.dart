@@ -40,6 +40,8 @@ import 'shuqi_reader_source.dart';
 import 'library_store.dart';
 import 'legado_http_tts_rule.dart';
 import 'legado_http_tts_cache.dart';
+import 'legado_http_tts_voice.dart';
+import 'legado_http_tts_preview.dart';
 import 'legado_http_tts_store.dart';
 import 'legado_http_tts_synthesizer.dart';
 
@@ -490,6 +492,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     LegadoHttpTtsSynthesizer? httpSynthesizer,
     NativePlayer Function()? httpPlayerFactory,
     LegadoHttpTtsCache? httpCache,
+    this.httpPrewarmNextChapter = true,
   }) : _httpCache = httpCache ?? _sharedHttpCache,
        _httpSynthesizer = httpSynthesizer ?? LegadoHttpTtsSynthesizer(),
        _httpPlayerFactory =
@@ -523,8 +526,72 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     },
   );
   final LegadoHttpTtsCache _httpCache;
+  final bool httpPrewarmNextChapter;
   final LegadoHttpTtsSynthesizer _httpSynthesizer;
   final NativePlayer Function() _httpPlayerFactory;
+  late final List<LegadoHttpTtsRule> _httpSourceSnapshots = List.unmodifiable(
+    {
+      for (final source in LegadoHttpTtsStore.instance.rules) source.id: source,
+      for (final rule in [?httpRule]) rule.id: rule,
+    }.values,
+  );
+  List<LegadoHttpTtsRule> get httpSources => _httpSourceSnapshots
+      .where(
+        (source) =>
+            identical(source, httpRule) ||
+            LegadoHttpTtsStore.instance.rules.any(
+              (current) => identical(current, source),
+            ),
+      )
+      .toList(growable: false);
+  List<SystemTtsVoice> get httpVoices => [
+    for (final source in httpSources)
+      for (final tone in [null, ...source.speakers])
+        SystemTtsVoice(
+          name: HttpTtsVoiceBinding(
+            source.id,
+            toneId: tone?.id,
+            emotionTag: source.selectedEmotionTag,
+          ).encode(),
+          locale: 'zh',
+          label: '${source.name} · ${tone?.label ?? '默认音色'}',
+          network: true,
+        ),
+  ];
+  LegadoHttpTtsRule _resolveHttpVoice(String? voice) => voice == null
+      ? httpRule!
+      : HttpTtsVoiceBinding.decode(voice).resolve(httpSources);
+  String httpVoiceLabel(String? voice) {
+    if (voice == null) return '跟随默认 HTTP 音源';
+    try {
+      final rule = _resolveHttpVoice(voice);
+      return [
+        rule.name,
+        rule.activeSpeaker?.label ?? '默认音色',
+        if (rule.activeEmotion != null) rule.activeEmotion!.label,
+      ].join(' · ');
+    } catch (_) {
+      return '音源或音色已失效，请重新选择';
+    }
+  }
+
+  BackendRequest? _httpSampleRequest;
+  bool get _httpAnyUsesSpeed =>
+      _httpUsesSpeed ||
+      (_roles?.enabled == true &&
+          _roles!.voices.values.any(
+            (voice) => _resolveHttpVoice(voice).validate().usesSpeakSpeed,
+          ));
+  bool get _httpCurrentUsesSpeed {
+    if (!isHttpTts) return false;
+    final range = _queued[_speakingId] ?? _httpPaused?.range;
+    final voice = range == null
+        ? null
+        : _roles?.segment(range.start, range.end).voice;
+    return _resolveHttpVoice(voice).validate().usesSpeakSpeed;
+  }
+
+  LegadoHttpTtsRule? _httpActiveRule;
   int index;
   bool loading = false;
   bool wantPlay = false;
@@ -566,7 +633,38 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   // 试听不进正文队列。暂停和换章都会撤销尚未开始的试听。
   Future<void> sampleRole(String? voice) async {
-    if (closed || loading || !_ready || !_appActive || isHttpTts) {
+    if (isHttpTts) {
+      if (closed || loading || !_ready || !_appActive) {
+        throw StateError('当前无法试听');
+      }
+      final rule = _resolveHttpVoice(voice);
+      final stopped = pause();
+      final token = _generation;
+      await stopped;
+      if (closed || wantPlay || token != _generation || !_appActive) return;
+      await stopRoleSample();
+      if (closed || wantPlay || token != _generation || !_appActive) return;
+      final request = _httpSampleRequest = BackendRequest();
+      try {
+        final audio = await _httpSynthesizer.synthesize(
+          rule: rule,
+          text: '你好，这是我的声音。',
+          rate: _rate,
+          cancellation: request,
+        );
+        if (request.isCancelled || closed) return;
+        await LegadoHttpTtsPreview(playerFactory: _httpPlayerFactory).play(
+          audio,
+          cancellation: request,
+          onPlaying: () {},
+          rate: rule.validate().usesSpeakSpeed ? 1 : _rate,
+        );
+      } finally {
+        if (identical(_httpSampleRequest, request)) _httpSampleRequest = null;
+      }
+      return;
+    }
+    if (closed || loading || !_ready || !_appActive) {
       throw StateError('当前无法试听');
     }
     final stopped = pause();
@@ -590,6 +688,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> stopRoleSample() async {
+    _httpSampleRequest?.cancel();
+    _httpSampleRequest = null;
     if (_sampleId == null) return;
     _sampleId = null;
     if (!closed && !wantPlay) {
@@ -599,12 +699,16 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> applyRoles(NarrationRoles draft) async {
     if (closed ||
-        isHttpTts ||
         draft.chapterId != speechId ||
         draft.bookId != book.bookId ||
         draft.text != _text ||
         draft.engine != _engine) {
       throw StateError('章节或引擎已改变');
+    }
+    if (isHttpTts) {
+      for (final voice in draft.voices.values) {
+        _resolveHttpVoice(voice);
+      }
     }
     final original = _roles;
     await draft.save();
@@ -612,6 +716,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     _roles = draft;
+    if (isHttpTts) {
+      _httpRanges = null;
+      _cancelHttpPrefetch();
+      _offset = _httpResumeOffset();
+      _resetQueue(_offset);
+      if (wantPlay) await _jumpHttp(++_generation);
+      _publish();
+      return;
+    }
     if (wantPlay && !loading && _ready) {
       final token = ++_generation;
       _offset = _safeOffset(_rangeSeen ? _offset : _pieceStart);
@@ -779,6 +892,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (closed) return;
     _cancelSleepTimers();
     _sleepChoice = choice;
+    if (choice.chapters == 1) _cancelHttpPrewarm();
     _sleepDeadline = null;
     if (choice.minutes case final minutes?) {
       final duration = Duration(minutes: minutes);
@@ -869,13 +983,16 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     if (isHttpTts) {
-      if (_httpUsesSpeed && rateChanged) {
-        _httpPaused?.clip.release();
-        _httpPaused = null;
-        _cancelHttpPrefetch();
+      final currentUsesSpeed = _httpCurrentUsesSpeed;
+      if (_httpAnyUsesSpeed && rateChanged) {
+        if (currentUsesSpeed) {
+          _httpPaused?.clip.release();
+          _httpPaused = null;
+        }
+        _cancelHttpPrefetch(preserveCurrent: !currentUsesSpeed);
       }
       final player = _httpPlayer;
-      if (_httpUsesSpeed &&
+      if (currentUsesSpeed &&
           rateChanged &&
           wantPlay &&
           _queued.containsKey(_speakingId) &&
@@ -887,7 +1004,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         await _jumpHttp(++_generation);
         return;
       }
-      if (!_httpUsesSpeed && player != null && rateChanged) {
+      if (!currentUsesSpeed && player != null && rateChanged) {
         try {
           await player.setRate(_rate);
         } catch (error) {
@@ -896,6 +1013,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           }
           return;
         }
+      }
+      if (rateChanged && wantPlay && player != null) {
+        _prefetchHttp(_generation);
+        _maybePrewarmHttpChapter(_generation);
       }
       _publish();
       return;
@@ -1126,29 +1247,43 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   // Translate the complete physical section's source coordinates in one pass.
   // Images and code occupy source space but do not enter the spoken text.
-  void _selectSpeechRange(
-    int section,
-    TextReplacementResult display,
+  static ({
+    String text,
+    int offset,
+    int base,
+    ReaderEpubNavigationNode? logical,
+  })
+  _projectSpeech({
+    required EpubChapterIndex? outline,
+    required int section,
+    required TextReplacementResult display,
+    required String title,
+    required String text,
+    required int titleLength,
+    required int offset,
     int? sourceOffset,
-  ) {
-    final outline = _outline;
-    if (outline == null) return;
+  }) {
+    final fullLength = text.length;
+    var base = 0;
+    ReaderEpubNavigationNode? logical;
+    ({String text, int offset, int base, ReaderEpubNavigationNode? logical})
+    result() => (text: text, offset: offset, base: base, logical: logical);
+    if (outline == null) return result();
     final entries = outline.section(section);
-    if (entries.isEmpty) return;
+    if (entries.isEmpty) return result();
     if (entries.first.sectionIndex != section) {
-      _logical = entries.first;
-      if (_spokenTitleLength > 0 && _fullSpeechLength > _spokenTitleLength) {
-        _spokenBase = _spokenTitleLength + 1;
-        _text = _text.substring(_spokenBase);
-        _offset = (_offset - _spokenBase).clamp(0, _text.length);
+      logical = entries.first;
+      if (titleLength > 0 && fullLength > titleLength) {
+        base = titleLength + 1;
+        text = text.substring(base);
+        offset = (offset - base).clamp(0, text.length);
       }
-      return;
+      return result();
     }
-    final title = chapter.title;
     final source = display.source;
     final body = source.readingBody(title);
     var raw = title.isEmpty ? 0 : title.length + 1;
-    var spoken = _spokenTitleLength == 0 ? 0 : _spokenTitleLength + 1;
+    var spoken = titleLength == 0 ? 0 : titleLength + 1;
     final positions = <int, int>{0: 0};
     final boundaries = <int>{
       for (final entry in entries) entry.start!,
@@ -1158,7 +1293,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     for (final (index, block) in body.blocks.indexed) {
       raw += body.sourceGapBefore(index);
       final blockIndex = body.sourceIndex(index);
-      if (blockIndex >= display.content.blocks.length) return;
+      if (blockIndex >= display.content.blocks.length) return result();
       final shown = display.content.blocks[blockIndex];
       final end = raw + block.readerText.length;
       while (cursor < boundaries.length && boundaries[cursor] <= end) {
@@ -1172,24 +1307,46 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
                   ) ??
                   local
             : 0;
-        positions[boundary] = (spoken + delta).clamp(0, _text.length);
+        positions[boundary] = (spoken + delta).clamp(0, text.length);
       }
       if (shown is ChapterParagraph) spoken += shown.text.length + 1;
       raw = end + 1;
     }
-    if (sourceOffset != null) _offset = positions[sourceOffset] ?? _offset;
+    if (sourceOffset != null) offset = positions[sourceOffset] ?? offset;
     final active = sourceOffset == null
         ? entries.lastWhere(
-            (e) => (positions[e.start] ?? _text.length) <= _offset,
+            (e) => (positions[e.start] ?? text.length) <= offset,
             orElse: () => entries.first,
           )
         : outline.at(section, sourceOffset)!;
     final start = positions[active.start] ?? 0;
-    final end = positions[active.end] ?? _text.length;
-    _logical = active;
-    _spokenBase = start;
-    _text = end <= start ? '' : _text.substring(start, end);
-    _offset = (_offset - start).clamp(0, _text.length);
+    final end = positions[active.end] ?? text.length;
+    logical = active;
+    base = start;
+    text = end <= start ? '' : text.substring(start, end);
+    offset = (offset - start).clamp(0, text.length);
+    return result();
+  }
+
+  void _selectSpeechRange(
+    int section,
+    TextReplacementResult display,
+    int? sourceOffset,
+  ) {
+    final projected = _projectSpeech(
+      outline: _outline,
+      section: section,
+      display: display,
+      title: chapter.title,
+      text: _text,
+      titleLength: _spokenTitleLength,
+      offset: _offset,
+      sourceOffset: sourceOffset,
+    );
+    _text = projected.text;
+    _offset = projected.offset;
+    _spokenBase = projected.base;
+    _logical = projected.logical;
   }
 
   Chapter get chapter => _chapters[index];
@@ -1359,6 +1516,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _orderChanged() async {
     if (closed || _chapters.isEmpty) return;
     final chapterId = chapter.itemId;
+    _cancelHttpPrewarm();
     _chapters = ReaderChapterOrder.instance.chapters(
       book.bookId,
       book.chapters,
@@ -1383,6 +1541,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     IosAudioSession.cancelInterruption(_mediaOwner);
     if (closed || next < 0 || next >= _chapters.length) return;
     final target = _chapters[next];
+    final warmed = _httpWarmDisplay;
+    final useWarm =
+        warmed != null &&
+        warmed.id == target.itemId &&
+        warmed.edit ==
+            ReaderStyleStore.instance.chapterContentEdit(
+              book.bookId,
+              target.itemId,
+            );
     _syncMix(playing: false);
     unawaited(_persistProgress());
     final token = ++_generation;
@@ -1436,19 +1603,21 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         }
         if (closed || token != _generation) return;
       }
-      final content = await book
-          .loadDisplay(
-            sourceIndex,
-            request: request,
-            cancellation: cancellation,
-          )
-          .timeout(
-            const Duration(seconds: 30),
-            onTimeout: () {
-              request.cancel();
-              throw TimeoutException('正文加载超时');
-            },
-          );
+      final content = useWarm
+          ? warmed.display
+          : await book
+                .loadDisplay(
+                  sourceIndex,
+                  request: request,
+                  cancellation: cancellation,
+                )
+                .timeout(
+                  const Duration(seconds: 30),
+                  onTimeout: () {
+                    request.cancel();
+                    throw TimeoutException('正文加载超时');
+                  },
+                );
       if (closed || token != _generation) return;
       _displayContent = content;
       final spoken = systemTtsSpokenText(
@@ -1569,7 +1738,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         if (!_current(token)) return;
       }
     }
-    if (!isHttpTts && _roles == null) {
+    if (_roles == null) {
       final script = NarrationRoles(book.bookId, speechId, _text, _engine);
       await script.load(
         originalId: chapter.itemId,
@@ -1580,7 +1749,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       _roles = script;
     }
     loading = false;
-    if (_httpUsesSpeed && _httpPaused != null && _httpPaused!.rate != _rate) {
+    if (_httpCurrentUsesSpeed &&
+        _httpPaused != null &&
+        _httpPaused!.rate != _rate) {
       _httpPaused!.clip.release();
       _httpPaused = null;
     }
@@ -1655,6 +1826,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   void _resetQueue(int offset, {bool preserveIdleRetry = false}) {
     _httpPaused?.clip.release();
     _httpPaused = null;
+    _httpSampleRequest?.cancel();
+    _httpRanges = null;
     _sampleId = null;
     _queued.clear();
     _speakingId = null;
@@ -1748,8 +1921,180 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _cancelHttpPrefetch() {
-    for (final job in _httpPrefetch.values) {
+  BackendRequest? _httpPrewarmRequest;
+  TextReplacementCancellation? _httpPrewarmReplacement;
+  String? _httpPrewarmTarget;
+  final Set<String> _httpPrewarmSources = {};
+  ({String id, String? edit, TextReplacementResult display})? _httpWarmDisplay;
+  List<({int start, int end})>? _httpRanges;
+
+  void _cancelHttpPrewarm() {
+    _httpPrewarmRequest?.cancel();
+    _httpPrewarmReplacement?.cancel();
+    _httpPrewarmRequest = null;
+    _httpPrewarmReplacement = null;
+    _httpPrewarmTarget = null;
+    _httpPrewarmSources.clear();
+    _httpWarmDisplay = null;
+  }
+
+  ({int index, int? sourceOffset})? _nextHttpChapter() {
+    final extra = _logical?.continuations;
+    if (extra != null && extra.isNotEmpty) {
+      final part = extra.indexOf(canonicalIndex) + 1;
+      if (part < extra.length) {
+        final id = book.chapters[extra[part]].itemId;
+        final i = _chapters.indexWhere((c) => c.itemId == id);
+        return i < 0 ? null : (index: i, sourceOffset: null);
+      }
+    }
+    if (_sleepChoice.chapters == 1 || directoryIndex + 1 >= directory.length) {
+      return null;
+    }
+    if (_logical == null) return (index: index + 1, sourceOffset: null);
+    final node = _outline!.readable[directoryIndex + 1];
+    final i = _chapters.indexWhere((c) => c.itemId == node.chapterId);
+    return i < 0 ? null : (index: i, sourceOffset: node.start);
+  }
+
+  void _maybePrewarmHttpChapter(int token) {
+    if (!httpPrewarmNextChapter || !_current(token)) return;
+    final ranges = _httpRanges ??= [
+      for (var cue = nextCue(0); cue != null; cue = nextCue(cue.end))
+        (start: cue.start, end: cue.end),
+    ];
+    if (ranges.isEmpty) return;
+    final multiRole = _roles?.enabled == true;
+    final fraction = (ranges.length * (multiRole ? .6 : .75)).floor();
+    final remaining = (ranges.length - (multiRole ? 15 : 6)).clamp(
+      0,
+      ranges.length,
+    );
+    final threshold = fraction < remaining ? fraction : remaining;
+    final at = ranges.indexWhere((range) => range.end > _pieceStart);
+    if (at < threshold) return;
+    final next = _nextHttpChapter();
+    if (next == null) return;
+    final target = _chapters[next.index];
+    final key = '${target.itemId}@${next.sourceOffset}';
+    if (_httpPrewarmTarget == key) return;
+    _cancelHttpPrewarm();
+    _httpPrewarmTarget = key;
+    final request = _httpPrewarmRequest = BackendRequest();
+    final replacement = _httpPrewarmReplacement = TextReplacementCancellation();
+    unawaited(
+      _prewarmHttpChapter(
+        token,
+        target,
+        next.sourceOffset,
+        request,
+        replacement,
+      ),
+    );
+  }
+
+  Future<void> _prewarmHttpChapter(
+    int token,
+    Chapter target,
+    int? sourceOffset,
+    BackendRequest request,
+    TextReplacementCancellation replacement,
+  ) async {
+    bool valid() =>
+        _current(token) &&
+        !request.isCancelled &&
+        identical(_httpPrewarmRequest, request);
+    try {
+      final section = book.chapters.indexWhere(
+        (c) => c.itemId == target.itemId,
+      );
+      if (section < 0) return;
+      final edit = ReaderStyleStore.instance.chapterContentEdit(
+        book.bookId,
+        target.itemId,
+      );
+      if (_outline != null) await book.verifyEpubChapter?.call(target.itemId);
+      if (!valid()) return;
+      final display = await book
+          .loadDisplay(section, request: request, cancellation: replacement)
+          .timeout(
+            const Duration(seconds: 30),
+            onTimeout: () {
+              request.cancel();
+              replacement.cancel();
+              throw TimeoutException('预加载超时');
+            },
+          );
+      if (!valid()) return;
+      _httpWarmDisplay = (id: target.itemId, edit: edit, display: display);
+      final spoken = systemTtsSpokenText(
+        target.title,
+        display.bodyBlocks(target.title),
+      );
+      final projected = _projectSpeech(
+        outline: _outline,
+        section: section,
+        display: display,
+        title: target.title,
+        text: spoken.text,
+        titleLength: spoken.titleLength,
+        offset: 0,
+        sourceOffset: sourceOffset,
+      );
+      final script = NarrationRoles(
+        book.bookId,
+        projected.logical == null
+            ? target.itemId
+            : '${target.itemId}@${projected.logical!.start}',
+        projected.text,
+        _engine,
+      );
+      await script.load(
+        originalId: target.itemId,
+        originalText: spoken.text,
+        originalOffset: projected.base,
+      );
+      var cursor = 0;
+      final openingCount = script.enabled ? 4 : 3;
+      for (var count = 0; count < openingCount && valid(); count++) {
+        final sentence = nextSentenceRange(
+          projected.text,
+          cursor,
+          maxLength: _maxLength,
+        );
+        if (sentence == null) break;
+        final cue = script.segment(sentence.start, sentence.end);
+        final text = projected.text.substring(sentence.start, cue.end);
+        final rule = _resolveHttpVoice(cue.voice);
+        _httpPrewarmSources.add(rule.id);
+        final rate = _rate;
+        final clip = await _httpCache.obtain(
+          key: LegadoHttpTtsCache.key(rule, text, rate),
+          cancellation: request,
+          synthesize: () => _httpSynthesizer.synthesize(
+            rule: rule,
+            text: text,
+            rate: rate,
+            cancellation: request,
+          ),
+        );
+        clip.release();
+        cursor = cue.end;
+      }
+    } catch (_) {
+      // Speculative failures never stop current playback. Foreground loading
+      // remains authoritative and can retry the missing chapter or clip.
+    }
+  }
+
+  void _cancelHttpPrefetch({bool preserveCurrent = false}) {
+    _cancelHttpPrewarm();
+    final active = preserveCurrent && _httpRequest != null ? _pieceStart : null;
+    final obsolete = _httpPrefetch.keys
+        .where((start) => start != active)
+        .toList();
+    for (final start in obsolete) {
+      final job = _httpPrefetch.remove(start)!;
       job.request.cancel();
       unawaited(
         job.future.then<void>(
@@ -1758,7 +2103,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         ),
       );
     }
-    _httpPrefetch.clear();
   }
 
   ({BackendRequest request, Future<HttpTtsCachedClip> future})
@@ -1769,12 +2113,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (!_current(token)) request.cancel();
     final text = _text.substring(range.start, range.end);
     final rate = _rate;
+    final rule = _resolveHttpVoice(
+      _roles?.segment(range.start, range.end).voice,
+    );
     final future = _httpCache
         .obtain(
-          key: LegadoHttpTtsCache.key(httpRule!, text, rate),
+          key: LegadoHttpTtsCache.key(rule, text, rate),
           cancellation: request,
           synthesize: () => _httpSynthesizer.synthesize(
-            rule: httpRule!,
+            rule: rule,
             text: text,
             rate: rate,
             cancellation: request,
@@ -1806,9 +2153,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   void _prefetchHttp(int token) {
     var cursor = _cursor;
-    for (var ahead = 0; ahead < 2 && _current(token); ahead++) {
-      final range = nextSentenceRange(_text, cursor, maxLength: _maxLength);
-      if (range == null) break;
+    final depth = _roles?.enabled == true ? 3 : 2;
+    for (var ahead = 0; ahead < depth && _current(token); ahead++) {
+      final cue = nextCue(cursor);
+      if (cue == null) break;
+      final range = (start: cue.start, end: cue.end);
       _scheduleHttpClip(range, token);
       cursor = range.end;
     }
@@ -1818,9 +2167,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (!_current(token) || _httpPlayer != null || _httpRequest != null) return;
     final paused = _httpPaused;
     _httpPaused = null;
+    final cue = nextCue(_cursor);
     final range =
         paused?.range ??
-        nextSentenceRange(_text, _cursor, maxLength: _maxLength);
+        (cue == null ? null : (start: cue.start, end: cue.end));
     if (range == null) return;
     _cursor = range.end;
     final id = '${identityHashCode(this)}-${++_serial}';
@@ -1858,6 +2208,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       _httpClip = clip;
+      _httpActiveRule = _resolveHttpVoice(
+        _roles?.segment(range.start, range.end).voice,
+      );
       _httpStartPosition = Duration(milliseconds: resumeMs ?? 0);
       final file = clip.file;
       ++_httpPlayerGeneration;
@@ -1900,7 +2253,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       if (player.lastError case final Object error) {
         throw _httpDecodeError(error);
       }
-      await player.setRate(_httpUsesSpeed ? 1 : _rate);
+      await player.setRate(
+        _httpActiveRule!.validate().usesSpeakSpeed ? 1 : _rate,
+      );
       if (!_current(token) || request.isCancelled) return;
       if (isMediaDesktop) {
         await DesktopListeningVolume.apply(player);
@@ -1914,6 +2269,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       loading = false;
       _prefetchHttp(token);
+      _maybePrewarmHttpChapter(token);
       // playWhenReady may stay true while Media3 suppresses playback.
       _syncMix(playing: player.playing, hold: !player.playing);
       _publish();
@@ -2691,8 +3047,28 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   void _httpRuleChanged() {
     // The session owns a snapshot. Never send the next paragraph after the
     // user deletes, replaces or deselects the service that was authorized.
-    if (closed ||
-        identical(httpRule, LegadoHttpTtsStore.instance.selectedRule)) {
+    final current = LegadoHttpTtsStore.instance;
+    if (_httpPrewarmSources.any(
+      (id) => !identical(
+        _httpSourceSnapshots.where((source) => source.id == id).firstOrNull,
+        current.rules.where((source) => source.id == id).firstOrNull,
+      ),
+    )) {
+      _cancelHttpPrewarm();
+    }
+    final used = <String>{httpRule!.id};
+    for (final voice in _roles?.voices.values ?? <String>[]) {
+      try {
+        used.add(HttpTtsVoiceBinding.decode(voice).sourceId);
+      } catch (_) {}
+    }
+    final unchanged = used.every(
+      (id) => identical(
+        _httpSourceSnapshots.where((source) => source.id == id).firstOrNull,
+        current.rules.where((source) => source.id == id).firstOrNull,
+      ),
+    );
+    if (closed || (unchanged && identical(httpRule, current.selectedRule))) {
       return;
     }
     unawaited(close());

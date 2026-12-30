@@ -60,7 +60,7 @@ void main() {
       expect(result.bytes, _mp3);
       expect(sent.headers['content-type'], startsWith('application/json'));
       expect(jsonDecode(utf8.decode(sent.bodyBytes)), {
-        'text': text,
+        'text': '中文 "引号"\\路径 第二行 & + %',
         'config': {
           'rate': 1,
           'tags': ['a', 'b'],

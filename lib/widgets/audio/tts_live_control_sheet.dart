@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../services/audio_playback_choice.dart';
 import '../../services/system_tts.dart';
 import '../../services/narration_roles.dart';
+import '../../services/legado_http_tts_voice.dart';
 import '../../services/narration_delivery.dart';
 import '../../services/reader_ai_features.dart';
 import '../../services/ai_reading/ai_client.dart' show AiNetworkException;
@@ -185,7 +187,12 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
   @override
   void initState() {
     super.initState();
-    if (!widget.tts.isHttpTts) unawaited(_loadVoices());
+    if (widget.tts.isHttpTts) {
+      _voices = widget.tts.httpVoices;
+      _loadingVoices = false;
+    } else {
+      unawaited(_loadVoices());
+    }
   }
 
   Future<void> _loadVoices() async {
@@ -392,12 +399,12 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
               ),
               const SizedBox(height: 10),
             ],
-            if (!tts.isHttpTts)
-              SettingsPresentation(
-                child: AudioSettingsCard(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
+            SettingsPresentation(
+              child: AudioSettingsCard(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!tts.isHttpTts)
                       SettingsRow(
                         key: const ValueKey('tts-live-voice-row'),
                         icon: LucideIcons.audio_lines,
@@ -407,41 +414,41 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
                             : _voiceLabel(tts.voice),
                         onTap: _pickVoice,
                       ),
-                      if (!tts.isHttpTts && tts.roles != null) ...[
-                        Divider(
-                          height: 1,
-                          indent: 48,
-                          endIndent: 16,
-                          color: palette.line,
-                        ),
-                        SettingsRow(
-                          key: const ValueKey('tts-live-roles'),
-                          icon: LucideIcons.users,
-                          title: '多角色朗读',
-                          subtitle: tts.roles!.enabled
-                              ? '已开启 · 本章 ${tts.roles!.lines.length} 句对话'
-                              : '给人物分配音色，逐句修改说话人',
-                          enabled: !_loadingVoices,
-                          onTap: _loadingVoices
-                              ? null
-                              : () {
-                                  final draft = tts.roles?.draft();
-                                  if (draft == null) return;
-                                  _showTtsSheet<void>(
-                                    context,
-                                    (_) => _RolesSheet(
-                                      tts: tts,
-                                      voices: _voices,
-                                      draft: draft,
-                                    ),
-                                  );
-                                },
-                        ),
-                      ],
+                    if (tts.roles != null) ...[
+                      Divider(
+                        height: 1,
+                        indent: 48,
+                        endIndent: 16,
+                        color: palette.line,
+                      ),
+                      SettingsRow(
+                        key: const ValueKey('tts-live-roles'),
+                        icon: LucideIcons.users,
+                        title: '多角色朗读',
+                        subtitle: tts.roles!.enabled
+                            ? '已开启 · 本章 ${tts.roles!.lines.length} 句对话'
+                            : '给人物分配音色，逐句修改说话人',
+                        enabled: !_loadingVoices,
+                        onTap: _loadingVoices
+                            ? null
+                            : () {
+                                final draft = tts.roles?.draft();
+                                if (draft == null) return;
+                                _showTtsSheet<void>(
+                                  context,
+                                  (_) => _RolesSheet(
+                                    tts: tts,
+                                    voices: _voices,
+                                    draft: draft,
+                                  ),
+                                );
+                              },
+                      ),
                     ],
-                  ),
+                  ],
                 ),
               ),
+            ),
           ],
         );
       },

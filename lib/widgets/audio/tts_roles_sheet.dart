@@ -8,7 +8,9 @@ Future<void> showTtsRolesSheet(
 }) async {
   final roles = tts.roles;
   if (roles == null || tts.closed) return;
-  final voices = await SystemTts.voices(engine: tts.engine);
+  final voices = tts.isHttpTts
+      ? tts.httpVoices
+      : await SystemTts.voices(engine: tts.engine);
   if (!context.mounted ||
       tts.closed ||
       tts.roles != roles ||
@@ -167,7 +169,23 @@ class _RolesSheetState extends State<_RolesSheet> {
       } else if (action == 'import') {
         final text = (await Clipboard.getData('text/plain'))?.text;
         if (!mounted) return;
-        script.importCast(text ?? '', widget.voices.map((v) => v.name).toSet());
+        final available = widget.voices.map((v) => v.name).toSet();
+        if (widget.tts.isHttpTts && text != null) {
+          if (text.length > 64000) throw const FormatException();
+          final raw = jsonDecode(text);
+          if (raw is Map && raw['voices'] is Map) {
+            for (final voice
+                in (raw['voices'] as Map).values.whereType<String>()) {
+              try {
+                HttpTtsVoiceBinding.decode(
+                  voice,
+                ).resolve(widget.tts.httpSources);
+                available.add(voice);
+              } catch (_) {}
+            }
+          }
+        }
+        script.importCast(text ?? '', available);
         _message = '已导入草稿，请检查后应用';
       } else if (action == 'batch') {
         final voice = await showSystemTtsVoiceSheet(
@@ -250,24 +268,135 @@ class _RolesSheetState extends State<_RolesSheet> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _pick(String name) async {
-    final choice = await showSystemTtsVoiceSheet(
+  Future<String?> _pickHttpVoice(String name) async {
+    final sources = widget.tts.httpSources;
+    if (sources.isEmpty) return null;
+    var source = sources.first;
+    String? tone, emotion;
+    try {
+      final saved = HttpTtsVoiceBinding.decode(script.voices[name] ?? '');
+      source = sources.firstWhere((s) => s.id == saved.sourceId);
+      tone = source.speakers.any((s) => s.id == saved.toneId)
+          ? saved.toneId
+          : null;
+      emotion = source.emotions.any((e) => e.id == saved.emotionTag)
+          ? saved.emotionTag
+          : null;
+    } catch (_) {}
+    String selected() => HttpTtsVoiceBinding(
+      source.id,
+      toneId: tone,
+      emotionTag: emotion,
+    ).encode();
+    String? message;
+    return _showTtsSheet<String>(
       context,
-      voices: widget.voices,
-      selectedVoice: script.voices[name],
-      inheritLabel: NarrationRoles.inheritLabel(name),
-      onSample: (voice) async {
-        try {
-          await widget.tts.sampleRole(voice);
-        } catch (_) {
-          if (mounted) {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(const SnackBar(content: Text('试听失败，请检查朗读引擎和音色')));
-          }
-        }
-      },
+      (ctx) => StatefulBuilder(
+        builder: (ctx, update) => HomeSheetFrame(
+          title: '$name · HTTP 配音',
+          body: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<String>(
+                    key: const ValueKey('http-role-source'),
+                    isExpanded: true,
+                    initialValue: source.id,
+                    decoration: const InputDecoration(labelText: '音源'),
+                    items: [
+                      for (final s in sources)
+                        DropdownMenuItem(value: s.id, child: Text(s.name)),
+                    ],
+                    onChanged: (id) => update(() {
+                      source = sources.firstWhere((s) => s.id == id);
+                      tone = null;
+                      emotion = null;
+                      message = null;
+                    }),
+                  ),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('http-role-tone-${source.id}'),
+                    isExpanded: true,
+                    initialValue: tone ?? '',
+                    decoration: const InputDecoration(labelText: '音色'),
+                    items: [
+                      const DropdownMenuItem(value: '', child: Text('默认音色')),
+                      for (final s in source.speakers)
+                        DropdownMenuItem(value: s.id, child: Text(s.label)),
+                    ],
+                    onChanged: (id) =>
+                        update(() => tone = id == '' ? null : id),
+                  ),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('http-role-emotion-${source.id}'),
+                    isExpanded: true,
+                    initialValue: emotion ?? '',
+                    decoration: const InputDecoration(labelText: '情绪'),
+                    items: [
+                      const DropdownMenuItem(value: '', child: Text('默认情绪')),
+                      for (final e in source.emotions)
+                        DropdownMenuItem(value: e.id, child: Text(e.label)),
+                    ],
+                    onChanged: (id) =>
+                        update(() => emotion = id == '' ? null : id),
+                  ),
+                  if (message != null) Text(message!),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, ''),
+                        child: Text(NarrationRoles.inheritLabel(name)),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          try {
+                            await widget.tts.sampleRole(selected());
+                          } catch (_) {
+                            if (ctx.mounted) {
+                              update(() => message = '试听失败，请检查音源与音色');
+                            }
+                          }
+                        },
+                        child: const Text('试听'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, selected()),
+                        child: const Text('确定'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
+  }
+
+  Future<void> _pick(String name) async {
+    final choice = widget.tts.isHttpTts
+        ? await _pickHttpVoice(name)
+        : await showSystemTtsVoiceSheet(
+            context,
+            voices: widget.voices,
+            selectedVoice: script.voices[name],
+            inheritLabel: NarrationRoles.inheritLabel(name),
+            onSample: (voice) async {
+              try {
+                await widget.tts.sampleRole(voice);
+              } catch (_) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('试听失败，请检查朗读引擎和音色')),
+                  );
+                }
+              }
+            },
+          );
     await widget.tts.stopRoleSample();
     if (!mounted || choice == null) return;
     setState(() {
@@ -460,12 +589,13 @@ class _RolesSheetState extends State<_RolesSheet> {
                       ? LucideIcons.audio_lines
                       : LucideIcons.user,
                   title: name == NarrationRoles.fallback ? '默认对话' : name,
-                  subtitle:
-                      widget.voices
-                          .where((v) => v.name == script.voices[name])
-                          .firstOrNull
-                          ?.displayLabel ??
-                      NarrationRoles.inheritLabel(name),
+                  subtitle: widget.tts.isHttpTts && script.voices[name] != null
+                      ? widget.tts.httpVoiceLabel(script.voices[name])
+                      : widget.voices
+                                .where((v) => v.name == script.voices[name])
+                                .firstOrNull
+                                ?.displayLabel ??
+                            NarrationRoles.inheritLabel(name),
                   enabled: canPick,
                   onTap: canPick ? () => _pick(name) : null,
                 ),

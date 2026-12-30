@@ -156,6 +156,7 @@ void main() {
 
     test('表单、JSON 与纯文本请求独立处理音色和正文中的特殊字符', () async {
       const text = '海风 & + "灯塔"\n100%\\';
+      const spoken = '海风 & + "灯塔" 100%\\';
       const name = '海风"乙"\\A';
       const id = 'A&B=x+2';
       final bodies = <String>[];
@@ -199,23 +200,23 @@ void main() {
       expect(Uri.splitQueryString(bodies[0]), {
         'id': id,
         'name': name,
-        'q': text,
-        'e': text,
-        'j': text,
+        'q': spoken,
+        'e': spoken,
+        'j': spoken,
       });
       expect(types[1], 'application/json');
       expect(jsonDecode(bodies[1]), {
         'data': {
           'id': id,
           'name': name,
-          'q': text,
+          'q': spoken,
           'speed': 10,
-          'encoded': Uri.encodeComponent(text),
+          'encoded': Uri.encodeComponent(spoken),
         },
       });
-      expect(bodies[2], '$id/$text');
+      expect(bodies[2], '$id/$spoken');
       expect(types[3], 'text/plain');
-      expect(bodies[3], 'q=$text');
+      expect(bodies[3], 'q=$spoken');
     });
 
     test(

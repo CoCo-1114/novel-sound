@@ -113,6 +113,11 @@ class LegadoHttpTtsSynthesizer {
     }
   }
 
+  static String normalizeSpeakText(String text) => text
+      .replaceAll(RegExp(r'[\r\n\t]'), ' ')
+      .replaceAll(RegExp(r'\s{2,}'), ' ')
+      .trim();
+
   Future<LegadoHttpTtsAudio> synthesize({
     required LegadoHttpTtsRule rule,
     required String text,
@@ -125,6 +130,7 @@ class LegadoHttpTtsSynthesizer {
     if (text.length > 12000) {
       throw const LegadoHttpTtsException('朗读段落超过 12000 个字符');
     }
+    text = normalizeSpeakText(text);
     if (cancellation?.isCancelled == true) {
       throw BackendRequestAborted('朗读请求已取消');
     }

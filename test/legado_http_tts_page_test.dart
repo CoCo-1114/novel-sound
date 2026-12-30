@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -112,6 +113,80 @@ void main() {
     await tester.tap(button);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('管理菜单导出选中规则，批量删除需确认且撤销默认项', (tester) async {
+    await open(tester);
+    await import(tester, '从文件导入');
+    await store.select('1');
+    await tester.pumpAndSettle();
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.tap(find.byKey(const ValueKey('http-tts-manage')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导出规则'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(CheckboxListTile, store.rules.last.name),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制 JSON'));
+    await tester.pumpAndSettle();
+    expect(LegadoHttpTtsRule.importJson(copied!).single.id, '1');
+    Future<void> deletion() async {
+      await tester.tap(find.byKey(const ValueKey('http-tts-manage')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('批量删除'));
+      await tester.pumpAndSettle();
+    }
+
+    await deletion();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(store.rules, hasLength(2));
+    expect(store.selectedId, '1');
+    await deletion();
+    await tester.tap(find.text('确认删除'));
+    await tester.pumpAndSettle();
+    expect(store.rules, isEmpty);
+    expect(store.selectedRule, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('全部来源刷新失败和取消不提交，确认后统一应用', (tester) async {
+    await open(tester);
+    await import(tester, '从 URL 导入');
+    final before = store.rules;
+    Future<void> refresh() async {
+      await tester.tap(find.byKey(const ValueKey('http-tts-manage')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('刷新全部来源'));
+      await tester.pumpAndSettle();
+    }
+
+    synth.failure = true;
+    await refresh();
+    expect(store.rules, same(before));
+    synth.failure = false;
+    await refresh();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(store.rules, same(before));
+    await refresh();
+    await tester.tap(find.text('确认刷新'));
+    await tester.pumpAndSettle();
+    expect(store.rules.first.name, '刷新语音');
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('窄屏深色大字从文件导入并预览，无默认项', (tester) async {
     await open(tester, dark: true);
@@ -237,6 +312,7 @@ class _Preview extends LegadoHttpTtsPreview {
     LegadoHttpTtsAudio audio, {
     required BackendRequest cancellation,
     required void Function() onPlaying,
+    double rate = 1,
   }) async {
     played = true;
     onPlaying();

@@ -57,10 +57,10 @@ class LegadoHttpTtsCache {
         .convert(
           utf8.encode(
             jsonEncode([
-              1, // Bump when synthesis semantics change.
+              2, // Includes listen-time speech whitespace normalization.
               canonical(rule.toJson()),
               rule.validate().usesSpeakSpeed ? rate : 1,
-              text,
+              LegadoHttpTtsSynthesizer.normalizeSpeakText(text),
             ]),
           ),
         )
@@ -119,7 +119,19 @@ class LegadoHttpTtsCache {
       return hit;
     }
     if (cancellation.isCancelled) throw BackendRequestAborted('请求已取消');
-    final audio = await synthesize();
+    LegadoHttpTtsAudio audio;
+    try {
+      audio = await synthesize();
+    } catch (_) {
+      if (cancellation.isCancelled) throw BackendRequestAborted('请求已取消');
+      // listen-time retries one whole synthesis before surfacing a failure.
+      await Future.any([
+        Future<void>.delayed(const Duration(milliseconds: 400)),
+        cancellation.whenCancelled,
+      ]);
+      if (cancellation.isCancelled) throw BackendRequestAborted('请求已取消');
+      audio = await synthesize();
+    }
     if (cancellation.isCancelled) throw BackendRequestAborted('请求已取消');
     final extension = audio.extension;
     if (extension == null || audio.bytes.isEmpty) {

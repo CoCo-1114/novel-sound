@@ -38,6 +38,64 @@ void main() {
     synthesize: () async => audio(size),
   );
 
+  test('speech whitespace normalization shares the same audio key', () {
+    expect(
+      LegadoHttpTtsSynthesizer.normalizeSpeakText('  甲\r\n\t  乙  '),
+      '甲 乙',
+    );
+    expect(
+      LegadoHttpTtsCache.key(rule(), '  甲\r\n\t  乙  ', 1),
+      LegadoHttpTtsCache.key(rule(), '甲 乙', 1),
+    );
+  });
+
+  test(
+    'cache synthesis retries once and reuses the successful result',
+    () async {
+      var attempts = 0;
+      final clip = await cache.obtain(
+        key: 'transient',
+        cancellation: BackendRequest(),
+        synthesize: () async {
+          if (++attempts == 1) throw const LegadoHttpTtsException('temporary');
+          return audio();
+        },
+      );
+      expect(attempts, 2);
+      final hit = await obtain('transient');
+      expect(hit.file.path, clip.file.path);
+      clip.release();
+      hit.release();
+    },
+  );
+
+  test(
+    'cancel during synthesis retry delay prevents the second request',
+    () async {
+      var attempts = 0;
+      final failed = Completer<void>();
+      final cancellation = BackendRequest();
+      final result = cache.obtain(
+        key: 'retry-cancel',
+        cancellation: cancellation,
+        synthesize: () async {
+          attempts++;
+          failed.complete();
+          throw StateError('offline');
+        },
+      );
+      final expected = expectLater(
+        result,
+        throwsA(isA<BackendRequestAborted>()),
+      );
+      await failed.future;
+      cancellation.cancel();
+      await expected;
+      expect(attempts, 1);
+      expect(await dir.list().toList(), isEmpty);
+    },
+  );
+
   test(
     'cache key covers text, source headers, voice and remote speed only',
     () {

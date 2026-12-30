@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'legado_http_tts_catalog.dart';
+import 'legado_charset.dart';
 
 /// A deliberately constrained Legado online read-aloud URL rule.
 ///
@@ -41,6 +42,8 @@ class LegadoHttpTtsRule {
   /// Legado source baseline, where 5 represents normal speed.
   final int? speed;
   final Map<String, String> header;
+
+  /// Expected response MIME type (or regex), as in Legado/listen-time.
   final String? contentType;
   final String? importUrl;
   final List<HttpTtsOption> speakers;
@@ -237,18 +240,53 @@ class LegadoHttpTtsRule {
     }
     final headers = <String, String>{
       ...header,
-      ..._stringMap(descriptor['headers']),
+      ..._readLegacyHeaders(descriptor['headers']),
     };
-    final body = descriptor['body'];
-    if (body != null && body is! String) {
-      throw const FormatException('请求 body 必须是字符串模板');
+    final rawBody = descriptor['body'];
+    if (rawBody != null &&
+        rawBody is! String &&
+        rawBody is! Map &&
+        rawBody is! List) {
+      throw const FormatException('请求 body 必须是字符串模板、JSON 对象或数组');
     }
-    final contentType = descriptor['contentType'] ?? this.contentType;
-    if (contentType != null && contentType is! String) {
-      throw const FormatException('contentType 必须是字符串');
+    final body = rawBody == null
+        ? null
+        : rawBody is String
+        ? rawBody
+        : jsonEncode(rawBody);
+    // The descriptor extension is a request type; the top-level field is
+    // exclusively a response constraint. Never send an audio MIME as JSON.
+    final requestContentType = descriptor['contentType'];
+    if (requestContentType != null && requestContentType is! String) {
+      throw const FormatException('请求 contentType 必须是字符串');
     }
-    if (contentType is String && contentType.contains(RegExp(r'[\r\n]'))) {
-      throw const FormatException('contentType 不能包含换行符');
+    if (requestContentType is String &&
+        requestContentType.contains(RegExp(r'[\r\n]'))) {
+      throw const FormatException('请求 contentType 不能包含换行符');
+    }
+    final expectedType = contentType?.trim();
+    if (expectedType != null && expectedType.isNotEmpty) {
+      if (expectedType.length > 256 ||
+          expectedType.contains(RegExp(r'[\r\n]'))) {
+        throw const FormatException('响应 contentType 无效');
+      }
+      try {
+        RegExp(expectedType, caseSensitive: false);
+      } on FormatException {
+        throw const FormatException('响应 contentType 必须是 MIME 类型或有效正则');
+      }
+    }
+    final charset = descriptor['charset'];
+    if (charset != null && charset is! String) {
+      throw const FormatException('charset 必须是字符串');
+    }
+    final charsetName = (charset as String?)?.trim();
+    if (charsetName != null && charsetName.isNotEmpty) {
+      HttpTtsRequestTemplate.encodingFor(charsetName);
+    }
+    final retry = descriptor['retry'];
+    if (retry != null && retry is! int) {
+      throw const FormatException('retry 必须是整数');
     }
     for (final header in headers.entries) {
       if (!_headerName.hasMatch(header.key) ||
@@ -277,8 +315,11 @@ class LegadoHttpTtsRule {
       urlTemplate: split.url,
       method: method,
       headers: Map.unmodifiable(headers),
-      body: body as String?,
-      contentType: contentType as String?,
+      body: body,
+      contentType: requestContentType as String?,
+      responseContentType: expectedType,
+      charset: charsetName?.isEmpty == true ? null : charsetName,
+      retry: (retry as int? ?? 0).clamp(0, 3),
     );
   }
 
@@ -295,7 +336,14 @@ class LegadoHttpTtsRule {
   static Map<String, dynamic> _decodeOptions(String raw) {
     final decoded = jsonDecode(raw);
     if (decoded is! Map) throw const FormatException('URL 请求选项必须是 JSON 对象');
-    const allowed = {'method', 'body', 'headers', 'contentType'};
+    const allowed = {
+      'method',
+      'body',
+      'headers',
+      'contentType',
+      'charset',
+      'retry',
+    };
     for (final key in decoded.keys) {
       if (key is! String || !allowed.contains(key)) {
         throw FormatException('不支持 URL 请求选项：$key');
@@ -392,6 +440,7 @@ class LegadoHttpTtsRule {
     HttpTtsOption? speaker,
     HttpTtsOption? emotion,
     bool inUrl = false,
+    Encoding encoding = utf8,
   }) => _expandTemplate(
     template,
     text: text,
@@ -403,6 +452,7 @@ class LegadoHttpTtsRule {
     speaker: speaker,
     emotion: emotion,
     inUrl: inUrl,
+    encoding: encoding,
   );
 
   String expand(
@@ -410,6 +460,7 @@ class LegadoHttpTtsRule {
     required String text,
     required double rate,
     bool inUrl = false,
+    Encoding encoding = utf8,
   }) => expandTemplate(
     template,
     text: text,
@@ -418,11 +469,13 @@ class LegadoHttpTtsRule {
     speaker: activeSpeaker,
     emotion: activeEmotion,
     inUrl: inUrl,
+    encoding: encoding,
   );
 
   String expandBody(
     String template, {
     required String contentType,
+    Encoding encoding = utf8,
     required String text,
     required double rate,
   }) {
@@ -431,7 +484,14 @@ class LegadoHttpTtsRule {
       // Some older rules send a raw text body without specifying its type.
       final form =
           mime == 'application/x-www-form-urlencoded' && template.contains('=');
-      return expand(template, text: text, rate: rate, inUrl: form);
+      final expanded = expand(
+        template,
+        text: text,
+        rate: rate,
+        inUrl: form,
+        encoding: encoding,
+      );
+      return form ? encodeLiteralFields(expanded, encoding) : expanded;
     }
 
     // Preserve the quotes supplied by the template. Outside strings allow
@@ -469,6 +529,7 @@ class LegadoHttpTtsRule {
     HttpTtsOption? speaker,
     HttpTtsOption? emotion,
     bool inUrl = false,
+    Encoding encoding = utf8,
   }) => template.replaceAllMapped(_placeholder, (match) {
     final expression = match.group(1)!.trim();
     if (expression == 'speakTextEncoded' ||
@@ -484,8 +545,28 @@ class LegadoHttpTtsRule {
       'currentEmotionTag' => emotion?.id ?? '',
       _ => match.group(0)!,
     };
-    return inUrl ? Uri.encodeComponent(value) : value;
+    return inUrl ? encodeComponent(value, encoding) : value;
   });
+
+  /// Percent encode bytes without allowing a variable to introduce separators.
+  static String encodeComponent(String text, Encoding encoding) =>
+      LegadoCharset.encode(text, encoding).map((byte) {
+        if (byte >= 0x41 && byte <= 0x5a ||
+            byte >= 0x61 && byte <= 0x7a ||
+            byte >= 0x30 && byte <= 0x39 ||
+            const [45, 46, 95, 126].contains(byte)) {
+          return String.fromCharCode(byte);
+        }
+        return '%${byte.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+      }).join();
+
+  /// Encode literal non-ASCII/whitespace in query/form templates too, while
+  /// preserving existing percent escapes and the template's field separators.
+  static String encodeLiteralFields(String text, Encoding encoding) =>
+      text.replaceAllMapped(
+        RegExp(r'[^\x21-\x7E]+'),
+        (match) => encodeComponent(match[0]!, encoding),
+      );
 
   static String _stableId(String name, String url) {
     final seed = '$name|$url'.codeUnits;
@@ -506,6 +587,9 @@ class HttpTtsRequestTemplate {
     required this.headers,
     required this.body,
     required this.contentType,
+    this.responseContentType,
+    this.charset,
+    this.retry = 0,
   });
 
   final Uri url;
@@ -514,6 +598,16 @@ class HttpTtsRequestTemplate {
   final Map<String, String> headers;
   final String? body;
   final String? contentType;
+
+  final String? responseContentType;
+  final String? charset;
+  final int retry;
+
+  static Encoding encodingFor(String name) {
+    final encoding = Encoding.getByName(name) ?? LegadoCharset.byName(name);
+    if (encoding == null) throw FormatException('不支持的 charset：$name');
+    return encoding;
+  }
 
   bool get usesSpeakSpeed {
     bool usesSpeed(String value) =>

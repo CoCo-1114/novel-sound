@@ -66,7 +66,9 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       return;
     }
     if (fromPage) {
-      if (_nativeEpub && !await _awaitEpubReady(_chapter.itemId)) return;
+      if (_nativeEpub && !await _awaitListeningEpubReady(_chapter.itemId)) {
+        return;
+      }
       final anchor = _currentPageAnchor();
       fromMs ??= anchor.startMs;
       textId ??= anchor.textId;
@@ -112,7 +114,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       if (!mounted || choice == null || chapterId != _chapter.itemId) return;
       // The launch helper owns the same lock; release the source sheet first.
       if (choice == 1) {
-        if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
+        if (_nativeEpub && !await _awaitListeningEpubReady(chapterId)) return;
         final anchor = _currentPageAnchor();
         await _openUpstreamListening(
           fromMs: anchor.startMs ?? fromMs,
@@ -237,11 +239,24 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     }
   }
 
+  Future<bool> _awaitListeningEpubReady(String chapterId) async {
+    // Native pagination can still be pending after the chapter body loads.
+    // Own the launch while waiting so repeated taps cannot queue more pickers.
+    _setState(() => _openingListening = true);
+    try {
+      return await _awaitEpubReady(chapterId);
+    } finally {
+      if (mounted) _setState(() => _openingListening = false);
+    }
+  }
+
   /// 选择本书可用的听书方式。
   ///
   /// 面板骨架走 ReaderSettingsSheetFrame；路由透明，底色 / 圆角由 frame
   /// 按阅读 preset 画出。
   Future<int?> _showListeningSourceSheet() async {
+    // Close a readiness timeout notice before the modal changes route state.
+    _dismissReaderNotice();
     _readerPanelOpen = true;
     final preset = _effectivePreset;
     try {

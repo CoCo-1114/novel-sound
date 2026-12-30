@@ -9,6 +9,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:fqapp/models/text_replacement_rule.dart';
+import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/ai_reading/ai_book_proofread.dart';
 import 'package:fqapp/services/ai_reading/ai_budget.dart';
 import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/ai_reading/ai_client.dart';
@@ -72,6 +74,7 @@ void main() {
   late final AiSettingsStore settings;
   late final AiStore store;
   late final AiReadingController controller;
+  var controllerRequests = 0;
 
   setUpAll(() async {
     mockSecureKeyStorage();
@@ -79,7 +82,18 @@ void main() {
     Hive.init(directory.path);
     settings = AiSettingsStore.instance;
     store = AiStore.instance;
-    controller = AiReadingController.instance;
+    final transport = MockClient((_) async {
+      controllerRequests++;
+      return http.Response.bytes(
+        utf8.encode(_sse('{"edits":[]}')),
+        200,
+        headers: {'content-type': 'text/event-stream'},
+      );
+    });
+    controller = http.runWithClient(
+      () => AiReadingController.instance,
+      () => transport,
+    );
     await controller.init();
     await settings.upsertProvider(
       AiProviderProfile(
@@ -101,6 +115,7 @@ void main() {
   });
 
   setUp(() async {
+    controllerRequests = 0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('fqapp/ai_request'),
@@ -230,6 +245,200 @@ void main() {
       0,
     );
     expect(controller.statusFor(bookId, chapterId).success, isTrue);
+  });
+
+  for (final hadPreviousStatus in [false, true]) {
+    test('取消预取恢复原状态（已有状态=$hadPreviousStatus）', () async {
+      final bookId = 'gate-prefetch-cancel-$hadPreviousStatus';
+      const chapterId = 'c';
+      final chapter = content();
+      final snapshot = AiChapterSnapshotBuilder.fromContent(chapter, '');
+      if (hadPreviousStatus) {
+        await store.putChapterStatus(
+          AiChapterCheckStatus(
+            bookId: bookId,
+            chapterId: chapterId,
+            chapterVersion: 'v1',
+            state: AiChapterCheckState.checked,
+            canonicalHash: snapshot.canonicalHash,
+            updatedAt: DateTime(2026),
+          ),
+        );
+      }
+      final entered = Completer<void>();
+      final comments = Completer<List<AiReaderComment>>();
+      final cancel = Completer<void>();
+      final pending = controller.maybePrefetch(
+        bookId: bookId,
+        nextChapterId: chapterId,
+        nextChapterTitle: '',
+        nextContent: chapter,
+        chapterProgress: 1,
+        displayModeOverride: AiDisplayMode.aiOptimized,
+        cancelTrigger: cancel.future,
+        commentsLoader: () {
+          entered.complete();
+          return comments.future;
+        },
+      );
+      try {
+        await entered.future.timeout(const Duration(seconds: 5));
+        cancel.complete();
+        await pending.timeout(const Duration(seconds: 5));
+        final status = controller.statusFor(bookId, chapterId);
+        expect(status.running, isFalse);
+        expect(status.error, isNull);
+        final stored = await controller.chapterStatuses(bookId);
+        if (hadPreviousStatus) {
+          expect(stored.single.state, AiChapterCheckState.checked);
+          expect(stored.single.chapterVersion, 'v1');
+          expect(stored.single.errorCode, isNull);
+        } else {
+          expect(stored, isEmpty);
+        }
+      } finally {
+        if (!cancel.isCompleted) cancel.complete();
+        comments.complete(const []);
+      }
+    });
+  }
+
+  for (final wholeBook in [false, true]) {
+    test('主动校对接管预取后，阅读器取消不再终止任务（整书=$wholeBook）', () async {
+      final bookId = 'prefetch-adopted-$wholeBook';
+      final chapter = content();
+      final entered = Completer<void>();
+      final comments = Completer<List<AiReaderComment>>();
+      final readerCancel = Completer<void>();
+      final prefetch = controller.maybePrefetch(
+        bookId: bookId,
+        nextChapterId: 'c',
+        nextChapterTitle: '',
+        nextContent: chapter,
+        chapterProgress: 1,
+        cancelTrigger: readerCancel.future,
+        commentsLoader: () {
+          entered.complete();
+          return comments.future;
+        },
+      );
+      await entered.future.timeout(const Duration(seconds: 5));
+      AiBookProofread? runner;
+      Future<dynamic> active;
+      if (wholeBook) {
+        runner = AiBookProofread(
+          bookId: bookId,
+          chapters: [
+            Chapter(itemId: 'c', title: '', volumeName: ''),
+            Chapter(itemId: 'd', title: '', volumeName: ''),
+          ],
+          loader: (_) async => chapter.legacyText,
+          chapterContentEditLoader: (_) async => null,
+          commentLoader:
+              ({required bookId, required chapter, required content}) async =>
+                  const [],
+          gateBlocked: () => null,
+        );
+        addTearDown(runner.dispose);
+        active = runner.start();
+      } else {
+        active = controller.requestChapter(
+          bookId: bookId,
+          chapterId: 'c',
+          chapterTitle: '',
+          content: chapter,
+        );
+      }
+      // The batch loads content before entering requestChapter. Drain its
+      // microtasks while the prefetch's comment loader remains blocked.
+      for (var i = 0; i < 50; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      readerCancel.complete();
+      comments.complete(const []);
+      final result = await active.timeout(const Duration(seconds: 10));
+      await prefetch.timeout(const Duration(seconds: 5));
+      if (runner != null) {
+        expect(runner.phase, AiProofreadPhase.finished);
+        expect(runner.halted, isFalse);
+        expect(runner.passed, 2);
+        expect(runner.entries.last.chapterId, 'd');
+      } else {
+        expect((result as AiTaskResult).ok, isTrue);
+      }
+      expect(
+        controllerRequests,
+        1,
+        reason: 'Active callers reuse the prefetch and its cache.',
+      );
+    });
+  }
+
+  for (final errorSignal in [false, true]) {
+    test('主动调用复用预取后自己的停止信号仍会取消（异常=$errorSignal）', () async {
+      final bookId = 'prefetch-active-stop-$errorSignal';
+      final entered = Completer<void>();
+      final comments = Completer<List<AiReaderComment>>();
+      final readerCancel = Completer<void>();
+      final activeCancel = Completer<void>();
+      final prefetch = controller.maybePrefetch(
+        bookId: bookId,
+        nextChapterId: 'c',
+        nextChapterTitle: '',
+        nextContent: content(),
+        chapterProgress: 1,
+        cancelTrigger: readerCancel.future,
+        commentsLoader: () {
+          entered.complete();
+          return comments.future;
+        },
+      );
+      await entered.future.timeout(const Duration(seconds: 5));
+      final active = controller.requestChapter(
+        bookId: bookId,
+        chapterId: 'c',
+        chapterTitle: '',
+        content: content(),
+        cancelTrigger: activeCancel.future,
+      );
+      await Future<void>.delayed(Duration.zero);
+      if (errorSignal) {
+        activeCancel.completeError(StateError('stop signal'));
+      } else {
+        activeCancel.complete();
+      }
+      final result = await active.timeout(const Duration(seconds: 5));
+      expect(result?.errorCodes, contains('REQUEST_ABORTED'));
+      await prefetch;
+      readerCancel.complete();
+      comments.complete(const []);
+    });
+  }
+
+  test('本书显示模式只通知一次，且不清除其他书的显示版本', () async {
+    const bookId = 'display-mode-book';
+    const otherBook = 'display-mode-other-book';
+    const chapterId = 'c';
+    final chapter = content();
+    final view = await controller.viewFor(
+      bookId: otherBook,
+      chapterId: chapterId,
+      chapterTitle: '',
+      content: chapter,
+      customSnapshot: TextReplacementSnapshot(),
+    );
+    final revision = controller.revision;
+    await controller.setBookDisplayMode(bookId, AiDisplayMode.original);
+    expect(controller.revision, revision + 1);
+    expect(settings.resolve(bookId).displayMode, AiDisplayMode.original);
+    expect(
+      controller.knownDisplayRevision(
+        otherBook,
+        chapterId,
+        view.snapshot.canonicalHash,
+      ),
+      view.composition.displayRevision,
+    );
   });
 
   test('requestChapter 门槛不通过时不拉评论', () async {

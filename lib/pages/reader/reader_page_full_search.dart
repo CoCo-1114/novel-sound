@@ -71,19 +71,19 @@ extension _ReaderPageFullSearch on _ReaderPageState {
             // Compose with the reader's actual source->display pipeline. This
             // does not request AI generation or invoke _replaceContent, which
             // owns cancellation state for the currently displayed chapter.
+            final preview =
+                chapter.itemId == _chapter.itemId && loaded.text == _content
+                ? _aiPreview
+                : null;
             final view = await controller.viewFor(
               bookId: widget.bookId,
               chapterId: chapter.itemId,
               chapterTitle: chapter.title,
               content: content,
               customSnapshot: snapshot,
-              temporaryOriginal: _aiTemporaryOriginal,
-              previewSourceStart: chapter.itemId == _chapter.itemId
-                  ? _aiPreviewSourceStart
-                  : null,
-              previewSourceEnd: chapter.itemId == _chapter.itemId
-                  ? _aiPreviewSourceEnd
-                  : null,
+              displayModeOverride: _aiDisplayModeOverride,
+              previewSourceStart: preview?.span.sourceStart,
+              previewSourceEnd: preview?.span.sourceEnd,
               replacementEngine: widget.replacementEngine,
               replacementContext: _replacementContext,
               statusGeneration: statusGeneration,

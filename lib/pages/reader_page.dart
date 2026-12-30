@@ -811,6 +811,8 @@ class _ReaderPageState extends State<ReaderPage>
     AiReadingController.instance.removeListener(_onAiChanged);
     _aiRefreshTimer?.cancel();
     _aiDeferTimer?.cancel();
+    _cancelReaderAiPrefetch();
+    _aiDisplayModePending.dispose();
     _joinedAiRefreshTimer?.cancel();
     _replacementCancellation?.cancel();
     ++_replacementGeneration;

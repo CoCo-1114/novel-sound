@@ -30,12 +30,21 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
 
   void _applyChapterReplacement(TextReplacementResult result) {
     _replacement = result;
+    if (_aiDisplayModePending.value &&
+        _aiView?.mode == _effectiveAiDisplayMode &&
+        identical(_aiView?.composition.replacement.source, result.source)) {
+      _aiDisplayModePending.value = false;
+    }
     // An empty body shows the recovery actions instead of mounting a pager.
     // No animation callback will arrive to release the outgoing page.
     if (_chapterTurnRequest != null && result.bodyIsEmpty(_chapter.title)) {
       _chapterTurnRequest = null;
     }
   }
+
+  AiDisplayMode get _effectiveAiDisplayMode => AiReadingController.instance
+      .configFor(widget.bookId, displayModeOverride: _aiDisplayModeOverride)
+      .effectiveMode;
 
   /// 阅读器当前生效的自定义替换快照：受本书「使用替换规则」开关控制。
   TextReplacementSnapshot get _effectiveReplacementSnapshot {
@@ -53,8 +62,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
 
   Future<TextReplacementResult> _replaceContent(
     ChapterContent content,
-    String title,
-  ) async {
+    String title, {
+    AiDisplayMode? displayModeOverride,
+  }) async {
     _replacementCancellation?.cancel();
     final cancellation = _replacementCancellation =
         TextReplacementCancellation();
@@ -68,15 +78,20 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     await _replacementStore.load();
     while (true) {
       final snapshot = _effectiveReplacementSnapshot;
+      // A cache refresh may compose a new body before installing it. The
+      // preview offsets belong to the currently displayed body only.
+      final preview = identical(content, _chapterContent) ? _aiPreview : null;
+      final requestedModeOverride = _aiDisplayModeOverride;
+      final modeOverride = displayModeOverride ?? requestedModeOverride;
       final view = await controller.viewFor(
         bookId: widget.bookId,
         chapterId: chapterId,
         chapterTitle: title,
         content: content,
         customSnapshot: snapshot,
-        temporaryOriginal: _aiTemporaryOriginal,
-        previewSourceStart: _aiPreviewSourceStart,
-        previewSourceEnd: _aiPreviewSourceEnd,
+        displayModeOverride: modeOverride,
+        previewSourceStart: preview?.span.sourceStart,
+        previewSourceEnd: preview?.span.sourceEnd,
         replacementEngine: widget.replacementEngine,
         replacementContext: _replacementContext,
         statusGeneration: statusGeneration,
@@ -90,7 +105,10 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           ReaderStyleStore.instance.book(widget.bookId),
         );
       }
-      if (snapshot.revision != _replacementStore.snapshot.revision) continue;
+      if (snapshot.revision != _replacementStore.snapshot.revision ||
+          requestedModeOverride != _aiDisplayModeOverride) {
+        continue;
+      }
       _aiView = view;
       _aiRevision = view.composition.displayRevision;
       _maybeAutoRequestAi(content, title, view);
@@ -197,6 +215,18 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _showMessage('本章还在加载，稍后再打开 AI 校对');
       return;
     }
+    bool reportIsCurrent(AiChapterSnapshot snapshot) {
+      if (!mounted) return false;
+      final current = _currentAiView;
+      if (current?.chapterId == view.chapterId &&
+          current?.snapshot.canonicalVersion == snapshot.canonicalVersion &&
+          current?.snapshot.canonicalHash == snapshot.canonicalHash) {
+        return true;
+      }
+      _showMessage('正文已更新，请重新打开 AI 校对');
+      return false;
+    }
+
     await showAiReaderSheet(
       context,
       controller: AiReadingController.instance,
@@ -206,56 +236,59 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       bookTitle: widget.title,
       chapterId: _chapter.itemId,
       chapterTitle: _chapter.title,
-      temporaryOriginal: _aiTemporaryOriginal,
-      onPreviewBlocked: (blocked) {
-        Navigator.pop(context);
+      displayModeOverride: _aiDisplayModeOverride,
+      displayModePending: _aiDisplayModePending,
+      previewActive: _aiPreview != null,
+      onPreviewBlocked: (blocked, snapshot) {
+        if (!mounted) return;
+        final current = _currentAiView;
+        if (current == null ||
+            current.chapterId != view.chapterId ||
+            current.snapshot.canonicalHash != snapshot.canonicalHash ||
+            current.mode != AiDisplayMode.aiOptimized) {
+          _showMessage('正文或显示模式已更新，请重新打开 AI 校对');
+          return;
+        }
         _setState(() {
-          _aiPreviewSourceStart = blocked.span.sourceStart;
-          _aiPreviewSourceEnd = blocked.span.sourceEnd;
+          _aiPreview = (
+            span: blocked.span,
+            canonicalHash: snapshot.canonicalHash,
+          );
+          _aiPreviewLocation = _AiPreviewLocation.awaitingComposition;
           _aiRevision = -1;
         });
         unawaited(_onAiChanged());
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            duration: const Duration(days: 1),
-            content: const Text('正在临时预览被拦截的 AI 修改'),
-            action: SnackBarAction(
-              label: '退出预览',
-              onPressed: () {
-                _aiPreviewSourceStart = null;
-                _aiPreviewSourceEnd = null;
-                _aiRevision = -1;
-                unawaited(_onAiChanged());
-              },
-            ),
-          ),
+      },
+      onRefresh: (forceRefresh) async {
+        if (!reportIsCurrent(view.snapshot)) return null;
+        return _requestAi(
+          _chapterContent,
+          _chapter.title,
+          forceRefresh: forceRefresh,
+          notifyErrors: false,
         );
       },
-      onRefresh: (forceRefresh) => _requestAi(
-        _chapterContent,
-        _chapter.title,
-        forceRefresh: forceRefresh,
-        notifyErrors: false,
-      ),
       onModeChanged: (mode) async {
-        _aiTemporaryOriginal = false;
-        await AiReadingController.instance.setBookDisplayMode(
-          widget.bookId,
-          mode,
-        );
-        _aiRevision = -1;
+        if (!mounted) return;
+        _setState(() {
+          if (mode != AiDisplayMode.aiOptimized) _cancelReaderAiPrefetch();
+          _aiDisplayModeOverride = mode;
+          _aiDisplayModePending.value =
+              _currentAiView?.mode != _effectiveAiDisplayMode;
+          if (mode != AiDisplayMode.aiOptimized && _aiPreview != null) {
+            _clearAiPreview();
+            _aiRevision = -1;
+          }
+        });
         await _onAiChanged();
       },
-      onTemporaryOriginalChanged: (value) async {
-        _aiTemporaryOriginal = value;
-        _aiRevision = -1;
-        await _onAiChanged();
+      onOpenEdit: (span, snapshot) {
+        if (reportIsCurrent(snapshot)) _openAiEditDetails(span);
       },
-      onOpenEdit: _openAiEditDetails,
       onOpenQualityIssue: (issue) {
         // 面板自己会先关闭，等这一帧过去再弹查找面板，避免两个弹层打架。
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
+          if (!reportIsCurrent(view.snapshot)) return;
           unawaited(
             _showFind(
               initialQuery: issue.searchText,
@@ -267,7 +300,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       },
       onOpenPunctuationIssue: (issue) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
+          if (!reportIsCurrent(view.snapshot)) return;
           unawaited(
             _showFind(
               initialQuery: issue.searchText,
@@ -283,7 +316,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       previousParagraphsLoader: _previousChapterParagraphs,
       onOpenCommentHint: (hint) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
+          if (!reportIsCurrent(view.snapshot)) return;
           unawaited(
             _showFind(
               initialQuery: hint.searchText,
@@ -293,12 +326,51 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
           );
         });
       },
-      onSaveCommentHint: (hint) =>
-          _saveCommentHintAsFeedback(view.snapshot, hint),
+      onSaveCommentHint: (hint) async {
+        if (!reportIsCurrent(view.snapshot)) {
+          throw const AiFeedbackConflict('正文已更新，请重新打开 AI 校对');
+        }
+        await _saveCommentHintAsFeedback(view.snapshot, hint);
+      },
       customSnapshot: _effectiveReplacementSnapshot,
       replacementEngine: widget.replacementEngine,
       replacementContext: _replacementContext,
     );
+    if (mounted && _aiDisplayModePending.value) {
+      _showMessage('等待正文更新；如果正在朗读，请先暂停朗读。');
+    }
+  }
+
+  void _clearAiPreview() {
+    _aiPreview = null;
+    _aiPreviewLocation = null;
+  }
+
+  int? _takeAiPreviewDisplayOffset(ReaderChapterLayout layout) {
+    if (_aiPreviewLocation != _AiPreviewLocation.awaitingLayout) return null;
+    _aiPreviewLocation = null;
+    final preview = _aiPreview;
+    final snapshot = _currentAiView?.snapshot;
+    if (preview == null ||
+        snapshot == null ||
+        snapshot.canonicalHash != preview.canonicalHash) {
+      _clearAiPreview();
+      return null;
+    }
+    final paragraph = preview.span.paragraphIndex;
+    return layout.displayOffsetForSnapshotParagraph(
+      paragraph,
+      preview.span.sourceStart - snapshot.paragraphStart(paragraph),
+      snapshot.paragraphBlockIndices,
+    );
+  }
+
+  void _exitAiPreview() {
+    _setState(() {
+      _clearAiPreview();
+      _aiRevision = -1;
+    });
+    unawaited(_onAiChanged());
   }
 
   /// 把面板里一条读者反馈记成反馈用例；评论来源不会再随提示词优化外发。
@@ -485,14 +557,34 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _chapter.itemId,
       view?.snapshot.canonicalHash,
     );
-    if (!needsStatusRefresh && known != null && known == _aiRevision) {
+    if (_aiPreviewLocation != _AiPreviewLocation.awaitingComposition &&
+        view?.mode == _effectiveAiDisplayMode &&
+        !needsStatusRefresh &&
+        known != null &&
+        known == _aiRevision) {
       // No composition change for this chapter. A prefetch status for another
       // chapter still gets the joined-window refresh below.
+      _aiDisplayModePending.value = false;
+      _aiDeferredForListening = false;
       _scheduleJoinedAiRefresh();
       return;
     }
     final previousRevision = _aiRevision;
-    if (_selection != null || _narrationRange != null) {
+    // TTS never uses temporary previews. Restore the mode used by its current
+    // queue immediately; a newly requested mode still waits for playback to
+    // pause so other edits cannot shift the narration offsets.
+    final restoringPreview = view?.isPreview == true && _aiPreview == null;
+    final listening = ListeningSession.instance;
+    final listeningToChapter =
+        listening.matchesBook(widget.bookId) &&
+        listening.matchesChapter(_chapter.itemId);
+    if (listeningToChapter && listening.playing && !restoringPreview) {
+      _aiDeferredForListening = true;
+      _scheduleAiRetry(const Duration(milliseconds: 600));
+      return;
+    }
+    if (_selection != null ||
+        (!listeningToChapter && _narrationRange != null)) {
       _aiRefreshTimer?.cancel();
       _aiRefreshTimer = Timer(const Duration(milliseconds: 500), () {
         if (mounted) unawaited(_onAiChanged());
@@ -508,28 +600,62 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     // System TTS keeps an audio queue built from the old display text. Applying
     // a new layout mid-sentence would make the wash point at shifted text.
     // Hold the visual update until playback stops or pauses.
-    final listening = ListeningSession.instance;
-    if (listening.matchesBook(widget.bookId) &&
-        listening.matchesChapter(_chapter.itemId)) {
-      if (listening.playing) {
-        _aiDeferredForListening = true;
-        _scheduleAiRetry(const Duration(milliseconds: 600));
-        return;
-      }
+    if (listeningToChapter && !restoringPreview) {
       // Paused TTS still owns an audio queue built from the old text. Stop it
       // before replacing the page; resuming would otherwise read stale text.
       await AudioPlaybackScope.stopSystemTtsForBook(context, widget.bookId);
       if (!mounted) return;
     }
     final beforeAnchor = _aiAnchorOffset();
-    final result = await _replaceContent(_chapterContent, _chapter.title);
+    final preview = _aiPreview;
+    final displayModeOverride = _aiDisplayModeOverride;
+    final result = await _replaceContent(
+      _chapterContent,
+      _chapter.title,
+      displayModeOverride: restoringPreview && listeningToChapter
+          ? view?.mode
+          : null,
+    );
     if (!mounted || _loading || _error != null) return;
     // A chapter switch may have landed while composing.
     if (result.source != _chapterContent) return;
+    if (preview != _aiPreview ||
+        displayModeOverride != _aiDisplayModeOverride) {
+      _aiRevision = -1;
+      _aiChangeQueued = true;
+      return;
+    }
+    final composed = _currentAiView;
+    final previewUnavailable =
+        preview != null &&
+        (composed == null ||
+            composed.mode != AiDisplayMode.aiOptimized ||
+            composed.snapshot.canonicalHash != preview.canonicalHash ||
+            !composed.composition.displaySpans.any(
+              (span) =>
+                  span.sourceStart == preview.span.sourceStart &&
+                  span.sourceEnd == preview.span.sourceEnd &&
+                  span.replacement == preview.span.replacement,
+            ));
+    if (previewUnavailable) {
+      // An updated correction at the same offsets may have bypassed its
+      // protection during this pass. Recompose without the preview range.
+      _setState(() {
+        _clearAiPreview();
+        _aiRevision = -1;
+      });
+      _aiChangeQueued = true;
+      return;
+    }
+    final needsPreviewLocation =
+        _aiPreviewLocation == _AiPreviewLocation.awaitingComposition;
     // Composition exposes a content-derived display revision. Prefetch status,
     // stream progress, or another chapter's bookkeeping must not clear the
     // reader layout: only a different final display does.
-    if (_aiRevision == previousRevision && previousRevision != -1) {
+    if (!needsPreviewLocation &&
+        _aiRevision == previousRevision &&
+        previousRevision != -1) {
+      _aiDisplayModePending.value = false;
       _aiDeferredForListening = false;
       _scheduleJoinedAiRefresh();
       return;
@@ -543,6 +669,11 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         ? (_savedPosition?['textOffset'] as int?) ?? beforeAnchor
         : _aiAnchorOffset();
     _setState(() {
+      if (needsPreviewLocation) {
+        _aiPreviewLocation = _AiPreviewLocation.awaitingLayout;
+        _requestedStartAtEnd = false;
+        _keepChapterEndAnchor = false;
+      }
       _applyChapterReplacement(result);
       _chapterLayout = null;
       _layoutDisplayRevision = _aiRevision;
@@ -562,6 +693,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _showMessage('本章替换失败，已显示原文：${result.error}');
     }
     _aiDeferredForListening = false;
+    if (restoringPreview && composed?.mode != _effectiveAiDisplayMode) {
+      _aiChangeQueued = true;
+    }
     _scheduleJoinedAiRefresh();
   }
 
@@ -612,8 +746,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     _pagePreviewIndex = null;
     _pagePreviewStartPage = null;
     AiReadingController.instance.cancelPrefetch();
-    _aiPreviewSourceStart = null;
-    _aiPreviewSourceEnd = null;
+    _clearAiPreview();
     final generation = ++_loadGeneration;
     ++_epubSeekRevision;
     _epubTarget = null;
@@ -1289,6 +1422,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         _requestedStartAtEnd = false;
       }
       _content = text;
+      if (!identical(_chapterContent, content)) _clearAiPreview();
       _chapterContent = content;
       if (reloadIdeas) {
         _ideas = ChapterIdeas.empty;

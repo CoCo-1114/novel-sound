@@ -140,6 +140,181 @@ void main() {
     expect(result.applied?.finalText, contains('共有114魂力。'));
   });
 
+  test('旧保护锚点与正文不符时，仍可保存相同范围的新保护', () async {
+    const bookId = 'stale-protection-book';
+    const chapterId = 'chapter';
+    const text = '他推开门。';
+    final snapshot = AiChapterSnapshotBuilder.fromContent(
+      ChapterContent(blocks: const [ChapterParagraph(text)]),
+      '',
+    );
+    final stale = AiFeedbackProtection(
+      protectionId: 'legacy-protection',
+      sourceFeedbackId: 'legacy-feedback',
+      sourceFeedbackRevision: 1,
+      bookId: bookId,
+      chapterId: chapterId,
+      canonicalVersion: snapshot.canonicalVersion,
+      canonicalHash: snapshot.canonicalHash,
+      sourceStart: 0,
+      sourceEnd: text.length,
+      sourceText: '他关上门。',
+      paragraphIndex: 0,
+      policy: AiProtectionPolicy.keepOriginal,
+      status: AiProtectionStatus.active,
+      createdAt: now,
+      updatedAt: now,
+    );
+    await AiStore.instance.putAggregate(
+      AiFeedbackAggregate(
+        bookId: bookId,
+        chapterId: chapterId,
+        canonicalVersion: snapshot.canonicalVersion,
+        canonicalHash: snapshot.canonicalHash,
+        aggregateRevision: 1,
+        cases: const [],
+        protections: [stale],
+        updatedAt: now,
+      ),
+    );
+    final feedback = AiFeedbackService.instance;
+    final created = await feedback.addFromEdit(
+      bookId: bookId,
+      chapterId: chapterId,
+      snapshot: snapshot,
+      span: const AiEditSpan(
+        editIndex: 0,
+        blockIndex: 0,
+        paragraphIndex: 0,
+        sourceStart: 1,
+        sourceEnd: 2,
+        displayStart: 1,
+        displayEnd: 2,
+        original: '推',
+        replacement: '拉',
+        category: '错字',
+        reason: '测试',
+      ),
+      kind: AiFeedbackKind.shouldNotChange,
+    );
+    final aggregate = (await feedback.aggregateForChapter(
+      bookId: bookId,
+      chapterId: chapterId,
+      canonicalVersion: snapshot.canonicalVersion,
+      canonicalHash: snapshot.canonicalHash,
+    ))!;
+    expect(aggregate.protections, hasLength(2));
+    expect(
+      aggregate.protections.first.status,
+      AiProtectionStatus.invalidAnchor,
+    );
+    expect(
+      aggregate.activeProtections.single.sourceFeedbackId,
+      created.feedbackId,
+    );
+  });
+
+  for (final sameHash in [false, true]) {
+    for (final stale in [false, true]) {
+      test('反馈重新定位校验目标保护锚点（同版本=$sameHash，失效=$stale）', () async {
+        final bookId = 'reanchor-$sameHash-$stale';
+        const chapterId = 'chapter';
+        final snapshot = AiChapterSnapshotBuilder.fromContent(
+          ChapterContent(blocks: const [ChapterParagraph('他推开门。')]),
+          '',
+        );
+        final oldSnapshot = sameHash
+            ? snapshot
+            : AiChapterSnapshotBuilder.fromContent(
+                ChapterContent(blocks: const [ChapterParagraph('他走出门。')]),
+                '',
+              );
+        final feedback = AiFeedbackService.instance;
+        final original = await feedback.addFromEdit(
+          bookId: bookId,
+          chapterId: chapterId,
+          snapshot: oldSnapshot,
+          span: const AiEditSpan(
+            editIndex: 0,
+            blockIndex: 0,
+            paragraphIndex: 0,
+            sourceStart: 0,
+            sourceEnd: 1,
+            displayStart: 0,
+            displayEnd: 1,
+            original: '他',
+            replacement: '她',
+            category: '错字',
+            reason: '测试',
+          ),
+          kind: AiFeedbackKind.shouldNotChange,
+        );
+        final legacy = AiFeedbackProtection(
+          protectionId: 'legacy',
+          sourceFeedbackId: 'other',
+          sourceFeedbackRevision: 1,
+          bookId: bookId,
+          chapterId: chapterId,
+          canonicalVersion: snapshot.canonicalVersion,
+          canonicalHash: snapshot.canonicalHash,
+          sourceStart: 1,
+          sourceEnd: 2,
+          sourceText: stale ? '关' : '推',
+          paragraphIndex: 0,
+          policy: AiProtectionPolicy.keepOriginal,
+          status: AiProtectionStatus.active,
+          createdAt: now,
+          updatedAt: now,
+        );
+        await AiStore.instance.mutateAggregate(
+          bookId: bookId,
+          chapterId: chapterId,
+          canonicalVersion: snapshot.canonicalVersion,
+          canonicalHash: snapshot.canonicalHash,
+          mutate: (current) => AiFeedbackAggregate(
+            bookId: bookId,
+            chapterId: chapterId,
+            canonicalVersion: snapshot.canonicalVersion,
+            canonicalHash: snapshot.canonicalHash,
+            aggregateRevision: 0,
+            cases: current?.cases ?? [],
+            protections: [...?current?.protections, legacy],
+            updatedAt: now,
+          ),
+        );
+        final reanchor = feedback.reanchorCase(
+          feedback: original,
+          snapshot: snapshot,
+          sourceStart: 1,
+          sourceEnd: 2,
+        );
+        if (!stale) {
+          await expectLater(reanchor, throwsA(isA<AiFeedbackConflict>()));
+        } else {
+          final updated = await reanchor;
+          expect(updated.anchor.sourceText, '推');
+          expect(updated.caseRevision, original.caseRevision + 1);
+          final aggregate = (await feedback.aggregateForChapter(
+            bookId: bookId,
+            chapterId: chapterId,
+            canonicalVersion: snapshot.canonicalVersion,
+            canonicalHash: snapshot.canonicalHash,
+          ))!;
+          expect(
+            aggregate.activeProtections.single.sourceFeedbackId,
+            original.feedbackId,
+          );
+          expect(
+            aggregate.protections
+                .firstWhere((p) => p.protectionId == 'legacy')
+                .status,
+            AiProtectionStatus.invalidAnchor,
+          );
+        }
+      });
+    }
+  }
+
   test('已认可但超出当前改动上限的旧改法，回放时仍会展示', () async {
     const paragraph = '天色以晚。';
     const replacement = '天色已晚，他抬头看了看窗外那片渐渐沉下来的暮色，心里忽然涌上一阵说不出的怅然。';

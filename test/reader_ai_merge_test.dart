@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/pages/ai_reading/feedback/ai_missed_sheet.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
@@ -10,6 +11,7 @@ import 'package:fqapp/services/ai_reading/ai_controller.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
@@ -54,16 +56,34 @@ void main() {
       const bookId = 'local:ai-merge-original';
       await _prepare(tester, bookId: bookId);
       await _enableAi(tester, bookId);
-      await pumpReaderWidget(tester, _app(_reader(bookId)));
+      final replacements = TextReplacementStore();
+      await replacements.save(
+        enabled: true,
+        rules: const [
+          TextReplacementRule(id: 'window', pattern: '窗', replacement: '门'),
+        ],
+      );
+      await pumpReaderWidget(
+        tester,
+        _app(_reader(bookId, replacements: replacements)),
+      );
       await pumpReaderAndSettle(tester);
-      expect(_pager(tester).layout.blocks[1].text, _snapshotA.paragraphs.first);
+      expect(
+        _pager(tester).layout.blocks[1].text,
+        _snapshotA.paragraphs.first.replaceAll('窗', '门'),
+      );
 
-      final toggle = await _openAiPanel(tester);
-      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-      await tester.tap(toggle);
+      final original = await _openAiPanel(tester);
+      expect(tester.widget<Semantics>(original).properties.selected, isFalse);
+      await tester.tap(original);
       await pumpReaderAndSettle(tester);
-      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
-      await _closePanel(tester, toggle);
+      expect(tester.widget<Semantics>(original).properties.selected, isTrue);
+      expect(
+        AiSettingsStore.instance.resolve(bookId).displayMode,
+        AiDisplayMode.aiOptimized,
+      );
+      await _closePanel(tester, original);
+      expect(_pager(tester).layout.blocks[1].text, _snapshotA.paragraphs.first);
 
       final controls = _controls(tester);
       expect(controls.onNext, isNotNull);
@@ -71,13 +91,32 @@ void main() {
       await pumpReaderAndSettle(tester);
       expect(_controls(tester).chapterIndex, 1);
       expect(_pager(tester).layout.blocks[1].text, _snapshotB.paragraphs.first);
-      final bToggle = await _openAiPanel(tester);
-      expect(tester.widget<SwitchListTile>(bToggle).value, isTrue);
-      await _closePanel(tester, bToggle);
+      await _openAiPanel(tester);
+      expect(tester.widget<Semantics>(original).properties.selected, isTrue);
+      await _closePanel(tester, original);
 
       await _openMissed(tester);
       _expectBSnapshot(tester, bookId);
       await _closePanel(tester, find.byType(AiMissedSheet));
+      await pumpReaderWidget(tester, const SizedBox());
+      await pumpReaderWidget(
+        tester,
+        _app(_reader(bookId, replacements: replacements)),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(
+        _pager(tester).layout.blocks[1].text,
+        _snapshotA.paragraphs.first.replaceAll('窗', '门'),
+      );
+      await _openAiPanel(tester);
+      expect(tester.widget<Semantics>(original).properties.selected, isFalse);
+      await tester.tap(find.byKey(const ValueKey('ai_reader_mode_customOnly')));
+      await pumpReaderAndSettle(tester);
+      await _closePanel(tester, original);
+      expect(
+        _pager(tester).layout.blocks[1].text,
+        _snapshotA.paragraphs.first.replaceAll('窗', '门'),
+      );
       expect(AiSettingsStore.instance.device.cloudConsent, isFalse);
       expect(tester.takeException(), isNull);
     },
@@ -144,15 +183,201 @@ void main() {
       await pumpReaderAndSettle(tester);
       expect(state.position!.index, 1);
       expect(_controls(tester).chapterIndex, 1);
-      final toggle = await _openAiPanel(tester);
-      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-      await _closePanel(tester, toggle);
+      final original = await _openAiPanel(tester);
+      expect(tester.widget<Semantics>(original).properties.selected, isFalse);
+      await _closePanel(tester, original);
       await _openMissed(tester);
       _expectBSnapshot(tester, bookId);
       await _closePanel(tester, find.byType(AiMissedSheet));
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('joined adoption refreshes a chapter cached in the old mode', (
+    tester,
+  ) async {
+    const bookId = 'local:ai-merge-stale-mode';
+    await _prepare(tester, bookId: bookId);
+    setSingleChapterPrefs({
+      'reader_page_mode': 'scroll',
+      'reader_scroll_chapter_mode': 'joined',
+    });
+    await _enableAi(tester, bookId);
+    final replacements = TextReplacementStore();
+    await replacements.save(
+      enabled: true,
+      rules: const [
+        TextReplacementRule(id: 'window', pattern: '窗', replacement: '门'),
+      ],
+    );
+    await pumpReaderWidget(
+      tester,
+      _app(_reader(bookId, replacements: replacements)),
+    );
+    await pumpReaderAndSettle(tester);
+    final joined = find.byType(ReaderJoinedScroll);
+    final neighbour = tester
+        .state<ReaderJoinedScrollState>(joined)
+        .chapterAt(1)!;
+    expect(neighbour.layout.blocks[1].text, contains('门'));
+    final original = await _openAiPanel(tester);
+    await tester.tap(original);
+    await pumpReaderAndSettle(tester);
+    await _closePanel(tester, original);
+    final current = tester.widget<ReaderJoinedScroll>(joined);
+    expect(current.chapter.aiView!.mode, AiDisplayMode.original);
+    final start = tester.state<ReaderJoinedScrollState>(joined).chapterStart(1);
+    current.controller.jumpTo(start);
+    // Deliver a position from the old measured window, as if the scroll had
+    // reached the neighbour before its refresh. Don't race the layout clock.
+    current.onPosition(JoinedReaderPosition(1, neighbour, 0, start));
+    await pumpReaderAndSettle(tester);
+    final adopted = tester.widget<ReaderJoinedScroll>(joined);
+    expect(adopted.index, 1);
+    expect(adopted.chapter.aiView!.mode, AiDisplayMode.original);
+    expect(adopted.chapter.layout.blocks[1].text, _snapshotB.paragraphs.first);
+  });
+
+  testWidgets(
+    'joined adoption clears pending mode when its chapter already uses the requested mode',
+    (tester) async {
+      const bookId = 'local:ai-merge-adopted-mode';
+      await _prepare(tester, bookId: bookId);
+      setSingleChapterPrefs({
+        'reader_page_mode': 'scroll',
+        'reader_scroll_chapter_mode': 'joined',
+      });
+      await _enableAi(tester, bookId);
+      final replacements = TextReplacementStore();
+      await replacements.save(
+        enabled: true,
+        rules: const [
+          TextReplacementRule(id: 'window', pattern: '窗', replacement: '门'),
+        ],
+      );
+      await pumpReaderWidget(
+        tester,
+        _app(_reader(bookId, replacements: replacements)),
+      );
+      await pumpReaderAndSettle(tester);
+      final joined = find.byType(ReaderJoinedScroll);
+      final neighbour = tester
+          .state<ReaderJoinedScrollState>(joined)
+          .chapterAt(1)!;
+      final listening = ListeningSession.instance;
+      addTearDown(listening.clear);
+      listening.update(
+        bookId: bookId,
+        chapterId: 'a',
+        chapterTitle: '甲章',
+        position: Duration.zero,
+        duration: const Duration(minutes: 1),
+        playing: true,
+      );
+      final original = await _openAiPanel(tester);
+      await tester.tap(original);
+      await pumpReaderAndSettle(tester);
+      final pending = find.text('等待正文更新；如果正在朗读，请先暂停朗读。');
+      expect(pending, findsOneWidget);
+      // Deliver a neighbour already composed by the background window in the
+      // newly selected mode while the current chapter is held by narration.
+      final view = await AiReadingController.instance.viewFor(
+        bookId: bookId,
+        chapterId: 'b',
+        chapterTitle: '乙章',
+        content: neighbour.content,
+        customSnapshot: replacements.snapshot,
+        displayModeOverride: AiDisplayMode.original,
+      );
+      final replacement = view.composition.replacement;
+      final adopted = JoinedReaderChapter(
+        neighbour.text,
+        neighbour.content,
+        replacement,
+        ReaderChapterLayout(
+          title: '乙章',
+          content: neighbour.content,
+          replacement: replacement,
+          spec: neighbour.layout.spec,
+        ),
+        aiView: view,
+        displayRevision: view.composition.displayRevision,
+        sceneRevision: neighbour.sceneRevision,
+      );
+      final current = tester.widget<ReaderJoinedScroll>(joined);
+      final start = tester
+          .state<ReaderJoinedScrollState>(joined)
+          .chapterStart(1);
+      current.controller.jumpTo(start);
+      current.onPosition(JoinedReaderPosition(1, adopted, 0, start));
+      await tester.pump();
+      expect(pending, findsNothing);
+      await _closePanel(tester, original);
+      await pumpReaderAndSettle(tester);
+      final shown = tester.widget<ReaderJoinedScroll>(joined);
+      expect(shown.index, 1);
+      expect(shown.chapter.aiView!.mode, AiDisplayMode.original);
+      expect(shown.chapter.layout.blocks[1].text, _snapshotB.paragraphs.first);
+    },
+  );
+
+  testWidgets('display mode stays pending until narration is paused', (
+    tester,
+  ) async {
+    const bookId = 'local:ai-merge-narration';
+    await _prepare(tester, bookId: bookId);
+    await _enableAi(tester, bookId);
+    final replacements = TextReplacementStore();
+    await replacements.save(
+      enabled: true,
+      rules: const [
+        TextReplacementRule(id: 'window', pattern: '窗', replacement: '门'),
+      ],
+    );
+    await pumpReaderWidget(
+      tester,
+      _app(_reader(bookId, replacements: replacements)),
+    );
+    await pumpReaderAndSettle(tester);
+
+    final listening = ListeningSession.instance;
+    addTearDown(listening.clear);
+    void publishPlayback({required bool playing}) => listening.update(
+      bookId: bookId,
+      chapterId: 'a',
+      chapterTitle: '甲章',
+      position: Duration.zero,
+      duration: const Duration(minutes: 1),
+      playing: playing,
+    );
+    publishPlayback(playing: true);
+    await pumpReaderAndSettle(tester);
+    final original = await _openAiPanel(tester);
+    await tester.tap(original);
+    await pumpReaderAndSettle(tester);
+    final pending = find.text('等待正文更新；如果正在朗读，请先暂停朗读。');
+    expect(pending, findsOneWidget);
+    expect(_pager(tester).layout.blocks[1].text, contains('门'));
+
+    await _closePanel(tester, original);
+    await _openAiPanel(tester);
+    expect(tester.widget<Semantics>(original).properties.selected, isTrue);
+    final optimized = find.byKey(const ValueKey('ai_reader_mode_aiOptimized'));
+    await tester.ensureVisible(optimized);
+    await tester.tap(optimized);
+    await pumpReaderAndSettle(tester);
+    expect(pending, findsNothing);
+    expect(tester.widget<Semantics>(optimized).properties.selected, isTrue);
+    await tester.tap(original);
+    await pumpReaderAndSettle(tester);
+    expect(pending, findsOneWidget);
+
+    publishPlayback(playing: false);
+    await pumpReaderAndSettle(tester);
+    expect(pending, findsNothing);
+    await _closePanel(tester, original);
+    expect(_pager(tester).layout.blocks[1].text, _snapshotA.paragraphs.first);
+  });
 
   testWidgets('eight dock callbacks remain visible with optional AI disabled', (
     tester,
@@ -400,11 +625,11 @@ Future<Finder> _openAiPanel(WidgetTester tester) async {
   );
   onAi!();
   await pumpReaderAndSettle(tester);
-  final toggle = find.widgetWithText(SwitchListTile, '本次看原文');
-  expect(toggle, findsOneWidget);
-  await tester.ensureVisible(toggle);
+  final original = find.byKey(const ValueKey('ai_reader_mode_original'));
+  expect(original, findsOneWidget);
+  await tester.ensureVisible(original);
   await pumpReaderAndSettle(tester);
-  return toggle;
+  return original;
 }
 
 Future<void> _closePanel(WidgetTester tester, Finder panelChild) async {

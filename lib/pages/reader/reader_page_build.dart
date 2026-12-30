@@ -1446,6 +1446,42 @@ extension _ReaderPageBuild on _ReaderPageState {
                                   )
                                 : const SizedBox.shrink(),
                           ),
+                          if (_aiPreview != null)
+                            SafeArea(
+                              top: false,
+                              minimum: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                              child: Material(
+                                color: preset.panelColor,
+                                borderRadius: BorderRadius.circular(12),
+                                elevation: 2,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Semantics(
+                                          liveRegion: true,
+                                          child: Text(
+                                            _aiPreviewLocation != null
+                                                ? '正在打开临时预览…'
+                                                : '正在临时预览被拦截的 AI 修改',
+                                            style: TextStyle(
+                                              color: preset.textColor,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: _exitAiPreview,
+                                        child: const Text('退出预览'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
                           if (_desktopImmersive)
                             const SizedBox.shrink()
                           else if (desktop) ...[

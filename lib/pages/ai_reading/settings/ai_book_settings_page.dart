@@ -153,7 +153,8 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
     final effective = _settings.resolve(widget.bookId);
     final choice = await showAiChoiceDialog(
       context,
-      title: '显示模式',
+      title: '本书默认正文显示',
+      message: '每次打开阅读器时使用此设置。「AI 校对＋替换」也会应用自定义替换。',
       options: [
         (
           key: 'inherit',
@@ -163,7 +164,7 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
         for (final mode in AiDisplayMode.values)
           (
             key: mode.name,
-            label: _modeLabel(mode),
+            label: aiDisplayModeLabel(mode),
             selected:
                 effective.sources['displayMode'] == 'book' &&
                 effective.displayMode == mode,
@@ -171,13 +172,12 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
       ],
     );
     if (choice == null) return;
-    await _run(() async {
-      if (choice == 'inherit') {
-        await _settings.clearBookOverride(widget.bookId, 'displayMode');
-      } else {
-        await _settings.setBookOverride(widget.bookId, 'displayMode', choice);
-      }
-    });
+    await _run(
+      () => AiReadingController.instance.setBookDisplayMode(
+        widget.bookId,
+        choice == 'inherit' ? null : AiDisplayMode.values.byName(choice),
+      ),
+    );
   }
 
   Future<void> _pickProvider() async {
@@ -565,7 +565,7 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
                           const SizedBox(height: 3),
                           Text(
                             '${effective.enabled ? '开启' : '关闭'}，'
-                            '${_modeLabel(effective.displayMode)}',
+                            '${aiDisplayModeLabel(effective.displayMode)}',
                             style: TextStyle(
                               fontSize: 12.5,
                               color: palette.muted,
@@ -591,8 +591,8 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
                   ),
                   SettingsRow(
                     icon: Icons.visibility_outlined,
-                    title: '显示模式',
-                    subtitle: _modeLabel(effective.displayMode),
+                    title: '本书默认正文显示',
+                    subtitle: aiDisplayModeLabel(effective.displayMode),
                     trailing: aiSourceTrailing(context, sources['displayMode']),
                     onTap: _pickDisplayMode,
                   ),
@@ -750,10 +750,4 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
       },
     );
   }
-
-  static String _modeLabel(AiDisplayMode mode) => switch (mode) {
-    AiDisplayMode.original => '原文',
-    AiDisplayMode.customOnly => '仅自定义替换',
-    AiDisplayMode.aiOptimized => 'AI 优化',
-  };
 }

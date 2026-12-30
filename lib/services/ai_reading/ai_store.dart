@@ -272,6 +272,11 @@ class AiStore {
     );
   }
 
+  AiChapterCheckStatus? chapterStatus(String bookId, String chapterId) =>
+      AiChapterCheckStatus.fromJson(
+        _chapterStatus?.get(chapterStatusKey(bookId, chapterId)),
+      );
+
   Future<List<AiChapterCheckStatus>> chapterStatuses(String bookId) async {
     if (!_available) return const [];
     return [

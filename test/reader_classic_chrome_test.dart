@@ -1779,10 +1779,8 @@ void main() {
 
     // AI：真实面板（本章已启用 AI）。
     await openAction('reader-ai');
-    expect(find.widgetWithText(SwitchListTile, '本次看原文'), findsOneWidget);
-    Navigator.of(
-      tester.element(find.widgetWithText(SwitchListTile, '本次看原文')),
-    ).pop();
+    expect(find.text('本次阅读显示'), findsOneWidget);
+    Navigator.of(tester.element(find.text('本次阅读显示'))).pop();
     await pumpReaderAndSettle(tester);
 
     // 入架：真实书架写入 + 提示 + 顶栏状态。

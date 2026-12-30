@@ -85,10 +85,12 @@ extension _ReaderJoinedContent on _ReaderPageState {
         final characterRevision = ReaderCharacterStore.instance.revision;
         final store = _underlineStore;
         final underlineRevision = store.changes.value;
+        final displayMode = _effectiveAiDisplayMode;
         bool snapshotChanged() =>
             ReaderHighlightRuleStore.instance.revision != highlightRevision ||
             ReaderCharacterStore.instance.revision != characterRevision ||
-            store.changes.value != underlineRevision;
+            store.changes.value != underlineRevision ||
+            displayMode != _effectiveAiDisplayMode;
 
         final ideasFuture = _joinedIdeas(chapter, isCancelled);
         final marksFuture = _joinedMarks(chapter);
@@ -110,15 +112,15 @@ extension _ReaderJoinedContent on _ReaderPageState {
                 rules: storedSnapshot.rules,
                 revision: storedSnapshot.revision,
               );
+        // This layout can outlive the active chapter. Only foreground
+        // composition applies a temporary preview.
         final view = await controller.viewFor(
           bookId: widget.bookId,
           chapterId: chapter.itemId,
           chapterTitle: chapter.title,
           content: content,
           customSnapshot: snapshot,
-          temporaryOriginal: _aiTemporaryOriginal,
-          previewSourceStart: index == _index ? _aiPreviewSourceStart : null,
-          previewSourceEnd: index == _index ? _aiPreviewSourceEnd : null,
+          displayModeOverride: _aiDisplayModeOverride,
           replacementEngine: widget.replacementEngine,
           replacementContext: _replacementContext,
           statusGeneration: statusGeneration,
@@ -436,6 +438,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
     if (!mounted || !_joined || !_progressReady || _changingChapter) return;
     if (_layoutInTransition) return;
     final changed = position.index != _index;
+    final leavingPreview = changed && _currentAiView?.isPreview == true;
     if (position.index != _index) {
       _resetAutoRead();
       _settleReadTime();
@@ -462,10 +465,13 @@ extension _ReaderJoinedContent on _ReaderPageState {
         _chapterContent = chapter.content;
         _replacement = chapter.replacement;
         _aiView = chapter.aiView;
-        _aiRevision = chapter.displayRevision;
+        _aiRevision = chapter.aiView?.isPreview == true
+            ? -1
+            : chapter.displayRevision;
         _layoutDisplayRevision = chapter.displayRevision;
-        _aiPreviewSourceStart = null;
-        _aiPreviewSourceEnd = null;
+        _clearAiPreview();
+        _aiDisplayModePending.value =
+            chapter.aiView?.mode != _effectiveAiDisplayMode;
         _keepChapterEndAnchor = false;
         _chapterLayout = chapter.layout;
         _ideas = chapter.ideas;
@@ -504,6 +510,14 @@ extension _ReaderJoinedContent on _ReaderPageState {
           ? position.chapter.layout.textOffsetAtScroll(position.scroll)
           : position.chapter.layout.displayOffsetForSource(sourceOffset);
     }
+    if (changed &&
+        (position.chapter.aiView?.mode != _effectiveAiDisplayMode ||
+            position.chapter.aiView?.isPreview == true)) {
+      // The scroll can adopt a neighbour before its background refresh lands.
+      // Once it is active, the neighbour refresh will skip it.
+      unawaited(_onAiChanged());
+    }
+    if (leavingPreview) _scheduleJoinedAiRefresh();
     if (changed && sourceOffset == null) unawaited(_persistProgress());
   }
 

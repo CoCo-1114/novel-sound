@@ -268,7 +268,7 @@ extension _ReaderPageSelection on _ReaderPageState {
     // AI spans are body-relative; ReaderChapterLayout prepends the chapter
     // title, so shift them to the layout's display coordinates.
     final bodyStart = layout.blocks.length > 1 ? layout.blocks[1].start : 0;
-    if (!_aiTemporaryOriginal && markStyle != 'off' && spans.isNotEmpty) {
+    if (markStyle != 'off' && spans.isNotEmpty) {
       for (final span in spans) {
         final range = _minimalChangeRange(
           span,

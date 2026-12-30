@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderBox, RenderSliver;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -13,8 +16,10 @@ import '../../services/ai_reading/ai_models.dart';
 import '../../services/ai_reading/ai_punctuation.dart';
 import '../../services/ai_reading/ai_text_quality.dart';
 import '../../services/reader_preferences.dart';
+import '../../services/reader_search_isolate.dart';
 import '../../services/text_replacement_engine.dart';
 import '../../widgets/ai_reading/ai_ui.dart';
+import '../../widgets/reader/reader_scroll_anchor.dart';
 import '../../widgets/reader/reader_theme.dart';
 import 'settings/ai_book_settings_page.dart';
 
@@ -30,12 +35,13 @@ Future<void> showAiReaderSheet(
   required String bookTitle,
   required String chapterId,
   required String chapterTitle,
-  required bool temporaryOriginal,
+  AiDisplayMode? displayModeOverride,
+  ValueListenable<bool>? displayModePending,
+  bool previewActive = false,
   required Future<AiTaskResult?> Function(bool forceRefresh) onRefresh,
   required Future<void> Function(AiDisplayMode mode) onModeChanged,
-  required Future<void> Function(bool value) onTemporaryOriginalChanged,
-  required void Function(AiEditSpan span) onOpenEdit,
-  required void Function(AiBlockedEdit blocked) onPreviewBlocked,
+  required void Function(AiEditSpan, AiChapterSnapshot) onOpenEdit,
+  required void Function(AiBlockedEdit, AiChapterSnapshot) onPreviewBlocked,
   required void Function(AiTextQualityIssue issue) onOpenQualityIssue,
   required void Function(AiPunctuationIssue issue) onOpenPunctuationIssue,
   Future<List<AiCommentHint>> Function()? commentHintsLoader,
@@ -58,10 +64,11 @@ Future<void> showAiReaderSheet(
       bookTitle: bookTitle,
       chapterId: chapterId,
       chapterTitle: chapterTitle,
-      temporaryOriginal: temporaryOriginal,
+      displayModeOverride: displayModeOverride,
+      displayModePending: displayModePending,
+      previewActive: previewActive,
       onRefresh: onRefresh,
       onModeChanged: onModeChanged,
-      onTemporaryOriginalChanged: onTemporaryOriginalChanged,
       onOpenEdit: onOpenEdit,
       onPreviewBlocked: onPreviewBlocked,
       onOpenQualityIssue: onOpenQualityIssue,
@@ -86,10 +93,11 @@ class _AiReaderSheet extends StatefulWidget {
     required this.bookTitle,
     required this.chapterId,
     required this.chapterTitle,
-    required this.temporaryOriginal,
+    required this.displayModeOverride,
+    required this.displayModePending,
+    required this.previewActive,
     required this.onRefresh,
     required this.onModeChanged,
-    required this.onTemporaryOriginalChanged,
     required this.onOpenEdit,
     required this.onPreviewBlocked,
     required this.onOpenQualityIssue,
@@ -110,12 +118,13 @@ class _AiReaderSheet extends StatefulWidget {
   final String bookTitle;
   final String chapterId;
   final String chapterTitle;
-  final bool temporaryOriginal;
+  final AiDisplayMode? displayModeOverride;
+  final ValueListenable<bool>? displayModePending;
+  final bool previewActive;
   final Future<AiTaskResult?> Function(bool forceRefresh) onRefresh;
   final Future<void> Function(AiDisplayMode mode) onModeChanged;
-  final Future<void> Function(bool value) onTemporaryOriginalChanged;
-  final void Function(AiEditSpan span) onOpenEdit;
-  final void Function(AiBlockedEdit blocked) onPreviewBlocked;
+  final void Function(AiEditSpan, AiChapterSnapshot) onOpenEdit;
+  final void Function(AiBlockedEdit, AiChapterSnapshot) onPreviewBlocked;
   final void Function(AiTextQualityIssue issue) onOpenQualityIssue;
 
   /// 点开一处标点问题时的回调。
@@ -144,15 +153,301 @@ class _AiReaderSheet extends StatefulWidget {
   State<_AiReaderSheet> createState() => _AiReaderSheetState();
 }
 
+enum _ReportSection { edits, quality, punctuation, hints, blocked }
+
+const _laterReportSections = [
+  _ReportSection.quality,
+  _ReportSection.punctuation,
+  _ReportSection.hints,
+  _ReportSection.blocked,
+];
+const _feedbackLoadingTitle = '读者反馈（读取中…）';
+const _feedbackUnavailableTitle = '读者反馈（无结果）';
+
 class _AiReaderSheetState extends State<_AiReaderSheet> {
   late AiChapterView _view = widget.view;
-  late bool _temporaryOriginal = widget.temporaryOriginal;
+  AiCompositionResult? _cachedReport;
+  late AiDisplayMode? _displayModeOverride = widget.displayModeOverride;
+  int _viewRequest = 0;
+  (int, int, int, int)? _reportGeneration;
+  (bool, bool, String?, AiRunState?)? _reportStatus;
+  bool get _modePending => widget.displayModePending?.value ?? false;
+  AiDisplayMode get _selectedMode => _displayModeOverride == null
+      ? _view.mode
+      : widget.controller
+            .configFor(widget.bookId, displayModeOverride: _displayModeOverride)
+            .effectiveMode;
   late final ValueNotifier<AiStreamProgress?> _progressNotifier;
   AiStreamProgress? _progress;
   String? _lastNotice;
   bool _busy = false;
+  bool _changingMode = false;
   bool _stopping = false;
-  bool _showEdits = false;
+  final _expandedSections = <_ReportSection>{};
+  final _sectionKeys = {
+    for (final section in _ReportSection.values) section: GlobalKey(),
+  };
+  final _firstItemKeys = {
+    for (final section in _ReportSection.values) section: GlobalKey(),
+  };
+  final _laterReportKeys = {
+    for (final section in _laterReportSections) section: GlobalKey(),
+  };
+  final _closeButtonKey = GlobalKey();
+  final _reportEndKey = GlobalKey();
+  AiTextQualityReport? _readyQuality;
+  ({AiChapterView view, AiCompositionResult report})? _readyCachedReport;
+  ReaderSearchCancellation? _qualityAnalysis;
+  String? _qualityNotice;
+  String? _readyQualityNotice;
+  List<AiCommentHint>? _readyHints;
+  ({
+    ScrollPosition position,
+    _ReportSection section,
+    double reportsStart,
+    double reportsEnd,
+  })?
+  _reportUpdateAnchor;
+  VoidCallback? _cancelReportUpdateWait;
+
+  void _toggleSection(_ReportSection section) {
+    setState(() {
+      if (_expandedSections.remove(section)) return;
+      _expandedSections.add(section);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _expandedSections.contains(section)) {
+          _revealFirstItem(section);
+        }
+      });
+    });
+  }
+
+  void _revealFirstItem(_ReportSection section) {
+    final context = _firstItemKeys[section]?.currentContext;
+    final item = context?.findRenderObject();
+    final group = _sectionKeys[section]?.currentContext?.findRenderObject();
+    if (context == null || item == null || group == null) return;
+    final viewport = RenderAbstractViewport.of(item);
+    final position = Scrollable.of(context).position;
+    final groupStart = viewport.getOffsetToReveal(group, 0).offset;
+    final itemEnd = viewport.getOffsetToReveal(item, 1).offset;
+    // When the whole card cannot fit, keep the header on screen for collapse.
+    final offset = itemEnd
+        .clamp(double.negativeInfinity, groupStart)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    if (offset > position.pixels) position.jumpTo(offset);
+  }
+
+  void _captureReportUpdateAnchor(ScrollPosition position) {
+    final end = _reportSliver(_reportEndKey);
+    if (end == null) return;
+    final pixels = position.pixels;
+    final visibleEnd = pixels + position.viewportDimension;
+    final center = (pixels + visibleEnd) / 2;
+
+    _ReportSection? section;
+    // Opening a detail is a stronger signal than the viewport midpoint,
+    // especially when the entire panel fitted before the report arrived.
+    for (final opened in _expandedSections.toList().reversed) {
+      if (!_laterReportKeys.containsKey(opened)) continue;
+      if (_isBoxVisible(_firstItemKeys[opened], pixels, visibleEnd)) {
+        section = opened;
+        break;
+      }
+    }
+
+    if (section == null && pixels > position.minScrollExtent) {
+      final insertingQuality =
+          _quality.isEmpty && _readyQuality?.isEmpty == false;
+      _ReportSection? firstVisible;
+      for (final candidate in _laterReportSections) {
+        final sliver = _reportSliver(_laterReportKeys[candidate]);
+        if (sliver == null) continue;
+        final start = sliver.constraints.precedingScrollExtent;
+        final end = start + sliver.geometry!.scrollExtent;
+        if (end <= start) continue;
+        final visible = start < visibleEnd && end > pixels;
+        if (start <= center && center < end) {
+          section = candidate;
+        }
+        if (visible) firstVisible ??= candidate;
+      }
+      // The midpoint can be above every report even when an affected title
+      // is visible. Avoid using it when the opening controls are still visible.
+      final keepVisibleTitle =
+          (insertingQuality || _readyCachedReport != null) &&
+          !_isBoxVisible(_closeButtonKey, pixels, visibleEnd, centerOnly: true);
+      if (keepVisibleTitle) section ??= firstVisible;
+    }
+    if (section == null) return;
+    final sliver = _reportSliver(_laterReportKeys[section]);
+    if (sliver == null) return;
+    _reportUpdateAnchor = (
+      position: position,
+      section: section,
+      reportsStart: sliver.constraints.precedingScrollExtent,
+      reportsEnd: end.constraints.precedingScrollExtent,
+    );
+  }
+
+  bool _isBoxVisible(
+    GlobalKey? key,
+    double pixels,
+    double visibleEnd, {
+    bool centerOnly = false,
+  }) {
+    final box = key?.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+    final viewport = RenderAbstractViewport.of(box);
+    final start = viewport.getOffsetToReveal(box, 0).offset;
+    if (centerOnly) {
+      final center = start + box.size.height / 2;
+      return pixels <= center && center < visibleEnd;
+    }
+    return start < visibleEnd && start + box.size.height > pixels;
+  }
+
+  RenderSliver? _reportSliver(GlobalKey? key) {
+    final sliver = key?.currentContext?.findRenderObject();
+    return sliver is RenderSliver && sliver.geometry != null ? sliver : null;
+  }
+
+  double _takeReportUpdateCorrection() {
+    final anchor = _reportUpdateAnchor;
+    _reportUpdateAnchor = null;
+    if (anchor == null) return 0;
+    final position = anchor.position;
+    final sliver = _reportSliver(_laterReportKeys[anchor.section]);
+    final end = _reportEndKey.currentContext?.findRenderObject();
+    if (sliver == null ||
+        sliver.geometry!.scrollExtent == 0 ||
+        end is! RenderSliver) {
+      return 0;
+    }
+    final renderViewport = RenderAbstractViewport.of(sliver);
+    if (renderViewport is! RenderBox) return 0;
+    final viewport = renderViewport as RenderBox;
+    // All report slivers have laid out. Use their net movement, including any
+    // other sections that appeared or disappeared in this same frame.
+    final oldHeight = position.viewportDimension;
+    final oldExtent = oldHeight + position.maxScrollExtent;
+    final extentChange =
+        end.constraints.precedingScrollExtent - anchor.reportsEnd;
+    final newExtent = oldExtent + extentChange;
+    final newHeight = viewport.constraints.constrainHeight(newExtent);
+    final movement =
+        sliver.constraints.precedingScrollExtent - anchor.reportsStart;
+    final target = (position.pixels + movement - (newHeight - oldHeight)).clamp(
+      0.0,
+      (newExtent - newHeight).clamp(0.0, double.infinity),
+    );
+    return target - position.pixels;
+  }
+
+  Iterable<Widget> _reportSection(
+    _ReportSection section,
+    String title,
+    List<Widget> Function() buildItems,
+  ) sync* {
+    final expanded = _expandedSections.contains(section);
+    final items = expanded ? buildItems() : const <Widget>[];
+    yield Column(
+      key: _sectionKeys[section],
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionHeader(
+          title,
+          expanded: expanded,
+          feedback: section == _ReportSection.hints,
+          onTap: () => _toggleSection(section),
+        ),
+        // Lay out the reveal target with the header even at the viewport edge.
+        if (items.isNotEmpty)
+          KeyedSubtree(key: _firstItemKeys[section], child: items.first),
+      ],
+    );
+    yield* items.skip(1);
+  }
+
+  Widget _sectionHeader(
+    String title, {
+    bool expanded = false,
+    bool feedback = false,
+    VoidCallback? onTap,
+  }) {
+    const chevronSize = 17.0;
+    const chevronGap = 8.0;
+    final preset = widget.preset;
+    final titleStyle = TextStyle(
+      color: onTap == null ? preset.mutedTextColor : preset.textColor,
+      fontSize: 13,
+    );
+    final label = Text(
+      title,
+      key: title == _feedbackLoadingTitle
+          ? const ValueKey('ai_reader_feedback_loading')
+          : null,
+      style: titleStyle,
+    );
+    final row = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Row(
+        children: [
+          Expanded(
+            child: feedback && title != _feedbackLoadingTitle
+                ? Stack(
+                    alignment: AlignmentDirectional.centerStart,
+                    fit: StackFit.passthrough,
+                    children: [
+                      // Keep the space needed by the loading label, including
+                      // when it wraps at large text scales.
+                      IgnorePointer(
+                        child: Opacity(
+                          opacity: 0,
+                          child: Text(_feedbackLoadingTitle, style: titleStyle),
+                        ),
+                      ),
+                      label,
+                    ],
+                  )
+                : label,
+          ),
+          if (onTap != null) ...[
+            const SizedBox(width: chevronGap),
+            Icon(
+              expanded ? LucideIcons.chevron_up : LucideIcons.chevron_down,
+              size: chevronSize,
+              color: preset.mutedTextColor,
+            ),
+          ] else if (feedback)
+            const SizedBox(width: chevronGap + chevronSize),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: onTap == null
+          ? row
+          : Semantics(
+              button: true,
+              expanded: expanded,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: onTap,
+                child: row,
+              ),
+            ),
+    );
+  }
+
+  Widget _unlistedIssues(int count) => Padding(
+    padding: const EdgeInsets.only(top: 4),
+    child: Text(
+      '还有 ${count - kAiReaderSheetMaxVisibleIssues} 处未列出',
+      style: TextStyle(color: widget.preset.mutedTextColor, fontSize: 12),
+    ),
+  );
 
   /// 本章的重复与冗余：本地判定，不请求模型。
   AiTextQualityReport _quality = const AiTextQualityReport.empty();
@@ -173,22 +468,76 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
   /// 上一章的正文：跨章重复只在报告里出现，不交给模型改写。
   List<String> _previousParagraphs = const [];
 
-  /// 上一章正文的内容指纹，用来判断本地报告是否需要重算。
-  String _previousFingerprint = '';
+  int _previousTextLength = 0;
 
   /// 仅在正文或上一章变化时重算本地报告，避免每次 controller 通知
   /// 都重跑全量质检（含 O(n²) 重复分析）。
-  void _ensureAnalysis() {
+  void _ensureAnalysis({bool deferQuality = false}) {
     _ensurePunctuation();
     if (_previousPending) return;
-    final key =
-        '${_view.snapshot.canonicalHash}|$_previousFingerprint|${_previousParagraphs.length}';
+    // The previous chapter is loaded only once for this panel.
+    final key = _view.snapshot.canonicalHash;
     if (_analysisKey == key) return;
     _analysisKey = key;
-    _quality = analyzeAiTextQuality(
-      _view.snapshot.paragraphs,
-      previousParagraphs: _previousParagraphs,
+    _qualityAnalysis?.cancel();
+    final paragraphs = _view.snapshot.paragraphs;
+    final previous = _previousParagraphs;
+    // Long chapters can require a quadratic number of sentence comparisons.
+    // Keep this work off the UI isolate on native platforms.
+    if (paragraphs.length + previous.length >= 240 ||
+        _view.snapshot.sourceUtf16Length + _previousTextLength >= 12000) {
+      _readyQuality = null;
+      unawaited(_analyzeLongChapter(key, paragraphs, previous));
+      return;
+    }
+    final quality = analyzeAiTextQuality(
+      paragraphs,
+      previousParagraphs: previous,
     );
+    if (deferQuality || _readyQuality != null) {
+      _readyQuality = quality;
+    } else {
+      _quality = quality;
+    }
+  }
+
+  Future<void> _analyzeLongChapter(
+    String key,
+    List<String> paragraphs,
+    List<String> previous,
+  ) async {
+    final cancellation = _qualityAnalysis = ReaderSearchCancellation();
+    final current = _limitQualityInput(paragraphs);
+    final prior = _limitQualityInput(previous);
+    final partial =
+        current.length != paragraphs.length || prior.length != previous.length;
+    try {
+      final quality = await runReaderSearchBounded<AiTextQualityReport>(
+        _analyzeReport,
+        (current, prior),
+        deadline: const Duration(seconds: 3),
+        cancellation: cancellation,
+      );
+      if (mounted && _analysisKey == key) {
+        setState(() {
+          _readyQuality = quality;
+          _readyQualityNotice = partial ? '章节过长，重复与冗余报告仅分析了部分正文。' : null;
+        });
+      }
+    } catch (error, stack) {
+      if (!mounted || cancellation.cancelled || _analysisKey != key) return;
+      setState(() {
+        _readyQuality = const AiTextQualityReport.empty();
+        _readyQualityNotice = error is TimeoutException
+            ? '章节过长，重复与冗余分析已超时。'
+            : '暂时无法分析重复与冗余。';
+      });
+      if (error is! TimeoutException) {
+        FlutterError.reportError(
+          FlutterErrorDetails(exception: error, stack: stack),
+        );
+      }
+    }
   }
 
   void _ensurePunctuation() {
@@ -227,6 +576,7 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
   void initState() {
     super.initState();
     _previousPending = widget.previousParagraphsLoader != null;
+    _hintsLoading = widget.commentHintsLoader != null;
     _progressNotifier = widget.controller.progressFor(
       widget.bookId,
       widget.chapterId,
@@ -234,11 +584,17 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
     _progress = _progressNotifier.value;
     widget.controller.addListener(_onChanged);
     _progressNotifier.addListener(_onProgress);
+    widget.displayModePending?.addListener(_onDisplayModePendingChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // 首次本地分析延后到面板首帧之后，避免打开面板时同步卡顿。
       setState(_ensureAnalysis);
       unawaited(_loadExtras());
+      if (_modePending ||
+          widget.previewActive ||
+          (_view.mode != AiDisplayMode.aiOptimized && _view.hasCache)) {
+        unawaited(_onChanged(force: true));
+      }
     });
   }
 
@@ -249,11 +605,7 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
   Future<void> _loadExtras() async {
     final previousLoader = widget.previousParagraphsLoader;
     final hintsLoader = widget.commentHintsLoader;
-    if (hintsLoader != null && mounted) {
-      setState(() => _hintsLoading = true);
-    }
-    // 上一章正文与读者反馈互不依赖，各自完成后立即更新，避免慢的评论请求
-    // 拖住跨章重复分析，也避免两段等待串行叠加。
+    // 独立加载上一章正文和读者反馈，避免慢的评论请求拖住跨章重复分析。
     if (previousLoader == null) {
       _previousPending = false;
     } else {
@@ -267,11 +619,13 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
           if (!mounted) return;
           setState(() {
             _previousPending = false;
-            if (previous.isNotEmpty) {
-              _previousParagraphs = previous;
-              _previousFingerprint = aiIntegrityHash(previous.join('\n'));
-            }
-            _ensureAnalysis();
+            _previousParagraphs = previous;
+            _previousTextLength = previous.fold(
+              0,
+              (size, text) => size + text.length,
+            );
+            // Compute on arrival; the next build only publishes the result.
+            _ensureAnalysis(deferQuality: true);
           });
         }),
       );
@@ -283,16 +637,70 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
           onError: (Object _, StackTrace _) => const <AiCommentHint>[],
         );
     if (!mounted) return;
-    setState(() {
+    setState(() => _readyHints = hints);
+  }
+
+  void _applyReadyReports() {
+    final quality = _readyQuality;
+    // Both result states reserve the loading label's height and can update
+    // in place even while the user is holding a scroll gesture.
+    if (_readyHints case final hints?) {
       _hints = hints;
       _hintsLoading = false;
-    });
+      _readyHints = null;
+    }
+    final cached = _readyCachedReport;
+    if (quality == null && cached == null) return;
+    final context = _reportEndKey.currentContext;
+    final position = context == null ? null : Scrollable.of(context).position;
+    final scrolling = position?.isScrollingNotifier;
+    if (scrolling != null && scrolling.value) {
+      if (_cancelReportUpdateWait != null) return;
+      // Publish the ready reports together after scrolling settles so that
+      // replacing a loading row cannot shift the active scroll target either.
+      void onScrollChanged() {
+        if (scrolling.value) return;
+        _cancelReportUpdateWait?.call();
+        // A scroll can end during layout; update the widget outside layout.
+        scheduleMicrotask(() {
+          if (mounted &&
+              (_readyQuality != null || _readyCachedReport != null)) {
+            setState(() {});
+          }
+        });
+      }
+
+      scrolling.addListener(onScrollChanged);
+      _cancelReportUpdateWait = () {
+        scrolling.removeListener(onScrollChanged);
+        _cancelReportUpdateWait = null;
+      };
+      return;
+    }
+
+    _cancelReportUpdateWait?.call();
+    if (position != null) {
+      _captureReportUpdateAnchor(position);
+    }
+    if (quality != null) {
+      _quality = quality;
+      _qualityNotice = _readyQualityNotice;
+      _readyQuality = null;
+    }
+    if (cached != null) {
+      _view = cached.view;
+      _cachedReport = cached.report;
+      _readyCachedReport = null;
+    }
   }
 
   @override
   void dispose() {
+    _qualityAnalysis?.cancel();
+    _cancelReportUpdateWait?.call();
     widget.controller.removeListener(_onChanged);
     _progressNotifier.removeListener(_onProgress);
+    widget.displayModePending?.removeListener(_onDisplayModePendingChanged);
     super.dispose();
   }
 
@@ -310,28 +718,81 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
     showAiTopToast(context, notice);
   }
 
-  Future<void> _onChanged() async {
+  void _onDisplayModePendingChanged() => setState(() {});
+
+  Future<void> _onChanged({bool force = false}) async {
     if (!mounted) return;
-    if (widget.controller.statusFor(widget.bookId, widget.chapterId).running) {
+    if (!force &&
+        widget.controller.statusFor(widget.bookId, widget.chapterId).running) {
       setState(() {});
       return;
     }
-    if (_stopping) _stopping = false;
+    if (!_running) _stopping = false;
+    final generation = widget.controller.displayGenerationFor(
+      widget.bookId,
+      _view.snapshot.canonicalHash,
+    );
+    final status = widget.controller.statusFor(widget.bookId, widget.chapterId);
+    final reportStatus = (
+      status.running,
+      status.success,
+      status.error,
+      status.state,
+    );
+    if (!force &&
+        generation == _reportGeneration &&
+        reportStatus == _reportStatus) {
+      setState(() {});
+      return;
+    }
+    _reportGeneration = generation;
+    _reportStatus = reportStatus;
+    final request = ++_viewRequest;
+    _readyCachedReport = null;
     final view = await widget.controller.viewFor(
       bookId: widget.bookId,
       chapterId: widget.chapterId,
       chapterTitle: widget.chapterTitle,
       content: _view.composition.replacement.source,
       customSnapshot: _customSnapshot(),
-      temporaryOriginal: _temporaryOriginal,
+      displayModeOverride: _displayModeOverride,
       replacementEngine: widget.replacementEngine,
       replacementContext: widget.replacementContext,
+      recordStatus: false,
     );
-    if (!mounted) return;
+    if (!mounted || request != _viewRequest) return;
+    final report = view.mode == AiDisplayMode.aiOptimized || !view.hasCache
+        ? view.composition
+        : await widget.controller.cachedReportFor(
+            view: view,
+            chapterTitle: widget.chapterTitle,
+            customSnapshot: _customSnapshot(),
+            replacementEngine: widget.replacementEngine,
+            replacementContext: widget.replacementContext,
+          );
+    if (!mounted || request != _viewRequest) return;
     setState(() {
-      _view = view;
-      _ensureAnalysis();
+      _readyCachedReport = (view: view, report: report);
     });
+  }
+
+  Future<void> _changeMode(AiDisplayMode mode) async {
+    if (_busy || _changingMode || mode == _selectedMode) return;
+    setState(() {
+      _displayModeOverride = mode;
+      _viewRequest++;
+      _readyCachedReport = null;
+      _changingMode = true;
+    });
+    try {
+      await widget.onModeChanged(mode);
+      await _onChanged(force: true);
+    } catch (error) {
+      if (!mounted) return;
+      showAiTopToast(context, '切换正文显示失败：$error');
+    } finally {
+      if (mounted) setState(() => _changingMode = false);
+    }
   }
 
   TextReplacementSnapshot _customSnapshot() {
@@ -453,9 +914,18 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
 
   @override
   Widget build(BuildContext context) {
+    _applyReadyReports();
     final preset = widget.preset;
-    final formal = _view.composition.formal;
-    final spans = _view.composition.applied?.spans ?? const <AiEditSpan>[];
+    final snapshot = _view.snapshot;
+    final report = _cachedReport ?? _view.composition;
+    final formal = report.formal;
+    final spans = report.applied?.spans ?? const <AiEditSpan>[];
+    final showsAi = _selectedMode == AiDisplayMode.aiOptimized;
+    final appliedStatus = _modePending || _view.mode != _selectedMode
+        ? '正文等待更新'
+        : showsAi
+        ? '${spans.length} 处生效'
+        : '当前显示模式不应用 AI 修改';
     final bottom = MediaQuery.paddingOf(context).bottom;
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -467,9 +937,8 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
         child: SafeArea(
           top: false,
           minimum: EdgeInsets.fromLTRB(16, 12, 16, 12 + bottom),
-          child: ListView(
-            shrinkWrap: true,
-            children: [
+          child: _reportList(
+            controls: [
               Row(
                 children: [
                   Icon(
@@ -489,6 +958,7 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
                     ),
                   ),
                   IconButton(
+                    key: _closeButtonKey,
                     tooltip: '关闭',
                     onPressed: () => Navigator.pop(context),
                     icon: Icon(LucideIcons.x, color: preset.mutedTextColor),
@@ -496,55 +966,49 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
                 ],
               ),
               Text(
-                _temporaryOriginal ? '显示原文，AI 修改已临时隐藏' : _statusText(),
+                _statusText(),
                 style: TextStyle(color: preset.mutedTextColor, fontSize: 12.5),
               ),
-              if (formal != null && formal.edits.isNotEmpty) ...[
+              if (formal != null &&
+                  formal.edits.isNotEmpty &&
+                  (showsAi || _cachedReport != null)) ...[
                 const SizedBox(height: 6),
                 Text(
-                  '${_view.composition.skippedByProtection} 处锁定'
-                  '，${_view.composition.applied?.spans.length ?? 0} 处生效'
-                  '${_view.composition.guardDroppedEdits.isNotEmpty ? '，${_view.composition.guardDroppedEdits.length} 处未通过校验' : ''}',
+                  '${report.skippedByProtection} 处锁定，$appliedStatus'
+                  '${report.guardDroppedEdits.isNotEmpty ? '，${report.guardDroppedEdits.length} 处未通过校验' : ''}',
                   style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
                 ),
               ],
               const SizedBox(height: 14),
+              Text(
+                '本次阅读显示',
+                style: TextStyle(color: preset.textColor, fontSize: 13),
+              ),
+              const SizedBox(height: 4),
               _ModeRow(
-                mode: _temporaryOriginal ? AiDisplayMode.original : _view.mode,
+                mode: _selectedMode,
                 preset: preset,
-                enabled: !_busy,
-                onChanged: (mode) async {
-                  setState(() => _busy = true);
-                  try {
-                    await widget.onModeChanged(mode);
-                    if (mounted) setState(() => _temporaryOriginal = false);
-                  } finally {
-                    if (mounted) setState(() => _busy = false);
-                  }
-                },
+                enabled: !_busy && !_changingMode,
+                aiEnabled: _view.aiEnabled,
+                onChanged: _changeMode,
               ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  '本次看原文',
-                  style: TextStyle(color: preset.textColor, fontSize: 13),
+              const SizedBox(height: 4),
+              Text(switch (_selectedMode) {
+                AiDisplayMode.original => '不应用 AI 修改或自定义替换',
+                AiDisplayMode.customOnly => '只应用你设置的替换规则',
+                AiDisplayMode.aiOptimized => '应用 AI 修改和自定义替换',
+              }, style: TextStyle(color: preset.mutedTextColor, fontSize: 12)),
+              if (_modePending)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    '等待正文更新；如果正在朗读，请先暂停朗读。',
+                    style: TextStyle(
+                      color: preset.mutedTextColor,
+                      fontSize: 12,
+                    ),
+                  ),
                 ),
-                value: _temporaryOriginal,
-                onChanged: _busy
-                    ? null
-                    : (value) async {
-                        setState(() {
-                          _temporaryOriginal = value;
-                          _busy = true;
-                        });
-                        try {
-                          await widget.onTemporaryOriginalChanged(value);
-                        } finally {
-                          if (mounted) setState(() => _busy = false);
-                        }
-                      },
-              ),
               const SizedBox(height: 6),
               Builder(
                 builder: (context) {
@@ -593,7 +1057,11 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
                         children: [
                           Expanded(
                             child: FilledButton.icon(
-                              onPressed: _busy || _running || !canRequest
+                              onPressed:
+                                  _busy ||
+                                      _changingMode ||
+                                      _running ||
+                                      !canRequest
                                   ? null
                                   : () => _refresh(force: formal != null),
                               icon: _busy || _running
@@ -654,147 +1122,122 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
                   label: const Text('本书 AI 设置'),
                 ),
               ),
-              if (spans.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                InkWell(
-                  onTap: () => setState(() => _showEdits = !_showEdits),
-                  borderRadius: BorderRadius.circular(10),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '查看修改（${spans.length}）',
-                            style: TextStyle(
-                              color: preset.textColor,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          _showEdits
-                              ? LucideIcons.chevron_up
-                              : LucideIcons.chevron_down,
-                          size: 17,
-                          color: preset.mutedTextColor,
-                        ),
-                      ],
-                    ),
-                  ),
+              if (spans.isNotEmpty)
+                ..._reportSection(
+                  _ReportSection.edits,
+                  '查看修改（${spans.length}）',
+                  () => [
+                    for (final span in spans)
+                      _EditTile(
+                        span: span,
+                        preset: preset,
+                        onTap: () {
+                          Navigator.pop(context);
+                          widget.onOpenEdit(span, snapshot);
+                        },
+                      ),
+                  ],
                 ),
-                if (_showEdits)
-                  for (final span in spans)
-                    _EditTile(
-                      span: span,
-                      preset: preset,
-                      onTap: () {
-                        Navigator.pop(context);
-                        widget.onOpenEdit(span);
-                      },
-                    ),
-              ],
-              if (!_quality.isEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
+            ],
+            quality: [
+              if (_qualityNotice case final notice?)
+                Text(notice, style: TextStyle(color: preset.mutedTextColor)),
+              if (!_quality.isEmpty)
+                ..._reportSection(
+                  _ReportSection.quality,
                   '重复与冗余（${_quality.issues.length}）',
-                  style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
-                ),
-                const SizedBox(height: 6),
-                for (final issue in _quality.issues.take(
-                  kAiReaderSheetMaxVisibleIssues,
-                ))
-                  _QualityTile(
-                    issue: issue,
-                    preset: preset,
-                    onTap: () {
-                      Navigator.pop(context);
-                      widget.onOpenQualityIssue(issue);
-                    },
-                  ),
-                if (_quality.issues.length > kAiReaderSheetMaxVisibleIssues)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      '还有 ${_quality.issues.length - kAiReaderSheetMaxVisibleIssues} 处未列出',
-                      style: TextStyle(
-                        color: preset.mutedTextColor,
-                        fontSize: 12,
+                  () => [
+                    for (final issue in _quality.issues.take(
+                      kAiReaderSheetMaxVisibleIssues,
+                    ))
+                      _QualityTile(
+                        issue: issue,
+                        preset: preset,
+                        onTap: () {
+                          Navigator.pop(context);
+                          widget.onOpenQualityIssue(issue);
+                        },
                       ),
-                    ),
-                  ),
-              ],
-              if (!_punctuation.isEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
+                    if (_quality.issues.length > kAiReaderSheetMaxVisibleIssues)
+                      _unlistedIssues(_quality.issues.length),
+                  ],
+                ),
+            ],
+            punctuation: [
+              if (!_punctuation.isEmpty)
+                ..._reportSection(
+                  _ReportSection.punctuation,
                   '标点与符号（${_punctuation.issues.length}）',
-                  style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
-                ),
-                const SizedBox(height: 6),
-                for (final issue in _punctuation.issues.take(
-                  kAiReaderSheetMaxVisibleIssues,
-                ))
-                  _PunctuationTile(
-                    issue: issue,
-                    preset: preset,
-                    onTap: () {
-                      Navigator.pop(context);
-                      widget.onOpenPunctuationIssue(issue);
-                    },
-                  ),
-                if (_punctuation.issues.length > kAiReaderSheetMaxVisibleIssues)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      '还有 ${_punctuation.issues.length - kAiReaderSheetMaxVisibleIssues} 处未列出',
-                      style: TextStyle(
-                        color: preset.mutedTextColor,
-                        fontSize: 12,
+                  () => [
+                    for (final issue in _punctuation.issues.take(
+                      kAiReaderSheetMaxVisibleIssues,
+                    ))
+                      _PunctuationTile(
+                        issue: issue,
+                        preset: preset,
+                        onTap: () {
+                          Navigator.pop(context);
+                          widget.onOpenPunctuationIssue(issue);
+                        },
                       ),
-                    ),
-                  ),
-              ],
-              if (_hints.isNotEmpty || _hintsLoading) ...[
-                const SizedBox(height: 12),
-                Text(
-                  _hintsLoading ? '读者反馈（读取中…）' : '读者反馈（${_hints.length}）',
-                  style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
+                    if (_punctuation.issues.length >
+                        kAiReaderSheetMaxVisibleIssues)
+                      _unlistedIssues(_punctuation.issues.length),
+                  ],
                 ),
-                const SizedBox(height: 6),
-                for (final hint in _hints)
-                  _CommentHintTile(
-                    hint: hint,
-                    preset: preset,
-                    saved: _savedHints.contains(_hintKey(hint)),
-                    onTap: () {
-                      Navigator.pop(context);
-                      widget.onOpenCommentHint?.call(hint);
-                    },
-                    onSave: widget.onSaveCommentHint == null
-                        ? null
-                        : () => _saveHint(hint),
-                  ),
-              ],
-              if (_view.composition.blockedEdits.isNotEmpty) ...[
+            ],
+            hints: [
+              if (_hintsLoading)
+                _sectionHeader(_feedbackLoadingTitle, feedback: true)
+              else if (_hints.isNotEmpty)
+                ..._reportSection(
+                  _ReportSection.hints,
+                  '读者反馈（${_hints.length}）',
+                  () => [
+                    for (final hint in _hints)
+                      _CommentHintTile(
+                        hint: hint,
+                        preset: preset,
+                        saved: _savedHints.contains(_hintKey(hint)),
+                        onTap: () {
+                          Navigator.pop(context);
+                          widget.onOpenCommentHint?.call(hint);
+                        },
+                        onSave: widget.onSaveCommentHint == null
+                            ? null
+                            : () => _saveHint(hint),
+                      ),
+                  ],
+                )
+              else if (widget.commentHintsLoader != null)
+                _sectionHeader(_feedbackUnavailableTitle, feedback: true),
+            ],
+            blocked: [
+              if (report.blockedEdits.isNotEmpty)
+                ..._reportSection(
+                  _ReportSection.blocked,
+                  '被保护拦截（${report.blockedEdits.length}）',
+                  () => [
+                    for (final blocked in report.blockedEdits)
+                      _BlockedTile(
+                        blocked: blocked,
+                        preset: preset,
+                        previewUnavailableMessage: showsAi
+                            ? '正文更新后可预览'
+                            : '切换到「AI 校对＋替换」后可预览',
+                        onPreview: showsAi && !_modePending
+                            ? () {
+                                Navigator.pop(context);
+                                widget.onPreviewBlocked(blocked, snapshot);
+                              }
+                            : null,
+                      ),
+                  ],
+                ),
+              if (report.guardDroppedEdits.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
-                  '被保护拦截（${_view.composition.blockedEdits.length}）',
-                  style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
-                ),
-                for (final blocked in _view.composition.blockedEdits)
-                  _BlockedTile(
-                    blocked: blocked,
-                    preset: preset,
-                    onPreview: () {
-                      Navigator.pop(context);
-                      widget.onPreviewBlocked(blocked);
-                    },
-                  ),
-              ],
-              if (_view.composition.guardDroppedEdits.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(
-                  '${_view.composition.guardDroppedEdits.length} 处修改未通过校验，已保留原文',
+                  '${report.guardDroppedEdits.length} 处修改未通过校验，已保留原文',
                   key: const ValueKey('ai_guard_dropped_notice'),
                   style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
                 ),
@@ -816,6 +1259,73 @@ class _AiReaderSheetState extends State<_AiReaderSheet> {
       ),
     );
   }
+
+  Widget _reportList({
+    required List<Widget> controls,
+    required List<Widget> quality,
+    required List<Widget> punctuation,
+    required List<Widget> hints,
+    required List<Widget> blocked,
+  }) {
+    final reports = [
+      (key: null, children: controls),
+      (key: _laterReportKeys[_ReportSection.quality], children: quality),
+      (
+        key: _laterReportKeys[_ReportSection.punctuation],
+        children: punctuation,
+      ),
+      (key: _laterReportKeys[_ReportSection.hints], children: hints),
+      (key: _laterReportKeys[_ReportSection.blocked], children: blocked),
+    ];
+    var semanticChildCount = 0;
+    final slivers = <Widget>[];
+    for (final (:key, :children) in reports) {
+      slivers.add(
+        SliverList(
+          key: key,
+          delegate: SliverChildListDelegate(
+            children,
+            semanticIndexOffset: semanticChildCount,
+          ),
+        ),
+      );
+      semanticChildCount += children.length;
+    }
+    // Run the correction after the preceding slivers have measured this frame,
+    // but before the viewport paints. The marker adds no height or semantics.
+    slivers.add(
+      ReaderScrollAnchor(
+        key: _reportEndKey,
+        takeCorrection: _takeReportUpdateCorrection,
+        hasPendingCorrection: _reportUpdateAnchor != null,
+        sliver: const SliverToBoxAdapter(),
+      ),
+    );
+    return CustomScrollView(
+      shrinkWrap: true,
+      semanticChildCount: semanticChildCount,
+      slivers: [SliverSafeArea(sliver: SliverMainAxisGroup(slivers: slivers))],
+    );
+  }
+}
+
+AiTextQualityReport _analyzeReport(Object? input) {
+  final (current, previous) = input as (List<String>, List<String>);
+  return analyzeAiTextQuality(current, previousParagraphs: previous);
+}
+
+List<String> _limitQualityInput(List<String> paragraphs) {
+  const maxParagraphs = 1200;
+  var remaining = 48000;
+  final bounded = <String>[];
+  for (final paragraph in paragraphs.take(maxParagraphs)) {
+    // Keep complete paragraphs so truncated sentences cannot become matches.
+    if (paragraph.length > remaining) break;
+    bounded.add(paragraph);
+    remaining -= paragraph.length + 1;
+    if (remaining <= 0) break;
+  }
+  return bounded;
 }
 
 class _ModeRow extends StatelessWidget {
@@ -823,21 +1333,18 @@ class _ModeRow extends StatelessWidget {
     required this.mode,
     required this.preset,
     required this.enabled,
+    required this.aiEnabled,
     required this.onChanged,
   });
 
   final AiDisplayMode mode;
   final ReaderThemePreset preset;
   final bool enabled;
+  final bool aiEnabled;
   final ValueChanged<AiDisplayMode> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    const labels = {
-      AiDisplayMode.original: '原文',
-      AiDisplayMode.customOnly: '仅自定义',
-      AiDisplayMode.aiOptimized: 'AI 优化',
-    };
     return Container(
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
@@ -850,34 +1357,52 @@ class _ModeRow extends StatelessWidget {
         children: [
           for (final item in AiDisplayMode.values)
             Expanded(
-              child: GestureDetector(
-                onTap: enabled ? () => onChanged(item) : null,
-                behavior: HitTestBehavior.opaque,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 9),
-                  decoration: BoxDecoration(
-                    color: mode == item
-                        ? preset.panelColor
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: mode == item
-                          ? preset.mutedTextColor.withValues(alpha: 0.25)
-                          : Colors.transparent,
-                      width: 0.6,
+              child: Semantics(
+                key: ValueKey('ai_reader_mode_${item.name}'),
+                button: true,
+                selected: mode == item,
+                enabled:
+                    enabled && (item != AiDisplayMode.aiOptimized || aiEnabled),
+                child: InkWell(
+                  onTap:
+                      enabled &&
+                          (item != AiDisplayMode.aiOptimized || aiEnabled)
+                      ? () => onChanged(item)
+                      : null,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 8,
+                      horizontal: 3,
                     ),
-                  ),
-                  child: Text(
-                    labels[item]!,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
+                    decoration: BoxDecoration(
                       color: mode == item
-                          ? preset.textColor
-                          : preset.mutedTextColor,
-                      fontSize: 12.5,
-                      fontWeight: mode == item
-                          ? FontWeight.w600
-                          : FontWeight.w500,
+                          ? preset.panelColor
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: mode == item
+                            ? preset.mutedTextColor.withValues(alpha: 0.25)
+                            : Colors.transparent,
+                        width: 0.6,
+                      ),
+                    ),
+                    child: Text(
+                      aiDisplayModeLabel(item),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: mode == item
+                            ? preset.textColor
+                            : item == AiDisplayMode.aiOptimized && !aiEnabled
+                            ? preset.mutedTextColor.withValues(alpha: 0.55)
+                            : preset.mutedTextColor,
+                        fontSize: 12.5,
+                        fontWeight: mode == item
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
                     ),
                   ),
                 ),
@@ -1238,11 +1763,13 @@ class _BlockedTile extends StatelessWidget {
     required this.blocked,
     required this.preset,
     required this.onPreview,
+    required this.previewUnavailableMessage,
   });
 
   final AiBlockedEdit blocked;
   final ReaderThemePreset preset;
-  final VoidCallback onPreview;
+  final VoidCallback? onPreview;
+  final String previewUnavailableMessage;
 
   @override
   Widget build(BuildContext context) {
@@ -1286,6 +1813,11 @@ class _BlockedTile extends StatelessWidget {
               ),
             ],
           ),
+          if (onPreview == null)
+            Text(
+              previewUnavailableMessage,
+              style: TextStyle(color: preset.mutedTextColor, fontSize: 11.5),
+            ),
           Text(
             '原文：${span.original}',
             style: TextStyle(

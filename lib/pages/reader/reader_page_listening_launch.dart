@@ -161,6 +161,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       final content = _chapterContent;
       final offset = _ttsOffsetForParagraph(textId);
       final bookContext = _replacementContext;
+      final displayModeOverride = _aiDisplayModeOverride;
       // Capture data and source references before awaiting; the app session
       // never calls this State's cache/prefetch methods after the page leaves.
       final book = SystemTtsBook(
@@ -187,7 +188,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
             chapterTitle: target.title,
             content: content,
             customSnapshot: effectiveSnapshot,
-            temporaryOriginal: _aiTemporaryOriginal,
+            displayModeOverride: displayModeOverride,
             replacementContext: bookContext,
             replacementTarget: TextReplacementTarget.tts,
             recordStatus: false,

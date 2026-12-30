@@ -153,7 +153,13 @@ extension _ReaderPageProgress on _ReaderPageState {
         !initialRestore &&
         _chapterLayout?.spec == spec;
     final stablePreviewOffset = _settingsPreviewSourceOffset;
-    final restored = stablePreviewOffset != null
+    final aiPreviewOffset = _takeAiPreviewDisplayOffset(layout);
+    final restored = aiPreviewOffset != null
+        ? (
+            textOffset: aiPreviewOffset,
+            scroll: layout.scrollForTextOffset(aiPreviewOffset),
+          )
+        : stablePreviewOffset != null
         ? (
             textOffset: layout.displayOffsetForSource(stablePreviewOffset),
             scroll: layout.scrollForTextOffset(
@@ -205,7 +211,7 @@ extension _ReaderPageProgress on _ReaderPageState {
         return;
       }
       if (_nativeEpub) return;
-      if (!_paged && !joinedAnchor) {
+      if (!_paged && (!joinedAnchor || aiPreviewOffset != null)) {
         if (!_scrollController.hasClients) return;
         final source = layout!.sourceOffsetForDisplay(_textOffset);
         _jumpScroll(restored.scroll);
@@ -641,7 +647,10 @@ extension _ReaderPageProgress on _ReaderPageState {
     if (!effective.enabled || !effective.prefetchEnabled) return;
     // Turning AI display off is also a signal to stop spending on chapters
     // the reader may never display in optimized mode.
-    if (effective.displayMode != AiDisplayMode.aiOptimized) return;
+    if ((_aiDisplayModeOverride ?? effective.displayMode) !=
+        AiDisplayMode.aiOptimized) {
+      return;
+    }
     final progress = _paged
         ? ((_readerPageCount ?? 1) > 1
               ? _pageIndex / ((_readerPageCount ?? 1) - 1)
@@ -659,7 +668,8 @@ extension _ReaderPageProgress on _ReaderPageState {
       if (index >= _chapters.length) break;
       final next = _chapters[index];
       final key = '${widget.bookId}\u0000${next.itemId}';
-      if (!_aiPrefetchScheduled.add(key)) continue;
+      if (_aiPrefetchScheduled.containsKey(key)) continue;
+      final cancellation = _aiPrefetchScheduled[key] = Completer<void>();
       unawaited(
         _prefetchOne(
           key: key,
@@ -667,9 +677,17 @@ extension _ReaderPageProgress on _ReaderPageState {
           orderRevision: _chapterOrderRevision,
           chapter: next,
           progress: progress,
+          cancellation: cancellation,
         ),
       );
     }
+  }
+
+  void _cancelReaderAiPrefetch() {
+    for (final cancellation in _aiPrefetchScheduled.values) {
+      cancellation.complete();
+    }
+    _aiPrefetchScheduled.clear();
   }
 
   Future<void> _prefetchOne({
@@ -678,6 +696,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     required int orderRevision,
     required Chapter chapter,
     required double progress,
+    required Completer<void> cancellation,
   }) async {
     final controller = AiReadingController.instance;
     final statusGeneration = controller.chapterStatusGeneration(
@@ -687,6 +706,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     try {
       final loaded = await _chapterText(chapter);
       if (!mounted ||
+          cancellation.isCompleted ||
           _index != sourceIndex ||
           !_routeCurrent ||
           _changingChapter ||
@@ -703,6 +723,8 @@ extension _ReaderPageProgress on _ReaderPageState {
         nextContent: content,
         nextChapterVersion: chapter.version,
         chapterProgress: progress,
+        displayModeOverride: _aiDisplayModeOverride,
+        cancelTrigger: cancellation.future,
         statusGeneration: statusGeneration,
         commentsLoader: () => _chapterReaderComments(
           itemId: chapter.itemId,
@@ -714,7 +736,9 @@ extension _ReaderPageProgress on _ReaderPageState {
     } catch (_) {
       // Prefetch is opportunistic; reading stays on the current chapter.
     } finally {
-      _aiPrefetchScheduled.remove(key);
+      if (identical(_aiPrefetchScheduled[key], cancellation)) {
+        _aiPrefetchScheduled.remove(key);
+      }
     }
   }
 

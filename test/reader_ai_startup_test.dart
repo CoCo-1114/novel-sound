@@ -1,25 +1,18 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/pages/reader_page.dart';
-import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/ai_reading/ai_controller.dart';
-import 'package:fqapp/services/ai_reading/ai_models.dart';
-import 'package:fqapp/services/ai_reading/ai_settings.dart';
-import 'package:fqapp/services/ai_reading/ai_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
-import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/fakes.dart';
+import 'support/reader_ai_fixture.dart';
 
-const _original = '甲舟停在岸边。';
-const _corrected = '甲舟停在河边。';
 const _openBook = 'local:ai-already-open';
 const _loadingBook = 'local:ai-still-loading';
 
@@ -27,7 +20,9 @@ void main() {
   testWidgets('AI 存储就绪后，已打开和正在合成的章节均显示缓存校对', (tester) async {
     setSingleChapterPrefs({'reader_page_mode': 'paged'});
     await prepareReaderPortTestConfiguration(tester);
-    await completeReaderIo(tester, _seedCorrections);
+    await completeReaderIo(tester, () async {
+      await seedReaderAiCorrections(const [_openBook, _loadingBook]);
+    });
     final controller = AiReadingController.instance;
     expect(controller.isReady, isFalse);
     final delayed = _DelayedEngine();
@@ -37,10 +32,12 @@ void main() {
         key: ValueKey(bookId),
         bookId: bookId,
         title: '本地书',
-        chapters: [Chapter(itemId: 'a', title: '甲章', volumeName: '')],
+        chapters: [
+          Chapter(itemId: 'a', title: readerAiChapterTitle, volumeName: ''),
+        ],
         startIndex: 0,
         localOnly: true,
-        chapterLoader: (_) async => _original,
+        chapterLoader: (_) async => readerAiOriginal,
         readerStore: MemoryReaderStore(),
         chapterCache: MemoryChapterCache(),
         replacementEngine: engine,
@@ -72,55 +69,17 @@ void main() {
     expect(delayed.started, isTrue);
     expect(pages, findsOneWidget);
     String body(ReaderPagedView page) => page.layout.blocks[1].text;
-    expect(body(tester.widget<ReaderPagedView>(pages)), _original);
+    expect(body(tester.widget<ReaderPagedView>(pages)), readerAiOriginal);
 
     await completeReaderIo(tester, controller.init);
     expect(controller.isReady, isTrue);
     delayed.release.complete();
     await pumpReaderAndSettle(tester);
     expect(tester.widgetList<ReaderPagedView>(pages).map(body), [
-      _corrected,
-      _corrected,
+      readerAiCorrected,
+      readerAiCorrected,
     ]);
   });
-}
-
-Future<void> _seedCorrections() async {
-  final snapshot = AiChapterSnapshotBuilder.fromContent(
-    ChapterContent.fromPlainText(_original, illustrationsChecked: true),
-    '甲章',
-  );
-  const edits = [
-    AiRawEdit(
-      original: _original,
-      replacement: _corrected,
-      category: '错别字',
-      reason: '修正',
-    ),
-  ];
-  final box = await Hive.openBox<dynamic>(AiStore.formalBoxName);
-  for (final id in [_openBook, _loadingBook]) {
-    await AiSettingsStore.instance.setBookOverride(id, 'enabled', true);
-    final entry = AiFormalCacheEntry(
-      bookId: id,
-      canonicalHash: snapshot.canonicalHash,
-      canonicalVersion: snapshot.canonicalVersion,
-      activeRunId: 'cached',
-      edits: edits,
-      status: 'success',
-      generation: 1,
-      updatedAt: DateTime.now(),
-      sourceUtf16Length: snapshot.sourceUtf16Length,
-      paragraphBoundaryFingerprint: snapshot.paragraphBoundaryFingerprint,
-      integrityHash: aiIntegrityHash(
-        jsonEncode(edits.map((e) => e.toJson()).toList()),
-      ),
-    );
-    await box.put(
-      AiStore.instance.formalKey(id, snapshot.canonicalHash),
-      entry.toJson(),
-    );
-  }
 }
 
 class _DelayedEngine extends TextReplacementEngine {

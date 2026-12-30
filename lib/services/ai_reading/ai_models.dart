@@ -229,6 +229,7 @@ enum AiProtectionPolicy {
 enum AiProtectionStatus {
   active,
   revoked,
+  invalidAnchor,
   superseded;
 
   static AiProtectionStatus parse(Object? value) => values.firstWhere(

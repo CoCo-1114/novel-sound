@@ -279,6 +279,8 @@ extension _ReaderPageEpub on _ReaderPageState {
           cached.docKey == docKey &&
           cached.chapter.layout.spec == layout.spec &&
           cached.chapter.sceneRevision == _readerSceneRevision &&
+          cached.chapter.aiView?.mode == _effectiveAiDisplayMode &&
+          (current || cached.chapter.aiView?.isPreview != true) &&
           (!current || identical(cached.chapter.layout, layout))) {
         return cached;
       }

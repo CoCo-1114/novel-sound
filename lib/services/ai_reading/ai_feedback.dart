@@ -273,12 +273,15 @@ class AiFeedbackService extends ChangeNotifier {
     final protection = _protectionFromExisting(feedback: updated, now: now);
 
     // Check the destination before touching the old aggregate.
-    final destination = await _store.aggregate(
+    final storedDestination = await _store.aggregate(
       bookId: feedback.bookId,
       chapterId: feedback.chapterId,
       canonicalVersion: snapshot.canonicalVersion,
       canonicalHash: snapshot.canonicalHash,
     );
+    final destination = storedDestination == null
+        ? null
+        : _revokeInvalidProtections(storedDestination, snapshot);
     if (protection != null && destination != null) {
       final overlap = destination.protections.where(
         (p) =>
@@ -324,24 +327,29 @@ class AiFeedbackService extends ChangeNotifier {
       chapterId: feedback.chapterId,
       canonicalVersion: snapshot.canonicalVersion,
       canonicalHash: snapshot.canonicalHash,
-      mutate: (current) => _aggregate(
-        current,
-        bookId: feedback.bookId,
-        chapterId: feedback.chapterId,
-        canonicalVersion: snapshot.canonicalVersion,
-        canonicalHash: snapshot.canonicalHash,
-        cases: [
-          for (final c in current?.cases ?? const <AiFeedbackCase>[])
-            if (c.feedbackId != feedback.feedbackId) c,
-          updated,
-        ],
-        protections: [
-          for (final p
-              in current?.protections ?? const <AiFeedbackProtection>[])
-            if (p.sourceFeedbackId != feedback.feedbackId) p,
-          ?protection,
-        ],
-      ),
+      mutate: (stored) {
+        final current = stored == null
+            ? null
+            : _revokeInvalidProtections(stored, snapshot);
+        return _aggregate(
+          current,
+          bookId: feedback.bookId,
+          chapterId: feedback.chapterId,
+          canonicalVersion: snapshot.canonicalVersion,
+          canonicalHash: snapshot.canonicalHash,
+          cases: [
+            for (final c in current?.cases ?? const <AiFeedbackCase>[])
+              if (c.feedbackId != feedback.feedbackId) c,
+            updated,
+          ],
+          protections: [
+            for (final p
+                in current?.protections ?? const <AiFeedbackProtection>[])
+              if (p.sourceFeedbackId != feedback.feedbackId) p,
+            ?protection,
+          ],
+        );
+      },
     );
     notifyListeners();
     return updated;
@@ -383,6 +391,15 @@ class AiFeedbackService extends ChangeNotifier {
   }) async {
     if (kind == AiFeedbackKind.missedChange) {
       throw const AiFeedbackConflict('漏改了必须从选区创建');
+    }
+    if (!_anchorFits(
+      snapshot,
+      span.sourceStart,
+      span.sourceEnd,
+      span.paragraphIndex,
+      span.original,
+    )) {
+      throw const AiFeedbackConflict('修改与原文不匹配，请重新打开 AI 校对');
     }
     final anchor = AiSourceAnchor(
       sourceStart: span.sourceStart,
@@ -823,6 +840,7 @@ class AiFeedbackService extends ChangeNotifier {
           for (final p
               in current?.protections ?? const <AiFeedbackProtection>[])
             if (p.sourceFeedbackId == feedback.feedbackId &&
+                p.status != AiProtectionStatus.invalidAnchor &&
                 (status == AiFeedbackStatus.archived ||
                     status == AiFeedbackStatus.superseded ||
                     status == AiFeedbackStatus.deleted))
@@ -835,7 +853,9 @@ class AiFeedbackService extends ChangeNotifier {
             (feedback.kind == AiFeedbackKind.good ||
                 feedback.kind == AiFeedbackKind.shouldNotChange) &&
             !protections.any(
-              (p) => p.sourceFeedbackId == feedback.feedbackId && p.isActive,
+              (p) =>
+                  p.sourceFeedbackId == feedback.feedbackId &&
+                  (p.isActive || p.status == AiProtectionStatus.invalidAnchor),
             )) {
           final updated = cases.firstWhere(
             (c) => c.feedbackId == feedback.feedbackId,
@@ -883,6 +903,15 @@ class AiFeedbackService extends ChangeNotifier {
       canonicalVersion: feedback.canonicalVersion,
       canonicalHash: feedback.canonicalHash,
       mutate: (current) {
+        if (enabled &&
+            (current?.protections.any(
+                  (p) =>
+                      p.sourceFeedbackId == feedback.feedbackId &&
+                      p.status == AiProtectionStatus.invalidAnchor,
+                ) ??
+                false)) {
+          throw const AiFeedbackConflict('原文已不匹配，请从正文重新建立保护');
+        }
         var cases = [
           for (final c in current?.cases ?? const <AiFeedbackCase>[])
             if (c.feedbackId == feedback.feedbackId)
@@ -997,10 +1026,76 @@ class AiFeedbackService extends ChangeNotifier {
       chapterId: chapterId,
       canonicalVersion: canonicalVersion,
       canonicalHash: canonicalHash,
-      mutate: mutate,
+      mutate: (current) => mutate(
+        current == null || snapshot == null
+            ? current
+            : _revokeInvalidProtections(current, snapshot),
+      ),
     );
     notifyListeners();
     return result;
+  }
+
+  static bool _anchorFits(
+    AiChapterSnapshot snapshot,
+    int start,
+    int end,
+    int paragraph,
+    String text,
+  ) {
+    return snapshot.paragraphIndexAt(start) == paragraph &&
+        end > start &&
+        end <= snapshot.paragraphEnd(paragraph) &&
+        snapshot.requestText.substring(start, end) == text;
+  }
+
+  static bool protectionFitsSnapshot(
+    AiFeedbackProtection protection,
+    AiChapterSnapshot snapshot,
+  ) => _anchorFits(
+    snapshot,
+    protection.sourceStart,
+    protection.sourceEnd,
+    protection.paragraphIndex,
+    protection.sourceText,
+  );
+
+  static AiFeedbackAggregate _revokeInvalidProtections(
+    AiFeedbackAggregate current,
+    AiChapterSnapshot snapshot,
+  ) {
+    final invalid = current.activeProtections
+        .where((p) => !protectionFitsSnapshot(p, snapshot))
+        .toSet();
+    if (invalid.isEmpty) return current;
+    final feedbackIds = invalid.map((p) => p.sourceFeedbackId).toSet();
+    final now = DateTime.now();
+    return AiFeedbackAggregate(
+      bookId: current.bookId,
+      chapterId: current.chapterId,
+      canonicalVersion: current.canonicalVersion,
+      canonicalHash: current.canonicalHash,
+      aggregateRevision: current.aggregateRevision,
+      updatedAt: now,
+      conflicts: current.conflicts,
+      cases: [
+        for (final feedback in current.cases)
+          if (feedbackIds.contains(feedback.feedbackId))
+            feedback.copyWith(protectionEnabled: false, updatedAt: now)
+          else
+            feedback,
+      ],
+      protections: [
+        for (final protection in current.protections)
+          if (invalid.contains(protection))
+            protection.copyWith(
+              status: AiProtectionStatus.invalidAnchor,
+              updatedAt: now,
+            )
+          else
+            protection,
+      ],
+    );
   }
 
   AiFeedbackProtection? _protectionFor({

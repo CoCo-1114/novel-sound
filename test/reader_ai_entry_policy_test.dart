@@ -292,14 +292,12 @@ Future<void> _expectDirectoryAndAi(
 }
 
 void _expectAiSheet(bool enabled) {
-  expect(find.widgetWithText(SwitchListTile, '本次看原文'), findsOneWidget);
+  expect(find.text('本次阅读显示'), findsOneWidget);
   expect(find.text(enabled ? '需要同意上传章节正文与读者评论' : 'AI 阅读优化已关闭'), findsOneWidget);
 }
 
 Future<void> _closeAiSheet(WidgetTester tester) async {
-  Navigator.of(
-    tester.element(find.widgetWithText(SwitchListTile, '本次看原文')),
-  ).pop();
+  Navigator.of(tester.element(find.text('本次阅读显示'))).pop();
   await pumpReaderAndSettle(tester);
 }
 
@@ -319,7 +317,7 @@ Future<void> _expectLoadingAiPrompt(WidgetTester tester) async {
   await tester.tap(entry);
   await _pumpLoading(tester);
   expect(find.text('本章还在加载，稍后再打开 AI 校对'), findsOneWidget);
-  expect(find.widgetWithText(SwitchListTile, '本次看原文'), findsNothing);
+  expect(find.text('本次阅读显示'), findsNothing);
 }
 
 Future<void> _openControls(WidgetTester tester, {bool loading = false}) async {

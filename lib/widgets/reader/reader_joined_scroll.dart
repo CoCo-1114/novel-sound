@@ -467,6 +467,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
           }
           final unchanged =
               fresh.displayRevision == current.displayRevision &&
+              fresh.aiView?.isPreview == current.aiView?.isPreview &&
               fresh.sceneRevision == current.sceneRevision &&
               identical(fresh.ideas, current.ideas) &&
               !_joinedRulesDiffer(fresh.layout, current.layout) &&

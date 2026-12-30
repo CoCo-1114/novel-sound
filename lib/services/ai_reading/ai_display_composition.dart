@@ -17,14 +17,12 @@ class AiCompositionConfig {
   const AiCompositionConfig({
     required this.aiRequestEnabled,
     required this.displayMode,
-    this.temporaryOriginal = false,
     this.previewSourceStart,
     this.previewSourceEnd,
   });
 
   final bool aiRequestEnabled;
   final AiDisplayMode displayMode;
-  final bool temporaryOriginal;
   final int? previewSourceStart;
   final int? previewSourceEnd;
 
@@ -35,7 +33,6 @@ class AiCompositionConfig {
       previewSourceStart! < end;
 
   AiDisplayMode get effectiveMode {
-    if (temporaryOriginal) return AiDisplayMode.original;
     if (displayMode == AiDisplayMode.original) return AiDisplayMode.original;
     // Turning AI off must hide the AI layer and keep old custom replacement
     // rules working. Only an explicit "原文" mode disables both layers.
@@ -150,13 +147,7 @@ class AiDisplayComposition {
       return AiCompositionResult(
         replacement: identity,
         snapshot: snapshot,
-        displayRevision: _revision(
-          mode,
-          formal,
-          null,
-          customSnapshot.revision,
-          config.temporaryOriginal,
-        ),
+        displayRevision: _revision(mode, formal, null, customSnapshot.revision),
         formal: formal,
       );
     }
@@ -172,13 +163,7 @@ class AiDisplayComposition {
       return AiCompositionResult(
         replacement: custom,
         snapshot: snapshot,
-        displayRevision: _revision(
-          mode,
-          formal,
-          null,
-          customSnapshot.revision,
-          config.temporaryOriginal,
-        ),
+        displayRevision: _revision(mode, formal, null, customSnapshot.revision),
         formal: formal,
         error: custom.error,
       );
@@ -201,13 +186,7 @@ class AiDisplayComposition {
       return AiCompositionResult(
         replacement: custom,
         snapshot: snapshot,
-        displayRevision: _revision(
-          mode,
-          null,
-          null,
-          customSnapshot.revision,
-          config.temporaryOriginal,
-        ),
+        displayRevision: _revision(mode, null, null, customSnapshot.revision),
         error: custom.error,
       );
     }
@@ -242,25 +221,27 @@ class AiDisplayComposition {
       return AiCompositionResult(
         replacement: custom,
         snapshot: snapshot,
-        displayRevision: _revision(
-          mode,
-          formal,
-          null,
-          customSnapshot.revision,
-          config.temporaryOriginal,
-        ),
+        displayRevision: _revision(mode, formal, null, customSnapshot.revision),
         formal: formal,
         guardDroppedEdits: List.unmodifiable(guardDropped),
         error: '正式校对结果未通过复核，已显示原文',
       );
     }
 
-    final protections = await _feedback.activeProtections(
+    final savedProtections = await _feedback.activeProtections(
       bookId: bookId,
       chapterId: chapterId,
       canonicalVersion: snapshot.canonicalVersion,
       canonicalHash: snapshot.canonicalHash,
     );
+    // Older clients could associate an edit from a stale report with the
+    // current snapshot. Ignore those ranges even if the stored hash matches.
+    final protections = savedProtections
+        .where(
+          (protection) =>
+              AiFeedbackService.protectionFitsSnapshot(protection, snapshot),
+        )
+        .toList(growable: false);
     final kept = <AiRawEdit>[];
     final blockedEdits = <AiBlockedEdit>[];
     var skipped = 0;
@@ -376,7 +357,6 @@ class AiDisplayComposition {
           formal,
           protections,
           customSnapshot.revision,
-          config.temporaryOriginal,
         ),
         formal: formal,
         protections: protections,
@@ -440,7 +420,6 @@ class AiDisplayComposition {
         formal,
         protections,
         customSnapshot.revision,
-        config.temporaryOriginal,
       ),
       applied: applied,
       formal: formal,
@@ -507,7 +486,6 @@ class AiDisplayComposition {
     AiFormalCacheEntry? formal,
     List<AiFeedbackProtection>? protections,
     int customRevision,
-    bool temporaryOriginal,
   ) {
     var protectionRevision = 0;
     if (protections != null) {
@@ -524,7 +502,6 @@ class AiDisplayComposition {
       formal?.updatedAt.millisecondsSinceEpoch,
       protectionRevision,
       customRevision,
-      temporaryOriginal,
     );
   }
 }

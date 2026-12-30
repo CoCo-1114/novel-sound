@@ -15,6 +15,10 @@ import 'ai_prompt.dart';
 /// live in platform secure storage and only a random `credentialRef` appears
 /// here. A malformed entry falls back to defaults instead of blocking reading.
 class AiSettingsStore extends ChangeNotifier {
+  /// Available synchronously to listeners of a book override notification.
+  String? get changedBookId => _changedBookId;
+  String? _changedBookId;
+
   AiSettingsStore._();
   static final instance = AiSettingsStore._();
 
@@ -372,7 +376,7 @@ class AiSettingsStore extends ChangeNotifier {
     } else {
       await _write('$_bookPrefix$bookId', map);
     }
-    notifyListeners();
+    _notifyBookOverrideChanged(bookId);
   }
 
   Future<void> clearBookOverride(String bookId, String key) =>
@@ -382,7 +386,17 @@ class AiSettingsStore extends ChangeNotifier {
     await init();
     _bookOverrides.remove(bookId);
     await _box?.delete('$_bookPrefix$bookId');
-    notifyListeners();
+    _notifyBookOverrideChanged(bookId);
+  }
+
+  void _notifyBookOverrideChanged(String bookId) {
+    final previous = _changedBookId;
+    _changedBookId = bookId;
+    try {
+      notifyListeners();
+    } finally {
+      _changedBookId = previous;
+    }
   }
 
   Future<void> setBehaviorPrompt(String bookId, String? value) =>

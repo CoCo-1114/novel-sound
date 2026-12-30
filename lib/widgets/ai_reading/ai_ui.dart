@@ -106,6 +106,12 @@ class AiStatusPill extends StatelessWidget {
 
 enum AiStatusTone { neutral, ok, warn, error }
 
+String aiDisplayModeLabel(AiDisplayMode mode) => switch (mode) {
+  AiDisplayMode.original => '原文',
+  AiDisplayMode.customOnly => '仅自定义替换',
+  AiDisplayMode.aiOptimized => 'AI 校对＋替换',
+};
+
 class AiModeSelector extends StatelessWidget {
   const AiModeSelector({
     super.key,
@@ -121,11 +127,6 @@ class AiModeSelector extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    const labels = {
-      AiDisplayMode.original: '原文',
-      AiDisplayMode.customOnly: '仅自定义替换',
-      AiDisplayMode.aiOptimized: 'AI 优化',
-    };
     final motion = AppMotion.enabled(context);
     final interactive = enabled && onChanged != null;
     return Container(
@@ -172,7 +173,7 @@ class AiModeSelector extends StatelessWidget {
                         ),
                       ),
                       child: Text(
-                        labels[mode]!,
+                        aiDisplayModeLabel(mode),
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 12.5,

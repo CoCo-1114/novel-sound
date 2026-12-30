@@ -610,7 +610,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '显示模式',
+                '全局默认正文显示',
                 style: TextStyle(
                   fontSize: 15,
                   height: 1.3,
@@ -623,6 +623,14 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                 value: global.displayMode,
                 onChanged: (mode) =>
                     _saveGlobal(_settings.global.copyWith(displayMode: mode)),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '「AI 校对＋替换」也会应用自定义替换。',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: HomePalette.of(context).muted,
+                ),
               ),
             ],
           ),

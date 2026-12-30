@@ -1,5 +1,7 @@
 part of '../reader_page.dart';
 
+enum _AiPreviewLocation { awaitingComposition, awaitingLayout }
+
 /// State storage for [ReaderPage]: chapter text, paging layout, selection,
 /// listening and device state.
 mixin _ReaderPageFields on State<ReaderPage> {
@@ -37,11 +39,12 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int _layoutSceneRevision = -1;
   bool _aiChangeRunning = false;
   bool _aiChangeQueued = false;
-  bool _aiTemporaryOriginal = false;
-  int? _aiPreviewSourceStart;
-  int? _aiPreviewSourceEnd;
+  AiDisplayMode? _aiDisplayModeOverride;
+  final _aiDisplayModePending = ValueNotifier(false);
+  ({AiEditSpan span, String canonicalHash})? _aiPreview;
+  _AiPreviewLocation? _aiPreviewLocation;
   String? _aiAutoRequestedKey;
-  final _aiPrefetchScheduled = <String>{};
+  final _aiPrefetchScheduled = <String, Completer<void>>{};
   Timer? _aiRefreshTimer;
   Timer? _aiDeferTimer;
   Timer? _joinedAiRefreshTimer;

@@ -311,6 +311,7 @@ void main() {
     String firstBody = '天晴。',
     MemoryReaderStore? history,
     Future<http.Response> Function(http.Request)? respond,
+    LegadoHttpTtsSynthesizer? synthesizer,
   }) async {
     mockPlayerChannels();
     await store.saveRule(rule, select: true);
@@ -335,17 +336,19 @@ void main() {
       onStop: () {},
       httpRule: store.selectedRule,
       httpCache: cache,
-      httpSynthesizer: LegadoHttpTtsSynthesizer(
-        clientFactory: () => MockClient((request) async {
-          requests.add(request);
-          if (respond != null) return respond(request);
-          return http.Response.bytes(
-            _sample(),
-            200,
-            headers: {'content-type': 'audio/wav'},
-          );
-        }),
-      ),
+      httpSynthesizer:
+          synthesizer ??
+          LegadoHttpTtsSynthesizer(
+            clientFactory: () => MockClient((request) async {
+              requests.add(request);
+              if (respond != null) return respond(request);
+              return http.Response.bytes(
+                _sample(),
+                200,
+                headers: {'content-type': 'audio/wav'},
+              );
+            }),
+          ),
       httpPlayerFactory: () => players[next++],
     );
     addTearDown(playback.close);
@@ -403,6 +406,50 @@ void main() {
     expect(requests.last.url.queryParameters['t'], '丁。');
   });
 
+  test('HTTP 暂停取消两段预取，恢复不等待旧请求且拒绝迟到结果', () async {
+    final synth = _ControlledSynthesis();
+    addTearDown(() {
+      for (final call in synth.calls) {
+        if (!call.response.isCompleted) call.response.complete();
+      }
+    });
+    final players = List.generate(3, (_) => ControlledNativePlayer());
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      [],
+      firstBody: '甲。乙。丙。',
+      synthesizer: synth,
+    );
+    await until(() => synth.calls.length == 3);
+    final old = synth.calls.skip(1).toList();
+    players.first.emitPosition(const Duration(milliseconds: 321));
+    await playback.pause();
+    expect(old.every((call) => call.request.isCancelled), isTrue);
+    await playback.resume().timeout(const Duration(seconds: 5));
+    expect(players[1].createdStartMs, [321]);
+    await until(() => synth.calls.length == 5);
+    final fresh = synth.calls.skip(3).toList();
+    expect(fresh.every((call) => !call.request.isCancelled), isTrue);
+    for (final call in old) {
+      call.response.complete();
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final directory = await cache.directory();
+    expect(await directory.list().length, 1); // Stale requests cannot publish.
+    expect(playback.error, isNull);
+    final next = playing(players.last);
+    players[1].emitCompleted(); // Foreground now waits for the fresh prefetch.
+    await until(() => playback.loading);
+    expect(synth.calls, hasLength(5));
+    fresh.first.response.complete();
+    await next;
+    expect(playback.error, isNull);
+    expect(players.last.isPlaying, isTrue);
+    await playback.close();
+    expect(fresh.last.request.isCancelled, isTrue);
+  });
+
   test('HTTP 预取失败不打断当前音频，轮到该段时重新请求', () async {
     var attempts = 0;
     final players = List.generate(2, (_) => ControlledNativePlayer());
@@ -453,6 +500,71 @@ void main() {
       players.first.calls.firstWhere((v) => v.startsWith('create:')),
       players.last.calls.firstWhere((v) => v.startsWith('create:')),
     );
+  });
+
+  test('HTTP 恢复解码器尚未就绪时再次暂停仍保留精确位置', () async {
+    final gate = Completer<void>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    final players = [
+      ControlledNativePlayer(),
+      ControlledNativePlayer(createGate: gate),
+      ControlledNativePlayer(),
+    ];
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '一段足够长的测试文字。',
+    );
+    players.first
+      ..emitDuration(const Duration(seconds: 10))
+      ..emitPosition(const Duration(milliseconds: 4321));
+    await playback.pause();
+    final resuming = playback.resume();
+    await until(
+      () => players[1].calls.any((call) => call.startsWith('create:')),
+    );
+    await playback.pause();
+    gate.complete();
+    await resuming;
+    await playback.resume();
+    expect(players.last.createdStartMs, [4321]);
+    expect(requests, hasLength(1));
+    expect(playback.error, isNull);
+  });
+
+  test('HTTP 恢复加载状态发布时立即暂停仍保留原音频位置', () async {
+    final players = List.generate(2, (_) => ControlledNativePlayer());
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '一段足够长的测试文字。',
+    );
+    players.first.emitPosition(const Duration(milliseconds: 4321));
+    await playback.pause();
+    Future<void>? stopped;
+    var armed = true;
+    void pauseOnLoading() {
+      if (armed && playback.wantPlay && playback.loading) {
+        armed = false;
+        stopped = playback.pause();
+      }
+    }
+
+    playback.addListener(pauseOnLoading);
+    await playback.resume();
+    expect(stopped, isNotNull);
+    await stopped;
+    playback.removeListener(pauseOnLoading);
+    await playback.resume();
+    expect(players.last.createdStartMs, [4321]);
+    expect(requests, hasLength(1));
+    expect(playback.error, isNull);
   });
 
   test('HTTP 暂停后更改服务端语速会丢弃旧音频时间戳', () async {
@@ -890,4 +1002,25 @@ Uint8List _sample() {
     );
   }
   return bytes;
+}
+
+/// Deliberately ignores cancellation until the test releases the response.
+/// This exercises generation guards even when a transport delivers late data.
+class _ControlledSynthesis extends LegadoHttpTtsSynthesizer {
+  final calls =
+      <({String text, BackendRequest request, Completer<void> response})>[];
+
+  @override
+  Future<LegadoHttpTtsAudio> synthesize({
+    required LegadoHttpTtsRule rule,
+    required String text,
+    required double rate,
+    BackendRequest? cancellation,
+  }) async {
+    final response = Completer<void>();
+    calls.add((text: text, request: cancellation!, response: response));
+    if (text == '甲。') response.complete();
+    await response.future;
+    return LegadoHttpTtsAudio(bytes: _sample(), contentType: 'audio/wav');
+  }
 }

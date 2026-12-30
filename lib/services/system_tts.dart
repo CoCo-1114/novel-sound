@@ -1018,6 +1018,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   StreamSubscription<dynamic>? _subscription;
   NativePlayer? _httpPlayer;
   HttpTtsCachedClip? _httpClip;
+  // Until create completes, native position may still be zero. Keep the
+  // intended start across another pause, including the cached-file lookup.
+  Duration? _httpStartPosition;
   ({
     HttpTtsCachedClip clip,
     ({int start, int end}) range,
@@ -1823,6 +1826,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final id = '${identityHashCode(this)}-${++_serial}';
     _queued[id] = range;
     final request = _httpRequest = BackendRequest();
+    if (paused != null) {
+      _httpClip = paused.clip;
+      _httpStartPosition = paused.position;
+    }
     loading = true;
     _show(id, range);
     try {
@@ -1838,6 +1845,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         resumeMs = paused.position.inMilliseconds;
       } else {
         paused?.clip.release();
+        _httpClip = null;
+        _httpStartPosition = null;
         final job = _scheduleHttpClip(range, token);
         clip = await job.future;
         if (identical(_httpPrefetch[range.start]?.request, job.request)) {
@@ -1849,6 +1858,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       _httpClip = clip;
+      _httpStartPosition = Duration(milliseconds: resumeMs ?? 0);
       final file = clip.file;
       ++_httpPlayerGeneration;
 
@@ -1886,6 +1896,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       });
       await player.create(file.uri.toString(), '', startMs: resumeMs);
       if (!_current(token) || request.isCancelled) return;
+      _httpStartPosition = null;
       if (player.lastError case final Object error) {
         throw _httpDecodeError(error);
       }
@@ -2026,6 +2037,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final errorSub = _httpErrorSubscription;
     final clip = _httpClip;
     _httpClip = null;
+    _httpStartPosition = null;
     _httpCompleteSubscription = null;
     _httpPositionSubscription = null;
     _httpErrorSubscription = null;
@@ -2346,16 +2358,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final range = _queued[_speakingId];
     final paused =
         isHttpTts &&
-            player != null &&
-            player.isCreated &&
-            !player.completed &&
+            (player?.isCreated == true || _httpStartPosition != null) &&
+            player?.completed != true &&
             range != null &&
             _httpClip != null &&
             error == null
         ? (
             clip: _httpClip!.retain(),
             range: range,
-            position: player.position,
+            position: _httpStartPosition ?? player!.position,
             rate: _rate,
           )
         : _httpPaused;

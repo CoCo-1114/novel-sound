@@ -42,9 +42,32 @@ Flutter 环境中的验证命令：
 flutter test test/legado_http_tts_cache_test.dart test/legado_http_tts_management_test.dart test/legado_http_tts_selection_test.dart test/p1_system_tts_enhancements_test.dart test/legado_http_tts_request_compatibility_test.dart test/legado_http_tts_test.dart
 ```
 
-本次环境没有 Flutter SDK，官方 Linux 发布清单地址返回 HTTP 404，因此未运行 Flutter
-播放测试或原生设备测试。已使用 Dart 3.12.2 在 `/workspace/scratch/tts-compat-check`
-运行独立缓存、请求兼容和原有传输测试：29 项通过，分析无问题。该临时测试包原样复制缓存、
-规则和合成代码，仅将 Flutter 的 `@immutable` 导入改为 `meta`，测试导入改为 `test`，
-并使用项目原有的 `BackendRequest`/`BackendRequestAborted` 定义隔离 Flutter 依赖。
-这项结果不能替代完整 Flutter 播放测试。
+## Flutter 环境与补充验证
+
+Flutter 已安装在 `/workspace/toolchains/flutter`，版本与项目 CI 相同：
+Flutter 3.50.0（`ab2912035e`）、Dart 3.14.0、engine `371f77202a`。
+发布清单地址仍返回 404，但从官方 Git 标签安装及下载对应引擎均成功。
+
+```sh
+# 当前工作区使用已安装的 SDK
+source /workspace/toolchains/flutter-env.sh
+flutter --version
+flutter pub get --enforce-lockfile
+
+# 其他环境可用相同的官方版本安装
+# git clone --depth 1 --branch 3.50.0 https://github.com/flutter/flutter.git /path/to/flutter
+```
+
+锁文件校验通过，没有修改依赖版本。上面的 6 文件测试组合在真实 Flutter 测试运行器中
+通过，共 92 项；全项目 `flutter analyze --no-pub` 也通过。
+
+补充回归复现并修复了一个问题：恢复播放时原生解码器还没完成创建，若再次暂停，
+旧实现会丢失 4321 ms 位置并从句首重播。现在从缓存文件检查到解码器创建完成期间，
+单独保存预期起播位置；暂停快照在此阶段也有效，且仍使用引用保护音频文件。
+新增的两项续播测试分别覆盖创建延迟及加载状态回调立即暂停。
+
+另增加一项故意无视取消、延迟返回的合成器测试，确认两段预取均收到取消信号，
+恢复不等待旧请求，旧响应不能落盘，新预取可正常接管前台播放。
+
+这些播放集成测试使用可控原生播放器替身；尚未执行 Android/iOS 真机音频定位测试。
+早期独立 Dart 包中的 29 项测试结果仅作历史记录，不再作为 Flutter 集成验证的替代。

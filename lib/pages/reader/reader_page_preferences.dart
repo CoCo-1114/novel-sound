@@ -410,8 +410,11 @@ extension _ReaderPagePreferences on _ReaderPageState {
     final snapshot = _preferences;
     _preferencesDirty = false;
     try {
-      await snapshot.save();
-      await ReaderStyleStore.instance.saveForBook(widget.bookId, snapshot);
+      // Capture the current layout before another preset can become active.
+      await Future.wait([
+        ReaderStyleStore.instance.saveForBook(widget.bookId, snapshot),
+        snapshot.save(),
+      ]);
     } catch (_) {
       _preferencesDirty = true;
       if (mounted) _showMessage('设置保存失败，请重试');
@@ -772,14 +775,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
             : null,
         onContentChanged: () => unawaited(_reloadReaderContentSettings()),
         initialSection: section,
-        onPresets: () => unawaited(
-          showReaderPresetsSheet(
-            context,
-            bookId: widget.bookId,
-            preferences: _preferences,
-            onChanged: _previewPreferences,
-          ),
-        ),
+        presetBookId: widget.bookId,
         onAdvanced: () => unawaited(
           showReaderAdvancedStyleSheet(
             context,

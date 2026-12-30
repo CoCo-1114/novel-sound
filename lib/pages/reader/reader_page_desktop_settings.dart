@@ -920,6 +920,7 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
           mainAxisSize: MainAxisSize.min,
           children: [
             _head('快速排版'),
+            _presets(),
             const SizedBox(height: 11),
             label('字体', _fontButton()),
             const SizedBox(height: 6),
@@ -952,7 +953,15 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
     );
   }
 
+  Widget _presets() => ReaderPresetStrip(
+    bookId: reader.widget.bookId,
+    preferences: prefs,
+    beforeChange: () => reader._savePreferences(applyKeepScreenOn: false),
+    onChanged: _apply,
+  );
+
   List<Widget> _appearance() => [
+    _presets(),
     _title('文字与段落', LucideIcons.type),
     _row('正文字体', SizedBox(width: 178, child: _fontButton())),
     _row(
@@ -1027,17 +1036,6 @@ class _DesktopSettingsPanelState extends State<_DesktopSettingsPanel> {
           onChanged: _apply,
           onPickImage: reader._pickBackgroundImage,
           onPickFont: reader._pickFont,
-        );
-      }),
-    ),
-    _row(
-      '阅读预设',
-      _link('管理预设', () async {
-        await showReaderPresetsSheet(
-          context,
-          bookId: reader.widget.bookId,
-          preferences: reader._preferences,
-          onChanged: _apply,
         );
       }),
     ),

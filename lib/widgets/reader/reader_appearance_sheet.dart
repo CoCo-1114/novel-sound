@@ -18,6 +18,7 @@ import '../app_ui/app_ui_scope.dart';
 import '../system_insets_scope.dart';
 import '../wenku/wenku_ui.dart';
 import 'reader_theme.dart';
+import 'reader_presets_sheet.dart';
 import 'reader_value_slider.dart';
 import 'settings/reader_font_picker_sheet.dart';
 import 'settings/reader_more_settings_sheet.dart';
@@ -58,7 +59,7 @@ Future<void> showReaderSettingsSheet({
   ReaderSettingsSection initialSection = ReaderSettingsSection.all,
   ValueChanged<bool>? onPreviewChanged,
   VoidCallback? onMarks,
-  VoidCallback? onPresets,
+  String? presetBookId,
   VoidCallback? onAdvanced,
 }) {
   final noMotion =
@@ -106,7 +107,7 @@ Future<void> showReaderSettingsSheet({
           initialSection: initialSection,
           onPreviewChanged: onPreviewChanged,
           onMarks: onMarks,
-          onPresets: onPresets,
+          presetBookId: presetBookId,
           onAdvanced: onAdvanced,
         ),
       );
@@ -140,7 +141,7 @@ class ReaderAppearanceSheet extends StatefulWidget {
     this.initialSection = ReaderSettingsSection.all,
     this.onPreviewChanged,
     this.onMarks,
-    this.onPresets,
+    this.presetBookId,
     this.onAdvanced,
   });
 
@@ -167,7 +168,7 @@ class ReaderAppearanceSheet extends StatefulWidget {
   final ReaderSettingsSection initialSection;
   final ValueChanged<bool>? onPreviewChanged;
   final VoidCallback? onMarks;
-  final VoidCallback? onPresets;
+  final String? presetBookId;
   final VoidCallback? onAdvanced;
 
   @override
@@ -421,6 +422,7 @@ class _ReaderAppearanceSheetState
             maxHeightFactor: .82,
             onClose: _flushAll,
             children: [
+              if (widget.presetBookId != null) _presetStrip(),
               if (widget.deviceAvailable) _classicBrightnessRow(),
               _classicNegativeBrightnessRow(),
               if (widget.onAutoRotateChanged != null) _autoRotateRow(),
@@ -690,8 +692,9 @@ class _ReaderAppearanceSheetState
         final diameter = (constraints.maxWidth / count - 4)
             .clamp(24.0, 38.0)
             .toDouble();
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        return Wrap(
+          alignment: WrapAlignment.spaceEvenly,
+          runSpacing: 6,
           children: [
             for (final choice in ReaderThemePreset.values)
               _classicSwatch(preset, choice, diameter),
@@ -1005,12 +1008,21 @@ class _ReaderAppearanceSheetState
     }
   }
 
+  Widget _presetStrip() => ReaderPresetStrip(
+    bookId: widget.presetBookId!,
+    preferences: value,
+    beforeChange: () async {
+      _flushAll();
+      await widget.onSaveBackground?.call();
+    },
+    onChanged: (next) {
+      if (!_alive) return;
+      adoptPreferences(next);
+      widget.onChanged(value);
+    },
+  );
+
   List<Widget> _styleEntries() => [
-    if (widget.onPresets != null)
-      ReaderSettingsNavRow(
-        label: '阅读预设',
-        onTap: () => _close(widget.onPresets),
-      ),
     if (widget.onAdvanced != null)
       ReaderSettingsNavRow(
         label: '高级样式',
@@ -1225,12 +1237,13 @@ class _ReaderAppearanceSheetState
 
   List<Widget> _items(BuildContext context) => switch (_category) {
     null => [
-      ..._styleEntries(),
+      if (widget.presetBookId != null) _presetStrip(),
       ReaderSettingsCategoryGrid(
         categories: _categories,
         onSelected: _openCategory,
         reduceMotion: _reduceMotion,
       ),
+      ..._styleEntries(),
     ],
     'font' => [
       _adjustment(

@@ -318,6 +318,9 @@ class ReaderStyleStore extends ChangeNotifier {
     return resolve(id, current);
   }
 
+  bool isIndependent(String bookId) =>
+      book(bookId).values['independentReadStyle'] is Map;
+
   Future<ReaderPreferences> select(
     String id, {
     required String bookId,
@@ -325,12 +328,23 @@ class ReaderStyleStore extends ChangeNotifier {
   }) async {
     await load();
     if (!_presets.any((p) => p.id == id)) throw ArgumentError('预设不存在');
+    if (isIndependent(bookId)) {
+      // Apply a snapshot to this book without changing any shared preset.
+      final source = _presets.firstWhere((p) => p.id == id);
+      final result = await _apply(current, source.preferences);
+      await saveForBook(bookId, result);
+      return result;
+    }
     readStyleSelect = id;
     await _save();
     return resolve(bookId, current);
   }
 
-  Future<void> create(String name, ReaderPreferences preferences) async {
+  Future<void> create(
+    String name,
+    ReaderPreferences preferences, {
+    bool activate = true,
+  }) async {
     await load();
     final label = name.trim();
     if (label.isEmpty) throw ArgumentError('名称不能为空');
@@ -338,7 +352,7 @@ class ReaderStyleStore extends ChangeNotifier {
     _presets.add(
       ReaderStylePreset(id: id, name: label, preferences: preferences),
     );
-    readStyleSelect = id;
+    if (activate) readStyleSelect = id;
     await _save();
   }
 

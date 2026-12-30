@@ -1,9 +1,9 @@
-import 'package:flutter_lucide/flutter_lucide.dart';
+import 'search_title_span.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
 import '../../models/shuqi_book.dart';
-import '../app_popup_menu.dart';
 import '../expressive/expressive_motion.dart';
 import '../home/home_skeleton.dart';
 import '../home/home_design.dart';
@@ -15,79 +15,6 @@ bool useExpressivePhoneSearch(BuildContext context) =>
     MediaQuery.sizeOf(context).width < 600;
 
 enum SearchResultLayout { detailed, grid, text }
-
-enum _Source { fanqie, shuqi, other }
-
-class SearchSourceMenu extends StatelessWidget {
-  const SearchSourceMenu({
-    super.key,
-    required this.shuqi,
-    required this.onSource,
-    required this.onOther,
-  });
-  final bool shuqi;
-  final ValueChanged<bool> onSource;
-  final VoidCallback onOther;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    final compact =
-        MediaQuery.sizeOf(context).width < 360 ||
-        MediaQuery.textScalerOf(context).scale(14) > 16;
-    final name = shuqi ? '书旗' : '番茄';
-    return AppPopupMenuButton<_Source>(
-      key: const Key('search-source-menu'),
-      tooltip: '当前书源：$name，切换书源',
-      onSelected: (value) {
-        if (value == _Source.other) {
-          onOther();
-        } else {
-          onSource(value == _Source.shuqi);
-        }
-      },
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          value: _Source.fanqie,
-          child: AppMenuLabel(LucideIcons.book_open, '番茄', selected: !shuqi),
-        ),
-        PopupMenuItem(
-          value: _Source.shuqi,
-          child: AppMenuLabel(LucideIcons.book, '书旗', selected: shuqi),
-        ),
-        const PopupMenuItem(
-          value: _Source.other,
-          child: AppMenuLabel(LucideIcons.library, '更多书源'),
-        ),
-      ],
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (!compact) ...[
-              Icon(LucideIcons.book_open, size: 17, color: palette.ink),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              name,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-                color: palette.ink,
-              ),
-              textScaler: MediaQuery.textScalerOf(
-                context,
-              ).clamp(maxScaleFactor: 1.4),
-            ),
-            const SizedBox(width: 4),
-            Icon(LucideIcons.chevron_down, size: 14, color: palette.ink),
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 bool _compactResult(BuildContext context) =>
     MediaQuery.sizeOf(context).width < 360 ||
@@ -158,31 +85,6 @@ class DetailedSearchResult extends StatelessWidget {
   final Widget? titleTrailing;
   final VoidCallback onTap;
 
-  InlineSpan _title(HomePalette palette) {
-    final title = item.title;
-    if (query.isEmpty) return TextSpan(text: title);
-    final matches = RegExp(
-      RegExp.escape(query),
-      caseSensitive: false,
-    ).allMatches(title);
-    final spans = <InlineSpan>[];
-    var start = 0;
-    for (final match in matches) {
-      if (start < match.start) {
-        spans.add(TextSpan(text: title.substring(start, match.start)));
-      }
-      spans.add(
-        TextSpan(
-          text: match.group(0),
-          style: TextStyle(color: palette.accentText),
-        ),
-      );
-      start = match.end;
-    }
-    if (start < title.length) spans.add(TextSpan(text: title.substring(start)));
-    return TextSpan(children: spans);
-  }
-
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -241,7 +143,11 @@ class DetailedSearchResult extends StatelessWidget {
                     children: [
                       Expanded(
                         child: Text.rich(
-                          _title(palette),
+                          searchTitleSpan(
+                            item.title,
+                            query,
+                            palette.accentText,
+                          ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(

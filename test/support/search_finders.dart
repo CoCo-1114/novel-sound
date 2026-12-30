@@ -3,16 +3,34 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/widgets/search/search_discovery.dart';
 import 'package:fqapp/widgets/search/search_media_tile.dart';
 import 'package:fqapp/widgets/search/search_score_filter.dart';
+import 'package:fqapp/widgets/search/search_scope_picker.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 /// Finders for the Wenku8 search page. Tests keep their behavioural
 /// assertions; only how a control is located moved with the ported UI.
 
-/// One category or source segment ('综合' … '听书', '书旗').
+/// One provider-supported content category ('综合' … '听书').
 Finder searchSegment(String label) => find.descendant(
   of: find.byKey(const Key('search-category-tabs')),
   matching: find.text(label),
 );
+
+/// Use the unified range sheet rather than the removed source category tab.
+/// The three quick actions stay usable while a large source catalog loads.
+Future<void> switchSearchScope(WidgetTester tester, String label) async {
+  await tester.tap(find.byKey(const Key('search-source-menu')));
+  await tester.pump();
+  // Advance the sheet's entrance animation without waiting for a source
+  // catalog spinner to settle. The shortcuts work while that catalog loads.
+  await tester.pump(const Duration(milliseconds: 400));
+  final action = find.descendant(
+    of: find.byType(SearchScopePicker),
+    matching: find.widgetWithText(ChoiceChip, label),
+  );
+  await tester.ensureVisible(action);
+  await tester.tap(action);
+  await tester.pumpAndSettle();
+}
 
 /// The rating filter button on the results heading.
 Finder get searchScoreFilter => find.byKey(const Key('search-minimum-score'));

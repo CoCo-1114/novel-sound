@@ -4,17 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
-import 'classic_search_source_switch.dart';
 import '../expressive/expressive_button_group.dart';
 import 'expressive_search.dart';
 
-/// 经典搜索页的范围条：清爽文字频道签 + 尾缘渐隐 + 来源切换。
-///
-/// 这是固定顶栏的第二层（第一层是 AppBar 里合体的书源 + 搜索框）。频道签
-/// 采用与经典首页一致的纯文字 + 底部短指示条样式，去掉未选中态的灰底胶囊，
-/// 避免与下方的搜索历史胶囊视觉堆叠；尾缘 20dp 渐隐后接一根 1×16 竖线，
-/// 再往右是固定的「番茄 | 书旗」两段切换，底缘以发丝线与内容区分层。
-/// 选中书旗时频道签降到 0.38 透明度并停止响应点击，退出书旗只能点「番茄」。
+/// Native content categories, shown only for submitted Fanqie keywords.
 class ClassicSearchScopeBar extends StatelessWidget {
   static const double fadeWidth = 20;
   static const double indicatorWidth = 16;
@@ -24,15 +17,13 @@ class ClassicSearchScopeBar extends StatelessWidget {
   final int selectedIndex;
   final bool shuqi;
   final ValueChanged<int> onSelectCategory;
-  final ValueChanged<bool> onSelectSource;
 
   const ClassicSearchScopeBar({
     super.key,
     required this.categories,
     required this.selectedIndex,
-    required this.shuqi,
+    this.shuqi = false,
     required this.onSelectCategory,
-    required this.onSelectSource,
   });
 
   /// 范围条高度：44dp 起，随字体缩放长大，大字号不裁切。
@@ -57,6 +48,7 @@ class ClassicSearchScopeBar extends StatelessWidget {
                 categories.length,
           );
           return SingleChildScrollView(
+            key: const Key('search-category-tabs'),
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: ExpressiveButtonGroup(
@@ -92,23 +84,7 @@ class ClassicSearchScopeBar extends StatelessWidget {
       ),
       child: SizedBox(
         height: height,
-        child: Row(
-          children: [
-            Expanded(child: _categories(context, palette, height, duration)),
-            Container(width: 1, height: 16, color: palette.line),
-            Padding(
-              padding: const EdgeInsetsDirectional.only(
-                start: 10,
-                end: homeGutter,
-              ),
-              child: ClassicSearchSourceSwitch(
-                shuqi: shuqi,
-                tapHeight: height,
-                onChanged: onSelectSource,
-              ),
-            ),
-          ],
-        ),
+        child: _categories(context, palette, height, duration),
       ),
     );
   }
@@ -193,9 +169,9 @@ class ClassicSearchScopeBar extends StatelessWidget {
                     duration: duration,
                     curve: Curves.easeOutCubic,
                     style: TextStyle(
-                      fontFamily: palette.isExpressive
-                          ? Theme.of(context).textTheme.labelLarge?.fontFamily
-                          : null,
+                      fontFamily: Theme.of(
+                        context,
+                      ).textTheme.labelLarge?.fontFamily,
                       fontSize: isSelected ? 14 : 13.5,
                       height: 1.2,
                       fontWeight: isSelected

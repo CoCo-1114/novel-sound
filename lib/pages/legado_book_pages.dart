@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/book_comment.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
+import '../models/search_scope.dart';
 import '../services/aggregated_novel_search.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_download.dart';
@@ -42,12 +44,15 @@ import '../widgets/legado_search_failures.dart';
 import '../widgets/legado_search_scope.dart';
 import '../widgets/legado_switch_sheet.dart';
 import '../widgets/search/expressive_search.dart' show DetailedSearchSkeleton;
+import '../widgets/search/novel_search_preview.dart';
+import '../widgets/search/novel_search_progress_sheet.dart';
 import '../widgets/shelf/shelf_book_edit_sheet.dart';
 import '../widgets/shelf/shelf_cover_image.dart';
 import 'legado_source_manager_page.dart';
-import 'plugin_novel_pages.dart';
+
 import 'search_page.dart';
 import 'shuqi_detail_page.dart';
+import 'detail_page.dart' show openBookDetail;
 
 // A result can outlive its source while the user manages sources on another
 // screen. Check the live rules before saving candidates or opening a route.
@@ -474,8 +479,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
                           Navigator.push(
                             context,
                             MaterialPageRoute<void>(
-                              builder: (_) =>
-                                  LegadoSearchPage(initialSource: src),
+                              builder: (_) => SearchPage.forLegado(source: src),
                             ),
                           );
                         },
@@ -487,7 +491,9 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
                         Navigator.push(
                           context,
                           MaterialPageRoute<void>(
-                            builder: (_) => const LegadoSearchPage(),
+                            builder: (_) => const SearchPage(
+                              initialScope: SearchScope.all(),
+                            ),
                           ),
                         );
                       },
@@ -621,8 +627,7 @@ class _LegadoSourceHomeBodyState extends State<LegadoSourceHomeBody> {
                         Navigator.push(
                           context,
                           MaterialPageRoute<void>(
-                            builder: (_) =>
-                                LegadoSearchPage(initialSource: src),
+                            builder: (_) => SearchPage.forLegado(source: src),
                           ),
                         );
                       },
@@ -762,12 +767,21 @@ class LegadoSearchPage extends StatefulWidget {
     this.initialQuery = '',
     this.searchService,
     this.detailService,
+    this.embeddedScope,
+    this.onPickScope,
+    this.onSearchAll,
   });
 
   final LegadoBookSource? initialSource;
   final String initialQuery;
   final AggregatedNovelSearchService? searchService;
   final LegadoBookService? detailService;
+
+  /// A result panel hosted by the unified search page. The parent owns input,
+  /// history and scope. Its key changes when the committed query changes.
+  final SearchScope? embeddedScope;
+  final VoidCallback? onPickScope;
+  final VoidCallback? onSearchAll;
 
   @override
   State<LegadoSearchPage> createState() => _LegadoSearchPageState();
@@ -779,10 +793,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   List<AggregatedNovelSearchFailure> _failures = const [];
   final _groupIndex = NovelSearchGroups();
   int _indexedCount = 0;
-  (bool, bool)? _indexedFilters;
+  (bool, bool, String?)? _indexedFilters;
   List<AggregatedNovelSearchCandidateGroup>? _sorted;
   Map<ValueKey<String>, int> _indices = const {};
-  int? _retryOriginalTotal;
+  ({int completed, int total, Map<String, NovelSourceSearchStatus> statuses})?
+  _beforeRetry;
   AggregatedNovelSearchCancellation? _cancellation;
   int _searchGeneration = 0;
   String _searchedQuery = '';
@@ -799,6 +814,44 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   int _parallelism = 6;
   List<String> _history = const [];
   int _historyGeneration = 0;
+  final _sourceStatuses = <String, NovelSourceSearchStatus>{};
+  final _sourceStatusRevision = ValueNotifier<int>(0);
+  _NovelSearchSort _sort = _NovelSearchSort.relevance;
+  static const _searchVariantsKey = 'novel_search_variants_enabled_v1';
+  bool _searchVariants = true;
+  bool _searchPreferencesLoaded = false;
+  late final Future<void> _searchPreferencesReady;
+  String? _contentKind;
+  final _knownKinds = <String>{};
+  bool get _embedded => widget.embeddedScope != null;
+
+  Future<void> _loadSearchPreferences() async {
+    if (!_embedded) return;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _searchVariants = preferences.getBool(_searchVariantsKey) ?? true;
+      });
+    } catch (error) {
+      debugPrint('搜索偏好读取失败，${novelSourceError(error)}');
+    } finally {
+      if (mounted) setState(() => _searchPreferencesLoaded = true);
+    }
+  }
+
+  Future<void> _setSearchVariants(bool value) async {
+    setState(() => _searchVariants = value);
+    if (_hasSearched) unawaited(_doSearch());
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      if (!await preferences.setBool(_searchVariantsKey, value)) {
+        throw StateError('搜索偏好保存失败');
+      }
+    } catch (_) {
+      if (mounted) showAppNotice(context, '简繁搜索偏好未能保存，本次选择仍有效');
+    }
+  }
 
   Future<void> _updateHistory(Future<List<String>> operation) async {
     final generation = ++_historyGeneration;
@@ -880,6 +933,8 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   @override
   void initState() {
     super.initState();
+    _searchPreferencesReady = _loadSearchPreferences();
+    DramaFeaturePreferences.visibility.addListener(_visibilityChanged);
     LegadoSourceStore.instance.addListener(_catalogChanged);
     final source = _source;
     if (source != null) {
@@ -889,16 +944,18 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _doSearch();
       });
-    } else {
+    } else if (!_embedded) {
       unawaited(_updateHistory(SearchHistoryStore.instance.load()));
     }
   }
 
   @override
   void dispose() {
+    DramaFeaturePreferences.visibility.removeListener(_visibilityChanged);
     LegadoSourceStore.instance.removeListener(_catalogChanged);
     _stopCurrentSearch();
     _ctrl.dispose();
+    _sourceStatusRevision.dispose();
     super.dispose();
   }
 
@@ -936,13 +993,16 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       _pinnedOrder = null;
       _replaceResults(const []);
       _failures = const [];
-      _retryOriginalTotal = null;
+      _beforeRetry = null;
       _expanded.clear();
     });
   }
 
   void _replaceResults(List<AggregatedNovelSearchEntry> entries) {
     _results = entries;
+    _knownKinds
+      ..clear()
+      ..addAll(entries.map((entry) => entry.contentKind));
     _groupIndex.clear();
     _indexedCount = 0;
     _sorted = null;
@@ -953,6 +1013,9 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     bool retryAll = false,
     AggregatedNovelSearchFailure? retryFailure,
   }) async {
+    final waitingGeneration = _searchGeneration;
+    await _searchPreferencesReady;
+    if (!mounted || waitingGeneration != _searchGeneration) return;
     final kw = _ctrl.text.trim();
     if (kw.isEmpty || !mounted) return;
     if (_source?.canSearchNovels == false) return;
@@ -964,7 +1027,9 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       return;
     }
     FocusScope.of(context).unfocus();
-    if (!retry) unawaited(_updateHistory(SearchHistoryStore.instance.add(kw)));
+    if (!retry && !_embedded) {
+      unawaited(_updateHistory(SearchHistoryStore.instance.add(kw)));
+    }
     _stopCurrentSearch();
     final cancellation = AggregatedNovelSearchCancellation();
     _cancellation = cancellation;
@@ -973,19 +1038,26 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     setState(() {
       _searching = true;
       _hasSearched = true;
-      _cancelled = false;
+      if (!retry) _cancelled = false;
       _searchedQuery = kw;
       _highlightPattern = RegExp(
         RegExp.escape(kw),
         caseSensitive: false,
         unicode: true,
       );
-      _retryOriginalTotal = retry ? _total : null;
+      _beforeRetry = retry
+          ? (
+              completed: _completed,
+              total: _total,
+              statuses: Map.of(_sourceStatuses),
+            )
+          : null;
       if (!retry) {
         _replaceResults([]);
         _pinnedOrder = null;
         _expanded.clear();
         _failures = const [];
+        _sourceStatuses.clear();
       }
       _total = _completed = _failed = 0;
     });
@@ -998,27 +1070,61 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
           AggregatedNovelSearchService(
             legadoCatalogLoader: src == null ? null : () async => [src],
           );
-      final response = await engine.search(
-        kw,
-        cancellation: cancellation,
-        onlyFailures: retried,
-        parallelism: _parallelism,
-        legadoOnly: group != null || src != null,
-        includeLegado: (item) =>
-            (group == null || item.groups.contains(group)) &&
-            (src == null || item.sourceId == src.sourceId),
-        onProgress: (done, count, rows, failed) {
-          if (!mounted || generation != _searchGeneration) return;
-          setState(() {
-            _completed = done;
-            _total = count;
-            _failed = failed;
-            // Commit retries atomically so cancellation leaves the original
-            // list, failed targets and scroll position intact.
-            if (!retry) _results.addAll(rows);
-          });
-        },
-      );
+      void receiveProgress(
+        int done,
+        int count,
+        List<AggregatedNovelSearchEntry> rows,
+        int failed,
+      ) {
+        if (!mounted || generation != _searchGeneration) return;
+        setState(() {
+          _completed = done;
+          _total = count;
+          _failed = failed;
+          // Commit retries atomically so cancellation leaves the original
+          // list, failed targets and scroll position intact.
+          if (!retry) {
+            _results.addAll(rows);
+            _knownKinds.addAll(rows.map((entry) => entry.contentKind));
+          }
+        });
+      }
+
+      final scope = widget.embeddedScope;
+      final response = scope == null
+          ? await engine.search(
+              kw,
+              cancellation: cancellation,
+              onlyFailures: retried,
+              parallelism: _parallelism,
+              legadoOnly: group != null || src != null,
+              includeLegado: (item) =>
+                  (group == null || item.groups.contains(group)) &&
+                  (src == null || item.sourceId == src.sourceId),
+              onProgress: receiveProgress,
+            )
+          : await engine.searchInScope(
+              kw,
+              cancellation: cancellation,
+              onlyFailures: retried,
+              parallelism: _parallelism,
+              sourceIds: scope.kind == SearchScopeKind.selection
+                  ? scope.ids
+                  : null,
+              searchVariants: _searchVariants,
+              onProgress: receiveProgress,
+              onSourceStatus: (status) {
+                if (!mounted || generation != _searchGeneration) return;
+                setState(() {
+                  _sourceStatuses[status.scopeId] = status;
+                  ++_sourceStatusRevision.value;
+                  if (_sort == _NovelSearchSort.response &&
+                      status.state == NovelSourceSearchState.success) {
+                    _sorted = null;
+                  }
+                });
+              },
+            );
 
       if (!mounted || generation != _searchGeneration) return;
       setState(() {
@@ -1026,10 +1132,19 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
           final previousTasks = retried
               .where((item) => item.target?.id != null)
               .length;
-          _completed = _total =
-              _retryOriginalTotal! + (_total - previousTasks).clamp(0, _total);
-          _retryOriginalTotal = null;
-          _replaceResults([..._results, ...response.entries]);
+          // A stopped search may still have unfinished sources. Retrying
+          // failures must not count those sources as completed.
+          final original = _beforeRetry!;
+          final added = (_total - previousTasks).clamp(0, _total);
+          _completed = original.completed + added;
+          _total = original.total + added;
+          _beforeRetry = null;
+          _replaceResults(
+            {
+              for (final entry in _results) entry.identityKey: entry,
+              for (final entry in response.entries) entry.identityKey: entry,
+            }.values.toList(),
+          );
         } else {
           _replaceResults(response.entries);
         }
@@ -1040,6 +1155,8 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         ];
         _failed = _failures.length;
         _searching = false;
+        _clearUnavailableKind();
+        ++_sourceStatusRevision.value;
       });
     } catch (error) {
       if (!mounted || generation != _searchGeneration) return;
@@ -1055,6 +1172,8 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
           ];
         }
         _searching = false;
+        _clearUnavailableKind();
+        ++_sourceStatusRevision.value;
       });
       if (retry) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1067,20 +1186,57 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   }
 
   void _restoreRetry() {
-    if (_retryOriginalTotal case final total?) {
-      _completed = _total = total;
-      _failed = _failures.length;
-      _retryOriginalTotal = null;
-    }
+    final original = _beforeRetry;
+    if (original == null) return;
+    _completed = original.completed;
+    _total = original.total;
+    _failed = _failures.length;
+    _sourceStatuses
+      ..clear()
+      ..addAll(original.statuses);
+    _sorted = null;
+    _beforeRetry = null;
   }
 
   void _cancelSearch() {
     if (!_searching) return;
     _stopCurrentSearch();
     setState(() {
-      _cancelled = _retryOriginalTotal == null;
-      _restoreRetry();
+      if (_beforeRetry != null) {
+        _restoreRetry();
+      } else {
+        _cancelled = true;
+        // Cancellation invalidates the response. Retain only sources that
+        // had actually failed before the user stopped this search.
+        if (_embedded) {
+          _failures = [
+            for (final status in _sourceStatuses.values)
+              if (status.state == NovelSourceSearchState.failed)
+                AggregatedNovelSearchFailure(
+                  sourceLabel: status.sourceLabel,
+                  message: status.message ?? '搜索失败',
+                  target: status.target,
+                ),
+          ];
+          _failed = _failures.length;
+        }
+      }
       _searching = false;
+      _clearUnavailableKind();
+      for (final entry in _sourceStatuses.entries.toList()) {
+        final status = entry.value;
+        if (status.state == NovelSourceSearchState.queued ||
+            status.state == NovelSourceSearchState.searching) {
+          _sourceStatuses[entry.key] = NovelSourceSearchStatus(
+            target: status.target,
+            sourceLabel: status.sourceLabel,
+            state: NovelSourceSearchState.cancelled,
+            elapsed: status.elapsed,
+            resultCount: status.resultCount,
+          );
+        }
+      }
+      ++_sourceStatusRevision.value;
     });
   }
 
@@ -1108,20 +1264,21 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     bool detailsOnly = false,
   }) {
     switch (entry.kind) {
+      case AggregatedNovelSourceKind.fanqie:
+        unawaited(openBookDetail(context, entry.mediaItem!));
+        break;
       case AggregatedNovelSourceKind.officialPlugin:
       case AggregatedNovelSourceKind.thirdPartyPlugin:
-        final plugin = entry.plugin!;
+        final plugin = resolveSearchPlugin(context, entry.plugin!);
+        if (plugin == null) return;
         final book = entry.pluginBook!;
         if (!allowsPluginMedia(book.category, book.tags)) return;
-        Navigator.push(
-          context,
-          MaterialPageRoute<void>(
-            builder: (_) => PluginNovelDetailPage(
-              plugin: plugin,
-              bookId: book.bookId,
-              initialTitle: book.title,
-              initialItem: book,
-            ),
+        unawaited(
+          openPluginMediaCard(
+            context,
+            plugin: plugin,
+            item: book,
+            channelId: kindToPluginChannel(entry.contentKind),
           ),
         );
         break;
@@ -1169,10 +1326,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         AggregatedNovelSourceKind.officialPlugin ||
         AggregatedNovelSourceKind.thirdPartyPlugin =>
           entry.pluginBook!.toMediaItem(
-            kind: pluginChannelToKind('novel'),
+            kind: entry.contentKind,
             source: entry.plugin!.id,
           ),
-        AggregatedNovelSourceKind.shuqi => entry.mediaItem!,
+        AggregatedNovelSourceKind.shuqi ||
+        AggregatedNovelSourceKind.fanqie => entry.mediaItem!,
         AggregatedNovelSourceKind.legado => LegadoReaderBridge.toShelfMediaItem(
           entry.legadoSource!,
           entry.legadoBook!,
@@ -1271,18 +1429,22 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   }
 
   TextSpan _highlight(String text, Color accent) {
-    final match = _highlightPattern?.firstMatch(text);
-    if (match == null) return TextSpan(text: text);
-    return TextSpan(
-      children: [
-        TextSpan(text: text.substring(0, match.start)),
+    final matches = _highlightPattern?.allMatches(text).toList();
+    if (matches == null || matches.isEmpty) return TextSpan(text: text);
+    final spans = <InlineSpan>[];
+    var offset = 0;
+    for (final match in matches) {
+      spans.add(TextSpan(text: text.substring(offset, match.start)));
+      spans.add(
         TextSpan(
           text: match.group(0),
           style: TextStyle(color: accent, fontWeight: FontWeight.bold),
         ),
-        TextSpan(text: text.substring(match.end)),
-      ],
-    );
+      );
+      offset = match.end;
+    }
+    spans.add(TextSpan(text: text.substring(offset)));
+    return TextSpan(children: spans);
   }
 
   Widget _resultList(
@@ -1322,14 +1484,22 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: DramaFeaturePreferences.visibility,
-    builder: (context, _, _) => _buildResults(context),
-  );
+  void _visibilityChanged() => setState(_clearUnavailableKind);
+
+  void _clearUnavailableKind() {
+    final kind = _contentKind;
+    if (kind == null) return;
+    // A later source can still return the selected type while streaming.
+    if (DramaFeaturePreferences.allowsKind(kind) &&
+        (_searching || _knownKinds.contains(kind))) {
+      return;
+    }
+    _contentKind = null;
+    _pinnedOrder = null;
+  }
 
   List<AggregatedNovelSearchCandidateGroup> _visibleGroups() {
-    final filters = (_exactOnly, DramaFeaturePreferences.visible);
+    final filters = (_exactOnly, DramaFeaturePreferences.visible, _contentKind);
     if (_indexedFilters != filters) {
       _indexedFilters = filters;
       _replaceResults(_results);
@@ -1338,6 +1508,8 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     // Index only new rows. Progress-only frames reuse the order and indices.
     while (_indexedCount < _results.length) {
       final entry = _results[_indexedCount++];
+      if (_contentKind != null && entry.contentKind != _contentKind) continue;
+      if (!DramaFeaturePreferences.allowsKind(entry.contentKind)) continue;
       final book = entry.pluginBook;
       if (book != null && !allowsPluginMedia(book.category, book.tags)) {
         continue;
@@ -1351,10 +1523,10 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     if (_sorted case final cached?) return cached;
     final candidateGroups = _groupIndex.values.toList();
     if (candidateGroups.length > 1) {
-      final q = _searchedQuery.toLowerCase();
+      final q = novelSearchText(_searchedQuery);
       int score(AggregatedNovelSearchCandidateGroup g) {
-        final name = g.title.trim().toLowerCase();
-        final author = g.author.trim().toLowerCase();
+        final name = novelSearchText(g.title);
+        final author = novelSearchText(g.author);
         return name == q
             ? 5
             : author == q
@@ -1382,6 +1554,17 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
         final right = ranks[b]!;
         final position = left.position.compareTo(right.position);
         if (position != 0) return position;
+        final preferred = switch (_sort) {
+          _NovelSearchSort.relevance => 0,
+          _NovelSearchSort.sources => b.candidates.length.compareTo(
+            a.candidates.length,
+          ),
+          _NovelSearchSort.response => _responseMillis(
+            a,
+          ).compareTo(_responseMillis(b)),
+          _NovelSearchSort.title => a.title.compareTo(b.title),
+        };
+        if (preferred != 0) return preferred;
         final byScore = right.score.compareTo(left.score);
         if (byScore != 0) return byScore;
         final count = b.candidates.length.compareTo(a.candidates.length);
@@ -1395,6 +1578,49 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     return _sorted = candidateGroups;
   }
 
+  Set<String> get _resultKinds => {
+    for (final kind in _knownKinds)
+      if (DramaFeaturePreferences.allowsKind(kind)) kind,
+  };
+
+  String _kindTitle(String kind) => switch (kind) {
+    'book' => '小说',
+    'manga' => '漫画',
+    'audio' => '听书',
+    'video' => '短剧',
+    'manju' => '漫剧',
+    _ => '其他',
+  };
+
+  Future<void> _showSourceProgress() async {
+    final generation = _searchGeneration;
+    await showNovelSearchProgress(
+      context,
+      statuses: _sourceStatuses,
+      revision: _sourceStatusRevision,
+      canRetry: () => mounted && !_searching && generation == _searchGeneration,
+      onRetry: (status) {
+        if (!mounted || _searching || generation != _searchGeneration) return;
+        final failed = _failures
+            .where((failure) => failure.target == status.target)
+            .firstOrNull;
+        if (failed != null) unawaited(_doSearch(retryFailure: failed));
+      },
+    );
+  }
+
+  int _responseMillis(AggregatedNovelSearchCandidateGroup group) {
+    var fastest = 1 << 30;
+    for (final entry in group.candidates) {
+      final status = _sourceStatuses[entry.scopeId];
+      final ms = status?.state == NovelSourceSearchState.success
+          ? status!.elapsed.inMilliseconds
+          : null;
+      if (ms != null && ms < fastest) fastest = ms;
+    }
+    return fastest;
+  }
+
   Future<void> _showFailures() async {
     final generation = _searchGeneration;
     final selected = await showNovelSearchFailures(context, _failures);
@@ -1403,7 +1629,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   }
 
   Widget _progress(BuildContext context) {
-    final action = _retryOriginalTotal == null ? '搜索进度' : '重试进度';
+    final action = _beforeRetry == null ? '搜索进度' : '重试进度';
     if (_total == 0) {
       return LinearProgressIndicator(semanticsLabel: action);
     }
@@ -1421,10 +1647,13 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     );
   }
 
-  Widget _buildResults(BuildContext context) {
+  @override
+  Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final candidateGroups = _visibleGroups();
 
+    final content = _searchContent(context, palette, candidateGroups);
+    if (_embedded) return content;
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(
@@ -1519,13 +1748,25 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
           ),
         ),
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                Expanded(
+      body: content,
+    );
+  }
+
+  Widget _searchContent(
+    BuildContext context,
+    HomePalette palette,
+    List<AggregatedNovelSearchCandidateGroup> candidateGroups,
+  ) => Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              if (!_embedded)
+                SizedBox(
+                  width: 130,
                   child: LegadoSearchScopeButton(
                     current: _source != null
                         ? 'source:${_source!.sourceId}'
@@ -1551,253 +1792,370 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                     ),
                   ),
                 ),
-                Tooltip(
-                  message: '只显示书名或作者完全匹配的结果',
-                  child: FilterChip(
-                    key: const Key('novel-search-exact-only-mode'),
-                    label: const Text('精确匹配'),
-                    selected: _exactOnly,
-                    onSelected: (value) => setState(() {
+              if (_embedded && widget.onPickScope != null)
+                TextButton.icon(
+                  onPressed: widget.onPickScope,
+                  icon: const Icon(Icons.filter_list, size: 18),
+                  label: const Text('搜索范围'),
+                ),
+              Tooltip(
+                message: '只显示书名或作者完全匹配的结果',
+                child: FilterChip(
+                  key: const Key('novel-search-exact-only-mode'),
+                  label: const Text('精确匹配'),
+                  selected: _exactOnly,
+                  onSelected: (value) => setState(() {
+                    _pinnedOrder = null;
+                    _exactOnly = value;
+                  }),
+                ),
+              ),
+              const SizedBox(width: 8),
+              PopupMenuButton<_NovelSearchSort>(
+                tooltip: '结果排序',
+                initialValue: _sort,
+                itemBuilder: (_) => [
+                  for (final mode in _NovelSearchSort.values)
+                    CheckedPopupMenuItem(
+                      value: mode,
+                      checked: mode == _sort,
+                      child: Text(mode.label),
+                    ),
+                ],
+                onSelected: (value) => setState(() {
+                  _sort = value;
+                  _pinnedOrder = null;
+                  _sorted = null;
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Text(_sort.label),
+                      const Icon(Icons.arrow_drop_down),
+                    ],
+                  ),
+                ),
+              ),
+              if (_embedded)
+                FilterChip(
+                  label: const Text('简繁同搜'),
+                  selected: _searchVariants,
+                  onSelected: _searchPreferencesLoaded
+                      ? _setSearchVariants
+                      : null,
+                ),
+              if (_source == null)
+                PopupMenuButton<int>(
+                  tooltip: '搜索并发数',
+                  icon: const Icon(Icons.tune, size: 21),
+                  initialValue: _parallelism,
+                  itemBuilder: (_) => [
+                    for (final n in [1, 2, 4, 6])
+                      CheckedPopupMenuItem(
+                        value: n,
+                        checked: n == _parallelism,
+                        child: Text('同时搜索 $n 个来源'),
+                      ),
+                  ],
+                  onSelected: (value) {
+                    if (value == _parallelism) return;
+                    setState(() => _parallelism = value);
+                    // Keep an in-flight retry scoped to its failed sources.
+                    // The new limit applies to the next search or retry.
+                    if (_searching && _beforeRetry == null) {
+                      unawaited(_doSearch());
+                    }
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+      if (_embedded && (_resultKinds.length > 1 || _contentKind != null))
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: const Text('全部类型'),
+                selected: _contentKind == null,
+                onSelected: (_) => setState(() {
+                  _contentKind = null;
+                  _pinnedOrder = null;
+                }),
+              ),
+              for (final kind in _resultKinds)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: ChoiceChip(
+                    label: Text(_kindTitle(kind)),
+                    selected: _contentKind == kind,
+                    onSelected: (_) => setState(() {
+                      _contentKind = kind;
                       _pinnedOrder = null;
-                      _exactOnly = value;
                     }),
                   ),
                 ),
-                if (_source == null)
-                  PopupMenuButton<int>(
-                    tooltip: '搜索并发数',
-                    icon: const Icon(Icons.tune, size: 21),
-                    initialValue: _parallelism,
-                    itemBuilder: (_) => [
-                      for (final n in [1, 2, 4, 6])
-                        CheckedPopupMenuItem(
-                          value: n,
-                          checked: n == _parallelism,
-                          child: Text('同时搜索 $n 个来源'),
-                        ),
-                    ],
-                    onSelected: (value) {
-                      if (value == _parallelism) return;
-                      setState(() => _parallelism = value);
-                      // Keep an in-flight retry scoped to its failed sources.
-                      // The new limit applies to the next search or retry.
-                      if (_searching && _retryOriginalTotal == null) {
-                        unawaited(_doSearch());
-                      }
-                    },
-                  ),
-              ],
-            ),
+            ],
           ),
-          if (_total > 0)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '共 ${candidateGroups.length} 本  ·  ${_retryOriginalTotal == null ? "" : "重试 "}$_completed/$_total 个来源${_failed == 0 ? "" : "  ·  失败 $_failed"}',
-                  style: Theme.of(context).textTheme.bodySmall,
+        ),
+      if (_total > 0)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+          child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            children: [
+              InkWell(
+                onTap: _sourceStatuses.isEmpty ? null : _showSourceProgress,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    '共 ${candidateGroups.length} 本  ·  ${_beforeRetry == null ? "" : "重试 "}$_completed/$_total 个来源${_failed == 0 ? "" : "  ·  失败 $_failed"}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ),
               ),
-            ),
-          SizedBox(height: 3, child: _searching ? _progress(context) : null),
-          if (!_searching && _failures.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Wrap(
-                spacing: 8,
-                children: [
-                  TextButton.icon(
-                    onPressed: _showFailures,
-                    icon: const Icon(Icons.info_outline, size: 18),
-                    label: const Text('查看失败来源'),
-                  ),
-                  if (_failures.any((item) => item.target != null))
-                    TextButton.icon(
-                      onPressed: () => _doSearch(retryAll: true),
-                      icon: const Icon(Icons.refresh, size: 18),
-                      label: const Text('仅重试失败项'),
-                    ),
-                ],
-              ),
-            ),
-          Expanded(
-            child: candidateGroups.isEmpty
-                ? _emptyResults(context)
-                : _resultList(
-                    candidateGroups,
-                    itemBuilder: (ctx, i) {
-                      final group = candidateGroups[i];
-                      final first = group.candidates.firstWhere(
-                        (e) =>
-                            ShelfStore.instance.containsItem(_shelfItemFor(e)),
-                        orElse: () => group.candidates.first,
-                      );
-                      final compact =
-                          group.candidates.length > 1 &&
-                          group.candidates.every((e) => e.legadoBook != null);
-                      final groupKey = group.key;
-                      final expanded = _expanded.contains(groupKey);
-                      final item = _shelfItemFor(first);
-                      final cover = first.coverUrl.trim().isEmpty
-                          ? group.coverUrl
-                          : first.coverUrl;
-                      final showCover =
-                          cover.isNotEmpty ||
-                          ShelfStore.instance.editedCoverOf(item) != null;
-                      final intro =
-                          (first.intro.trim().isEmpty
-                                  ? group.intro
-                                  : first.intro)
-                              .trim()
-                              .replaceAll(RegExp(r'[\r\n]+'), ' ');
-                      // Borrow missing display metadata only. Opening a
-                      // card still uses the selected edition's identity.
-                      String summary(
-                        String Function(AggregatedNovelSearchEntry) read,
-                      ) {
-                        final preferred = read(first).trim();
-                        if (!compact || preferred.isNotEmpty) return preferred;
-                        for (final entry in group.candidates) {
-                          final value = read(entry).trim();
-                          if (value.isNotEmpty) return value;
-                        }
-                        return '';
-                      }
-
-                      final words = summary(
-                        (e) => e.legadoBook?.wordCount ?? '',
-                      );
-                      final category = summary((e) => e.category);
-                      final latest = summary((e) => e.latestChapter);
-                      final meta = [
-                        if (group.author.isNotEmpty) group.author,
-                        if (compact && category.isNotEmpty) category,
-                        if (words.isNotEmpty) words,
-                      ].join(' · ');
-                      return Card(
-                        key: ValueKey(groupKey),
-                        margin: EdgeInsets.zero,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            InkWell(
-                              onTap: () => _openResult(ctx, first),
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  14,
-                                  16,
-                                  8,
-                                ),
-                                child: Row(
-                                  children: [
-                                    if (showCover) ...[
-                                      ShelfCoverImage(
-                                        item: item.copyWith(cover: cover),
-                                        width: 58,
-                                        height: 80,
-                                        radius: 6,
-                                      ),
-                                      const SizedBox(width: 12),
-                                    ],
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text.rich(
-                                            _highlight(
-                                              group.title,
-                                              palette.accentText,
-                                            ),
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: Theme.of(
-                                              context,
-                                            ).textTheme.titleMedium,
-                                          ),
-                                          if (meta.isNotEmpty) ...[
-                                            const SizedBox(height: 2),
-                                            Text.rich(
-                                              _highlight(
-                                                meta,
-                                                palette.accentText,
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: Theme.of(
-                                                context,
-                                              ).textTheme.bodySmall,
-                                            ),
-                                          ],
-                                          if (intro.isNotEmpty)
-                                            Text(
-                                              intro,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: Theme.of(
-                                                context,
-                                              ).textTheme.bodySmall,
-                                            ),
-                                          if (compact && latest.isNotEmpty)
-                                            Text(
-                                              latest,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            if (compact)
-                              TextButton.icon(
-                                icon: Icon(
-                                  expanded
-                                      ? Icons.expand_less
-                                      : Icons.expand_more,
-                                ),
-                                onPressed: () => setState(() {
-                                  if (!_expanded.remove(groupKey)) {
-                                    _expanded.add(groupKey);
-                                  }
-                                }),
-                                label: Text(
-                                  '${group.candidates.length} 个书源 · ${first.sourceLabel}${ShelfStore.instance.containsItem(item) ? " · 已在书架" : ""}',
-                                ),
-                              ),
-                            if (!compact || expanded)
-                              for (final entry in group.candidates)
-                                _NovelSearchCandidateRow(
-                                  entry: entry,
-                                  exactField: entry.exactMatchField(
-                                    _searchedQuery,
-                                  ),
-                                  inShelf: ShelfStore.instance.containsItem(
-                                    _shelfItemFor(entry),
-                                  ),
-                                  onTap: () => _openResult(ctx, entry),
-                                  onDetails: entry.legadoBook == null
-                                      ? null
-                                      : () => _openResult(
-                                          ctx,
-                                          entry,
-                                          detailsOnly: true,
-                                        ),
-                                ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
+              if (_sourceStatuses.isNotEmpty)
+                TextButton(
+                  onPressed: _showSourceProgress,
+                  child: const Text('来源状态'),
+                ),
+              if (_embedded && _searching)
+                TextButton.icon(
+                  onPressed: _cancelSearch,
+                  icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                  label: const Text('停止'),
+                ),
+            ],
           ),
-        ],
+        ),
+      SizedBox(height: 3, child: _searching ? _progress(context) : null),
+      if (!_searching && _failures.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Wrap(
+            spacing: 8,
+            children: [
+              TextButton.icon(
+                onPressed: _showFailures,
+                icon: const Icon(Icons.info_outline, size: 18),
+                label: const Text('查看失败来源'),
+              ),
+              if (_failures.any((item) => item.target != null))
+                TextButton.icon(
+                  onPressed: () => _doSearch(retryAll: true),
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('仅重试失败项'),
+                ),
+            ],
+          ),
+        ),
+      if (_embedded &&
+          !_searching &&
+          _hasSearched &&
+          candidateGroups.isEmpty &&
+          widget.onSearchAll != null &&
+          widget.embeddedScope!.kind == SearchScopeKind.selection)
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: TextButton.icon(
+            onPressed: widget.onSearchAll,
+            icon: const Icon(Icons.travel_explore),
+            label: const Text('在全部来源中搜索'),
+          ),
+        ),
+      Expanded(
+        child: candidateGroups.isEmpty
+            ? _emptyResults(context)
+            : _resultList(
+                candidateGroups,
+                itemBuilder: (ctx, i) {
+                  final group = candidateGroups[i];
+                  final first = group.candidates.firstWhere(
+                    (e) => ShelfStore.instance.containsItem(_shelfItemFor(e)),
+                    orElse: () => group.candidates.first,
+                  );
+                  final compact =
+                      group.candidates.length > 1 &&
+                      (_embedded ||
+                          group.candidates.every((e) => e.legadoBook != null));
+                  final groupKey = group.key;
+                  final expanded = _expanded.contains(groupKey);
+                  final item = _shelfItemFor(first);
+                  final cover = first.coverUrl.trim().isEmpty
+                      ? group.coverUrl
+                      : first.coverUrl;
+                  final showCover =
+                      cover.isNotEmpty ||
+                      ShelfStore.instance.editedCoverOf(item) != null;
+                  final intro =
+                      (first.intro.trim().isEmpty ? group.intro : first.intro)
+                          .trim()
+                          .replaceAll(RegExp(r'[\r\n]+'), ' ');
+                  // Borrow missing display metadata only. Opening a
+                  // card still uses the selected edition's identity.
+                  String summary(
+                    String Function(AggregatedNovelSearchEntry) read,
+                  ) {
+                    final preferred = read(first).trim();
+                    if (!compact || preferred.isNotEmpty) return preferred;
+                    for (final entry in group.candidates) {
+                      final value = read(entry).trim();
+                      if (value.isNotEmpty) return value;
+                    }
+                    return '';
+                  }
+
+                  final words = summary((e) => e.legadoBook?.wordCount ?? '');
+                  final category = summary((e) => e.category);
+                  final latest = summary((e) => e.latestChapter);
+                  final meta = [
+                    if (group.author.isNotEmpty) group.author,
+                    if (compact && category.isNotEmpty) category,
+                    if (words.isNotEmpty) words,
+                  ].join(' · ');
+                  return Card(
+                    key: ValueKey(groupKey),
+                    margin: EdgeInsets.zero,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        InkWell(
+                          onTap: () => _openResult(ctx, first),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                            child: Row(
+                              children: [
+                                if (showCover) ...[
+                                  ShelfCoverImage(
+                                    item: item.copyWith(cover: cover),
+                                    width: 58,
+                                    height: 80,
+                                    radius: 6,
+                                  ),
+                                  const SizedBox(width: 12),
+                                ],
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text.rich(
+                                        _highlight(
+                                          group.title,
+                                          palette.accentText,
+                                        ),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.titleMedium,
+                                      ),
+                                      if (meta.isNotEmpty) ...[
+                                        const SizedBox(height: 2),
+                                        Text.rich(
+                                          _highlight(meta, palette.accentText),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(
+                                            context,
+                                          ).textTheme.bodySmall,
+                                        ),
+                                      ],
+                                      if (intro.isNotEmpty)
+                                        Text(
+                                          intro,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(
+                                            context,
+                                          ).textTheme.bodySmall,
+                                        ),
+                                      if (compact && latest.isNotEmpty)
+                                        Text(
+                                          latest,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (compact)
+                          TextButton.icon(
+                            icon: Icon(
+                              expanded ? Icons.expand_less : Icons.expand_more,
+                            ),
+                            onPressed: () => setState(() {
+                              if (!_expanded.remove(groupKey)) {
+                                _expanded.add(groupKey);
+                              }
+                            }),
+                            label: Text(
+                              '${group.candidates.length} 个书源 · ${first.sourceLabel}${ShelfStore.instance.containsItem(item) ? " · 已在书架" : ""}',
+                            ),
+                          ),
+                        if (!compact || expanded)
+                          for (final entry in group.candidates)
+                            _NovelSearchCandidateRow(
+                              entry: entry,
+                              exactField: entry.exactMatchField(_searchedQuery),
+                              inShelf: ShelfStore.instance.containsItem(
+                                _shelfItemFor(entry),
+                              ),
+                              onTap: () => _openResult(ctx, entry),
+                              onPreview: entry.legadoBook == null
+                                  ? null
+                                  : () {
+                                      final source = _listedSource(
+                                        ctx,
+                                        entry.legadoSource!,
+                                        search: true,
+                                      );
+                                      if (source != null) {
+                                        showNovelSearchPreview(
+                                          ctx,
+                                          source: source,
+                                          book: entry.legadoBook!,
+                                          service: widget.detailService,
+                                        );
+                                      }
+                                    },
+                              onDetails: entry.legadoBook == null
+                                  ? null
+                                  : () => _openResult(
+                                      ctx,
+                                      entry,
+                                      detailsOnly: true,
+                                    ),
+                            ),
+                      ],
+                    ),
+                  );
+                },
+              ),
       ),
-    );
-  }
+    ],
+  );
+}
+
+enum _NovelSearchSort {
+  relevance('综合排序'),
+  sources('来源数量'),
+  response('响应速度'),
+  title('书名排序');
+
+  const _NovelSearchSort(this.label);
+  final String label;
 }
 
 class _NovelSearchHistory extends StatefulWidget {
@@ -1919,6 +2277,7 @@ class _NovelSearchCandidateRow extends StatelessWidget {
     required this.inShelf,
     required this.onTap,
     this.onDetails,
+    this.onPreview,
   });
 
   final AggregatedNovelSearchEntry entry;
@@ -1926,6 +2285,7 @@ class _NovelSearchCandidateRow extends StatelessWidget {
   final bool inShelf;
   final VoidCallback onTap;
   final VoidCallback? onDetails;
+  final VoidCallback? onPreview;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -1947,6 +2307,15 @@ class _NovelSearchCandidateRow extends StatelessWidget {
                 if (exactField case final field?)
                   _NovelSearchExactBadge(field: field),
                 if (inShelf) const _NovelSearchShelfBadge(),
+                if (onPreview != null)
+                  TextButton.icon(
+                    onPressed: onPreview,
+                    icon: const Icon(
+                      Icons.chrome_reader_mode_outlined,
+                      size: 16,
+                    ),
+                    label: const Text('试读'),
+                  ),
                 if (onDetails != null)
                   IconButton(
                     tooltip: '查看详情',

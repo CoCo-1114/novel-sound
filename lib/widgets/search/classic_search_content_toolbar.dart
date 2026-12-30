@@ -61,9 +61,11 @@ class ClassicSearchContentToolbar extends StatelessWidget {
   /// 「筛选已加载结果…」提示只在结果态且评分阈值生效、面板收起时跟在工具条下面。
   final bool showRatingHint;
 
+  final Widget? resultOptions;
   final SearchResultLayout? phoneLayout;
   const ClassicSearchContentToolbar({
     this.phoneLayout,
+    this.resultOptions,
     super.key,
     required this.shuqi,
     required this.filtersEnabled,
@@ -180,6 +182,7 @@ class ClassicSearchContentToolbar extends StatelessWidget {
                   )
                 else
                   const Spacer(),
+                ?resultOptions,
                 IconButton(
                   key: const Key('search-layout-toggle'),
                   tooltip: switch (phoneLayout) {

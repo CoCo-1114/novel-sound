@@ -73,12 +73,13 @@ void main() {
   });
 
   testWidgets(
-    'a category can be chosen before search and survives new queries',
+    'a category entry survives new queries while tabs only appear with results',
     (tester) async {
       final requests = <(String, int, int)>[];
       await tester.pumpWidget(
         MaterialApp(
           home: SearchPage(
+            initialCategory: SearchCategory.book,
             searchLoader:
                 (query, {required int tabType, required int offset}) async {
                   requests.add((query, tabType, offset));
@@ -94,22 +95,22 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(searchSegment('小说'));
-      await tester.pumpAndSettle();
+      expect(searchSegment('小说'), findsNothing);
       expect(requests, isEmpty);
       for (final query in ['修仙', '悬疑']) {
         await tester.enterText(find.byType(TextField), query);
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
         expect(requests.last, (query, 3, 0));
+        expect(
+          tester.getSemantics(searchSegment('小说')),
+          isSemantics(isSelected: true),
+        );
         expect(find.text('$query 结果'), findsOneWidget);
       }
       await tester.tap(find.byTooltip('清空'));
       await tester.pumpAndSettle();
-      expect(
-        tester.getSemantics(searchSegment('小说')),
-        isSemantics(isSelected: true),
-      );
+      expect(searchSegment('小说'), findsNothing);
       expect(requests, hasLength(2));
     },
   );
@@ -739,7 +740,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(searchRecentHeading), findsOneWidget);
     for (final label in ['综合', '小说', '短剧', '漫剧', '漫画', '听书']) {
-      expect(searchSegment(label), findsOneWidget);
+      expect(searchSegment(label), findsNothing);
     }
     await tester.tap(find.text('测试'));
     await tester.pump();

@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fqapp/pages/plugin_novel_pages.dart';
+import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 
 void main() {
@@ -65,7 +66,8 @@ void main() {
       const MaterialApp(home: PluginNovelSearchPage(plugin: plugin)),
     );
     expect(find.byKey(const Key('search-input')), findsOneWidget);
+    expect(find.byType(SearchPage), findsOneWidget);
     expect(find.text('官方小说全链书源'), findsOneWidget);
-    expect(find.text('搜索'), findsOneWidget);
+    expect(find.byTooltip('搜索'), findsOneWidget);
   });
 }

@@ -23,6 +23,7 @@ extension _AuthorPageClassic on _AuthorPageState {
         elevation: 0,
         centerTitle: palette.isMinimal,
         leading: const HomeBackButton(),
+        actions: _searchActions,
         // 作者名只在头部出现一次（原先 AppBar 与头部重复）。
         title: Text(
           '作者',

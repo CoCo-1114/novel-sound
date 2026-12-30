@@ -16,6 +16,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
 import 'package:fqapp/pages/plugin_novel_pages.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/aggregated_novel_search.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/legado_book_service.dart';
@@ -33,6 +34,7 @@ import 'package:fqapp/services/shelf_cover_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/legado_switch_sheet.dart';
+import 'package:fqapp/widgets/search/search_scope_prefix.dart';
 
 import 'support/fakes.dart';
 
@@ -1116,7 +1118,7 @@ void main() {
     expect(find.text('乙书库'), findsOneWidget);
   });
 
-  testWidgets('插件搜索切换到 Legado 后替换页面', (t) async {
+  testWidgets('插件搜索同页切换到 Legado 且不更改首页来源', (t) async {
     const plugin = InstalledPlugin(
       id: 'test.plugin',
       name: '测试插件',
@@ -1131,19 +1133,28 @@ void main() {
       enabled: true,
     );
     await PluginManager.instance.setActiveSource(null);
+    await store.setActiveSource(first.sourceId);
     await t.pumpWidget(
       const MaterialApp(home: PluginNovelSearchPage(plugin: plugin)),
     );
     await t.pumpAndSettle();
-    await t.tap(find.text('测试插件'));
+    final searchState = t.state(find.byType(SearchPage));
+    await t.tap(find.byKey(const Key('search-source-menu')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('移除不可用来源'));
     await t.pumpAndSettle();
     await t.ensureVisible(find.text('乙书库'));
     await t.tap(find.text('乙书库'));
     await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('search-scope-confirm')));
+    await t.pumpAndSettle();
     expect(
-      t.widget<LegadoSearchPage>(find.byType(LegadoSearchPage)).initialSource,
-      second,
+      t.widget<SearchScopePrefix>(find.byType(SearchScopePrefix)).scope.ids,
+      {'legado:${second.sourceId}'},
     );
-    expect(find.byType(PluginNovelSearchPage), findsNothing);
+    expect(t.state(find.byType(SearchPage)), same(searchState));
+    expect(find.byType(PluginNovelSearchPage), findsOneWidget);
+    expect(store.activeSourceUrl, first.sourceId);
+    expect(PluginManager.instance.activeSourceId, isNull);
   });
 }

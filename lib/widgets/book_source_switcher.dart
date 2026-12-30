@@ -1,7 +1,8 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../pages/legado_book_pages.dart';
+import '../pages/search_page.dart';
+import '../models/search_scope.dart';
 import '../pages/legado_source_manager_page.dart';
 import '../pages/plugin_manager_page.dart';
 import '../services/legado_source_store.dart';
@@ -325,7 +326,8 @@ Future<void> showBookSourceSwitcherSheet(
                                 Navigator.push(
                                   context,
                                   MaterialPageRoute<void>(
-                                    builder: (_) => LegadoSearchPage(
+                                    builder: (_) => SearchPage(
+                                      initialScope: const SearchScope.all(),
                                       initialQuery: searchQuery,
                                     ),
                                   ),

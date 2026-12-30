@@ -50,6 +50,8 @@ void main() {
 
       await tester.tap(find.byTooltip('清空'));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('search-category-tabs')), findsNothing);
+      expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
       await tester.tap(find.text(_id));
       await tester.pumpAndSettle();
       expect(ids, [_id, _id]);

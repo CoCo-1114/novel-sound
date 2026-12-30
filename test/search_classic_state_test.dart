@@ -516,8 +516,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('search-shuqi-source')));
-    await tester.pumpAndSettle();
+    await switchSearchScope(tester, '书旗');
     expect(shuqi, ['来源']);
     expect(find.text('书旗作品'), findsOneWidget);
     expect(fanqie, ['来源']);

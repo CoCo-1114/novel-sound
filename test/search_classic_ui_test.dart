@@ -12,6 +12,8 @@ import 'package:fqapp/models/author_profile.dart';
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/search_discovery.dart';
+import 'package:fqapp/models/search_scope.dart';
+import 'package:fqapp/services/aggregated_novel_search.dart';
 import 'package:fqapp/pages/author_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
@@ -20,11 +22,13 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
+import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/search_history_store.dart';
 import 'package:fqapp/widgets/home/home_hero.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
+import 'package:fqapp/widgets/expressive/expressive_feedback.dart';
 import 'package:fqapp/widgets/search/classic_search_content_toolbar.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
 import 'package:fqapp/widgets/search/classic_search_scope_bar.dart';
@@ -48,10 +52,13 @@ void main() {
     BookOpenPreferences.instance.resetForTest();
     PluginManager.instance.resetForTest();
     LegadoSourceStore.instance.resetForTest();
+    ReaderChineseConverter.loadTableForTest(1, '龍=龙');
+    ReaderChineseConverter.loadTableForTest(2, '龙=龍');
   });
   tearDown(() {
     PluginManager.instance.resetForTest();
     LegadoSourceStore.instance.resetForTest();
+    ReaderChineseConverter.resetForTest();
   });
 
   for (final style in AppThemeStyle.values) {
@@ -230,11 +237,10 @@ void main() {
     expect(find.byType(DetailedSearchResult), findsNWidgets(2));
   });
 
-  testWidgets('M3 更多书源带回输入中的关键词并保留首页书源', (t) async {
+  testWidgets('M3 范围切换保留输入、原页面及首页来源', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(390, 800);
-    addTearDown(t.view.resetPhysicalSize);
-    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.reset);
     const source = LegadoBookSource(
       bookSourceUrl: 'https://home.example.test',
       bookSourceName: '首页社区源',
@@ -242,50 +248,39 @@ void main() {
     final store = LegadoSourceStore.instance;
     await store.upsertAll(const [source]);
     await store.setActiveSource(source.sourceId);
-    final observer = _SearchRouteObserver();
     await t.pumpWidget(
       _host(
         AppThemeStyle.expressive,
-        Navigator(
-          observers: [observer],
-          onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: (_) => SearchPage(
-              fromAggregate: true,
-              initialQuery: '旧关键词',
-              searchLoader: _loader(
-                (query, {required tabType, required offset}) => const [],
-              ),
-            ),
+        SearchPage(
+          initialQuery: '旧关键词',
+          searchLoader: _loader(
+            (q, {required tabType, required offset}) => const [],
           ),
+          aggregateSearchService: _emptyAggregate(),
         ),
       ),
     );
     await t.pumpAndSettle();
+    final before = t.state(find.byType(SearchPage));
     await t.enterText(find.byType(EditableText), '  雾港夜航  ');
-    await t.tap(find.byKey(const Key('search-source-menu')));
-    await t.pumpAndSettle();
-    await t.tap(find.text('更多书源'));
-    await t.pumpAndSettle();
+    await switchSearchScope(t, '聚合搜索');
+    expect(t.state(find.byType(SearchPage)), same(before));
+    expect(find.byType(LegadoSearchPage), findsNothing, reason: '草稿尚未提交');
     expect(
-      find.descendant(
-        of: find.widgetWithText(ListTile, '内置默认（番茄）'),
-        matching: find.text('当前'),
-      ),
-      findsOneWidget,
+      t.widget<EditableText>(find.byType(EditableText)).controller.text,
+      '  雾港夜航  ',
     );
-
-    // 只检查路由参数，避免挂载聚合页后发起真实的多书源搜索。
-    final context = t.element(find.byType(SearchPage));
-    await t.tap(find.text('聚合搜索'));
-    await t.idle();
-    final page = (observer.lastRoute! as MaterialPageRoute).builder(context);
-    expect(page, isA<LegadoSearchPage>());
-    expect((page as LegadoSearchPage).initialQuery, '雾港夜航');
+    await t.showKeyboard(find.byType(EditableText));
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pumpAndSettle();
+    final panel = t.widget<LegadoSearchPage>(find.byType(LegadoSearchPage));
+    expect(panel.initialQuery, '雾港夜航');
+    expect(panel.embeddedScope, const SearchScope.all());
+    expect(t.state(find.byType(SearchPage)), same(before));
     expect(store.activeSourceUrl, source.sourceId);
-    await t.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('从更多书源进入聚合搜索清空历史后，返回内置搜索不再显示旧记录', (t) async {
+  testWidgets('统一聚合范围清空共享历史后，切回内置范围不再显示旧记录', (t) async {
     t.view
       ..devicePixelRatio = 1
       ..physicalSize = const Size(390, 800);
@@ -304,19 +299,18 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.byTooltip('删除 雾港'), findsOneWidget);
-    await t.tap(find.byKey(const Key('search-source-menu')));
+    await switchSearchScope(t, '聚合搜索');
+    expect(find.byType(SearchPage), findsOneWidget);
+    await t.tap(find.widgetWithText(TextButton, '清空'));
     await t.pumpAndSettle();
-    await t.tap(find.text('更多书源'));
+    await t.tap(
+      find.descendant(
+        of: find.byType(AppConfirmDialog),
+        matching: find.widgetWithText(TextButton, '清空'),
+      ),
+    );
     await t.pumpAndSettle();
-    await t.tap(find.text('聚合搜索'));
-    await t.pumpAndSettle();
-    expect(find.byType(LegadoSearchPage), findsOneWidget);
-    await t.tap(find.byTooltip('清空最近搜索'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('清空'));
-    await t.pumpAndSettle();
-    await t.tap(find.byTooltip('返回'));
-    await t.pumpAndSettle();
+    await switchSearchScope(t, '番茄');
     expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
     expect(find.byTooltip('删除 雾港'), findsNothing);
     expect(find.text('雾港'), findsNothing);
@@ -355,23 +349,18 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      final source = find.byKey(const Key('search-source-menu'));
       final filters = find.byKey(const Key('search-filter-toggle'));
       final layout = find.byKey(const Key('search-layout-toggle'));
       expect(filters, findsNothing);
       expect(layout, findsNothing);
       expect(
         find.byKey(const ValueKey('search-tab-听书')).hitTestable(),
-        findsOneWidget,
+        findsNothing,
       );
       await t.tap(find.byTooltip('删除 长安'));
       await t.pumpAndSettle();
       expect(history.items, ['雾港']);
-      await t.tap(source);
-      await t.pumpAndSettle();
-      expect(find.text('更多书源'), findsOneWidget);
-      await t.tap(find.text('书旗'));
-      await t.pumpAndSettle();
+      await switchSearchScope(t, '书旗');
       expect(find.text('热搜榜'), findsNothing);
       await t.tap(find.text('雾港'));
       await t.pumpAndSettle();
@@ -382,10 +371,7 @@ void main() {
             .title,
         '书旗作品',
       );
-      await t.tap(source);
-      await t.pumpAndSettle();
-      await t.tap(find.text('番茄'));
-      await t.pumpAndSettle();
+      await switchSearchScope(t, '番茄');
       expect(filters, findsOneWidget);
       expect(
         t
@@ -547,16 +533,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final source = find.byKey(const Key('home_source_switcher_button'));
+      final source = find.byKey(const Key('search-source-menu'));
       final searchBar = find.byKey(const ValueKey('expanded-search-bar'));
       expect(source, findsOneWidget);
       expect(find.text('默认书源'), findsNothing);
       expect(find.descendant(of: searchBar, matching: source), findsOneWidget);
       expect(
-        find.descendant(
-          of: source,
-          matching: find.byIcon(LucideIcons.book_open),
-        ),
+        find.descendant(of: source, matching: find.text('番茄')),
         findsOneWidget,
       );
       expect(
@@ -578,25 +561,31 @@ void main() {
       final border = searchDecoration.border! as Border;
       expect(border.top.width, 0.8);
 
-      // 初始页默认收起评分/状态/字数筛选，只保留合并的「筛选」入口与视图切换。
+      // 首次输入只保留范围入口，提交关键词后再显示结果工具。
       expect(find.byType(ChoiceChip), findsNothing);
-      expect(find.byKey(const Key('search-filter-toggle')), findsOneWidget);
+      expect(find.byKey(const Key('search-filter-toggle')), findsNothing);
       expect(find.byKey(const Key('search-filter-panel')), findsNothing);
       expect(find.text('评分不限'), findsNothing);
       expect(find.text('状态不限'), findsNothing);
       expect(find.text('字数不限'), findsNothing);
-      expect(find.byKey(const Key('search-layout-toggle')), findsOneWidget);
+      expect(find.byKey(const Key('search-layout-toggle')), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'choosing a Legado source from classic search replaces the page and keeps the query',
+    'choosing a Legado source embeds results in the same search page and keeps the query',
     (tester) async {
       const source = LegadoBookSource(
         bookSourceUrl: 'https://search.example.test',
         bookSourceName: '社区搜索源',
         enabled: true,
+        searchUrl: '/search?q={{key}}',
+        ruleSearch: LegadoSearchRule(
+          bookList: 'a',
+          name: 'text',
+          bookUrl: 'href',
+        ),
       );
       await LegadoSourceStore.instance.upsertAll(const [source]);
       await tester.pumpWidget(
@@ -604,6 +593,7 @@ void main() {
           AppThemeStyle.classic,
           SearchPage(
             initialQuery: '测试',
+            aggregateSearchService: _emptyAggregate(),
             searchLoader: _loader(
               (query, {required tabType, required offset}) => [
                 SearchTab(
@@ -618,13 +608,37 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('home_source_switcher_button')));
+      final before = tester.state(find.byType(SearchPage));
+      await tester.tap(find.byKey(const Key('search-source-menu')));
       await tester.pumpAndSettle();
-      expect(find.text('切换书源'), findsOneWidget);
-      await tester.tap(find.text('社区搜索源'));
+      expect(find.text('搜索范围'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('search-scope-source:fanqie')),
+      );
+      await tester.enterText(
+        find.byKey(const Key('search-scope-query')),
+        '社区搜索源',
+      );
       await tester.pumpAndSettle();
-
+      await tester.tap(
+        find.byKey(
+          const ValueKey(
+            'search-scope-source:legado:https://search.example.test',
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('search-scope-confirm')));
+      await tester.pumpAndSettle();
+      expect(tester.state(find.byType(SearchPage)), same(before));
       expect(find.byType(LegadoSearchPage), findsOneWidget);
+      expect(
+        tester
+            .widget<LegadoSearchPage>(find.byType(LegadoSearchPage))
+            .embeddedScope!
+            .ids,
+        {'legado:https://search.example.test'},
+      );
       final input = tester.widget<TextField>(
         find.byKey(const Key('search-input')),
       );
@@ -665,6 +679,10 @@ void main() {
       navigatorKey.currentState!.push(
         MaterialPageRoute<void>(
           builder: (_) => SearchPage(
+            initialScope: const SearchScope.selection(
+              ids: {'legado:$sourceUrl'},
+              label: sourceName,
+            ),
             searchLoader: _loader(
               (query, {required tabType, required offset}) => const [],
             ),
@@ -673,7 +691,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final source = find.byKey(const Key('home_source_switcher_button'));
+      final source = find.byKey(const Key('search-source-menu'));
       final searchBar = find.byKey(const ValueKey('expanded-search-bar'));
       expect(find.byType(BackButton), findsOneWidget);
       expect(source, findsOneWidget);
@@ -772,13 +790,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SearchAuthorTile), findsOneWidget);
       expect(calls, [1, 3]);
-      await tester.tap(find.byKey(const Key('search-shuqi-source')));
-      await tester.pumpAndSettle();
+      await switchSearchScope(tester, '书旗');
       expect(find.text('书旗作品'), findsOneWidget);
       expect(find.byType(SearchAuthorTile), findsNothing);
       expect(calls, [1, 3]);
-      await tester.tap(find.byKey(const Key('search-source-fanqie')));
-      await tester.pumpAndSettle();
+      await switchSearchScope(tester, '番茄');
       expect(find.byType(SearchAuthorTile), findsOneWidget);
       expect(calls, [1, 3, 3]);
     },
@@ -870,30 +886,15 @@ void main() {
     expect(requests.last, ('测试', 3, 0));
     expect(find.text('3 分类作品'), findsOneWidget);
 
-    const fanqie = Key('search-source-fanqie');
-    const shuqi = Key('search-shuqi-source');
-    BoxDecoration sourcePill(Key key) =>
-        tester
-                .widget<Container>(
-                  find.descendant(
-                    of: find.byKey(key),
-                    matching: find.byType(Container),
-                  ),
-                )
-                .decoration!
-            as BoxDecoration;
-
-    expect(sourcePill(fanqie).boxShadow, isNull);
-    await tester.tap(find.byKey(shuqi));
-    await tester.pumpAndSettle();
-    expect(sourcePill(shuqi).boxShadow, isNull);
+    expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
+    await switchSearchScope(tester, '书旗');
+    expect(find.byKey(const Key('search-category-tabs')), findsNothing);
     expect(shuqiCalls, ['测试']);
     expect(find.text('书旗作品'), findsOneWidget);
     expect(find.text('书旗来源暂不提供评分'), findsOneWidget);
     expect(requests, hasLength(2), reason: '书旗不请求番茄分类');
 
-    await tester.tap(find.byKey(fanqie));
-    await tester.pumpAndSettle();
+    await switchSearchScope(tester, '番茄');
     expect(shuqiCalls, ['测试']);
     expect(requests.last, ('测试', 3, 0));
     expect(find.text('3 分类作品'), findsOneWidget);
@@ -1412,12 +1413,16 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          expect(find.byType(ClassicSearchScopeBar), findsOneWidget);
-          expect(find.byKey(const Key('search-filter-toggle')), findsOneWidget);
+          expect(find.byType(ClassicSearchScopeBar), findsNothing);
+          expect(find.byKey(const Key('search-filter-toggle')), findsNothing);
           expect(find.text('搜索历史'), findsOneWidget);
           expect(find.text('热搜榜'), findsOneWidget);
           expect(tester.takeException(), isNull);
 
+          await tester.enterText(find.byType(TextField), '修仙');
+          await tester.testTextInput.receiveAction(TextInputAction.search);
+          await tester.pumpAndSettle();
+          expect(find.byType(ClassicSearchScopeBar), findsOneWidget);
           await tester.tap(find.byKey(const Key('search-filter-toggle')));
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('search-filter-panel')), findsOneWidget);
@@ -1528,15 +1533,6 @@ Map<String, dynamic> _shuqiPayload(String title) => {
   ],
 };
 
-class _SearchRouteObserver extends NavigatorObserver {
-  Route<dynamic>? lastRoute;
-
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    lastRoute = route;
-  }
-}
-
 class _MemoryHistory implements SearchHistoryRepository {
   _MemoryHistory(List<String> initial) : items = [...initial];
 
@@ -1560,3 +1556,10 @@ class _MemoryHistory implements SearchHistoryRepository {
   @override
   Future<void> clear() async => items = [];
 }
+
+AggregatedNovelSearchService _emptyAggregate() => AggregatedNovelSearchService(
+  pluginCatalogLoader: () async => const [],
+  legadoCatalogLoader: () async => const [],
+  shuqiSearchLoader: (_) async => {'data': <Object>[]},
+  fanqieSearchLoader: (_, _) async => const [],
+);

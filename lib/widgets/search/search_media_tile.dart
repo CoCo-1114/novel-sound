@@ -1,3 +1,4 @@
+import 'search_title_span.dart';
 import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -35,9 +36,15 @@ String searchMediaMeta(MediaItem item) => joinMetaSegments([
 
 /// MediaItem adapter for the upstream `NovelRow` result grammar.
 class SearchNovelRow extends StatelessWidget {
-  const SearchNovelRow({super.key, required this.item, required this.onTap});
+  const SearchNovelRow({
+    super.key,
+    required this.item,
+    this.query = "",
+    required this.onTap,
+  });
 
   final MediaItem item;
+  final String query;
   final VoidCallback onTap;
 
   @override
@@ -83,10 +90,10 @@ class SearchNovelRow extends StatelessWidget {
                       ArchiveCode(_fileCode(item)),
                       const SizedBox(height: 4),
                     ],
-                    Text(
+                    searchTitleText(
+                      context,
                       item.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                      query,
                       style: const TextStyle(
                         fontSize: 15,
                         height: 1.4,
@@ -128,10 +135,12 @@ class SearchBookGridTile extends StatelessWidget {
   const SearchBookGridTile({
     super.key,
     required this.item,
+    this.query = "",
     required this.onTap,
   });
 
   final MediaItem item;
+  final String query;
   final VoidCallback onTap;
 
   @override
@@ -163,10 +172,10 @@ class SearchBookGridTile extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
-                Text(
+                searchTitleText(
+                  context,
                   item.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  query,
                   style: const TextStyle(
                     fontSize: 14,
                     height: 1.4,

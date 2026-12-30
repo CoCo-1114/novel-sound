@@ -7,11 +7,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/plugin_novel_pages.dart';
 import 'package:fqapp/pages/plugin_source_pages.dart';
+import 'package:fqapp/pages/search_page.dart';
+import 'package:fqapp/models/search_scope.dart';
+import 'package:fqapp/models/plugin_media_identity.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/plugin_media_router.dart';
 import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
+import 'package:fqapp/widgets/search/search_scope_prefix.dart';
 
 import 'support/fakes.dart';
 
@@ -813,7 +818,7 @@ void main() {
     expect(requests, 1);
   });
 
-  testWidgets('插件搜索直达聚合搜索后删除单条历史，返回只显示保留的记录', (tester) async {
+  testWidgets('插件搜索同页切换聚合范围后删除单条历史且不更改首页来源', (tester) async {
     SharedPreferences.setMockInitialValues({
       'search_history_v1': ['雾港', '长安'],
     });
@@ -821,19 +826,140 @@ void main() {
       const MaterialApp(home: PluginNovelSearchPage(plugin: officialPlugin)),
     );
     await tester.pumpAndSettle();
+    await PluginManager.instance.init();
+    await LegadoSourceStore.instance.init();
+    final homePlugin = PluginManager.instance.activeSourceId;
+    final homeLegado = LegadoSourceStore.instance.activeSourceUrl;
+    final searchState = tester.state(find.byType(SearchPage));
     expect(find.text('雾港'), findsOneWidget);
     expect(find.text('长安'), findsOneWidget);
-    final entry = find.byKey(const Key('plugin_search_aggregated_entry'));
-    await tester.tap(entry);
+    await tester.tap(find.byKey(const Key('search-source-menu')));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('聚合搜索'));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(SearchPage)), same(searchState));
+    expect(
+      tester
+          .widget<SearchScopePrefix>(find.byType(SearchScopePrefix))
+          .scope
+          .kind,
+      SearchScopeKind.all,
+    );
     await tester.longPress(find.text('雾港'));
     await tester.pumpAndSettle();
     expect(find.text('雾港'), findsNothing);
-    await tester.tap(find.byTooltip('返回'));
+    await tester.tap(find.byKey(const Key('search-source-menu')));
     await tester.pumpAndSettle();
-    expect(entry, findsOneWidget);
+    await tester.tap(find.byTooltip('关闭搜索范围'));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(SearchPage)), same(searchState));
     expect(find.text('雾港'), findsNothing);
     expect(find.text('长安'), findsOneWidget);
+    expect(PluginManager.instance.activeSourceId, homePlugin);
+    expect(LegadoSourceStore.instance.activeSourceUrl, homeLegado);
+    expect(
+      (await SharedPreferences.getInstance()).getStringList(
+        'search_history_v1',
+      ),
+      ['长安'],
+    );
+  });
+
+  test('搜索媒介只依据结构化分类与标签，动态漫先于普通漫画', () {
+    expect(pluginMediaKindFromMetadata('都市', ['漫剧', 'comic']), 'manju');
+    expect(pluginMediaKindFromMetadata('漫画', []), 'manga');
+    expect(pluginMediaKindFromMetadata('都市', ['有声']), 'audio');
+    expect(pluginMediaKindFromMetadata('短剧', []), 'video');
+    expect(pluginMediaKindFromMetadata('都市', ['改编作品']), 'book');
+  });
+
+  const mediaSearchPlugin = InstalledPlugin(
+    id: 'test.search.media',
+    name: '混合媒介插件',
+    version: '1',
+    author: 'test',
+    description: '',
+    zipPath: '/tmp/search-media.zip',
+    capabilities: ['search', 'detail'],
+    httpHosts: [],
+    signedRequestHosts: [],
+    trustLevel: 'third_party',
+    enabled: true,
+  );
+
+  testWidgets('单插件搜索保留媒介详情频道并解析当前安装版本', (tester) async {
+    final manager = PluginManager.instance;
+    manager.resetForTest();
+    addTearDown(manager.resetForTest);
+    SharedPreferences.setMockInitialValues({
+      'fq_installed_plugins_v1': jsonEncode([
+        {...mediaSearchPlugin.toJson(), 'version': '2'},
+      ]),
+    });
+    await manager.init();
+    for (final (label, channel) in [
+      ('漫画', 'comic'),
+      ('有声', 'audio'),
+      ('短剧', 'drama'),
+      ('漫剧', 'motion_comic'),
+    ]) {
+      final item = PluginDiscoverItem.fromJson({
+        'bookId': channel,
+        'title': '山河$label',
+        'tags': [label],
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PluginSearchResults(
+              key: ValueKey(channel),
+              plugin: mediaSearchPlugin,
+              query: '山河',
+              searchLoader: (_, _) async => [item],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(item.title));
+      await tester.pumpAndSettle();
+      final detail = tester.widget<PluginNovelDetailPage>(
+        find.byType(PluginNovelDetailPage),
+      );
+      expect(detail.channelId, channel);
+      expect(detail.plugin.version, '2');
+      Navigator.of(tester.element(find.byType(PluginNovelDetailPage))).pop();
+      await tester.pumpAndSettle();
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('保留的单插件结果在插件停用后拒绝打开', (tester) async {
+    final manager = PluginManager.instance;
+    manager.resetForTest();
+    addTearDown(manager.resetForTest);
+    SharedPreferences.setMockInitialValues({
+      'fq_installed_plugins_v1': jsonEncode([mediaSearchPlugin.toJson()]),
+    });
+    await manager.init();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PluginSearchResults(
+            plugin: mediaSearchPlugin,
+            query: '山河',
+            searchLoader: (_, _) async => [example],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await manager.setEnabled(mediaSearchPlugin.id, false);
+    await tester.tap(find.text(example.title));
+    await tester.pumpAndSettle();
+    expect(find.byType(PluginNovelDetailPage), findsNothing);
+    expect(find.text('该插件已停用、移除或不可用，请重新选择搜索范围'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -861,21 +987,14 @@ void main() {
             .hasFocus,
         isTrue,
       );
-      expect(
-        tester
-            .widget<TextButton>(find.byKey(const Key('search-submit')))
-            .onPressed,
-        isNull,
+      final submit = find.byWidgetPredicate(
+        (w) => w is IconButton && w.tooltip == '搜索',
       );
+      expect(tester.widget<IconButton>(submit).onPressed, isNull);
       await tester.enterText(field, ' 1984 ');
       await tester.pump();
-      expect(
-        tester
-            .widget<TextButton>(find.byKey(const Key('search-submit')))
-            .onPressed,
-        isNotNull,
-      );
-      await tester.tap(find.text('搜索'));
+      expect(tester.widget<IconButton>(submit).onPressed, isNotNull);
+      await tester.tap(find.byTooltip('搜索'));
       await tester.pumpAndSettle();
       expect(queries, ['1984']);
       expect(find.textContaining('UPSTREAM_ERROR'), findsNothing);
@@ -914,7 +1033,7 @@ void main() {
       await tester.enterText(field, '书');
       await tester.enterText(field, '书店');
       await tester.pump();
-      await tester.tap(find.text('搜索'));
+      await tester.tap(find.byTooltip('搜索'));
       await tester.pumpAndSettle();
       pending.completeError(StateError('late failure'));
       await tester.pumpAndSettle();

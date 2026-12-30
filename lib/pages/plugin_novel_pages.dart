@@ -7,7 +7,8 @@ import '../widgets/app_refresh_indicator.dart';
 import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/media_item.dart';
-import '../models/search_discovery.dart';
+import '../models/plugin_media_identity.dart';
+import '../models/search_scope.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/library_store.dart';
 import '../services/plugin_manager.dart';
@@ -15,11 +16,10 @@ import '../services/plugin_media.dart';
 import '../services/plugin_media_router.dart';
 import '../services/reader_history.dart';
 import '../services/reading_progress.dart';
-import '../services/search_history_store.dart';
+import 'search_page.dart';
 import '../services/shelf_store.dart';
 import '../widgets/book_export_dialog.dart';
 import '../widgets/book_source_error.dart';
-import '../widgets/book_source_switcher.dart';
 import '../widgets/detail/classic_detail_directory_section.dart';
 import '../widgets/detail/classic_detail_read_bar.dart';
 import '../widgets/detail/detail_description.dart';
@@ -31,20 +31,15 @@ import '../widgets/detail/detail_states.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
-import '../widgets/search/classic_search_discovery.dart';
 import '../widgets/search/classic_search_result_row.dart';
+import '../widgets/search/search_result_options.dart';
 import '../widgets/theme_backdrop.dart';
 import 'ai_reading/settings/ai_book_settings_page.dart';
-import 'legado_book_pages.dart';
 import 'plugin_source_pages.dart';
 import 'reader_page.dart';
 
-/// Search page for an active WASM book source plugin, aligned with the
-/// v1.0.207 classic SearchPage visual layout (40dp capsule search bar inside
-/// AppBar, search history discovery, flat editorial result rows + grid toggle)
-/// while preserving auto-focus, multi-source aggregated search entry, source
-/// switching, and user-facing error retry.
-class PluginNovelSearchPage extends StatefulWidget {
+/// Legacy deep links and plugin actions use the same search session as home.
+class PluginNovelSearchPage extends StatelessWidget {
   const PluginNovelSearchPage({
     super.key,
     required this.plugin,
@@ -54,227 +49,90 @@ class PluginNovelSearchPage extends StatefulWidget {
 
   final InstalledPlugin plugin;
   final String initialQuery;
-  final Future<List<PluginDiscoverItem>> Function(
-    InstalledPlugin plugin,
-    String query,
-  )?
-  searchLoader;
+  final PluginQueryLoader? searchLoader;
 
   @override
-  State<PluginNovelSearchPage> createState() => _PluginNovelSearchPageState();
+  Widget build(BuildContext context) => SearchPage(
+    initialQuery: initialQuery,
+    initialScope: SearchScope.selection(
+      ids: {'plugin:${plugin.id}'},
+      label: plugin.name,
+    ),
+    initialPlugin: plugin,
+    pluginSearchLoader: searchLoader,
+  );
 }
 
-class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
-  late final TextEditingController _ctrl = TextEditingController(
-    text: widget.initialQuery,
-  );
+typedef PluginQueryLoader =
+    Future<List<PluginDiscoverItem>> Function(
+      InstalledPlugin plugin,
+      String query,
+    );
+
+/// The parent owns the text field, history, scope and query lifetime.
+class PluginSearchResults extends StatefulWidget {
+  const PluginSearchResults({
+    super.key,
+    required this.plugin,
+    required this.query,
+    this.searchLoader,
+  });
+  final InstalledPlugin plugin;
+  final String query;
+  final PluginQueryLoader? searchLoader;
+  @override
+  State<PluginSearchResults> createState() => _PluginSearchResultsState();
+}
+
+class _PluginSearchResultsState extends State<PluginSearchResults> {
+  SearchMatch _match = SearchMatch.any;
+  SearchOrder _order = SearchOrder.defaultOrder;
   List<PluginDiscoverItem> _results = const [];
-  List<String> _history = const [];
-  bool _historyLoading = true;
-  int _historyGeneration = 0;
   bool _loading = false;
   bool _listView = true;
   Object? _error;
-  String? _query;
-  int _searchRevision = 0;
-
-  void _onQueryChanged(String value) {
-    if (_query == null || value.trim() == _query) return;
-    setState(() {
-      _searchRevision++;
-      _query = null;
-      _loading = false;
-      _error = null;
-      _results = const [];
-    });
-  }
 
   @override
   void initState() {
     super.initState();
-    SearchHistoryStore.instance.addListener(_loadHistory);
-    unawaited(_loadHistory());
-    if (widget.initialQuery.trim().isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _doSearch();
-      });
-    }
-  }
-
-  Future<void> _loadHistory() async {
-    final generation = ++_historyGeneration;
-    try {
-      final loaded = await SearchHistoryStore.instance.load();
-      if (!mounted || generation != _historyGeneration) return;
-      setState(() {
-        _history = loaded;
-        _historyLoading = false;
-      });
-    } catch (_) {
-      if (!mounted || generation != _historyGeneration) return;
-      setState(() => _historyLoading = false);
-    }
-  }
-
-  @override
-  void dispose() {
-    SearchHistoryStore.instance.removeListener(_loadHistory);
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _searchText(String raw) async {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return;
-    _ctrl.value = TextEditingValue(
-      text: trimmed,
-      selection: TextSelection.collapsed(offset: trimmed.length),
-    );
-    await _doSearch();
+    unawaited(_doSearch());
   }
 
   Future<void> _doSearch() async {
-    final query = _ctrl.text.trim();
-    if (query.isEmpty || _loading) return;
-    final revision = _searchRevision;
-    FocusScope.of(context).unfocus();
+    if (_loading) return;
     setState(() {
       _loading = true;
       _error = null;
-      _query = query;
     });
-    unawaited(() async {
-      try {
-        await SearchHistoryStore.instance.add(query);
-      } catch (_) {}
-    }());
     try {
-      final items = widget.searchLoader != null
-          ? await widget.searchLoader!(widget.plugin, query)
-          : await PluginManager.instance.search(widget.plugin, query);
-      if (!mounted || _searchRevision != revision) return;
-      setState(() {
-        _results = items;
-        _loading = false;
-      });
+      final items =
+          await (widget.searchLoader ?? PluginManager.instance.search)(
+            widget.plugin,
+            widget.query,
+          );
+      if (mounted) setState(() => _results = items);
     } catch (e) {
-      if (!mounted || _searchRevision != revision) return;
-      setState(() {
-        _error = e;
-        _loading = false;
-      });
+      if (mounted) setState(() => _error = e);
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
-  }
-
-  Future<void> _clearHistory() async {
-    try {
-      await SearchHistoryStore.instance.clear();
-    } catch (_) {}
-  }
-
-  Future<void> _removeHistory(String q) async {
-    try {
-      await SearchHistoryStore.instance.remove(q);
-    } catch (_) {}
-  }
-
-  void _openAggregatedSearch() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => LegadoSearchPage(initialQuery: _ctrl.text.trim()),
-      ),
-    );
   }
 
   void _openDetail(PluginDiscoverItem item) {
     if (!allowsPluginMedia(item.category, item.tags)) return;
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PluginNovelDetailPage(
-          plugin: widget.plugin,
-          bookId: item.bookId,
-          initialTitle: item.title,
-          initialItem: item,
+    final plugin = resolveSearchPlugin(context, widget.plugin);
+    if (plugin == null) return;
+    unawaited(
+      openPluginMediaCard(
+        context,
+        plugin: plugin,
+        item: item,
+        channelId: kindToPluginChannel(
+          pluginMediaKindFromMetadata(item.category, item.tags),
         ),
       ),
     );
   }
-
-  Widget _buildSearchField(HomePalette palette) => Container(
-    constraints: const BoxConstraints(minHeight: 40),
-    margin: const EdgeInsets.only(right: homeGutter),
-    decoration: BoxDecoration(
-      color: palette.searchBar,
-      borderRadius: BorderRadius.circular(20),
-    ),
-    child: TextField(
-      key: const Key('search-input'),
-      controller: _ctrl,
-      autofocus: widget.initialQuery.trim().isEmpty,
-      onChanged: _onQueryChanged,
-      textInputAction: TextInputAction.search,
-      onSubmitted: (_) => _doSearch(),
-      style: TextStyle(fontSize: 14, color: palette.ink),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: '搜索书名或作者',
-        hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 10,
-        ),
-        border: InputBorder.none,
-        enabledBorder: InputBorder.none,
-        focusedBorder: InputBorder.none,
-        suffixIconConstraints: const BoxConstraints(minWidth: 48),
-        suffixIcon: ValueListenableBuilder<TextEditingValue>(
-          valueListenable: _ctrl,
-          builder: (context, value, _) {
-            final hasText = value.text.trim().isNotEmpty;
-            return Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (value.text.isNotEmpty)
-                  IconButton(
-                    tooltip: '清空',
-                    onPressed: () {
-                      _ctrl.clear();
-                      _onQueryChanged('');
-                    },
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 36,
-                      height: 36,
-                    ),
-                    icon: Icon(LucideIcons.x, size: 16, color: palette.muted),
-                  ),
-                TextButton(
-                  key: const Key('search-submit'),
-                  onPressed: _loading || !hasText ? null : _doSearch,
-                  style: TextButton.styleFrom(
-                    foregroundColor: palette.accentText,
-                    disabledForegroundColor: palette.muted.withValues(
-                      alpha: 0.45,
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    minimumSize: const Size(48, 40),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text(
-                    '搜索',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    ),
-  );
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
@@ -284,219 +142,140 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
 
   Widget _buildSearch(BuildContext context) {
     final palette = HomePalette.of(context);
-    final results = visiblePluginItems(_results);
-    return Scaffold(
-      backgroundColor: palette.canvas,
-      appBar: AppBar(
-        backgroundColor: palette.canvas,
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        elevation: 0,
-        toolbarHeight: 56,
-        leadingWidth: 48,
-        leading: IconButton(
-          tooltip: '返回',
-          onPressed: () => Navigator.maybePop(context),
-          icon: Icon(LucideIcons.chevron_left, size: 22, color: palette.ink),
-        ),
-        titleSpacing: 0,
-        title: _buildSearchField(palette),
-      ),
-      body: Column(
-        children: [
+    final available = visiblePluginItems(_results);
+    final query = widget.query.toLowerCase();
+    final results = available
+        .where(
+          (item) => switch (_match) {
+            SearchMatch.any => true,
+            SearchMatch.author => item.author.toLowerCase().contains(query),
+            SearchMatch.exact => item.title.trim().toLowerCase() == query,
+          },
+        )
+        .toList();
+    if (_order == SearchOrder.title) {
+      results.sort((a, b) => a.title.compareTo(b.title));
+    }
+    return Column(
+      children: [
+        if (available.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.fromLTRB(homeGutter, 2, homeGutter, 6),
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
             child: Row(
               children: [
-                HomePressable(
-                  onTap: () => showBookSourceSwitcherSheet(
-                    context,
-                    searchQuery: _ctrl.text.trim(),
-                    onSourceChanged: () {
-                      if (!mounted) return;
-                      _searchRevision++;
-                      unawaited(
-                        openBookSourceSearch(
-                          context,
-                          initialQuery: _ctrl.text.trim(),
-                          replace: true,
-                        ),
-                      );
-                    },
-                  ),
-                  borderRadius: BorderRadius.circular(999),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: palette.soft,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          widget.plugin.name,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: palette.ink,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        Icon(
-                          LucideIcons.chevron_down,
-                          size: 13,
-                          color: palette.muted,
-                        ),
-                      ],
-                    ),
+                Expanded(
+                  child: Text(
+                    '共 ${results.length} 条结果',
+                    style: TextStyle(color: palette.muted),
                   ),
                 ),
-                const Spacer(),
-                HomePressable(
-                  key: const Key('plugin_search_aggregated_entry'),
-                  onTap: _openAggregatedSearch,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 5,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          LucideIcons.layers,
-                          size: 14,
-                          color: palette.accentText,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '多源聚合',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: palette.accentText,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
+                SearchResultOptions(
+                  match: _match,
+                  order: _order,
+                  onChanged: (match, order) => setState(() {
+                    _match = match;
+                    _order = order;
+                  }),
+                ),
+                IconButton(
+                  tooltip: _listView ? '切换网格' : '切换列表',
+                  onPressed: () => setState(() => _listView = !_listView),
+                  icon: Icon(
+                    _listView ? LucideIcons.layout_grid : LucideIcons.list,
+                    size: 18,
+                    color: palette.muted,
                   ),
                 ),
-                if (results.isNotEmpty)
-                  IconButton(
-                    tooltip: _listView ? '切换网格' : '切换列表',
-                    onPressed: () => setState(() => _listView = !_listView),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 34,
-                      height: 34,
-                    ),
-                    icon: Icon(
-                      _listView ? LucideIcons.layout_grid : LucideIcons.list,
-                      size: 17,
-                      color: palette.muted,
-                    ),
-                  ),
               ],
             ),
           ),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _error != null
-                ? BookSourceError(
-                    title: '未能搜索「$_query」',
-                    error: _error!,
-                    onRetry: _doSearch,
-                  )
-                : _query == null
-                ? (_history.isNotEmpty
-                      ? ClassicSearchDiscoveryView(
-                          hot: HotSearch.empty,
-                          history: _history,
-                          historyLoading: _historyLoading,
-                          filter: _ctrl.text.trim().toLowerCase(),
-                          onSearch: (q) => unawaited(_searchText(q)),
-                          onClearHistory: () => unawaited(_clearHistory()),
-                          onRemoveHistory: (q) => unawaited(_removeHistory(q)),
-                        )
-                      : Center(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(homeGutter),
-                            child: Text(
-                              '在「${widget.plugin.name}」中找书',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: palette.muted),
-                            ),
-                          ),
-                        ))
-                : results.isEmpty
-                ? Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(homeGutter),
-                      child: Text(
-                        '未找到「$_query」\n试试更短的书名或作者名',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: palette.muted),
-                      ),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _error != null
+              ? BookSourceError(
+                  title: '未能搜索「${widget.query}」',
+                  error: _error!,
+                  onRetry: _doSearch,
+                )
+              : results.isEmpty
+              ? Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(homeGutter),
+                    child: Text(
+                      available.isNotEmpty
+                          ? '暂无符合筛选的作品，请调整匹配方式'
+                          : '未找到「${widget.query}」\n试试更短的书名或作者名',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: palette.muted),
                     ),
-                  )
-                : _listView
-                ? ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(
-                      homeGutter,
-                      0,
-                      homeGutter,
-                      24,
-                    ),
-                    itemCount: results.length,
-                    itemBuilder: (_, i) {
-                      final item = results[i];
-                      final media = item.toMediaItem(source: widget.plugin.id);
-                      return ClassicSearchResultRow(
-                        key: ValueKey(('plugin-search-row', item.bookId)),
-                        item: media,
-                        onTap: () => _openDetail(item),
-                      );
-                    },
-                  )
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final width = (constraints.maxWidth - homeGutter * 2)
-                          .clamp(200.0, double.infinity);
-                      return GridView.builder(
-                        padding: const EdgeInsets.fromLTRB(
-                          homeGutter,
-                          8,
-                          homeGutter,
-                          24,
-                        ),
-                        gridDelegate: homeShelfDelegate(context, width),
-                        itemCount: results.length,
-                        itemBuilder: (_, i) {
-                          final item = results[i];
-                          final media = item.toMediaItem(
-                            source: widget.plugin.id,
-                          );
-                          return HomeMediaCard(
-                            key: ValueKey(('plugin-search-grid', item.bookId)),
-                            item: media,
-                            coverWidth: homeShelfCardWidth(context, width),
-                            showLength: true,
-                            titleSize: 15,
-                            onTap: () => _openDetail(item),
-                          );
-                        },
-                      );
-                    },
                   ),
-          ),
-        ],
-      ),
+                )
+              : _listView
+              ? ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(
+                    homeGutter,
+                    0,
+                    homeGutter,
+                    24,
+                  ),
+                  itemCount: results.length,
+                  itemBuilder: (_, i) {
+                    final item = results[i];
+                    final media = item.toMediaItem(
+                      source: widget.plugin.id,
+                      kind: pluginMediaKindFromMetadata(
+                        item.category,
+                        item.tags,
+                      ),
+                    );
+                    return ClassicSearchResultRow(
+                      key: ValueKey(('plugin-search-row', item.bookId)),
+                      item: media,
+                      query: widget.query,
+                      onTap: () => _openDetail(item),
+                    );
+                  },
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width = (constraints.maxWidth - homeGutter * 2).clamp(
+                      200.0,
+                      double.infinity,
+                    );
+                    return GridView.builder(
+                      padding: const EdgeInsets.fromLTRB(
+                        homeGutter,
+                        8,
+                        homeGutter,
+                        24,
+                      ),
+                      gridDelegate: homeShelfDelegate(context, width),
+                      itemCount: results.length,
+                      itemBuilder: (_, i) {
+                        final item = results[i];
+                        final media = item.toMediaItem(
+                          source: widget.plugin.id,
+                          kind: pluginMediaKindFromMetadata(
+                            item.category,
+                            item.tags,
+                          ),
+                        );
+                        return HomeMediaCard(
+                          key: ValueKey(('plugin-search-grid', item.bookId)),
+                          item: media,
+                          titleQuery: widget.query,
+                          coverWidth: homeShelfCardWidth(context, width),
+                          showLength: true,
+                          titleSize: 15,
+                          onTap: () => _openDetail(item),
+                        );
+                      },
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }

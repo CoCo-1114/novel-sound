@@ -51,7 +51,6 @@ void main() {
             selectedIndex: 0,
             shuqi: true,
             onSelectCategory: (_) => selections++,
-            onSelectSource: (_) {},
           ),
         ),
       ),

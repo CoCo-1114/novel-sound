@@ -1,3 +1,4 @@
+import '../search/search_title_span.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import '../expressive/expressive_motion.dart';
@@ -273,6 +274,7 @@ class HomeMediaCard extends StatelessWidget {
 
   /// 书名字号。首页 14.5，其他页面保持原来的 15。
   final double titleSize;
+  final String titleQuery;
 
   /// 书名下面的一行等宽档案编号；null 或经典主题时连同间距一起移除。
   final String? archiveCode;
@@ -286,6 +288,7 @@ class HomeMediaCard extends StatelessWidget {
     this.coverTag,
     this.radius = 12,
     this.titleSize = 15,
+    this.titleQuery = "",
     this.archiveCode,
   });
 
@@ -383,10 +386,10 @@ class HomeMediaCard extends StatelessWidget {
           details: [
             SizedBox(
               height: horizontal ? null : scaler.scale(titleSize) * 1.35 * 2,
-              child: Text(
+              child: searchTitleText(
+                context,
                 item.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+                titleQuery,
                 style: TextStyle(
                   fontSize: titleSize,
                   height: 1.35,

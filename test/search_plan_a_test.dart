@@ -9,9 +9,9 @@ import 'package:fqapp/services/search_history_store.dart';
 
 import 'support/search_finders.dart';
 
-/// 搜索页范围与来源的回归测试（Wenku8 移植后的单行分段页签）。
+/// 统一搜索页范围与来源的回归测试。
 ///
-/// 覆盖：输入时页签保持可见、书旗与番茄分类互斥并恢复原分类、发现区顺序、
+/// 覆盖：输入时仅保留范围入口、切来源恢复番茄原分类、发现区顺序、
 /// 书旗不请求联想词、ID 查询切来源、书旗不提供评分、流尾配色和默认列表。
 void main() {
   // 大部分用例检查封面网格；预置「用户选过封面视图」。
@@ -21,7 +21,7 @@ void main() {
 
   const id = '7677801492920667198';
 
-  testWidgets('typing keeps the category and source segments visible', (
+  testWidgets('typing keeps scope available and hides result-only categories', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -36,59 +36,110 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('search_suggestions')), findsOneWidget);
-    expect(find.byKey(const Key('search-category-tabs')), findsOneWidget);
-    expect(searchSegment('综合'), findsOneWidget);
-    expect(searchSegment('书旗'), findsOneWidget);
+    expect(find.byKey(const Key('search-category-tabs')), findsNothing);
+    expect(searchSegment('综合'), findsNothing);
+    expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
   });
 
-  testWidgets('shuqi replaces the category and a category restores fanqie', (
-    tester,
-  ) async {
-    final requests = <(String, int, int)>[];
-    final shuqiCalls = <String>[];
-    await tester.pumpWidget(
-      _app(
-        searchLoader: (query, {required int tabType, required int offset}) {
-          requests.add((query, tabType, offset));
-          return Future.value([
-            SearchTab(
-              title: tabType == 3 ? '书籍' : '综合',
-              items: [_item('$tabType-$offset', '$query 结果')],
-              hasMore: false,
-            ),
-          ]);
-        },
-        shuqiLoader: (key) async {
-          shuqiCalls.add(key);
-          return _shuqiPayload('书旗作品');
-        },
-      ),
+  testWidgets(
+    'shuqi hides categories and returning to fanqie restores its category',
+    (tester) async {
+      final requests = <(String, int, int)>[];
+      final shuqiCalls = <String>[];
+      await tester.pumpWidget(
+        _app(
+          searchLoader: (query, {required int tabType, required int offset}) {
+            requests.add((query, tabType, offset));
+            return Future.value([
+              SearchTab(
+                title: tabType == 3 ? '书籍' : '综合',
+                items: [_item('$tabType-$offset', '$query 结果')],
+                hasMore: false,
+              ),
+            ]);
+          },
+          shuqiLoader: (key) async {
+            shuqiCalls.add(key);
+            return _shuqiPayload('书旗作品');
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), '测试');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(requests, [('测试', 1, 0)]);
+
+      await tester.tap(searchSegment('小说'));
+      await tester.pumpAndSettle();
+      expect(requests.last, ('测试', 3, 0));
+
+      final before = requests.length;
+      await switchSearchScope(tester, '书旗');
+      expect(shuqiCalls, ['测试']);
+      expect(find.text('不提供评分'), findsOneWidget);
+      expect(requests, hasLength(before), reason: '书旗不请求番茄分类');
+      expect(find.byKey(const Key('search-category-tabs')), findsNothing);
+
+      // 搜索范围与内容分类分离，返回番茄保留上次的小说分类。
+      await switchSearchScope(tester, '番茄');
+      expect(requests.last, ('测试', 3, 0));
+      expect(find.text('不提供评分'), findsNothing);
+    },
+  );
+
+  for (final priorSearch in [false, true]) {
+    testWidgets(
+      'switching scope never submits a draft after prior search $priorSearch',
+      (tester) async {
+        final requests = <String>[];
+        final shuqiCalls = <String>[];
+        final history = _MemoryHistory([]);
+        await tester.pumpWidget(
+          _app(
+            initialQuery: priorSearch ? '已提交的词' : null,
+            history: history,
+            suggestLoader: (_) async => const [],
+            searchLoader: (query, {required tabType, required offset}) async {
+              requests.add(query);
+              return [
+                SearchTab(
+                  title: '综合',
+                  items: [_item('old', '$query 结果')],
+                  hasMore: false,
+                ),
+              ];
+            },
+            shuqiLoader: (query) async {
+              shuqiCalls.add(query);
+              return _shuqiPayload('书旗作品');
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        final before = [...requests];
+
+        await tester.enterText(find.byType(TextField), ' 尚未提交的草稿 ');
+        await tester.pumpAndSettle();
+        await switchSearchScope(tester, '书旗');
+        expect(requests, before);
+        expect(shuqiCalls, isEmpty);
+        expect(
+          tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          ' 尚未提交的草稿 ',
+        );
+        expect(await history.load(), isNot(contains('尚未提交的草稿')));
+        expect(find.byKey(const Key('search-category-tabs')), findsNothing);
+
+        await tester.showKeyboard(find.byType(TextField));
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pumpAndSettle();
+        expect(shuqiCalls, ['尚未提交的草稿']);
+        expect(await history.load(), contains('尚未提交的草稿'));
+      },
     );
-    await tester.pumpAndSettle();
-
-    await tester.enterText(find.byType(TextField), '测试');
-    await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pumpAndSettle();
-    expect(requests, [('测试', 1, 0)]);
-
-    await tester.tap(searchSegment('小说'));
-    await tester.pumpAndSettle();
-    expect(requests.last, ('测试', 3, 0));
-
-    final before = requests.length;
-    await tester.tap(searchSegment('书旗'));
-    await tester.pumpAndSettle();
-    expect(shuqiCalls, ['测试']);
-    expect(find.text('不提供评分'), findsOneWidget);
-    expect(requests, hasLength(before), reason: '书旗不请求番茄分类');
-
-    // 书旗与番茄分类是同一行互斥分段：点「小说」回到番茄并按该分类重新
-    // 请求，而不是重置到综合。
-    await tester.tap(searchSegment('小说'));
-    await tester.pumpAndSettle();
-    expect(requests.last, ('测试', 3, 0));
-    expect(find.text('不提供评分'), findsNothing);
-  });
+  }
 
   testWidgets(
     'discovery shows history before hot and hides hot while typing or in shuqi',
@@ -120,8 +171,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('热搜榜'), findsOneWidget);
 
-      await tester.tap(searchSegment('书旗'));
-      await tester.pumpAndSettle();
+      await switchSearchScope(tester, '书旗');
       expect(find.text('热搜榜'), findsNothing);
       expect(find.text(searchRecentHeading), findsOneWidget);
     },
@@ -141,8 +191,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(searchSegment('书旗'));
-    await tester.pumpAndSettle();
+    await switchSearchScope(tester, '书旗');
     await tester.enterText(find.byType(TextField), '修仙');
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
@@ -167,8 +216,7 @@ void main() {
     expect(find.text('精确作品'), findsOneWidget);
     expect(find.text(searchEndOfResults), findsNothing);
 
-    await tester.tap(searchSegment('书旗'));
-    await tester.pumpAndSettle();
+    await switchSearchScope(tester, '书旗');
 
     expect(find.text('按作品 ID 查找'), findsNothing);
     expect(find.text('书旗作品'), findsOneWidget);
@@ -183,7 +231,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(searchSegment('书旗'));
+    await switchSearchScope(tester, '书旗');
     await tester.enterText(find.byType(TextField), '关键词');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();

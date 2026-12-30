@@ -4,6 +4,21 @@ final _numericId = RegExp(r'^[0-9]{1,20}$');
 final _longId = RegExp(r'^[0-9]{15,20}$');
 final _explicitId = RegExp(r'^id\s*[:：]\s*(.*)$', caseSensitive: false);
 
+/// Recognize only first-party work pages, never IDs embedded in unrelated URLs.
+String? fanqieWorkIdFromLink(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null ||
+      !{'https', 'http'}.contains(uri.scheme) ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasPort ||
+      !{'fanqienovel.com', 'www.fanqienovel.com'}.contains(uri.host)) {
+    return null;
+  }
+  final path = uri.pathSegments;
+  if (path.length != 2 || path.first != 'page') return null;
+  return isValidMediaId(path.last) ? path.last : null;
+}
+
 /// Short numeric titles such as "1984" stay keyword searches. The explicit
 /// prefix also permits shorter IDs and lets the lookup report invalid input.
 String? mediaIdFromSearch(String query) {

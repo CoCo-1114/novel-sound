@@ -5,6 +5,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import 'search_page.dart';
 import '../widgets/app_refresh_indicator.dart';
 import '../models/author_profile.dart';
 import '../models/media_item.dart';
@@ -155,6 +156,21 @@ class _AuthorPageState extends State<AuthorPage> {
     }
   }
 
+  List<Widget> get _searchActions => [
+    if (_displayName.trim().isNotEmpty)
+      IconButton(
+        tooltip: '搜索该作者',
+        icon: const Icon(LucideIcons.search),
+        onPressed: () => Navigator.of(context).push(
+          SearchRoute.open<void>(
+            context,
+            builder: (_) =>
+                SearchPage(initialQuery: _displayName, initialAuthorOnly: true),
+          ),
+        ),
+      ),
+  ];
+
   String get _displayName =>
       _profile.name.isEmpty ? widget.fallbackName : _profile.name;
 
@@ -168,6 +184,7 @@ class _AuthorPageState extends State<AuthorPage> {
     return ArchiveFeaturePage(
       title: '作者作品',
       code: 'AUTHOR / WORKS',
+      actions: _searchActions,
       child: Builder(builder: _body),
     );
   }

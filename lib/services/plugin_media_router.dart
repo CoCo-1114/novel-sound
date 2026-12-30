@@ -42,6 +42,26 @@ String pluginChannelToKind(String channelId) => switch (channelId) {
 /// Maps the app's native [MediaItem.kind] values back to plugin media channels.
 String kindToPluginChannel(String kind) => pluginMediaChannels[kind] ?? 'novel';
 
+/// Resolve the current installed version before opening a retained result.
+InstalledPlugin? resolveSearchPlugin(
+  BuildContext context,
+  InstalledPlugin listed,
+) {
+  final manager = PluginManager.instance;
+  final current = manager.findById(listed.id);
+  if (current != null &&
+      current.enabled &&
+      !current.isRevoked &&
+      current.supportsSearch &&
+      !manager.isPluginCorrupted(current)) {
+    return current;
+  }
+  ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(const SnackBar(content: Text('该插件已停用、移除或不可用，请重新选择搜索范围')));
+  return null;
+}
+
 /// Direct player & detail routing for WASM book source plugin cards:
 /// - `audio` -> [AudioPage]
 /// - `drama` / `motion_comic` -> [PlayerPage]

@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../widgets/app_refresh_indicator.dart';
 import '../services/app_style_tokens.dart';
+import '../models/search_scope.dart';
+import '../services/search_scope_store.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/legado_source_store.dart';
 import '../services/plugin_manager.dart';
@@ -75,35 +77,50 @@ Future<void> openBookSourceSearch(
     }
   }
 
-  final activeLegado = LegadoSourceStore.instance.activeSource;
-  if (activeLegado != null) {
-    await navigate(
-      MaterialPageRoute<void>(
-        builder: (_) => LegadoSearchPage(
-          initialSource: activeLegado,
-          initialQuery: initialQuery,
+  final route = navigator == null ? ModalRoute.of(context) : null;
+  SearchScope? scope;
+  try {
+    scope = await SearchScopeStore.instance.load();
+  } catch (error) {
+    debugPrint('读取搜索范围失败：$error');
+    scope = const SearchScope.selection(ids: {}, label: '待重新选择');
+  }
+  if (!context.mounted || !nav.mounted || (route != null && !route.isCurrent)) {
+    return;
+  }
+  final source = LegadoSourceStore.instance.activeSource;
+  final plugin = PluginManager.instance.activePlugin;
+  // Only the first visit inherits the homepage. Explicit channel and source
+  // links always carry their own scope and never change the homepage.
+  if (scope == null && source != null) {
+    scope = SearchScope.selection(
+      ids: {'legado:${source.sourceId}'},
+      label: source.bookSourceName,
+    );
+  }
+  if (scope == null && plugin != null) {
+    if (!plugin.supportsSearch) {
+      await navigate(
+        SearchRoute.open<void>(
+          context,
+          builder: (_) => PluginSourceSearchDegradedPage(plugin: plugin),
         ),
-      ),
+      );
+      return;
+    }
+    scope = SearchScope.selection(
+      ids: {'plugin:${plugin.id}'},
+      label: plugin.name,
     );
-    return;
   }
-  final active = PluginManager.instance.activePlugin;
-  if (active != null) {
-    await navigate(
-      MaterialPageRoute<void>(
-        builder: (_) => active.supportsSearch
-            ? PluginNovelSearchPage(plugin: active, initialQuery: initialQuery)
-            : PluginSourceSearchDegradedPage(plugin: active),
-      ),
-    );
-    return;
-  }
-  final route = SearchRoute.open<void>(
-    context,
-    builder: (_) =>
-        SearchPage(initialQuery: initialQuery.isEmpty ? null : initialQuery),
+  final initial = scope;
+  await navigate(
+    SearchRoute.open<void>(
+      context,
+      builder: (_) =>
+          SearchPage(initialQuery: initialQuery, initialScope: initial),
+    ),
   );
-  await navigate(route);
 }
 
 /// Media channels supported across first-class plugin book sources.

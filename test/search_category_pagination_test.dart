@@ -57,7 +57,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(requests, [(1, 0)]);
 
-      // 范围条右端固定给来源切换后，420dp 宽里「漫画」需要横向滚动才露出来。
+      // 内容分类保持横向滚动，来源切换有独立的搜索框入口。
       await tester.ensureVisible(searchSegment('漫画'));
       await tester.pumpAndSettle();
       await tester.tap(searchSegment('漫画'));

@@ -4,6 +4,7 @@ import '../../models/media_item.dart';
 import '../../models/shuqi_book.dart';
 import '../home/home_design.dart';
 import 'search_media_tile.dart';
+import 'search_title_span.dart';
 
 /// 经典搜索的列表行：无封面，书名 + 一行次级信息。
 ///
@@ -90,7 +91,7 @@ class ClassicSearchResultRow extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text.rich(
-                _titleSpan(palette, classic),
+                searchTitleSpan(item.title, query, palette.accentText),
                 semanticsLabel: item.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -122,36 +123,5 @@ class ClassicSearchResultRow extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  TextSpan _titleSpan(HomePalette palette, bool classic) {
-    final keyword = query.trim();
-    if (!classic || keyword.isEmpty) return TextSpan(text: item.title);
-    final matches = RegExp(
-      RegExp.escape(keyword),
-      caseSensitive: false,
-    ).allMatches(item.title);
-    final spans = <InlineSpan>[];
-    var start = 0;
-    for (final match in matches) {
-      if (match.start > start) {
-        spans.add(TextSpan(text: item.title.substring(start, match.start)));
-      }
-      spans.add(
-        TextSpan(
-          text: item.title.substring(match.start, match.end),
-          style: TextStyle(
-            color: palette.accentText,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      );
-      start = match.end;
-    }
-    if (start == 0) return TextSpan(text: item.title);
-    if (start < item.title.length) {
-      spans.add(TextSpan(text: item.title.substring(start)));
-    }
-    return TextSpan(children: spans);
   }
 }

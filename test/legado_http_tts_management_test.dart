@@ -17,6 +17,7 @@ import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/legado_http_tts_preview.dart';
 import 'package:fqapp/services/legado_http_tts_rule.dart';
+import 'package:fqapp/services/legado_http_tts_cache.dart';
 import 'package:fqapp/services/legado_http_tts_store.dart';
 import 'package:fqapp/services/legado_http_tts_synthesizer.dart';
 import 'package:fqapp/services/system_tts.dart';
@@ -56,7 +57,16 @@ void main() {
   final store = LegadoHttpTtsStore.instance;
   final prefs = AudioPreferences.instance;
 
+  late LegadoHttpTtsCache cache;
   setUp(() async {
+    final directory = await Directory.systemTemp.createTemp(
+      'http-playback-test-',
+    );
+    cache = LegadoHttpTtsCache(directory: () async => directory);
+    addTearDown(() async {
+      await cache.trim();
+      await directory.delete(recursive: true);
+    });
     SharedPreferences.setMockInitialValues({});
     store.resetForTest();
     prefs.resetForTest();
@@ -300,6 +310,7 @@ void main() {
     double rate = 1,
     String firstBody = '天晴。',
     MemoryReaderStore? history,
+    Future<http.Response> Function(http.Request)? respond,
   }) async {
     mockPlayerChannels();
     await store.saveRule(rule, select: true);
@@ -323,9 +334,11 @@ void main() {
       beforePlay: () async {},
       onStop: () {},
       httpRule: store.selectedRule,
+      httpCache: cache,
       httpSynthesizer: LegadoHttpTtsSynthesizer(
         clientFactory: () => MockClient((request) async {
           requests.add(request);
+          if (respond != null) return respond(request);
           return http.Response.bytes(
             _sample(),
             200,
@@ -341,6 +354,229 @@ void main() {
     await started;
     return playback;
   }
+
+  Future<void> until(bool Function() ready) async {
+    final watch = Stopwatch()..start();
+    while (!ready() && watch.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(ready(), isTrue);
+  }
+
+  http.Response sound() => http.Response.bytes(
+    _sample(),
+    200,
+    headers: {'content-type': 'audio/wav'},
+  );
+
+  test('HTTP 只预取后两段，切换到未完成的预取不会重复请求', () async {
+    final gate = Completer<http.Response>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete(sound());
+    });
+    final players = List.generate(2, (_) => ControlledNativePlayer());
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '甲。乙。丙。丁。',
+      respond: (r) async =>
+          r.url.queryParameters['t'] == '乙。' ? gate.future : sound(),
+    );
+    await until(() => requests.length == 3);
+    expect(requests.map((r) => r.url.queryParameters['t']), ['甲。', '乙。', '丙。']);
+    final second = playing(players[1]);
+    players.first.emitCompleted();
+    await until(() => players.first.disposed && playback.loading);
+    expect(
+      requests.where((r) => r.url.queryParameters['t'] == '乙。'),
+      hasLength(1),
+    );
+    gate.complete(sound());
+    await second;
+    await until(() => requests.length == 4);
+    expect(
+      requests.where((r) => r.url.queryParameters['t'] == '乙。'),
+      hasLength(1),
+    );
+    expect(requests.last.url.queryParameters['t'], '丁。');
+  });
+
+  test('HTTP 预取失败不打断当前音频，轮到该段时重新请求', () async {
+    var attempts = 0;
+    final players = List.generate(2, (_) => ControlledNativePlayer());
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '甲。乙。',
+      respond: (r) async {
+        if (r.url.queryParameters['t'] == '乙。' && ++attempts == 1) {
+          return http.Response('unavailable', 503);
+        }
+        return sound();
+      },
+    );
+    await until(() => attempts == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(playback.error, isNull);
+    expect(players.first.isPlaying, isTrue);
+    final second = playing(players[1]);
+    players.first.emitCompleted();
+    await second;
+    expect(attempts, 2);
+    expect(playback.error, isNull);
+  });
+
+  test('HTTP 暂停期间本地调速仍复用原音频并从精确毫秒恢复', () async {
+    final players = List.generate(2, (_) => ControlledNativePlayer());
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '一段足够长的测试文字。',
+    );
+    players.first
+      ..emitDuration(const Duration(seconds: 10))
+      ..emitPosition(const Duration(milliseconds: 4321));
+    await playback.pause();
+    await playback.pause(); // Repeated pause retains the same snapshot.
+    await playback.setLiveRate(1.5);
+    await playback.resume();
+    expect(players.last.createdStartMs, [4321]);
+    expect(players.last.rate, 1.5);
+    expect(requests, hasLength(1));
+    expect(
+      players.first.calls.firstWhere((v) => v.startsWith('create:')),
+      players.last.calls.firstWhere((v) => v.startsWith('create:')),
+    );
+  });
+
+  test('HTTP 暂停后更改服务端语速会丢弃旧音频时间戳', () async {
+    final players = List.generate(2, (_) => ControlledNativePlayer());
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson({
+        ..._rule(1),
+        'url': '$_speech&speed={{speakSpeed}}',
+      }),
+      players,
+      requests,
+    );
+    players.first
+      ..emitDuration(const Duration(seconds: 1))
+      ..emitPosition(const Duration(milliseconds: 500));
+    await playback.pause();
+    await playback.setLiveRate(2);
+    await playback.resume();
+    expect(players.last.createdStartMs, isEmpty);
+    expect(requests, hasLength(2));
+    expect(requests.last.url.queryParameters['speed'], '20');
+  });
+
+  test('HTTP 暂停后跳句不能使用上一句时间戳，已预取文件可复用', () async {
+    final players = List.generate(2, (_) => ControlledNativePlayer());
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '甲。乙。',
+    );
+    await until(() => requests.length == 2);
+    // Wait for the speculative file to be fully published before pausing.
+    final key = LegadoHttpTtsCache.key(playback.httpRule!, '乙。', 1);
+    final directory = await cache.directory();
+    await until(() => File('${directory.path}/$key.wav').existsSync());
+    players.first.emitPosition(const Duration(milliseconds: 123));
+    await playback.pause();
+    playback.seekToSentence('1', playback.spokenText.indexOf('乙。'));
+    await playback.resume();
+    expect(players.last.createdStartMs, isEmpty);
+    expect(requests, hasLength(2));
+  });
+
+  test('HTTP 暂停音频被系统清理后重新合成整句，不沿用旧时间戳', () async {
+    final players = List.generate(2, (_) => ControlledNativePlayer());
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '一段足够长的测试文字。',
+    );
+    players.first
+      ..emitDuration(const Duration(seconds: 10))
+      ..emitPosition(const Duration(milliseconds: 4321));
+    await playback.pause();
+    final uri = players.first.calls
+        .firstWhere((c) => c.startsWith('create:'))
+        .substring(7);
+    await File.fromUri(Uri.parse(uri)).delete();
+    await playback.resume();
+    expect(players.last.createdStartMs, isEmpty);
+    expect(requests.map((r) => r.url.queryParameters['t']), [
+      '一段足够长的测试文字。',
+      '一段足够长的测试文字。',
+    ]);
+  });
+
+  test('HTTP 切章取消旧章节预取，不接入迟到的旧音频', () async {
+    final gate = Completer<http.Response>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete(sound());
+    });
+    final players = List.generate(2, (_) => ControlledNativePlayer());
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '甲。乙。丙。',
+      respond: (r) async => ['乙。', '丙。'].contains(r.url.queryParameters['t'])
+          ? gate.future
+          : sound(),
+    );
+    await until(() => requests.length == 3);
+    final next = playing(players.last);
+    await playback.openChapter(1);
+    await next;
+    gate.complete(sound());
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(playback.index, 1);
+    expect(players.first.disposed, isTrue);
+    expect(players.last.isPlaying, isTrue);
+    expect(requests.last.url.queryParameters['t'], '日落。');
+    expect(playback.error, isNull);
+  });
+
+  test('HTTP 关闭取消预取，迟到的响应不能启动新播放器', () async {
+    final gate = Completer<http.Response>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete(sound());
+    });
+    final players = [ControlledNativePlayer()];
+    final requests = <http.Request>[];
+    final playback = await startSpeech(
+      LegadoHttpTtsRule.fromJson(_rule(1)),
+      players,
+      requests,
+      firstBody: '甲。乙。丙。',
+      respond: (r) async =>
+          r.url.queryParameters['t'] == '甲。' ? sound() : gate.future,
+    );
+    await until(() => requests.length == 3);
+    await playback.close();
+    gate.complete(sound());
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(players.single.disposed, isTrue);
+    expect(playback.closed, isTrue);
+    final directory = await cache.directory();
+    expect(await directory.list().length, 1); // Only the played sentence.
+  });
 
   test('HTTP 末句暂停后仍可续播，完成后只翻一章，末章不空转', () async {
     final players = List.generate(4, (_) => ControlledNativePlayer());
@@ -366,6 +602,7 @@ void main() {
       expect(player.disposed, isTrue);
       await playback.resume().timeout(const Duration(seconds: 5));
       expect(players[i + 1].isPlaying, isTrue);
+      expect(players[i + 1].createdStartMs, [900]);
       expect(playback.index, i ~/ 2);
       final done = i == 0 ? playing(players[2]) : finished.future;
       players[i + 1]
@@ -376,12 +613,7 @@ void main() {
     expect(playback.error, isNull);
     expect(playback.completed, isTrue);
     expect(playback.wantPlay, isFalse);
-    expect(requests.map((r) => r.url.queryParameters['t']), [
-      '天晴。',
-      '天晴。',
-      '日落。',
-      '日落。',
-    ]);
+    expect(requests.map((r) => r.url.queryParameters['t']), ['天晴。', '日落。']);
   });
 
   for (final (sentence, remaining, at) in [
@@ -445,7 +677,7 @@ void main() {
       history: history,
     );
     expect(reopened.index, 0);
-    expect(requests.map((r) => r.url.queryParameters['t']), ['天晴。', '天晴。']);
+    expect(requests.map((r) => r.url.queryParameters['t']), ['天晴。']);
   });
 
   test('HTTP 从已读完的章末恢复只合成下一章', () async {
@@ -545,6 +777,7 @@ void main() {
       beforePlay: () async {},
       onStop: () {},
       httpRule: store.selectedRule,
+      httpCache: cache,
       httpSynthesizer: synth,
       httpPlayerFactory: () => player,
     );
@@ -561,8 +794,12 @@ void main() {
     expect(player.disposed, isTrue);
     expect(store.rules.single.id, '2');
     expect(store.selectedRule, isNull);
-    expect(requests, hasLength(1));
-    expect(requests.single.queryParameters['t'], isNot('test text'));
+    expect(requests, isNotEmpty);
+    expect(requests.length, lessThanOrEqualTo(3));
+    expect(requests.every((r) => r.queryParameters['id'] == '5'), isTrue);
+    final count = requests.length;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(requests, hasLength(count));
   });
 
   for (final finish in ['complete', 'cancel', 'error']) {

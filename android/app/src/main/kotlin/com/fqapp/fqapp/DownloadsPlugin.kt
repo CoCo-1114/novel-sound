@@ -18,6 +18,8 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
+import com.example.shortplay.CryptoNative
+import com.example.shortplay.HttpBridge
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -27,10 +29,107 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
+import java.util.UUID
 import java.util.concurrent.Executors
 
 private const val MAX_EPUB_BYTES = 128L * 1024 * 1024
 private val epubExportDirectory = Regex("epub-export-[A-Za-z0-9_-]+")
+private val mediaExportDirectory = Regex("media-export-[A-Za-z0-9_-]+")
+private val cencKeyPattern = Regex("^[0-9a-fA-F]{32}$")
+
+private fun realPathFile(file: File): File =
+    if (Build.VERSION.SDK_INT in 1..25) file.canonicalFile else realPathFileApi26(file)
+
+@Suppress("NewApi")
+private fun realPathFileApi26(file: File): File = file.toPath().toRealPath().toFile()
+
+/**
+ * Files decrypted for export live only in a single-use directory under the
+ * app cache. Return that resolved directory when [file] points at a direct
+ * regular child of it, otherwise null. Symlinks and `..` cannot escape it.
+ */
+internal fun stagedMediaExportDirectory(cacheDir: File, file: File): File? {
+    val parent = file.parentFile ?: return null
+    if (!mediaExportDirectory.matches(parent.name)) return null
+    val container = parent.parentFile ?: return null
+    return try {
+        val cache = realPathFile(cacheDir)
+        val containerReal = realPathFile(container)
+        val directory = realPathFile(parent)
+        val resolved = realPathFile(file)
+        if (containerReal != cache || directory.parentFile != cache ||
+            resolved.parentFile != directory || !resolved.isFile) {
+            null
+        } else {
+            directory
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun resolveCachedMediaSource(filesDir: File, sourcePath: String): File {
+    val raw = File(sourcePath)
+    if (!raw.isFile) throw IOException("缓存无效")
+    val source = realPathFile(raw)
+    val video = runCatching { realPathFile(File(filesDir, "offline-video")) }.getOrNull()
+    val audio = runCatching { realPathFile(File(filesDir, "offline-audio")) }.getOrNull()
+    if ((source.parentFile != video && source.parentFile != audio) ||
+        source.extension !in listOf("mp4", "m4a")) {
+        throw IOException("缓存无效")
+    }
+    return source
+}
+
+/**
+ * Decrypt one cached CENC file through the shortplay C stream bridge into a
+ * single-use cache directory. The caller saves and removes that plaintext copy.
+ */
+internal fun decryptCencMediaFile(
+    context: Context,
+    sourcePath: String,
+    keyHex: String,
+    expected: Long,
+): Map<String, Any> {
+    if (!cencKeyPattern.matches(keyHex)) throw IOException("加密密钥无效")
+    val source = resolveCachedMediaSource(context.filesDir, sourcePath)
+    if (expected <= 0 || source.length() != expected) throw IOException("缓存文件不完整")
+    val stage = File(
+        context.cacheDir,
+        "media-export-" + UUID.randomUUID().toString().replace("-", ""),
+    )
+    if (!stage.mkdirs()) throw IOException("无法创建解密临时目录")
+    val output = File(stage, source.name)
+    var handle = 0L
+    try {
+        CryptoNative.ensureInit()
+        handle = CryptoNative.nativePlayerStreamOpen("file://${source.absolutePath}", keyHex)
+        if (handle <= 0L) throw IOException("无法打开加密媒体")
+        val total = CryptoNative.nativePlayerStreamSize(handle)
+        if (total != expected) throw IOException("加密媒体长度不匹配")
+        val buffer = ByteArray(64 * 1024)
+        var written = 0L
+        output.outputStream().use { out ->
+            while (true) {
+                val count = CryptoNative.nativePlayerStreamRead(handle, buffer, buffer.size)
+                if (count < 0) throw IOException("媒体解密失败")
+                if (count == 0) break
+                out.write(buffer, 0, count)
+                written += count
+                if (written > total) throw IOException("媒体解密失败")
+            }
+            out.flush()
+        }
+        if (written != total) throw IOException("解密后的文件不完整")
+        return mapOf<String, Any>("path" to output.absolutePath, "size" to written)
+    } catch (error: Exception) {
+        runCatching { output.delete() }
+        runCatching { stage.deleteRecursively() }
+        throw error
+    } finally {
+        if (handle > 0L) runCatching { CryptoNative.nativePlayerStreamClose(handle) }
+    }
+}
 
 // Android 7 has no java.nio.file and its canonicalFile already follows links.
 // The Windows JVM reports SDK_INT 0 and needs toRealPath for reparse points.
@@ -101,6 +200,9 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
+        // The CENC stream bridge needs its allowed file:// roots configured
+        // before decryptMediaFile can read cached media.
+        HttpBridge.configure(binding.applicationContext)
         channel = MethodChannel(binding.binaryMessenger, "fqapp/downloads")
         channel.setMethodCallHandler(this)
     }
@@ -170,6 +272,20 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                 }
             }
             "openFile" -> openFile(ctx, call, result)
+            "decryptMediaFile" -> {
+                val sourcePath = call.argument<String>("sourcePath").orEmpty()
+                val keyHex = call.argument<String>("keyHex").orEmpty()
+                val expected = call.argument<Number>("size")?.toLong() ?: 0L
+                io.execute {
+                    try {
+                        val answer = decryptCencMediaFile(ctx, sourcePath, keyHex, expected)
+                        main.post { result.success(answer) }
+                    } catch (error: Exception) {
+                        Log.w("DownloadsPlugin", "decryptMediaFile failed: ${error.javaClass.simpleName}")
+                        main.post { result.error("decrypt_failed", "无法解密媒体文件", null) }
+                    }
+                }
+            }
             "saveMediaFile" -> {
                 val path = call.argument<String>("sourcePath").orEmpty()
                 val fileName = sanitize(call.argument<String>("fileName").orEmpty(), "")
@@ -199,8 +315,11 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                                     source.extension == "img"
                             else -> {
                                 val dir = if (ext == "mp4") "offline-video" else "offline-audio"
-                                source.parentFile == File(ctx.filesDir, dir).canonicalFile &&
+                                val offline = source.parentFile == File(ctx.filesDir, dir).canonicalFile &&
                                     source.extension in listOf("mp4", "m4a")
+                                val staged = stagedMediaExportDirectory(ctx.cacheDir, source) != null &&
+                                    source.extension in listOf("mp4", "m4a")
+                                offline || staged
                             }
                         }
                         if (!allowed || !source.isFile || expected <= 0 || source.length() != expected ||

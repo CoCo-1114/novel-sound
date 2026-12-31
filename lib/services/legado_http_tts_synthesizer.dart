@@ -9,6 +9,7 @@ import 'package:http/io_client.dart' as io_client;
 
 import 'backend_transport.dart';
 import 'legado_http_tts_rule.dart';
+import 'legado_charset.dart';
 
 const int _maxAudioBytes = 20 * 1024 * 1024;
 const int _maxJsonBytes = 1024 * 1024;
@@ -112,6 +113,11 @@ class LegadoHttpTtsSynthesizer {
     }
   }
 
+  static String normalizeSpeakText(String text) => text
+      .replaceAll(RegExp(r'[\r\n\t]'), ' ')
+      .replaceAll(RegExp(r'\s{2,}'), ' ')
+      .trim();
+
   Future<LegadoHttpTtsAudio> synthesize({
     required LegadoHttpTtsRule rule,
     required String text,
@@ -124,15 +130,39 @@ class LegadoHttpTtsSynthesizer {
     if (text.length > 12000) {
       throw const LegadoHttpTtsException('朗读段落超过 12000 个字符');
     }
+    text = normalizeSpeakText(text);
     if (cancellation?.isCancelled == true) {
       throw BackendRequestAborted('朗读请求已取消');
     }
 
     try {
       final template = rule.validate();
-      final url = Uri.parse(
-        rule.expand(template.urlTemplate, text: text, rate: rate, inUrl: true),
+      final queryEncoding = HttpTtsRequestTemplate.encodingFor(
+        template.charset ?? 'utf-8',
       );
+      final queryStart = template.urlTemplate.indexOf('?');
+      final pathTemplate = queryStart < 0
+          ? template.urlTemplate
+          : template.urlTemplate.substring(0, queryStart);
+      final path = rule.expand(
+        pathTemplate,
+        text: text,
+        rate: rate,
+        inUrl: true,
+      );
+      final query = queryStart < 0
+          ? null
+          : LegadoHttpTtsRule.encodeLiteralFields(
+              rule.expand(
+                template.urlTemplate.substring(queryStart + 1),
+                text: text,
+                rate: rate,
+                inUrl: true,
+                encoding: queryEncoding,
+              ),
+              queryEncoding,
+            );
+      final url = Uri.parse(query == null ? path : '$path?$query');
       _requireSameOrigin(template.url, url);
       final headers = <String, String>{
         for (final entry in template.headers.entries)
@@ -147,22 +177,38 @@ class LegadoHttpTtsSynthesizer {
       )) {
         throw const LegadoHttpTtsException('请求头模板不能包含换行符');
       }
-      String? body;
+      List<int>? body;
       if (template.body case final source?) {
         final contentType = headers['content-type'] ??=
             template.contentType ??
-            (source.trimLeft().startsWith(RegExp(r'\{\s*"|\['))
-                ? 'application/json; charset=utf-8'
-                : 'application/x-www-form-urlencoded; charset=utf-8');
-        body = rule.expandBody(
+            (source.trimLeft().startsWith(RegExp(r'\{\s*"|\[')) ||
+                    source.trim() == '{}'
+                ? 'application/json; charset=${template.charset ?? 'utf-8'}'
+                : source.contains('=')
+                ? 'application/x-www-form-urlencoded; charset=${template.charset ?? 'utf-8'}'
+                : 'text/plain; charset=${template.charset ?? 'utf-8'}');
+        final headerCharset = ContentType.parse(contentType).charset;
+        if (template.charset != null &&
+            headerCharset != null &&
+            HttpTtsRequestTemplate.encodingFor(template.charset!).name !=
+                HttpTtsRequestTemplate.encodingFor(headerCharset).name) {
+          throw const FormatException('charset 与请求 Content-Type 的字符集冲突');
+        }
+        final encoding = HttpTtsRequestTemplate.encodingFor(
+          template.charset ?? headerCharset ?? 'utf-8',
+        );
+        final expanded = rule.expandBody(
           source,
           contentType: contentType,
+          encoding: encoding,
           text: text,
           rate: rate,
         );
+        body = LegadoCharset.encode(expanded, encoding);
       }
 
-      final response = await _exchange(
+      final response = await _exchangeWithRetry(
+        retry: template.retry,
         allowLocalTarget: rule.allowLocalTarget,
         timeoutMs: rule.timeoutMs,
         uri: url,
@@ -176,9 +222,9 @@ class LegadoHttpTtsSynthesizer {
       }
       final mediaType = _mediaType(response.contentType);
       if (mediaType.startsWith('audio/') || _looksLikeAudio(response.bytes)) {
-        return LegadoHttpTtsAudio(
-          bytes: response.bytes,
-          contentType: mediaType,
+        return _checkResponseType(
+          LegadoHttpTtsAudio(bytes: response.bytes, contentType: mediaType),
+          template.responseContentType,
         );
       }
 
@@ -189,7 +235,9 @@ class LegadoHttpTtsSynthesizer {
         contentType: mediaType,
         cancellation: cancellation,
       );
-      if (audio != null) return audio;
+      if (audio != null) {
+        return _checkResponseType(audio, template.responseContentType);
+      }
 
       final payload = _tryJson(response.bytes);
       final message = _safeMessage(
@@ -233,6 +281,69 @@ class LegadoHttpTtsSynthesizer {
     }
   }
 
+  LegadoHttpTtsAudio _checkResponseType(
+    LegadoHttpTtsAudio audio,
+    String? expected,
+  ) {
+    final actual = _mediaType(audio.contentType);
+    if (expected != null &&
+        expected.isNotEmpty &&
+        actual.isNotEmpty &&
+        actual.toLowerCase() != expected.toLowerCase() &&
+        !RegExp(expected, caseSensitive: false).hasMatch(actual)) {
+      throw const LegadoHttpTtsException('服务返回的音频类型与规则 contentType 不匹配');
+    }
+    return audio;
+  }
+
+  Future<_HttpBytes> _exchangeWithRetry({
+    required int retry,
+    required bool allowLocalTarget,
+    required int timeoutMs,
+    required Uri uri,
+    required String method,
+    required Map<String, String> headers,
+    required List<int>? body,
+    required BackendRequest? cancellation,
+  }) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await _exchange(
+          allowLocalTarget: allowLocalTarget,
+          timeoutMs: timeoutMs,
+          uri: uri,
+          method: method,
+          headers: headers,
+          body: body,
+          cancellation: cancellation,
+        );
+      } catch (error) {
+        // Match the upstream transport retry option, not HTTP status retries.
+        // Policy errors, TLS failures, malformed responses and cancellation
+        // must never be retried. Each attempt revalidates the network target.
+        if (cancellation?.isCancelled == true) {
+          throw BackendRequestAborted('朗读请求已取消');
+        }
+        if (attempt >= retry ||
+            error is BackendRequestAborted ||
+            error is! SocketException &&
+                error is! TimeoutException &&
+                error is! http.ClientException) {
+          rethrow;
+        }
+        final delay = Future<void>.delayed(
+          Duration(milliseconds: 250 * (attempt + 1)),
+        );
+        if (cancellation == null) {
+          await delay;
+        } else {
+          await Future.any([delay, cancellation.whenCancelled]);
+          if (cancellation.isCancelled) throw BackendRequestAborted('朗读请求已取消');
+        }
+      }
+    }
+  }
+
   Future<_HttpBytes> _exchange({
     bool allowLocalTarget = false,
     int timeoutMs = 15000,
@@ -240,7 +351,7 @@ class LegadoHttpTtsSynthesizer {
     required Uri uri,
     required String method,
     required Map<String, String> headers,
-    required String? body,
+    required List<int>? body,
     required BackendRequest? cancellation,
   }) async {
     if (cancellation?.isCancelled == true) {
@@ -268,7 +379,7 @@ class LegadoHttpTtsSynthesizer {
       abortTrigger: abort.future,
     )..followRedirects = false;
     request.headers.addAll(headers);
-    if (body != null) request.bodyBytes = utf8.encode(body);
+    if (body != null) request.bodyBytes = body;
 
     try {
       final stream = await client.send(request).timeout(timeout);

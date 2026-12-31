@@ -27,6 +27,7 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/legado_http_tts_store.dart';
 import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/services/playlet_share.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
@@ -1870,6 +1871,49 @@ void main() {
     expect(find.byKey(const ValueKey('desktop-reader-listen')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final recoverHttp in [false, true]) {
+    testWidgets('朗读重选：听按钮${recoverHttp ? '恢复 HTTP 后' : '直接'}启动系统朗读控制器', (
+      tester,
+    ) async {
+      final store = AppThemeStyleStore();
+      final rules = LegadoHttpTtsStore.instance;
+      addTearDown(store.dispose);
+      rules.resetForTest();
+      addTearDown(rules.resetForTest);
+      await store.select(AppThemeStyle.classic);
+      await AudioPreferences.instance.setListenEngine(
+        recoverHttp ? ListenEngine.http : ListenEngine.system,
+      );
+      await _mountReader(
+        tester,
+        store,
+        audioScope: true,
+        preferences: {'audio_listen_engine': recoverHttp ? 'http' : 'system'},
+      );
+      await _openControls(tester);
+      await tester.tap(find.byType(ReaderListenButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      if (recoverHttp) {
+        expect(find.text('听书方式'), findsOneWidget);
+        expect(nativeCalls.where((call) => call.method == 'speak'), isEmpty);
+        await tester.tap(find.text('系统朗读'));
+      }
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(find.text('听书方式'), findsNothing);
+      expect(nativeCalls.where((call) => call.method == 'speak'), isNotEmpty);
+      expect(ListeningSession.instance.playing, isTrue);
+      expect(ListeningSession.instance.bookId, 'reader-classic-chrome');
+      await AudioPreferences.instance.reload();
+      expect(AudioPreferences.instance.listenEngine.value, ListenEngine.system);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }, variant: TargetPlatformVariant({TargetPlatform.android}));
+  }
 
   testWidgets('经典阅读菜单控制听书条显隐，收起不停播，暂停后仍可操作', (tester) async {
     final store = AppThemeStyleStore();

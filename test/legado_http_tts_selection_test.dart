@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
@@ -13,6 +14,7 @@ import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/legado_http_tts_rule.dart';
+import 'package:fqapp/services/legado_http_tts_cache.dart';
 import 'package:fqapp/services/legado_http_tts_store.dart';
 import 'package:fqapp/services/legado_http_tts_synthesizer.dart';
 import 'package:fqapp/services/system_tts.dart';
@@ -128,6 +130,12 @@ void main() {
       messenger.setMockMethodCallHandler(channel, (_) async => null);
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     }
+    final directory = await Directory.systemTemp.createTemp('http-selection-');
+    final cache = LegadoHttpTtsCache(directory: () async => directory);
+    addTearDown(() async {
+      await cache.trim();
+      await directory.delete(recursive: true);
+    });
     final synth = _PendingSpeech();
     var stops = 0;
     final playback = SystemTtsPlayback(
@@ -143,6 +151,7 @@ void main() {
       onStop: () => stops++,
       httpRule: store.selectedRule,
       httpSynthesizer: synth,
+      httpCache: cache,
     );
     addTearDown(playback.close);
     playback.start();

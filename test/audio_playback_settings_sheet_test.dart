@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
@@ -173,7 +174,7 @@ void main() {
       expect(rateRect.right, lessThan(timerRect.left));
       expect(timerRect.right, lessThan(toneRect.left));
 
-      expect(find.byType(SettingsRow), findsNWidgets(11));
+      expect(find.byType(SettingsRow), findsNWidgets(12));
       expect(find.text('AI 听书回顾'), findsOneWidget);
       expect(find.text('预加载与备用音色'), findsOneWidget);
       expect(find.text('续听与回溯'), findsOneWidget);
@@ -206,6 +207,37 @@ void main() {
       expect(find.text('睡眠定时记录'), findsOneWidget);
     },
   );
+
+  testWidgets('player settings open background diagnostics', (tester) async {
+    const channel = MethodChannel('fqapp/native_player');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method == 'backgroundPlaybackStatus') {
+        return {
+          'notificationsEnabled': true,
+          'channelEnabled': true,
+          'batteryExempt': false,
+        };
+      }
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    await _mount(tester, _Session());
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    final entry = find.text('后台播放诊断');
+    await tester.ensureVisible(entry);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.text('应用通知和听书通知渠道均已开启'), findsOneWidget);
+    expect(find.text('打开电池优化设置'), findsOneWidget);
+  });
 
   testWidgets('记住当前位置使用点开跳点时的最新进度', (tester) async {
     final session = _Session();

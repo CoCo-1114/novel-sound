@@ -35,6 +35,7 @@ on:
       - 'prebuilt/core/**'
       - 'pubspec.*'
       - 'scripts/*ios*'
+      - 'scripts/prepare_idroid_source.sh'
       - 'scripts/prepare_core.cjs'
       - 'scripts/ci_plugin_host.sh'
       - '.github/actions/apple-pr/**'

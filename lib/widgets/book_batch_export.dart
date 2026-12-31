@@ -116,6 +116,7 @@ class _BatchExportDialogState extends State<_BatchExportDialog> {
       widget.library ?? CachedLibrary(),
       config.directory,
       config.comicFormat,
+      decryptor: widget.hooks?.mediaDecryptor,
     );
     for (var i = 0; i < _total; i++) {
       if (!mounted || _stop.isCompleted) break;

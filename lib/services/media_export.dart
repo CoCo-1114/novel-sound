@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/media_item.dart';
 import 'cached_library.dart';
+import 'cenc_media_decryptor.dart';
 import 'export_directory_preferences.dart';
 import 'media_file_check.dart';
 import 'platform_channel.dart';
@@ -21,13 +22,13 @@ class MediaExportCheck {
 
   final String unit;
   int available = 0;
-  int protected = 0;
+  int encrypted = 0;
   String? problem;
 
   bool get canExport => available > 0;
   String get summary => [
     if (available > 0) '可导出 $available $unit',
-    if (protected > 0) '受保护 $protected $unit',
+    if (encrypted > 0) '含加密 $encrypted $unit',
     ?problem,
   ].join(' · ');
 }
@@ -52,11 +53,17 @@ class MediaExportResult {
 }
 
 class MediaExporter {
-  MediaExporter(this.library, this.directory, this.comicFormat);
+  MediaExporter(
+    this.library,
+    this.directory,
+    this.comicFormat, {
+    CencMediaDecryptor? decryptor,
+  }) : decryptor = decryptor ?? PlatformCencMediaDecryptor.instance;
 
   final CachedLibrary library;
   final ExportDirectorySelection directory;
   final ComicExportFormat comicFormat;
+  final CencMediaDecryptor decryptor;
   Future<CachedLibrarySnapshot>? _inventory;
 
   Future<List<CachedContent>> _entries(MediaExportItem source) async {
@@ -139,6 +146,7 @@ class MediaExporter {
         library,
         ExportDirectorySelection(uri: stage.path),
         comicFormat,
+        decryptor: decryptor,
       );
       await writer._write(
         entries,
@@ -204,7 +212,7 @@ class MediaExporter {
         try {
           final String path;
           final int bytes;
-          final bool protected;
+          final String keyHex;
           if (audio) {
             if (tone == null) throw const FormatException('缺少音色');
             final record = await library.audio.chapter(
@@ -222,7 +230,7 @@ class MediaExporter {
             label = record.index >= 0
                 ? '第${_number(record.index)}章'
                 : _safe(record.itemId, 14);
-            protected = record.keyHex.isNotEmpty;
+            keyHex = record.keyHex;
             path = record.filePath;
             bytes = record.bytes;
           } else {
@@ -232,19 +240,14 @@ class MediaExporter {
                 record.itemId != chapter.itemId) {
               throw const FormatException('缓存已失效');
             }
-            protected = record.keyHex.isNotEmpty;
+            keyHex = record.keyHex;
             path = record.filePath;
             bytes = record.bytes;
           }
-          if (protected) {
-            if (check != null) {
-              check.protected++;
-              continue;
-            }
-            result.failures.add('$label 为受保护内容');
-            continue;
+          final encrypted = keyHex.isNotEmpty;
+          if (encrypted && !isValidCencKeyHex(keyHex)) {
+            throw const FormatException('加密密钥无效');
           }
-          progress('正在保存 $label');
           final file = await _ownedFile(root, path);
           if (bytes <= 0 || await file.length() != bytes) {
             throw const FormatException('文件不完整');
@@ -252,15 +255,49 @@ class MediaExporter {
           final ext = await checkedMediaExtension(file, audio: audio);
           if (check != null) {
             check.available++;
+            if (encrypted) check.encrypted++;
             continue;
           }
           if (stopped()) break;
           final suffix = chapter.title.isEmpty || chapter.title == label
               ? ''
               : '_${_safe(chapter.title, 12)}';
-          result.paths.add(
-            await _save(file, '${prefix}_$label$suffix.$ext', bytes),
+          if (!encrypted) {
+            progress('正在保存 $label');
+            result.paths.add(
+              await _save(file, '${prefix}_$label$suffix.$ext', bytes),
+            );
+            continue;
+          }
+          progress('正在解密 $label');
+          final decrypted = await decryptor.decrypt(
+            file,
+            keyHex: keyHex,
+            stopped: stopped,
           );
+          if (decrypted == null) break;
+          try {
+            if (stopped()) break;
+            if (decrypted.bytes <= 0 ||
+                await decrypted.file.length() != decrypted.bytes) {
+              throw const FormatException('解密后的文件不完整');
+            }
+            final plainExt = await checkedMediaExtension(
+              decrypted.file,
+              audio: audio,
+            );
+            if (stopped()) break;
+            progress('正在保存 $label');
+            result.paths.add(
+              await _save(
+                decrypted.file,
+                '${prefix}_$label$suffix.$plainExt',
+                decrypted.bytes,
+              ),
+            );
+          } finally {
+            await decrypted.cleanup();
+          }
         } catch (error) {
           if (check != null) {
             check.problem ??= '$label ${_reason(error)}';

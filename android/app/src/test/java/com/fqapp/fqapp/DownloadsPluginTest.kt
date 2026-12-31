@@ -1,6 +1,8 @@
 package com.fqapp.fqapp
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assume.assumeNoException
@@ -89,5 +91,41 @@ class DownloadsPluginTest {
                 write(ByteArrayOutputStream())
             }
         }
+    }
+
+    @Test fun stagedMediaExportAcceptsOnlyDirectChildrenOfSingleUseCacheFolder() {
+        val cache = temporary.newFolder("cache")
+        val stage = File(cache, "media-export-abc123").apply { mkdirs() }
+        val file = File(stage, "episode.mp4").apply { writeBytes(byteArrayOf(1)) }
+        val resolved = stagedMediaExportDirectory(cache, file)
+        assertNotNull(resolved)
+        assertEquals(stage.canonicalFile, resolved!!.canonicalFile)
+
+        val other = File(cache, "other-abc").apply { mkdirs() }
+        val otherFile = File(other, "episode.mp4").apply { writeBytes(byteArrayOf(1)) }
+        assertNull(stagedMediaExportDirectory(cache, otherFile))
+
+        val nested = File(File(cache, "nested").apply { mkdirs() }, "media-export-abc").apply { mkdirs() }
+        val nestedFile = File(nested, "episode.mp4").apply { writeBytes(byteArrayOf(1)) }
+        assertNull(stagedMediaExportDirectory(cache, nestedFile))
+
+        val directoryChild = File(stage, "folder.mp4").apply { mkdirs() }
+        assertNull(stagedMediaExportDirectory(cache, directoryChild))
+
+        val rooted = File(cache, "episode.mp4").apply { writeBytes(byteArrayOf(1)) }
+        assertNull(stagedMediaExportDirectory(cache, rooted))
+    }
+
+    @Test fun stagedMediaExportRejectsLinksLeavingTheStageFolder() {
+        val cache = temporary.newFolder("cache")
+        val stage = File(cache, "media-export-abc123").apply { mkdirs() }
+        val outside = temporary.newFile("outside.mp4").apply { writeBytes(byteArrayOf(1)) }
+        val link = File(stage, "episode.mp4")
+        try {
+            Files.createSymbolicLink(link.toPath(), outside.toPath())
+        } catch (error: IOException) {
+            assumeNoException("Creating symbolic links requires filesystem support", error)
+        }
+        assertNull(stagedMediaExportDirectory(cache, link))
     }
 }

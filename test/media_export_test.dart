@@ -1,15 +1,19 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/audio_download_store.dart';
 import 'package:fqapp/services/cached_library.dart';
+import 'package:fqapp/services/cenc_media_decryptor.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/comic_download_store.dart';
 import 'package:fqapp/services/comic_downloads.dart';
+import 'package:fqapp/services/desktop_media.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/export_directory_preferences.dart';
 import 'package:fqapp/services/media_export.dart';
@@ -19,6 +23,44 @@ import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path/path.dart' as p;
+
+class _FakeCencDecryptor implements CencMediaDecryptor {
+  _FakeCencDecryptor(this.plainBytes, {this.failure});
+
+  final List<int> plainBytes;
+  final FormatException? failure;
+  final List<String> keys = [];
+  final List<File> sources = [];
+  int calls = 0;
+  bool cleaned = true;
+  Directory? lastStage;
+
+  @override
+  Future<DecryptedMedia?> decrypt(
+    File source, {
+    required String keyHex,
+    required bool Function() stopped,
+  }) async {
+    calls++;
+    keys.add(keyHex);
+    sources.add(source);
+    if (failure != null) throw failure!;
+    if (stopped()) return null;
+    final stage = Directory.systemTemp.createTempSync('media-export-test-');
+    final plain = File(p.join(stage.path, p.basename(source.path)))
+      ..writeAsBytesSync(plainBytes);
+    lastStage = stage;
+    cleaned = false;
+    return DecryptedMedia(
+      file: plain,
+      bytes: plainBytes.length,
+      cleanup: () async {
+        if (stage.existsSync()) stage.deleteSync(recursive: true);
+        cleaned = true;
+      },
+    );
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -30,7 +72,11 @@ void main() {
   );
   // Short solid-colour and sine-wave samples generated with FFmpeg.
   final videoBytes = File('test/fixtures/export-video.mp4').readAsBytesSync();
+  final cencVideoBytes = File(
+    'test/fixtures/export-video-cenc.mp4',
+  ).readAsBytesSync();
   final audioBytes = File('test/fixtures/export-audio.m4a').readAsBytesSync();
+  const cencKey = '00112233445566778899aabbccddeeff';
   MediaItem item(String kind) => MediaItem(
     id: kind,
     title: '测试/$kind',
@@ -65,13 +111,19 @@ void main() {
     CachedContent? cached,
     ComicExportFormat format = ComicExportFormat.cbz,
     bool Function()? stop,
-  }) => MediaExporter(library, destination, format).export(
-    (item: source, cached: cached),
-    stopped: stop ?? () => false,
-    progress: (_) {},
-  );
+    CencMediaDecryptor? decryptor,
+  }) =>
+      MediaExporter(library, destination, format, decryptor: decryptor).export(
+        (item: source, cached: cached),
+        stopped: stop ?? () => false,
+        progress: (_) {},
+      );
 
-  Future<void> addVideo(String kind) async {
+  Future<void> addVideo(
+    String kind, {
+    bool encryptedFirst = false,
+    String? firstKeyHex,
+  }) async {
     final first = chapter('${kind}1');
     final second = chapter('${kind}2');
     await library.videos.ensureCatalogue(
@@ -87,17 +139,20 @@ void main() {
       final file = File(
         p.join((await library.videos.directory()).path, '${ch.itemId}.mp4'),
       );
-      await file.writeAsBytes(videoBytes);
+      final encrypted = encryptedFirst && index == 0;
+      final payload = encrypted ? cencVideoBytes : videoBytes;
+      await file.writeAsBytes(payload);
+      final keyHex = encrypted ? (firstKeyHex ?? cencKey) : '';
       await library.videos.saveEpisode(
         CachedEpisode(
           seriesId: kind,
           itemId: ch.itemId,
           title: ch.title,
           index: index,
-          keyHex: index == 0 ? 'protected' : '',
+          keyHex: keyHex,
           height: 720,
           variantName: '',
-          bytes: videoBytes.length,
+          bytes: payload.length,
           filePath: file.path,
           cachedAt: 1,
         ),
@@ -106,27 +161,39 @@ void main() {
   }
 
   for (final kind in ['video', 'manju']) {
-    test('$kind 书架按剧集 ID 找到缓存，跳过受保护内容，重名不覆盖', () async {
-      await addVideo(kind);
+    test('$kind 书架按剧集 ID 找到缓存，加密集解密导出，重名不覆盖', () async {
+      final fake = _FakeCencDecryptor(videoBytes);
+      await addVideo(kind, encryptedFirst: true);
       final source = item(kind).copyWith(id: 'episode', seriesId: kind);
-      final result = await run(source);
-      expect(result.failures.single, contains('受保护'));
-      expect(result.paths.single, endsWith('第0002集_${kind}2.mp4'));
-      expect(await File(result.paths.single).readAsBytes(), videoBytes);
-      final duplicate = await run(source);
-      expect(duplicate.paths.single, endsWith(' (2).mp4'));
-      expect(await File(result.paths.single).readAsBytes(), videoBytes);
+      final result = await run(source, decryptor: fake);
+      expect(result.failures, isEmpty);
+      expect(result.paths, hasLength(2));
+      expect(result.paths.first, endsWith('第0001集_${kind}1.mp4'));
+      expect(result.paths.last, endsWith('第0002集_${kind}2.mp4'));
+      expect(await File(result.paths.first).readAsBytes(), videoBytes);
+      expect(await File(result.paths.last).readAsBytes(), videoBytes);
+      expect(fake.calls, 1);
+      expect(fake.keys.single, cencKey);
+      expect(fake.cleaned, isTrue);
+      final encrypted = await library.videos.episode('${kind}1');
+      expect(await File(encrypted!.filePath).readAsBytes(), cencVideoBytes);
+      final duplicate = await run(source, decryptor: fake);
+      expect(duplicate.paths.first, endsWith(' (2).mp4'));
       final entry = (await library.load()).entries.single;
-      final next = await run(entry.item, cached: entry);
-      expect(next.paths.single, isNot(result.paths.single));
-      expect(await File(next.paths.single).readAsBytes(), videoBytes);
+      final next = await run(entry.item, cached: entry, decryptor: fake);
+      expect(next.paths.first, isNot(result.paths.first));
+      expect(await File(next.paths.first).readAsBytes(), videoBytes);
+      expect(fake.calls, 3);
     });
   }
 
   test('旧书架用 video 保存的漫剧按剧集 ID 匹配，其他来源同名 ID 不混用', () async {
-    await addVideo('manju');
+    final fake = _FakeCencDecryptor(videoBytes);
+    await addVideo('manju', encryptedFirst: true);
     final legacy = item('video').copyWith(seriesId: 'manju');
-    expect((await run(legacy)).paths.single, endsWith('第0002集_manju2.mp4'));
+    final result = await run(legacy, decryptor: fake);
+    expect(result.paths, hasLength(2));
+    expect(result.paths.last, endsWith('第0002集_manju2.mp4'));
     expect((await run(legacy.copyWith(source: 'other'))).saved, isFalse);
   });
 
@@ -266,39 +333,152 @@ void main() {
     );
   });
 
-  test('预检不写文件，区分整部受保护、部分可用，导出时重验', () async {
-    await addVideo('video');
+  test('加密短剧预检可导出且不写文件，导出时解密并保留加密缓存', () async {
+    final fake = _FakeCencDecryptor(videoBytes);
+    await addVideo('video', encryptedFirst: true);
     final both = (await library.load()).entries.single;
-    final exporter = MediaExporter(library, destination, ComicExportFormat.cbz);
-    final onlyProtected = CachedContent(
+    final exporter = MediaExporter(
+      library,
+      destination,
+      ComicExportFormat.cbz,
+      decryptor: fake,
+    );
+    final onlyEncrypted = CachedContent(
       item: both.item,
       chapters: both.chapters,
       cachedIds: {'video1'},
-      bytes: videoBytes.length,
+      bytes: cencVideoBytes.length,
     );
     final blocked = await exporter.inspect((
       item: both.item,
-      cached: onlyProtected,
+      cached: onlyEncrypted,
     ), stopped: () => false);
-    expect(blocked.canExport, isFalse);
-    expect(blocked.protected, 1);
+    expect(blocked.canExport, isTrue);
+    expect(blocked.available, 1);
+    expect(blocked.encrypted, 1);
+    expect(blocked.problem, isNull);
+    expect(fake.calls, 0);
     final check = await exporter.inspect((
       item: both.item,
       cached: null,
     ), stopped: () => false);
-    expect(check.available, 1);
-    expect(check.protected, 1);
+    expect(check.available, 2);
+    expect(check.encrypted, 1);
+    expect(check.summary, '可导出 2 集 · 含加密 1 集');
     expect(Directory(destination.uri!).existsSync(), isFalse);
-    final file = File((await library.videos.episode('video2'))!.filePath);
+    final result = await run(both.item, cached: both, decryptor: fake);
+    expect(result.failures, isEmpty);
+    expect(result.paths, hasLength(2));
+    expect(fake.calls, 1);
+    final encrypted = await library.videos.episode('video1');
+    expect(await File(encrypted!.filePath).readAsBytes(), cencVideoBytes);
+    expect(Directory(destination.uri!).existsSync(), isTrue);
+  });
+
+  test('密钥无效、解密失败、加密缓存损坏和停止导出时不留下明文', () async {
+    await addVideo('video', encryptedFirst: true, firstKeyHex: 'invalid-key');
+    final both = (await library.load()).entries.single;
+    final onlyEncrypted = CachedContent(
+      item: both.item,
+      chapters: both.chapters,
+      cachedIds: {'video1'},
+      bytes: cencVideoBytes.length,
+    );
+    final fake = _FakeCencDecryptor(videoBytes);
+    final exporter = MediaExporter(
+      library,
+      destination,
+      ComicExportFormat.cbz,
+      decryptor: fake,
+    );
+    final invalid = await exporter.inspect((
+      item: both.item,
+      cached: onlyEncrypted,
+    ), stopped: () => false);
+    expect(invalid.canExport, isFalse);
+    expect(invalid.problem, contains('加密密钥无效'));
+    final invalidResult = await run(
+      both.item,
+      cached: onlyEncrypted,
+      decryptor: fake,
+    );
+    expect(invalidResult.saved, isFalse);
+    expect(invalidResult.failures.single, contains('加密密钥无效'));
+    expect(fake.calls, 0);
+
+    await addVideo('manju', encryptedFirst: true);
+    final manju = (await library.load()).entries.firstWhere(
+      (entry) => entry.item.kind == 'manju',
+    );
+    final manjuOnly = CachedContent(
+      item: manju.item,
+      chapters: manju.chapters,
+      cachedIds: {'manju1'},
+      bytes: cencVideoBytes.length,
+    );
+    final failed = await run(
+      manju.item,
+      cached: manjuOnly,
+      decryptor: _FakeCencDecryptor(
+        videoBytes,
+        failure: const FormatException('无法解密该加密内容'),
+      ),
+    );
+    expect(failed.saved, isFalse);
+    expect(failed.failures.single, contains('无法解密该加密内容'));
+    expect(Directory(destination.uri!).existsSync(), isFalse);
+
+    final file = File((await library.videos.episode('manju1'))!.filePath);
     await file.writeAsBytes([
-      ...videoBytes.take(16),
-      ...List.filled(videoBytes.length - 16, 0),
+      ...cencVideoBytes.take(16),
+      ...List.filled(cencVideoBytes.length - 16, 0),
     ]);
-    final result = await run(both.item, cached: both);
-    expect(result.saved, isFalse);
-    expect(result.failures.last, contains('损坏'));
+    final corrupt = await run(manju.item, cached: manjuOnly, decryptor: fake);
+    expect(corrupt.saved, isFalse);
+    expect(corrupt.failures.single, isNotEmpty);
+    expect(fake.calls, 0);
+
+    final stopped = await run(
+      both.item,
+      cached: onlyEncrypted,
+      decryptor: fake,
+      stop: () => true,
+    );
+    expect(stopped.saved, isFalse);
+    expect(fake.calls, 0);
     expect(Directory(destination.uri!).existsSync(), isFalse);
   });
+
+  test(
+    '真实 CENC 核心解密测试样例后输出可播放的明文 MP4',
+    () async {
+      await addVideo('video', encryptedFirst: true);
+      final result = await run(
+        item('video').copyWith(id: 'episode', seriesId: 'video'),
+      );
+      expect(result.failures, isEmpty);
+      final output = File(result.paths.first).readAsBytesSync();
+      expect(output.length, cencVideoBytes.length);
+      expect(output, isNot(cencVideoBytes));
+      expect(
+        sha256.convert(output).toString(),
+        '22f19462034703433f905baa0f396f9c535a17189bd16e4b6de768a51ec0cf78',
+      );
+      final encrypted = await library.videos.episode('video1');
+      expect(await File(encrypted!.filePath).readAsBytes(), cencVideoBytes);
+    },
+    skip: () {
+      if (!Platform.isWindows) return 'Prebuilt Windows media core is required';
+      try {
+        final path = desktopMediaLibraryPath();
+        return path != null && File(path).existsSync()
+            ? false
+            : 'Prebuilt Windows media core is unavailable';
+      } catch (_) {
+        return 'Prebuilt Windows media core is unavailable';
+      }
+    }(),
+  );
 
   testWidgets('macOS 媒体批次需要用户选择目录，取消选取不能开始保存', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
@@ -375,10 +555,11 @@ void main() {
       uri: destination.uri!,
       displayPath: destination.uri!,
     );
+    final fake = _FakeCencDecryptor(videoBytes);
     late List<CachedContent> entries;
     await tester.runAsync(() async {
-      await addVideo('video');
-      await addVideo('manju');
+      await addVideo('video', encryptedFirst: true);
+      await addVideo('manju', encryptedFirst: true);
       final comic = item('manga');
       await library.comics.store.saveCatalogue(comic, [chapter('x')]);
       final pages = await library.comics.store.chapter(comic, 'x');
@@ -408,6 +589,7 @@ void main() {
                   for (final entry in entries)
                     (item: entry.item, cached: entry),
                 ],
+                hooks: BookExportFlowHooks(mediaDecryptor: fake),
               ),
               child: const Text('导出'),
             ),
@@ -424,23 +606,25 @@ void main() {
       await tester.pump(const Duration(milliseconds: 30));
     }
     expect(find.text('可导出 3 项 · 将跳过 1 项'), findsOneWidget);
-    expect(find.text('2 集受保护，将自动跳过'), findsOneWidget);
+    expect(find.text('2 集为加密内容，导出时将自动解密'), findsOneWidget);
     await tester.tap(find.text('明细'));
     await tester.pumpAndSettle();
     expect(find.textContaining('暂无完整缓存'), findsOneWidget);
-    expect(find.textContaining('可导出 1 集 · 受保护 1 集'), findsNWidgets(2));
+    expect(find.textContaining('可导出 2 集 · 含加密 1 集'), findsNWidgets(2));
     await tester.tap(find.byKey(const Key('export_start_button')));
-    for (var i = 0; i < 200 && find.text('批量导出完成').evaluate().isEmpty; i++) {
+    for (var i = 0; i < 900 && find.text('批量导出完成').evaluate().isEmpty; i++) {
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
       );
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 20));
     }
-    expect(find.text('成功 1 项 · 部分完成 2 项 · 失败 0 项 · 已跳过 1 项'), findsOneWidget);
+    expect(find.text('成功 3 项 · 失败 0 项 · 已跳过 1 项'), findsOneWidget);
+    expect(fake.calls, 2);
+    expect(fake.cleaned, isTrue);
     final names = Directory(
       destination.uri!,
     ).listSync().map((f) => p.extension(f.path));
-    expect(names, unorderedEquals(['.mp4', '.mp4', '.cbz']));
+    expect(names, unorderedEquals(['.mp4', '.mp4', '.mp4', '.mp4', '.cbz']));
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
   });

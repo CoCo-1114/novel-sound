@@ -11,6 +11,7 @@ import '../services/book_export_service.dart';
 import '../services/book_txt_export.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/cached_library.dart';
+import '../services/cenc_media_decryptor.dart';
 import '../services/media_export.dart';
 import '../services/export_directory_preferences.dart';
 import '../services/imported_book_store.dart';
@@ -33,6 +34,7 @@ class BookExportFlowHooks {
     this.fileOpener,
     this.inAppOpener,
     this.supportsCustomDirectory,
+    this.mediaDecryptor,
   });
 
   final Future<BookExportCatalog> Function()? catalogLoader;
@@ -49,6 +51,7 @@ class BookExportFlowHooks {
   final Future<void> Function(BuildContext context, BookExportResult result)?
   inAppOpener;
   final bool? supportsCustomDirectory;
+  final CencMediaDecryptor? mediaDecryptor;
 }
 
 @immutable
@@ -272,6 +275,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
       widget.library ?? CachedLibrary(),
       _directory,
       _comicFormat,
+      decryptor: widget.hooks?.mediaDecryptor,
     );
     for (final item in widget.media) {
       if (!mounted) return;
@@ -1083,10 +1087,11 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
 
   Widget _preflight(HomePalette palette, Color accent, int eligible) {
     final skipped = _skipped;
-    final protected = <String, int>{};
+    final encryptedCounts = <String, int>{};
     for (final check in _checks) {
-      if (check.protected > 0) {
-        protected[check.unit] = (protected[check.unit] ?? 0) + check.protected;
+      if (check.encrypted > 0) {
+        encryptedCounts[check.unit] =
+            (encryptedCounts[check.unit] ?? 0) + check.encrypted;
       }
     }
     final summary = _checking
@@ -1118,7 +1123,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                 _checking
                     ? Icons.hourglass_empty
                     : skipped.isEmpty &&
-                          protected.isEmpty &&
+                          encryptedCounts.isEmpty &&
                           !_checks.any((check) => check.problem != null)
                     ? Icons.check_circle_outline
                     : Icons.info_outline,
@@ -1143,9 +1148,9 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                 ),
             ],
           ),
-          if (protected.isNotEmpty && lines.length > 1)
+          if (encryptedCounts.isNotEmpty && lines.length > 1)
             Text(
-              '${protected.entries.map((e) => '${e.value} ${e.key}').join('、')}受保护，将自动跳过',
+              '${encryptedCounts.entries.map((e) => '${e.value} ${e.key}').join('、')}为加密内容，导出时将自动解密',
               style: TextStyle(color: palette.muted, fontSize: 13),
             ),
           if (widget.books.isNotEmpty && _rangeMode == BookExportRangeMode.all)
@@ -1209,7 +1214,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
         if (audio) const Text('听书按音色和章节保存，保留原音频格式。'),
         const SizedBox(height: 6),
         Text(
-          '受保护的内容将跳过，并在结果中列出。',
+          '加密内容（CENC）将在导出时自动解密，仅在导出位置生成普通文件。',
           style: TextStyle(fontSize: 13, color: palette.muted),
         ),
         const SizedBox(height: 16),

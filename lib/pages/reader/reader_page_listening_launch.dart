@@ -49,10 +49,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     return 0;
   }
 
-  /// [fromPage] 从当前页第一段起播、不弹引擎面板：圆钮听书与同步胶囊
-  /// 「从本页听」共用。
+  /// [fromPage] 从当前页第一段起播；默认引擎可用时不弹面板。
+  /// 圆钮听书与同步胶囊「从本页听」共用。
   ///
-  /// [chooseSource] 用于设置里的「听书方式」，即使已有默认引擎也允许重选。
+  /// [chooseSource] 用于底部「朗读」和设置里的「听书方式」，允许重选。
   Future<void> _openListening({
     int? fromMs,
     int? textId,
@@ -66,7 +66,9 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       return;
     }
     if (fromPage) {
-      if (_nativeEpub && !await _awaitEpubReady(_chapter.itemId)) return;
+      if (_nativeEpub && !await _awaitListeningEpubReady(_chapter.itemId)) {
+        return;
+      }
       final anchor = _currentPageAnchor();
       fromMs ??= anchor.startMs;
       textId ??= anchor.textId;
@@ -75,8 +77,24 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     var pickedSource = false;
     var useHttp = _defaultListenEngineIsHttp;
     var system = _defaultListenEngineIsSystem;
-    if (chooseSource || (!system && !useHttp)) {
-      if (fromPage) {
+    var selectSource = chooseSource;
+    if (useHttp && !selectSource) {
+      _setState(() => _openingListening = true);
+      try {
+        await LegadoHttpTtsStore.instance.load();
+        if (!mounted || chapterId != _chapter.itemId) return;
+        // A stale HTTP preference must not trap the quick-play entry in a
+        // repeated configuration error. Let the user choose another source.
+        selectSource = LegadoHttpTtsStore.instance.selectedRule == null;
+      } catch (e) {
+        if (mounted) _showMessage(SystemTts.errorMessage(e));
+        return;
+      } finally {
+        if (mounted) _setState(() => _openingListening = false);
+      }
+    }
+    if (selectSource || (!system && !useHttp)) {
+      if (fromPage && !selectSource) {
         await _openUpstreamListening(
           fromMs: fromMs,
           textId: textId,
@@ -96,7 +114,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       if (!mounted || choice == null || chapterId != _chapter.itemId) return;
       // The launch helper owns the same lock; release the source sheet first.
       if (choice == 1) {
-        if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
+        if (_nativeEpub && !await _awaitListeningEpubReady(chapterId)) return;
         final anchor = _currentPageAnchor();
         await _openUpstreamListening(
           fromMs: anchor.startMs ?? fromMs,
@@ -118,7 +136,12 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
           AudioPreferences.instance.setListenEngine(ListenEngine.smart),
         );
       }
-      await _openUpstreamListening(fromMs: fromMs, textId: textId);
+      await _openUpstreamListening(
+        fromMs: fromMs,
+        textId: textId,
+        openPage: !fromPage,
+        keepControls: keepControls,
+      );
       return;
     }
     _setState(() => _openingListening = true);
@@ -216,11 +239,24 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     }
   }
 
+  Future<bool> _awaitListeningEpubReady(String chapterId) async {
+    // Native pagination can still be pending after the chapter body loads.
+    // Own the launch while waiting so repeated taps cannot queue more pickers.
+    _setState(() => _openingListening = true);
+    try {
+      return await _awaitEpubReady(chapterId);
+    } finally {
+      if (mounted) _setState(() => _openingListening = false);
+    }
+  }
+
   /// 选择本书可用的听书方式。
   ///
   /// 面板骨架走 ReaderSettingsSheetFrame；路由透明，底色 / 圆角由 frame
   /// 按阅读 preset 画出。
   Future<int?> _showListeningSourceSheet() async {
+    // Close a readiness timeout notice before the modal changes route state.
+    _dismissReaderNotice();
     _readerPanelOpen = true;
     final preset = _effectivePreset;
     try {

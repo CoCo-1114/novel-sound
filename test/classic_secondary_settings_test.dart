@@ -274,13 +274,13 @@ void main() {
 
     expect(find.byType(SettingsScaffold), findsOneWidget);
     expect(find.byType(WenkuPage), findsNothing);
-    expect(find.byType(SettingsGroupCard), findsNWidgets(2));
+    expect(find.byType(SettingsGroupCard), findsNWidgets(3));
     expect(find.byType(ContentPanel), findsNothing);
-    for (final title in ['当前版本', '检查更新', '开源许可', '源代码', '问题反馈']) {
+    for (final title in ['什锦铺', '检查更新', '开源许可', '项目主页', '问题反馈']) {
       expect(find.text(title), findsOneWidget);
     }
-    expect(find.text(AppBuildInfo.label), findsOneWidget);
-    // The fqapp-only sponsor card and 赞赏 stay on the classic page.
+    expect(find.text('版本 ${AppBuildInfo.label}'), findsOneWidget);
+    // The support actions use the same rows as other settings.
     expect(find.text('支持作者'), findsOneWidget);
     expect(find.text('前往爱发电'), findsOneWidget);
     expect(find.text('微信赞赏'), findsOneWidget);
@@ -304,9 +304,9 @@ void main() {
     expect(find.byType(SettingsScaffold), findsOneWidget);
     expect(find.byType(WenkuPage), findsNothing);
     expect(find.byType(ContentPanel), findsNothing);
-    expect(find.byType(SettingsGroupCard), findsNothing);
-    expect(find.byType(SettingsRow), findsNWidgets(7));
-    expect(find.text(AppBuildInfo.label), findsOneWidget);
+    expect(find.byType(SettingsGroupCard), findsNWidgets(3));
+    expect(find.byType(SettingsRow), findsNWidgets(8));
+    expect(find.text('版本 ${AppBuildInfo.label}'), findsOneWidget);
     expect(find.text('开源许可'), findsOneWidget);
     expect(find.text('微信赞赏'), findsOneWidget);
     expect(tester.takeException(), isNull);

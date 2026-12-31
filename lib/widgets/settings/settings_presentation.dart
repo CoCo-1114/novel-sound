@@ -8,14 +8,28 @@ import 'classic_settings_icons.dart';
 /// Opts the mobile settings index and its immediate categories into the flat
 /// presentation. Shared rows elsewhere and the Windows panes keep their style.
 class SettingsPresentation extends InheritedWidget {
-  const SettingsPresentation({super.key, required super.child});
+  const SettingsPresentation({
+    super.key,
+    this.spliced = false,
+    required super.child,
+  });
+
+  /// Group adjacent rows with small rounded corners and a canvas gap.
+  final bool spliced;
+
+  static bool splicedOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<SettingsPresentation>()
+          ?.spliced ??
+      false;
 
   static bool of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<SettingsPresentation>() !=
       null;
 
   @override
-  bool updateShouldNotify(SettingsPresentation oldWidget) => false;
+  bool updateShouldNotify(SettingsPresentation oldWidget) =>
+      spliced != oldWidget.spliced;
 }
 
 /// Keep the seed in the accents and give the settings surfaces a lighter tint.

@@ -7,10 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/android_apk_download.dart';
 import '../services/android_update_check.dart';
 import '../services/android_update_journal.dart';
-import '../services/android_update_release.dart';
 import '../services/app_build_info.dart';
 import 'app_lock_gate.dart';
-import 'external_url.dart';
+import 'app_ui/app_ui_scope.dart';
+import 'settings/settings_widgets.dart';
 
 /// Count the first visible frame once, even when the dialog initially
 /// builds underneath the PIN screen.
@@ -100,7 +100,8 @@ class InstalledUpdateDialog extends StatelessWidget {
   );
 }
 
-Future<void> showUpdateHistory(BuildContext context) async {
+/// Returns true when the caller should open the full release list.
+Future<bool> showUpdateHistory(BuildContext context) async {
   var entries = <UpdateEntry>[];
   try {
     entries = AndroidUpdateJournal.history(
@@ -109,7 +110,9 @@ Future<void> showUpdateHistory(BuildContext context) async {
   } on Exception {
     // The official release list remains available.
   }
-  if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
+  if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) {
+    return false;
+  }
   final open = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -139,9 +142,7 @@ Future<void> showUpdateHistory(BuildContext context) async {
       ],
     ),
   );
-  if (open == true && context.mounted) {
-    await launchExternalUrl(context, androidReleases);
-  }
+  return open == true;
 }
 
 class UpdateCacheControl extends StatefulWidget {
@@ -167,14 +168,23 @@ class _CacheState extends State<UpdateCacheControl> {
   }
 
   @override
-  Widget build(BuildContext context) => Wrap(
-    crossAxisAlignment: WrapCrossAlignment.center,
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      TextButton(
-        onPressed: busy ? null : () => manage(false),
-        child: const Text('查看更新缓存'),
+      SettingsRow(
+        icon: Icons.folder_open_rounded,
+        iconTile: AppUiScope.isClassic(context),
+        title: '查看更新缓存',
+        subtitle: status,
+        enabled: !busy,
+        trailing: busy
+            ? const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : null,
+        onTap: () => manage(false),
       ),
-      if (status != null) Text(status!),
       if (status != null)
         TextButton(
           onPressed: busy ? null : () => manage(true),

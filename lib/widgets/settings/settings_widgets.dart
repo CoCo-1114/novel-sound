@@ -38,6 +38,20 @@ class SettingsGroupLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = HomePalette.of(context);
+    if (SettingsPresentation.splicedOf(context)) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(6, first ? 0 : 24, 6, 7),
+        child: Text(
+          title,
+          style: TextStyle(
+            fontSize: 12.5,
+            height: 17 / 12.5,
+            fontWeight: FontWeight.w600,
+            color: p.muted,
+          ),
+        ),
+      );
+    }
     final material = isMaterialSettings(p);
     return Padding(
       padding: EdgeInsetsDirectional.fromSTEB(
@@ -85,15 +99,20 @@ AppBar settingsAppBar(
   bool showBack = true,
 }) {
   final palette = HomePalette.of(context);
+  final spliced = SettingsPresentation.splicedOf(context);
   return AppBar(
-    backgroundColor: palette.canvas,
+    backgroundColor: _settingsCanvas(context, palette),
     surfaceTintColor: Colors.transparent,
     elevation: 0,
     scrolledUnderElevation: 0,
-    centerTitle: !palette.isExpressive,
+    centerTitle: !spliced && !palette.isExpressive,
+    toolbarHeight: spliced ? 52 : null,
+    titleSpacing: spliced && showBack ? 2 : null,
     leadingWidth: 56,
     automaticallyImplyLeading: false,
-    leading: showBack
+    leading: spliced && showBack
+        ? const BackButton()
+        : showBack
         ? Padding(
             padding: EdgeInsets.only(
               left: SettingsPresentation.of(context) ? 8 : 10,
@@ -107,7 +126,13 @@ AppBar settingsAppBar(
         : null,
     title: Text(
       title,
-      style: palette.isExpressive
+      style: spliced
+          ? TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: palette.ink,
+            )
+          : palette.isExpressive
           ? Theme.of(context).textTheme.titleLargeEmphasized
           : null,
     ),
@@ -139,6 +164,13 @@ Widget? settingsLargeAppBar(BuildContext context, String title) {
     title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
   );
 }
+
+Color _settingsCanvas(BuildContext context, HomePalette palette) =>
+    SettingsPresentation.splicedOf(context) &&
+        palette.useClassicLayout(context) &&
+        !palette.dark
+    ? palette.surface
+    : palette.canvas;
 
 /// 设置页外壳：画布底色 + [settingsAppBar]。
 class SettingsScaffold extends StatelessWidget {
@@ -180,7 +212,7 @@ class SettingsScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     return Scaffold(
-      backgroundColor: palette.canvas,
+      backgroundColor: _settingsCanvas(context, palette),
       extendBodyBehindAppBar: extendBodyBehindAppBar,
       appBar: bodyHasAppBar
           ? null
@@ -194,7 +226,15 @@ class SettingsScaffold extends StatelessWidget {
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       bottomNavigationBar: bottomNavigationBar,
       body: ThemeBackdrop(
-        child: TabletLayout.centered(context, maxWidth: 780, child: body),
+        child: SettingsPresentation.splicedOf(context)
+            ? Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 640),
+                  child: body,
+                ),
+              )
+            : TabletLayout.centered(context, maxWidth: 780, child: body),
       ),
     );
   }
@@ -307,13 +347,22 @@ class SettingsGroupCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    if (AppUiScope.isExpressive(context) && showDividers) {
+    final spliced = SettingsPresentation.splicedOf(context);
+    if ((spliced || AppUiScope.isExpressive(context)) && showDividers) {
       final animate = useExpressiveControls(context, palette);
-      final outer = isMaterialSettings(palette) ? outerRadius : 24.0;
-      final surface = settingsGroupSurface(context, palette);
+      final outer = spliced
+          ? 18.0
+          : isMaterialSettings(palette)
+          ? outerRadius
+          : 24.0;
+      final inner = spliced ? 5.0 : innerRadius;
+      final surface =
+          spliced && palette.useClassicLayout(context) && !palette.dark
+          ? palette.canvas
+          : settingsGroupSurface(context, palette);
       final content = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: gap,
+        spacing: spliced ? 2.5 : gap,
         children: [
           for (var i = 0; i < children.length; i++)
             _SettingsSegment(
@@ -324,9 +373,9 @@ class SettingsGroupCard extends StatelessWidget {
                   ? BorderSide(color: palette.line)
                   : BorderSide.none,
               radius: BorderRadius.vertical(
-                top: Radius.circular(i == 0 ? outer : innerRadius),
+                top: Radius.circular(i == 0 ? outer : inner),
                 bottom: Radius.circular(
-                  i == children.length - 1 ? outer : innerRadius,
+                  i == children.length - 1 ? outer : inner,
                 ),
               ),
               child: children[i],
@@ -415,6 +464,45 @@ class _SettingsSegmentState extends State<_SettingsSegment> {
   }
 }
 
+class SettingsIconBadge extends StatelessWidget {
+  const SettingsIconBadge(this.icon, {super.key, this.highlight = false});
+
+  final IconData icon;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = HomePalette.of(context);
+    final amber = highlight && !p.eink && p.custom == null;
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: amber
+            ? (p.dark ? const Color(0xFF362914) : const Color(0xFFF9ECD2))
+            : Color.alphaBlend(
+                p.ink.withValues(
+                  alpha: p.eink
+                      ? 0
+                      : p.dark
+                      ? .055
+                      : .09,
+                ),
+                p.surface,
+              ),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Icon(
+        icon,
+        size: 20,
+        color: amber
+            ? (p.dark ? const Color(0xFFF5C56B) : const Color(0xFF9E6200))
+            : p.muted,
+      ),
+    );
+  }
+}
+
 /// 一行设置：可选图标 / 38dp 图标砖 + 标题 + 副标题 + 尾部控件。
 ///
 /// 尾部三选一：
@@ -430,12 +518,14 @@ class SettingsRow extends StatelessWidget {
     this.subtitle,
     this.icon,
     this.iconTile = false,
+    this.leading,
     this.trailing,
     this.value,
     this.onTap,
     this.enabled = true,
     this.showChevron,
-  }) : assert(value == null || trailing == null, 'value 与 trailing 只能二选一');
+  }) : assert(icon == null || leading == null),
+       assert(value == null || trailing == null, 'value 与 trailing 只能二选一');
 
   static const double minHeight = 52;
   static const double minHeightWithSubtitle = 64;
@@ -446,6 +536,7 @@ class SettingsRow extends StatelessWidget {
   /// 19dp 行内图标；[iconTile] 为 true 时改用 38dp soft 图标砖。
   final IconData? icon;
   final bool iconTile;
+  final Widget? leading;
   final Widget? trailing;
   final String? value;
   final VoidCallback? onTap;
@@ -459,25 +550,33 @@ class SettingsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final polished = SettingsPresentation.of(context);
+    final spliced = SettingsPresentation.splicedOf(context);
     final minimal = palette.isMinimal;
     final flatArchive = palette.isArchive && AppUiScope.isAvailable(context);
-    final flatStyle = minimal || flatArchive || palette.isExpressive;
+    final flatStyle = spliced || minimal || flatArchive || palette.isExpressive;
     final trailing = _buildTrailing(context, palette, polished);
     final content = ConstrainedBox(
       constraints: BoxConstraints(
-        minHeight: subtitle == null
+        minHeight: spliced
+            ? 56
+            : subtitle == null
             ? (flatStyle ? minHeight : (polished ? 56 : minHeight))
             : minHeightWithSubtitle,
       ),
       child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: flatStyle ? (subtitle == null ? 14 : 12) : 8,
-        ),
+        padding: spliced
+            ? const EdgeInsets.symmetric(horizontal: 14, vertical: 10)
+            : EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: flatStyle ? (subtitle == null ? 14 : 12) : 8,
+              ),
         child: Row(
           children: [
-            if (icon != null) ...[
-              _icon(context, palette, polished, flatStyle),
+            if (leading != null || icon != null) ...[
+              leading ??
+                  (spliced
+                      ? SettingsIconBadge(icon!)
+                      : _icon(context, palette, polished, flatStyle)),
               const SizedBox(width: 12),
             ],
             Expanded(
@@ -489,7 +588,7 @@ class SettingsRow extends StatelessWidget {
                     title,
                     style: TextStyle(
                       fontSize: 15,
-                      height: 1.3,
+                      height: spliced ? 20 / 15 : 1.3,
                       fontWeight: flatStyle ? FontWeight.w500 : FontWeight.w600,
                       color: enabled ? palette.ink : palette.muted,
                     ),
@@ -500,7 +599,7 @@ class SettingsRow extends StatelessWidget {
                       subtitle!,
                       style: TextStyle(
                         fontSize: 12.5,
-                        height: 1.4,
+                        height: spliced ? 17 / 12.5 : 1.4,
                         color: palette.muted,
                       ),
                     ),
@@ -605,6 +704,12 @@ class SettingsRow extends StatelessWidget {
     HomePalette palette,
     bool polished,
   ) {
+    if (SettingsPresentation.splicedOf(context) && value == null) {
+      if (trailing != null) return trailing;
+      return (showChevron ?? onTap != null)
+          ? Icon(Icons.chevron_right_rounded, size: 20, color: palette.muted)
+          : null;
+    }
     if (trailing != null &&
         (!isMaterialSettings(palette) || showChevron != true)) {
       return trailing;

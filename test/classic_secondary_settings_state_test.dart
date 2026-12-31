@@ -631,7 +631,7 @@ void main() {
           isNull,
           reason: '${width}dp × $scale 不得有 RenderFlex 溢出',
         );
-        expect(find.text(AppBuildInfo.label), findsOneWidget);
+        expect(find.text('版本 ${AppBuildInfo.label}'), findsOneWidget);
         await tester.scrollUntilVisible(
           find.text('微信赞赏'),
           200,
@@ -653,16 +653,22 @@ void main() {
       size: const Size(1280, 900),
     );
     final cards = find.byType(SettingsGroupCard);
-    expect(cards, findsNWidgets(2));
-    expect(
-      find.descendant(of: cards.first, matching: find.text(AppBuildInfo.label)),
-      findsOneWidget,
-    );
-    for (final label in ['检查更新', '启动时检查更新', '接收预览版']) {
-      expect(
-        find.descendant(of: cards.last, matching: find.text(label)),
-        findsOneWidget,
-      );
+    expect(cards, findsNWidgets(3));
+    expect(tester.getSize(cards.first).width, 640 - 2 * 16);
+    expect(tester.getCenter(cards.first).dx, 640);
+    final groups = [
+      ['什锦铺', '版本 ${AppBuildInfo.label}', '开源许可', '项目主页', '问题反馈'],
+      ['检查更新', '自动检查更新'],
+      ['前往爱发电', '微信赞赏'],
+    ];
+    for (final (index, labels) in groups.indexed) {
+      for (final label in labels) {
+        expect(
+          find.descendant(of: cards.at(index), matching: find.text(label)),
+          findsOneWidget,
+          reason: label,
+        );
+      }
     }
     expect(find.text('支持作者'), findsOneWidget);
     store.value = AppThemeStyle.archive;

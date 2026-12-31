@@ -631,6 +631,25 @@ class NativePlayerPlugin internal constructor(
                 result.success(null)
             }
 
+            "backgroundPlaybackStatus" -> {
+                try {
+                    result.success(BackgroundPlaybackDiagnostics.status(flutterBinding.applicationContext))
+                } catch (error: Exception) {
+                    result.error("diagnostics_failed", "无法读取后台播放设置", null)
+                }
+            }
+            "openBackgroundPlaybackSettings" -> {
+                val target = call.argument<String>("target")
+                if (target != "notifications" && target != "battery") {
+                    result.error("invalid_target", "未知设置项", null)
+                } else {
+                    try {
+                        result.success(BackgroundPlaybackDiagnostics.open(flutterBinding.applicationContext, target))
+                    } catch (error: Exception) {
+                        result.error("settings_unavailable", "无法打开系统设置", null)
+                    }
+                }
+            }
             "elapsedRealtime" -> result.success(SystemClock.elapsedRealtime())
             "startListenForeground" -> {
                 val context = activity ?: flutterBinding.applicationContext

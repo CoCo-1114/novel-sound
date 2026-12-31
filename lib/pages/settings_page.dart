@@ -1,3 +1,5 @@
+import 'background_playback_diagnostics_page.dart';
+import '../services/background_playback_diagnostics.dart';
 import '../services/tablet_preferences.dart';
 
 import 'dart:async';
@@ -1603,15 +1605,31 @@ class _SettingsPageState extends State<SettingsPage> {
     icon: CupertinoIcons.headphones,
     title: '后台听书与保活',
     subtitle: '切到后台或锁屏时继续播放，并在通知栏常驻控制卡片',
-    rowBuilder: (context) => ValueListenableBuilder<bool>(
-      valueListenable: AudioPreferences.instance.backgroundPlayback,
-      builder: (context, value, _) => SettingsToggleRow(
-        icon: CupertinoIcons.headphones,
-        title: '后台听书与保活',
-        description: '切到后台或锁屏时继续播放，并在通知栏常驻控制卡片',
-        value: value,
-        onChanged: (v) => AudioPreferences.instance.setBackgroundPlayback(v),
-      ),
+    rowBuilder: (context) => Column(
+      children: [
+        ValueListenableBuilder<bool>(
+          valueListenable: AudioPreferences.instance.backgroundPlayback,
+          builder: (context, value, _) => SettingsToggleRow(
+            icon: CupertinoIcons.headphones,
+            title: '后台听书与保活',
+            description: '切到后台或锁屏时继续播放，并在通知栏常驻控制卡片',
+            value: value,
+            onChanged: (v) =>
+                AudioPreferences.instance.setBackgroundPlayback(v),
+          ),
+        ),
+        if (BackgroundPlaybackDiagnostics.supported)
+          ListTile(
+            title: const Text('后台播放诊断'),
+            subtitle: const Text('检查通知权限、电池优化与后台播放设置'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const BackgroundPlaybackDiagnosticsPage(),
+              ),
+            ),
+          ),
+      ],
     ),
   );
 

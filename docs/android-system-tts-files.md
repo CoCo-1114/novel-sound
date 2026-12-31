@@ -179,3 +179,18 @@ Android 的 `startListenForeground` 通过 `ForegroundStartGate` 分配 owner �
 （替换组合中的 38 项）；普通听书/混合音源/桥接组合 111 项通过，共 216 个不同 Flutter 用例。
 前台回执、唤醒锁和会话焦点 JUnit 共 18 项通过。完整静态分析、Dart 格式与空白检查通过。
 完整 Android 构建和 Gradle 原生测试由新提交的 CI 验证；真机强制休眠和后台启动限制尚未验收。
+
+### Android 后台播放诊断与电池优化引导
+
+对照 Legado NG `18f1160bb27a97de246f58b9737a54ac39a57f9e` 的
+`BaseService.checkPermission()`：
+https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a57f9e/app/src/main/java/io/legado/app/base/BaseService.kt
+
+- 听书设置及播放器设置提供 Android「后台播放诊断」入口；读取后台播放开关、应用通知、听书通知渠道及系统电池优化豁免状态。
+- 打开页面只检查，不申请权限。与 NG 服务创建时请求豁免不同，这里由用户主动进入系统电池优化列表调整，无需新增直接申请电池优化豁免权限。
+- 应用通知被关闭或渠道尚未创建时打开应用通知设置；已有渠道则打开渠道设置。系统页面缺失或拒绝启动时依次退回应用设置，全部失败显示手动操作提示。
+- 返回应用自动重读状态，不把成功启动设置页当作已授予权限；晚到的旧读取和已销毁页面不会被更新。
+- 通知可见性不等于前台服务运行状态，电池优化豁免不代表厂商一定允许后台运行。现有划掉任务停止播放策略保持一致。
+- 自动化覆盖状态读取、渠道未创建、显式跳转、返回刷新、错误重试、过期回调、非 Android、窄屏大字，以及 Android 设置路径选择和回退。厂商设置页面和真实熄屏运行仍需真机验收。
+
+本批验证：8 项诊断 Flutter 测试、7 项播放器设置回归测试、4 项 Kotlin 设置回退策略测试通过；全量 Flutter analyze 及最后改动的 Dart analyze 通过。完整 Android 构建由 PR CI 验证。

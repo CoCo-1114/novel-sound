@@ -1118,6 +1118,14 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget _externalResults() {
+    final phone = useExpressivePhoneSearch(context);
+    final layout = phone
+        ? _phoneLayout
+        : _listView
+        ? SearchResultLayout.text
+        : SearchResultLayout.grid;
+    void toggleLayout() => _toggleLayout(phone: phone);
+
     final plugin = _plugin;
     if (plugin != null &&
         plugin.enabled &&
@@ -1125,6 +1133,8 @@ class _SearchPageState extends State<SearchPage> {
         plugin.supportsSearch) {
       return PluginSearchResults(
         key: _externalKey,
+        resultLayout: layout,
+        onToggleLayout: toggleLayout,
         query: _query,
         plugin: plugin,
         searchLoader: widget.initialPlugin?.id == plugin.id
@@ -1152,7 +1162,8 @@ class _SearchPageState extends State<SearchPage> {
       initialSource: source,
       searchService: widget.aggregateSearchService,
       embeddedScope: _scope,
-      onPickScope: _pickScope,
+      resultLayout: layout,
+      onToggleLayout: toggleLayout,
       onSearchAll: _searchAll,
     );
   }

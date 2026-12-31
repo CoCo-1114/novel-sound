@@ -78,12 +78,14 @@ class DetailedSearchResult extends StatelessWidget {
     required this.query,
     this.coverTag,
     this.titleTrailing,
+    this.sourceAction,
     required this.onTap,
   });
   final MediaItem item;
   final String query;
   final Object? coverTag;
   final Widget? titleTrailing;
+  final Widget? sourceAction;
   final VoidCallback onTap;
 
   @override
@@ -91,7 +93,7 @@ class DetailedSearchResult extends StatelessWidget {
     final palette = HomePalette.of(context);
     final score = item.score;
     final meta = joinMetaSegments([
-      if (isShuqiItem(item)) SearchScope.shuqiLabel,
+      if (sourceAction == null && isShuqiItem(item)) SearchScope.shuqiLabel,
       item.author,
       if (item.kind != 'book') kindLabels[item.kind] ?? item.kind,
       mediaLengthLabel(item),
@@ -203,12 +205,14 @@ class DetailedSearchResult extends StatelessWidget {
                       ),
                     ),
                   ],
-                  if (tags.isNotEmpty) ...[
+                  if (tags.isNotEmpty || sourceAction != null) ...[
                     const SizedBox(height: 9),
                     Wrap(
                       spacing: 6,
                       runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        ?sourceAction,
                         for (final tag in tags)
                           Container(
                             padding: const EdgeInsets.symmetric(

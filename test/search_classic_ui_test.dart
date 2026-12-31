@@ -624,6 +624,64 @@ void main() {
     });
   }
 
+  testWidgets('FQ 和聚合搜索沿用同一布局，切换视图不重搜且重开后保留', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(400, 820);
+    addTearDown(t.view.reset);
+    var searches = 0;
+    final engine = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [],
+      legadoCatalogLoader: () async => [],
+      shuqiSearchLoader: (_) async => _shuqiPayload('山河志'),
+      fanqieSearchLoader: (_, _) async {
+        ++searches;
+        return [_item('a', '山河故人')];
+      },
+    );
+    Widget page(SearchScope scope) => _host(
+      AppThemeStyle.classic,
+      SearchPage(
+        initialScope: scope,
+        initialQuery: '山河',
+        aggregateSearchService: engine,
+        searchLoader: _loader(
+          (q, {required tabType, required offset}) => [
+            SearchTab(title: '综合', items: [_item('a', '山河故人')], hasMore: false),
+          ],
+        ),
+      ),
+    );
+    await t.pumpWidget(page(const SearchScope.fanqie()));
+    await t.pumpAndSettle();
+    final card = find.byType(HomeMediaCard);
+    final toggle = find.byKey(const Key('search-layout-toggle'));
+    final width = t.getSize(card).width;
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    await switchSearchScope(t, '聚合搜索');
+    expect(find.byType(ClassicSearchResultRow), findsNWidgets(2));
+    expect(find.textContaining('来源 ID'), findsNothing);
+    expect(find.textContaining('条目 ID'), findsNothing);
+    expect(find.byKey(const Key('search-filter-panel')), findsNothing);
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(card, findsNWidgets(2));
+    expect(t.getSize(card.first).width, closeTo(width, .1));
+    expect(t.getTopLeft(card.first).dy, t.getTopLeft(card.last).dy);
+    expect(find.text('SQ'), findsOneWidget);
+    await t.tap(toggle);
+    await t.pumpAndSettle();
+    expect(searches, 1);
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pumpWidget(page(const SearchScope.all()));
+    await t.pumpAndSettle();
+    expect(find.byType(ClassicSearchResultRow), findsNWidgets(2));
+    expect(searches, 2);
+    await switchSearchScope(t, 'FQ');
+    expect(find.byType(ClassicSearchResultRow), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'choosing a Legado source embeds results in the same search page and keeps the query',
     (tester) async {

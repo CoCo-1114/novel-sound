@@ -16,7 +16,7 @@ bool _isRankChannel(LegadoExploreChannel channel) => RegExp(
   caseSensitive: false,
 ).hasMatch(channel.title);
 
-class LegadoSourceDiscoveryPage extends StatelessWidget {
+class LegadoSourceDiscoveryPage extends StatefulWidget {
   const LegadoSourceDiscoveryPage({
     super.key,
     required this.source,
@@ -33,11 +33,45 @@ class LegadoSourceDiscoveryPage extends StatelessWidget {
   final LegadoBookService? detailService;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  State<LegadoSourceDiscoveryPage> createState() => _DiscoveryPageState();
+}
+
+class _DiscoveryPageState extends State<LegadoSourceDiscoveryPage> {
+  final store = LegadoSourceStore.instance;
+  // Standalone previews need not be the selected home source.
+  late final bool _followHome =
+      store.activeSource?.sourceId == widget.source.sourceId;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_followHome) return _page(context, widget.source);
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final current = ModalRoute.isCurrentOf(context) == true;
+        final source = store.activeSource;
+        if (source != null) return _page(context, source);
+        // A built-in or plugin source has its own discovery routes. Unwind
+        // only visible Legado pages, never a picker or manager above them.
+        if (current) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (context.mounted &&
+                ModalRoute.isCurrentOf(context) == true &&
+                store.activeSource == null) {
+              Navigator.maybePop(context);
+            }
+          });
+        }
+        return const SizedBox.shrink();
+      },
+    );
+  }
+
+  Widget _page(BuildContext context, LegadoBookSource source) => Scaffold(
     backgroundColor: HomePalette.of(context).canvas,
     appBar: AppBar(
       title: Text(
-        '${source.bookSourceName} · ${switch (view) {
+        '${source.bookSourceName} · ${switch (widget.view) {
           LegadoDiscoveryView.home => '发现',
           LegadoDiscoveryView.categories => '分类',
           LegadoDiscoveryView.rankings => '榜单',
@@ -52,11 +86,11 @@ class LegadoSourceDiscoveryPage extends StatelessWidget {
         bottom: false,
         child: LegadoSourceHomeBody(
           source: source,
-          view: view,
+          view: widget.view,
           hasHomeToolbar: true,
-          exploreLoader: exploreLoader,
-          exploreService: exploreService,
-          detailService: detailService,
+          exploreLoader: widget.exploreLoader,
+          exploreService: widget.exploreService,
+          detailService: widget.detailService,
         ),
       ),
     ),

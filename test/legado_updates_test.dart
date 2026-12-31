@@ -12,6 +12,7 @@ import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/shelf_identity.dart';
 import 'package:fqapp/pages/library_page.dart';
+import 'package:fqapp/services/book_cover_preferences.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_download.dart';
 import 'package:fqapp/services/legado_book_service.dart';
@@ -22,6 +23,7 @@ import 'package:fqapp/services/legado_webview_client.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
+import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
 
 import 'support/fakes.dart';
 
@@ -838,6 +840,69 @@ void main() {
       }
       expect(requests, expectedCalls);
       expect(find.text('已记录当前目录，下次查更可比较新增章节'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('打开查更结果及切换失败筛选时，停用源的远程封面只查缓存', (tester) async {
+      const cover = 'https://updates.example.test/removed.jpg';
+      final book = _book(_source, 'disabled').copyWith(coverUrl: cover);
+      await store.upsertAll([_source]);
+      await LegadoReaderBridge.rememberBook(_source, book);
+      await tester.runAsync(
+        () => ShelfStore.instance.add(
+          LegadoReaderBridge.toShelfMediaItem(_source, book),
+        ),
+      );
+      await store.setEnabled(_source.sourceId, false);
+      final lookups = <String>[];
+      final reportCovers = BookCoverPreferences(
+        lookupCached: (url) async {
+          lookups.add(url);
+          return null;
+        },
+      );
+      addTearDown(reportCovers.dispose);
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        // Let the normal shelf's image cache complete its delayed cleanup.
+        await tester.pump(const Duration(seconds: 11));
+      });
+      await pumpReaderWidget(
+        tester,
+        BookCoverScope(
+          notifier: reportCovers,
+          child: MaterialApp(
+            home: LibraryPage(
+              cacheStore: cache,
+              legadoUpdates: const LegadoUpdates(),
+              connectivity: () async => (online: true, metered: false),
+            ),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      final completion = tester
+          .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
+          .show();
+      await pumpReaderAndSettle(tester);
+      await completion;
+      expect(lookups, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('legado-update-report')));
+      await pumpReaderAndSettle(tester);
+      expect(lookups, [cover]);
+      for (final filter in ['updated', 'failed']) {
+        await tester.tap(find.byKey(ValueKey('legado-update-filter-$filter')));
+        await pumpReaderAndSettle(tester);
+      }
+      expect(find.textContaining('原书源已停用'), findsOneWidget);
+      expect(lookups, [cover, cover]);
+      final row = find.byKey(
+        ValueKey('legado-update-row-${book.scopedBookId}'),
+      );
+      expect(
+        find.descendant(of: row, matching: find.byType(ShelfCoverFallback)),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
 

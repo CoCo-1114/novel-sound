@@ -47,6 +47,8 @@ class _HomeSourcePicker extends StatefulWidget {
 
 class _HomeSourcePickerState extends State<_HomeSourcePicker> {
   final _query = TextEditingController();
+  // Preserve the focused text field when the keyboard moves it into the list.
+  final _searchKey = GlobalKey();
   String _filter = 'all';
   late bool _pluginFailed = widget.pluginInitFailed;
   late bool _legadoFailed = widget.legadoInitFailed;
@@ -166,6 +168,7 @@ class _HomeSourcePickerState extends State<_HomeSourcePicker> {
       for (final group in groups) 'group:$group': group,
     };
     return Padding(
+      key: _searchKey,
       padding: const EdgeInsets.fromLTRB(20, 0, 8, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -328,9 +331,6 @@ class _HomeSourcePickerState extends State<_HomeSourcePicker> {
       ));
     }
     final search = _search(context, groups, visible.length);
-    final compact =
-        MediaQuery.sizeOf(context).height <
-        MediaQuery.textScalerOf(context).scale(400);
     Widget row(BuildContext context, int index) {
       final entry = rows[index];
       if (entry.label == 'warning') {
@@ -393,22 +393,29 @@ class _HomeSourcePickerState extends State<_HomeSourcePicker> {
       );
     }
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (!compact) search,
-        Flexible(
-          child: ListView.builder(
-            key: const Key('home-source-list'),
-            padding: const EdgeInsets.only(bottom: 16),
-            shrinkWrap: true,
-            itemCount: rows.length + (compact ? 1 : 0),
-            itemBuilder: (context, index) => compact && index == 0
-                ? search
-                : row(context, index - (compact ? 1 : 0)),
-          ),
-        ),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // HomeSheetFrame has already deducted the header and keyboard insets.
+        final compact =
+            constraints.maxHeight < MediaQuery.textScalerOf(context).scale(260);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!compact) search,
+            Flexible(
+              child: ListView.builder(
+                key: const Key('home-source-list'),
+                padding: const EdgeInsets.only(bottom: 16),
+                shrinkWrap: true,
+                itemCount: rows.length + (compact ? 1 : 0),
+                itemBuilder: (context, index) => compact && index == 0
+                    ? search
+                    : row(context, index - (compact ? 1 : 0)),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

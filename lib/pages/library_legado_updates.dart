@@ -467,6 +467,7 @@ class _LegadoUpdateSheetState extends State<_LegadoUpdateSheet> {
                 ExcludeSemantics(
                   child: ShelfCoverImage(
                     item: item,
+                    cacheOnly: true,
                     width: 36,
                     height: 50,
                     radius: 5,

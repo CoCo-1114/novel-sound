@@ -160,6 +160,48 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('横屏键盘弹出后保留输入焦点，结果仍能滚动和选择', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 430);
+    addTearDown(tester.view.reset);
+    final source = _source(1);
+    await store.upsertAll([source]);
+    await openPicker(tester);
+    final query = find.byKey(const Key('home-source-query'));
+    final list = find.byKey(const Key('home-source-list'));
+    await tester.tap(query);
+    await tester.pumpAndSettle();
+    for (final bottom in [240.0, 0.0, 240.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: bottom);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(list).height, greaterThan(0));
+      expect(
+        tester
+            .widget<EditableText>(find.byType(EditableText))
+            .focusNode
+            .hasFocus,
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    }
+    tester.testTextInput.enterText('source1.test');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(query).controller!.text, 'source1.test');
+    final tile = find.byKey(ValueKey('home-source-legado:${source.sourceId}'));
+    await tester.scrollUntilVisible(
+      tile,
+      48,
+      scrollable: find
+          .descendant(of: list, matching: find.byType(Scrollable))
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(store.activeSource?.sourceId, source.sourceId);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('切换书城后保存最近使用，保留独立搜索范围和组合', (tester) async {
     final source = _source(1);
     await store.upsertAll([source]);

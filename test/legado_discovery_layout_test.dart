@@ -156,6 +156,70 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('分类切源更新频道，嵌套榜单切回内置后不再残留旧书源', (tester) async {
+    final store = LegadoSourceStore.instance;
+    final other = discoverySource.copyWith(
+      bookSourceUrl: 'https://other.test',
+      bookSourceName: '远山',
+      exploreUrl: '科幻::/sf&&总榜::/top',
+    );
+    await PluginManager.instance.init();
+    await store.upsertAll([other]);
+    await store.setActiveSource(discoverySource.sourceId);
+    final requests = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => openSourceDiscovery(
+                context,
+                rankings: false,
+                legadoExploreLoader: (source, url) async {
+                  requests.add('${source.sourceId}$url');
+                  return discoveryBooks(source, url);
+                },
+              ),
+              child: const Text('进入分类'),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> menu(String label) async {
+      await tap(find.byTooltip('发现页操作'));
+      await tap(find.text(label));
+    }
+
+    await tap(find.text('进入分类'));
+    expect(find.text('松风书院 · 分类'), findsOneWidget);
+    await menu('切换书源');
+    await tap(find.byKey(ValueKey('home-source-legado:${other.sourceId}')));
+    expect(store.activeSource?.sourceId, other.sourceId);
+    expect(find.text('远山 · 分类'), findsOneWidget);
+    expect(find.text('科幻'), findsOneWidget);
+    expect(requests.last, '${other.sourceId}/sf');
+    await menu('书源榜单');
+    expect(find.text('远山 · 榜单'), findsOneWidget);
+    expect(requests.last, '${other.sourceId}/top');
+    await menu('切换书源');
+    await tap(find.byKey(const ValueKey('home-source-fanqie')));
+    expect(store.activeSource, isNull);
+    expect(
+      find.byType(LegadoSourceDiscoveryPage, skipOffstage: false),
+      findsNothing,
+    );
+    expect(find.text('进入分类').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('未配置发现时本源搜索只有一个入口', (tester) async {
     await open(tester, source: discoverySource.copyWith(exploreUrl: ''));
     expect(find.text('搜索本书源'), findsOneWidget);

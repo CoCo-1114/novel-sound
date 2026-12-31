@@ -1087,10 +1087,11 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
 
   Widget _preflight(HomePalette palette, Color accent, int eligible) {
     final skipped = _skipped;
-    final protected = <String, int>{};
+    final encryptedCounts = <String, int>{};
     for (final check in _checks) {
-      if (check.protected > 0) {
-        protected[check.unit] = (protected[check.unit] ?? 0) + check.protected;
+      if (check.encrypted > 0) {
+        encryptedCounts[check.unit] =
+            (encryptedCounts[check.unit] ?? 0) + check.encrypted;
       }
     }
     final summary = _checking
@@ -1122,7 +1123,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                 _checking
                     ? Icons.hourglass_empty
                     : skipped.isEmpty &&
-                          protected.isEmpty &&
+                          encryptedCounts.isEmpty &&
                           !_checks.any((check) => check.problem != null)
                     ? Icons.check_circle_outline
                     : Icons.info_outline,
@@ -1147,9 +1148,9 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                 ),
             ],
           ),
-          if (protected.isNotEmpty && lines.length > 1)
+          if (encryptedCounts.isNotEmpty && lines.length > 1)
             Text(
-              '${protected.entries.map((e) => '${e.value} ${e.key}').join('、')}为加密内容，导出时将自动解密',
+              '${encryptedCounts.entries.map((e) => '${e.value} ${e.key}').join('、')}为加密内容，导出时将自动解密',
               style: TextStyle(color: palette.muted, fontSize: 13),
             ),
           if (widget.books.isNotEmpty && _rangeMode == BookExportRangeMode.all)

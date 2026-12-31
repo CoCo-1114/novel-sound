@@ -22,13 +22,13 @@ class MediaExportCheck {
 
   final String unit;
   int available = 0;
-  int protected = 0;
+  int encrypted = 0;
   String? problem;
 
   bool get canExport => available > 0;
   String get summary => [
     if (available > 0) '可导出 $available $unit',
-    if (protected > 0) '含加密 $protected $unit',
+    if (encrypted > 0) '含加密 $encrypted $unit',
     ?problem,
   ].join(' · ');
 }
@@ -255,7 +255,7 @@ class MediaExporter {
           final ext = await checkedMediaExtension(file, audio: audio);
           if (check != null) {
             check.available++;
-            if (encrypted) check.protected++;
+            if (encrypted) check.encrypted++;
             continue;
           }
           if (stopped()) break;

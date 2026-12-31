@@ -355,7 +355,7 @@ void main() {
     ), stopped: () => false);
     expect(blocked.canExport, isTrue);
     expect(blocked.available, 1);
-    expect(blocked.protected, 1);
+    expect(blocked.encrypted, 1);
     expect(blocked.problem, isNull);
     expect(fake.calls, 0);
     final check = await exporter.inspect((
@@ -363,7 +363,7 @@ void main() {
       cached: null,
     ), stopped: () => false);
     expect(check.available, 2);
-    expect(check.protected, 1);
+    expect(check.encrypted, 1);
     expect(check.summary, '可导出 2 集 · 含加密 1 集');
     expect(Directory(destination.uri!).existsSync(), isFalse);
     final result = await run(both.item, cached: both, decryptor: fake);
@@ -376,7 +376,7 @@ void main() {
   });
 
   test('密钥无效、解密失败、加密缓存损坏和停止导出时不留下明文', () async {
-    await addVideo('video', encryptedFirst: true, firstKeyHex: 'protected');
+    await addVideo('video', encryptedFirst: true, firstKeyHex: 'invalid-key');
     final both = (await library.load()).entries.single;
     final onlyEncrypted = CachedContent(
       item: both.item,

@@ -57,6 +57,8 @@ PLATFORM_INPUTS = {
     },
     "ios": {
         ".github/workflows/ios.yml", ".github/workflows/ios-idroid.yml",
+        ".github/workflows/ios-idroid-version.yml", "scripts/resolve_idroid_release.py",
+        "scripts/prepare_idroid_source.sh",
         "scripts/prepare_ios_core.sh", "scripts/build_ios.sh",
     },
     "windows": {

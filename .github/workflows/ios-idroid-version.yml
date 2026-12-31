@@ -1,0 +1,76 @@
+name: Select iDroid release
+
+on:
+  workflow_call:
+    outputs:
+      revision:
+        value: ${{ jobs.select.outputs.revision }}
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    outputs:
+      revision: ${{ steps.select.outputs.revision }}
+    env:
+      # Both SDK builds passed on this exact revision in run 52916883771.
+      VERIFIED_REVISION: f45cc20c37302c65e68bb52d2eb25eef0e3ae5e4
+      IDROID_WORK_DIR: /tmp/idroid-probe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Resolve the latest stable iDroid tag
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/resolve_idroid_release.py
+
+      - name: Fetch the release for a shared boot check
+        id: source
+        if: steps.release.outputs.revision != '' && steps.release.outputs.revision != env.VERIFIED_REVISION
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          IDROID_REVISION: ${{ steps.release.outputs.revision }}
+        run: bash scripts/prepare_idroid_source.sh "$IDROID_WORK_DIR" "$IDROID_REVISION"
+
+      # Test launchd once before forking into SDK jobs. Do not give the probe
+      # the project mount or build secrets, or retry an application build.
+      - name: Boot the release under headless launchd
+        id: boot
+        if: steps.source.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 18
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@c0ca50d52c8bb23a05502d997573c8e765a6c0a5
+        with:
+          work-dir: ${{ env.IDROID_WORK_DIR }}
+          enable-network: 'true'
+          mount-workspace: 'false'
+          prepare-swiftpm: 'false'
+          command: 'test "$(uname -s)" = Darwin'
+          timeout: '120'
+
+      - name: Publish the common iDroid revision
+        id: select
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_REVISION: ${{ steps.release.outputs.revision }}
+          BOOT_RESULT: ${{ steps.boot.outcome }}
+        run: |
+          set -euo pipefail
+          revision="$VERIFIED_REVISION"
+          version="verified fallback"
+          if [[ -n "$RELEASE_REVISION" && ( "$BOOT_RESULT" == success || "$RELEASE_REVISION" == "$VERIFIED_REVISION" ) ]]; then
+            revision="$RELEASE_REVISION"
+            version="$RELEASE_TAG"
+          elif [[ -n "$RELEASE_REVISION" ]]; then
+            echo "::warning::iDroid $RELEASE_TAG failed preflight. Retrying setup with $VERIFIED_REVISION"
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "iDroid $version ($revision)" | tee -a "$GITHUB_STEP_SUMMARY"

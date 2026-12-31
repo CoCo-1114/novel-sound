@@ -23,6 +23,7 @@ class LegadoHttpTtsPreview {
     LegadoHttpTtsAudio audio, {
     required BackendRequest cancellation,
     required void Function() onPlaying,
+    double rate = 1,
   }) async {
     final extension = audio.extension;
     if (extension == null || audio.bytes.isEmpty) {
@@ -64,6 +65,8 @@ class LegadoHttpTtsPreview {
         await decoder.create(file.uri.toString(), '');
         if (finished.isCompleted) return finished.future;
         if (decoder.lastError case final error?) return error;
+        await decoder.setRate(rate);
+        if (finished.isCompleted) return finished.future;
         await decoder.play();
         playing(decoder.playing);
         return finished.future;

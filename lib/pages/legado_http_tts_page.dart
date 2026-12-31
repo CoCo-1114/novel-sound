@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import '../services/audio_preferences.dart';
@@ -103,6 +104,163 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
       _allowsLocal = false;
       _message = '编辑 name 和 url 后验证并保存。示例地址不能直接请求。';
     });
+  }
+
+  Future<void> _manageRules(String action) async {
+    if (_busy) return;
+    if (action == 'refresh') return _refreshAll();
+    final snapshot = _store.rules;
+    final selected = snapshot.map((rule) => rule.id).toSet();
+    final deleting = action == 'delete';
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          title: Text(deleting ? '批量删除规则' : '导出规则'),
+          content: SizedBox(
+            width: 420,
+            height: 300,
+            child: Column(
+              children: [
+                Text(
+                  deleting
+                      ? '删除默认规则会停止 HTTP 朗读并清空默认项。'
+                      : '导出内容包含请求头和配置，请仅分享给可信的人。',
+                ),
+                CheckboxListTile(
+                  title: const Text('全选'),
+                  value: selected.length == snapshot.length,
+                  onChanged: (value) => update(() {
+                    selected.clear();
+                    if (value == true) {
+                      selected.addAll(snapshot.map((r) => r.id));
+                    }
+                  }),
+                ),
+                Expanded(
+                  child: ListView(
+                    children: [
+                      for (final rule in snapshot)
+                        CheckboxListTile(
+                          title: Text(rule.name),
+                          value: selected.contains(rule.id),
+                          onChanged: (value) => update(() {
+                            if (value == true) {
+                              selected.add(rule.id);
+                            } else {
+                              selected.remove(rule.id);
+                            }
+                          }),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: selected.isEmpty
+                  ? null
+                  : () => Navigator.pop(ctx, true),
+              child: Text(deleting ? '确认删除' : '复制 JSON'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || accepted != true) return;
+    setState(() => _busy = true);
+    try {
+      if (deleting) {
+        await _store.deleteMany(selected, expected: snapshot);
+        if (!mounted) return;
+        if (selected.contains(_validated?.id)) {
+          _validated = null;
+          _editor.clear();
+        }
+        _report('已删除 ${selected.length} 条规则');
+      } else {
+        if (!identical(snapshot, _store.rules)) throw StateError('规则已变化，请重新选择');
+        await Clipboard.setData(
+          ClipboardData(text: _store.exportJson(selected)),
+        );
+        if (mounted) _report('已复制 ${selected.length} 条规则');
+      }
+    } catch (error) {
+      if (mounted) _report('操作失败：${_errorMessage(error)}');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _refreshAll() async {
+    final snapshot = _store.rules;
+    final sources = snapshot
+        .map((rule) => rule.importUrl)
+        .whereType<String>()
+        .toSet();
+    if (sources.isEmpty) {
+      _report('没有可刷新的来源');
+      return;
+    }
+    setState(() => _busy = true);
+    final request = _request = BackendRequest();
+    try {
+      final incoming = <String, List<LegadoHttpTtsRule>>{};
+      for (final source in sources) {
+        incoming[source] = await _synthesizer.fetchRules(
+          source,
+          cancellation: request,
+        );
+        if (request.isCancelled || !mounted) return;
+      }
+      if (!identical(snapshot, _store.rules)) throw StateError('规则已变化，请重新刷新');
+      final plan = _store.planRefreshAll(incoming);
+      setState(() => _request = null);
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('刷新全部来源'),
+          content: Text(
+            '共 ${sources.length} 个来源：新增 ${plan.added}，更新 ${plan.updated}，删除 ${plan.removed}。'
+            '${plan.clearsSelection ? '\n默认服务或音色已变化，将停止 HTTP 朗读并清空默认项。' : ''}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认刷新'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || accepted != true || request.isCancelled) return;
+      await _store.applyImport(plan);
+      if (!mounted) return;
+      final current = _store.rules
+          .where((rule) => rule.id == _validated?.id)
+          .firstOrNull;
+      if (current != null) {
+        _edit(current);
+      } else {
+        _validated = null;
+        _editor.clear();
+      }
+      _report('全部来源刷新完成');
+    } catch (error) {
+      if (mounted) _report('刷新失败，规则未更新：${_errorMessage(error)}');
+    } finally {
+      if (identical(_request, request)) _request = null;
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<LegadoHttpTtsRule?> _parseEditor() async {
@@ -434,6 +592,17 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
               PopupMenuItem(value: _ImportKind.file, child: Text('从文件导入')),
               PopupMenuItem(value: _ImportKind.paste, child: Text('粘贴 JSON')),
               PopupMenuItem(value: _ImportKind.url, child: Text('从 URL 导入')),
+            ],
+          ),
+          PopupMenuButton<String>(
+            key: const ValueKey('http-tts-manage'),
+            tooltip: '管理规则',
+            enabled: !_busy && _store.hasRules,
+            onSelected: _manageRules,
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'export', child: Text('导出规则')),
+              PopupMenuItem(value: 'delete', child: Text('批量删除')),
+              PopupMenuItem(value: 'refresh', child: Text('刷新全部来源')),
             ],
           ),
           IconButton(

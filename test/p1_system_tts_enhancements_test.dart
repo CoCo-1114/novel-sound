@@ -18,6 +18,7 @@ import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/desktop_listening_volume.dart';
 import 'package:fqapp/services/legado_http_tts_rule.dart';
+import 'package:fqapp/services/legado_http_tts_cache.dart';
 import 'package:fqapp/services/legado_http_tts_synthesizer.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/system_tts.dart';
@@ -43,6 +44,16 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late List<MethodCall> calls;
   var failNextMix = false;
+
+  Future<LegadoHttpTtsCache> newHttpCache() async {
+    final directory = await Directory.systemTemp.createTemp('p1-http-tts-');
+    final cache = LegadoHttpTtsCache(directory: () async => directory);
+    addTearDown(() async {
+      await cache.trim();
+      await directory.delete(recursive: true);
+    });
+    return cache;
+  }
 
   Future<void> emitTtsEvent(Map<String, Object?> event) async {
     await messenger.handlePlatformMessage(
@@ -775,6 +786,7 @@ void main() {
       });
       final players = <ControlledNativePlayer>[];
       final synth = _TestSynthesizer();
+      Completer<void>? nextCreateGate;
       final playback = SystemTtsPlayback(
         SystemTtsBook(
           bookId: 'http-focus',
@@ -789,9 +801,11 @@ void main() {
           name: 'mock',
           urlRule: 'https://example.invalid',
         ),
+        httpCache: await newHttpCache(),
         httpSynthesizer: synth,
         httpPlayerFactory: () {
-          final player = ControlledNativePlayer();
+          final player = ControlledNativePlayer(createGate: nextCreateGate);
+          nextCreateGate = null;
           players.add(player);
           return player;
         },
@@ -863,9 +877,12 @@ void main() {
       await until(() => players.length == 4 && players.last.isPlaying);
       expect(playback.spokenOffset, previous);
       final nextSentence = Completer<void>();
-      synth.delayNext = nextSentence.future;
-      players.last.emitCompleted();
-      await until(() => players.last.disposed && playback.loading);
+      // The next audio may already be cached. Hold decoder creation to test
+      // the focus/mix handoff independently of network timing.
+      nextCreateGate = nextSentence;
+      final finishing = players.last;
+      finishing.emitCompleted();
+      await until(() => finishing.disposed && playback.loading);
       expect(mix()['hold'], true);
       expect(mix()['effectVolume'], 0);
       nextSentence.complete();
@@ -916,6 +933,7 @@ void main() {
                   urlRule: 'https://example.invalid',
                 )
               : null,
+          httpCache: await newHttpCache(),
           httpSynthesizer: _TestSynthesizer(),
           httpPlayerFactory: () {
             final player = ControlledNativePlayer();
@@ -1071,6 +1089,7 @@ void main() {
                     urlRule: 'https://example.invalid',
                   )
                 : null,
+            httpCache: await newHttpCache(),
             httpSynthesizer: _TestSynthesizer(bodyGate.future),
             httpPlayerFactory: () {
               final player = ControlledNativePlayer();
@@ -1270,7 +1289,6 @@ void main() {
 class _TestSynthesizer extends LegadoHttpTtsSynthesizer {
   _TestSynthesizer([this.bodyGate]);
   final Future<void>? bodyGate;
-  Future<void>? delayNext;
 
   @override
   Future<LegadoHttpTtsAudio> synthesize({
@@ -1280,10 +1298,6 @@ class _TestSynthesizer extends LegadoHttpTtsSynthesizer {
     BackendRequest? cancellation,
   }) async {
     if (text == '第一段。') await bodyGate;
-    if (delayNext case final delay?) {
-      delayNext = null;
-      await delay;
-    }
     return LegadoHttpTtsAudio(
       bytes: Uint8List.fromList([1, 2, 3]),
       contentType: 'audio/mpeg',

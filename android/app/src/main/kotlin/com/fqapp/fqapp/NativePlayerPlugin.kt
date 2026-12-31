@@ -146,9 +146,27 @@ class NativePlayerPlugin internal constructor(
     private var eventSink: EventChannel.EventSink? = null
     private var noisyReceiverRegistered = false
 
+    private val narrationFocusDelegate = lazy {
+        AndroidNarrationFocus(flutterBinding.applicationContext, handler) { owner, action ->
+            val positions = mutableListOf<Map<String, Any>>()
+            if (action != "interruptionResume") {
+                players.values.filter { it.narrationOwner == owner }.forEach {
+                    it.player.pause()
+                    positions.add(mapOf("playerId" to it.id, "positionMs" to it.player.currentPosition))
+                }
+            }
+            if (attachedToEngine) methodChannel.invokeMethod("onNotificationAction",
+                mapOf("owner" to owner, "action" to action, "positions" to positions))
+        }.session
+    }
+
+    private val narrationFocus by narrationFocusDelegate
+
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY == intent?.action) {
+                val hadNarration = narrationFocusDelegate.isInitialized() && narrationFocus.owner != null
+                if (hadNarration) narrationFocus.noisy()
                 players.values.forEach { playerInstance ->
                     try {
                         playerInstance.player.pause()
@@ -157,7 +175,7 @@ class NativePlayerPlugin internal constructor(
                     }
                 }
                 handler.post {
-                    if (attachedToEngine) {
+                    if (attachedToEngine && !hadNarration) {
                         methodChannel.invokeMethod("onAudioBecomingNoisy", null)
                     }
                 }
@@ -170,6 +188,7 @@ class NativePlayerPlugin internal constructor(
         val player: ExoPlayer,
         val videoOutput: NativeVideoOutput,
         val diagnosticUrl: String? = null,
+        val narrationOwner: String? = null,
         val decoderSelectionState: SoftwareDecoderSelectionState? = null,
         var positionUpdater: Runnable? = null,
         var videoDecoderName: String? = null,
@@ -275,6 +294,7 @@ class NativePlayerPlugin internal constructor(
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        if (narrationFocusDelegate.isInitialized()) narrationFocus.clear()
         attachedToEngine = false
         if (instance === this) instance = null
         activityBinding?.removeRequestPermissionsResultListener(this)
@@ -482,6 +502,7 @@ class NativePlayerPlugin internal constructor(
                     PlayerBuildOptions(
                         decoder = decoder,
                         audioOnly = audioOnly,
+                        narrationOwner = call.argument<String>("narrationFocusOwner"),
                         rateEngine = rateEngine,
                         strictSoftwareDecoder = strictSoftwareDecoder,
                         decoderSelectionState = decoderSelectionState,
@@ -494,9 +515,25 @@ class NativePlayerPlugin internal constructor(
                 )
             }
 
+            "requestNarrationFocus" -> {
+                val owner = call.requiredArgument<String>("owner", result) ?: return
+                registerNoisyReceiver(flutterBinding.applicationContext)
+                result.success(if (call.argument<Boolean>("resumeOnly") == true) {
+                    narrationFocus.canPlay(owner)
+                } else narrationFocus.acquire(owner))
+            }
+            "releaseNarrationFocus" -> {
+                val owner = call.requiredArgument<String>("owner", result) ?: return
+                narrationFocus.release(owner)
+                result.success(null)
+            }
             "play" -> {
                 val id = call.requiredArgument<Int>("id", result) ?: return
                 players[id]?.let { instance ->
+                    if (instance.narrationOwner != null && !narrationFocus.canPlay(instance.narrationOwner)) {
+                        result.error("narration_focus_lost", "Narration focus is not held", null)
+                        return
+                    }
                     instance.playWhenReadyIntent = true
                     instance.player.play()
                 }
@@ -679,7 +716,7 @@ class NativePlayerPlugin internal constructor(
                 val context = activity ?: flutterBinding.applicationContext
                 try {
                     context.stopService(Intent(context, ListenKeepAliveService::class.java))
-                    unregisterNoisyReceiver(context)
+                    if (!narrationFocusDelegate.isInitialized() || narrationFocus.owner == null) unregisterNoisyReceiver(context)
                 } catch (error: Throwable) {
                     Log.w(TAG, "listen foreground stop failed", error)
                 }
@@ -834,6 +871,7 @@ class NativePlayerPlugin internal constructor(
                 player = player,
                 videoOutput = output,
                 diagnosticUrl = diagnosticUrl,
+                narrationOwner = options.narrationOwner,
                 decoderSelectionState = options.decoderSelectionState,
                 playWhenReadyIntent = runCatching { player.playWhenReady }.getOrDefault(false),
             )
@@ -1607,6 +1645,7 @@ internal enum class AudioRateEngine(val wireName: String) {
 internal data class PlayerBuildOptions(
     val decoder: VideoDecoderPreference = VideoDecoderPreference.AUTOMATIC,
     val audioOnly: Boolean = false,
+    val narrationOwner: String? = null,
     val rateEngine: AudioRateEngine = AudioRateEngine.BUILT_IN,
     val strictSoftwareDecoder: Boolean = false,
     val decoderSelectionState: SoftwareDecoderSelectionState? = null,
@@ -1716,7 +1755,7 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
                         .setUsage(C.USAGE_MEDIA)
                         .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
                         .build(),
-                    true,
+                    options.narrationOwner == null,
                 )
                 setWakeMode(C.WAKE_MODE_NETWORK)
             }

@@ -251,6 +251,20 @@ class NativePlayer {
       >{};
   final String _defaultIosMediaOwner = allocateRemoteOwner();
   late String iosMediaOwner = _defaultIosMediaOwner;
+  String? narrationFocusOwner;
+
+  static Future<bool> requestNarrationFocus(
+    String owner, {
+    bool resumeOnly = false,
+  }) async =>
+      await _channel.invokeMethod<bool>('requestNarrationFocus', {
+        'owner': owner,
+        'resumeOnly': resumeOnly,
+      }) ==
+      true;
+
+  static Future<void> releaseNarrationFocus(String owner) =>
+      _channel.invokeMethod<void>('releaseNarrationFocus', {'owner': owner});
   void Function(String, int?)? iosMediaAction;
   VoidCallback? onAudioFocusLost;
 
@@ -418,6 +432,22 @@ class NativePlayer {
           if (action == 'seekTo' &&
               (chapterId is! String || chapterId != _remoteChapterId)) {
             return null;
+          }
+        }
+        if (isAndroidPlatform && raw is Map && raw['positions'] is List) {
+          for (final position in raw['positions'] as List) {
+            if (position is Map &&
+                position['playerId'] is int &&
+                position['positionMs'] is int) {
+              final player = _instances[position['playerId']];
+              if (player?.narrationFocusOwner == raw['owner']) {
+                _dispatchEvent({
+                  'playerId': position['playerId'],
+                  'type': 'position',
+                  'value': position['positionMs'],
+                });
+              }
+            }
           }
         }
         if (action == 'seekTo' && raw is Map && raw['positionMs'] is int) {
@@ -618,6 +648,8 @@ class NativePlayer {
           .invokeMapMethod<String, dynamic>('create', {
             'cdnUrl': cdnUrl,
             'keyHex': keyHex,
+            if (isAndroidPlatform && narrationFocusOwner != null)
+              'narrationFocusOwner': narrationFocusOwner,
             // 起播位置：原生在 prepare() 前应用，省一次「先按 0 开流再 seek」。
             if (startMs != null && startMs > 0) 'startPositionMs': startMs,
             // 解码器偏好必须是**已解析的值**：create 在起播关键路径上，await 读盘会让没有

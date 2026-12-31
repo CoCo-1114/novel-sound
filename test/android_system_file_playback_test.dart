@@ -31,6 +31,8 @@ void main() {
   late Directory directory;
   late List<Map> synths;
   late List<MethodCall> calls;
+  late List<MethodCall> nativeCalls;
+  var focusGranted = true;
   late List<ControlledNativePlayer> players;
   late _Http http;
   String? blockText;
@@ -73,6 +75,8 @@ void main() {
     directory = await Directory.systemTemp.createTemp('system-file-test-');
     synths = [];
     calls = [];
+    nativeCalls = [];
+    focusGranted = true;
     players = [];
     http = _Http();
     blockText = null;
@@ -115,10 +119,11 @@ void main() {
       'fqapp/system_tts_events',
       'plugins.flutter.io/path_provider',
     ]) {
-      messenger.setMockMethodCallHandler(
-        MethodChannel(name),
-        (_) async => name.endsWith('path_provider') ? directory.path : null,
-      );
+      messenger.setMockMethodCallHandler(MethodChannel(name), (call) async {
+        if (name == 'fqapp/native_player') nativeCalls.add(call);
+        if (call.method == 'requestNarrationFocus') return focusGranted;
+        return name.endsWith('path_provider') ? directory.path : null;
+      });
     }
   });
   tearDown(() async {
@@ -197,6 +202,7 @@ void main() {
       messenger.setMockMethodCallHandler(
         const MethodChannel('fqapp/native_player'),
         (call) async {
+          if (call.method == 'requestNarrationFocus') return true;
           if (call.method == 'startListenForeground') {
             notices.add(call.arguments as Map);
             if (!gate.isCompleted) await gate.future;
@@ -222,6 +228,7 @@ void main() {
     messenger.setMockMethodCallHandler(
       const MethodChannel('fqapp/native_player'),
       (call) async {
+        if (call.method == 'requestNarrationFocus') return true;
         if (call.method == 'startListenForeground') {
           notices.add(call.arguments as Map);
         }
@@ -247,6 +254,7 @@ void main() {
       messenger.setMockMethodCallHandler(
         const MethodChannel('fqapp/native_player'),
         (call) async {
+          if (call.method == 'requestNarrationFocus') return true;
           if (call.method == 'startListenForeground') {
             notices.add(call.arguments as Map);
           }
@@ -280,6 +288,7 @@ void main() {
       messenger.setMockMethodCallHandler(
         const MethodChannel('fqapp/native_player'),
         (call) async {
+          if (call.method == 'requestNarrationFocus') return true;
           if (call.method == 'startListenForeground') {
             notices.add(call.arguments as Map);
           }
@@ -296,6 +305,215 @@ void main() {
       expect(notices.last['playing'], isFalse);
       await playback.close();
       expect(stopped, isTrue);
+    },
+  );
+
+  Future<void> focusEvent(String action, {String? owner}) async {
+    final current = nativeCalls.lastWhere(
+      (c) => c.method == 'requestNarrationFocus',
+    );
+    final done = Completer<void>();
+    messenger.handlePlatformMessage(
+      'fqapp/native_player',
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('onNotificationAction', {
+          'owner': owner ?? (current.arguments as Map)['owner'],
+          'action': action,
+        }),
+      ),
+      (_) => done.complete(),
+    );
+    await done.future;
+  }
+
+  test(
+    'temporary focus loss cancels prefetch and resumes exact cached position',
+    () async {
+      blockText = '乙。';
+      final playback = await launch();
+      await until(
+        () => players.isNotEmpty && players.first.playing && pending != null,
+      );
+      players.first.emitPosition(const Duration(milliseconds: 1379));
+      await focusEvent('interruptionPause');
+      await until(() => !playback.wantPlay && players.first.disposed);
+      expect(pending!.isCompleted, isTrue);
+      await until(
+        () =>
+            nativeCalls
+                .where((c) => c.method == 'startListenForeground')
+                .last
+                .arguments['playWhenReady'] ==
+            false,
+      );
+      expect(
+        nativeCalls.where((c) => c.method == 'releaseNarrationFocus'),
+        isEmpty,
+      );
+      blockText = null;
+      final firstClipCount = synths.where((s) => s['text'] == '甲。').length;
+      await focusEvent('interruptionResume');
+      await until(() => players.length == 2 && players.last.playing);
+      expect(players.last.createdStartMs, [1379]);
+      expect(synths.where((s) => s['text'] == '甲。').length, firstClipCount);
+    },
+  );
+
+  test(
+    'manual pause during interruption prevents gain from restarting speech',
+    () async {
+      final playback = await launch();
+      await until(() => players.isNotEmpty && players.first.playing);
+      await focusEvent('interruptionPause');
+      await until(() => !playback.wantPlay && players.first.disposed);
+      await playback.pause();
+      await focusEvent('interruptionResume');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(playback.wantPlay, isFalse);
+      expect(players.length, 1);
+      expect(
+        nativeCalls.where((c) => c.method == 'releaseNarrationFocus'),
+        isNotEmpty,
+      );
+    },
+  );
+
+  test('focus gain waits for interrupted decoder release', () async {
+    final playback = await launch();
+    await until(() => players.isNotEmpty && players.first.playing);
+    final release = players.first.releaseGate = Completer<void>();
+    players.first.emitPosition(const Duration(milliseconds: 987));
+    await focusEvent('interruptionPause');
+    await focusEvent('interruptionResume');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(players.length, 1);
+    release.complete();
+    await until(() => players.length == 2 && players.last.playing);
+    expect(playback.wantPlay, isTrue);
+    expect(players.last.createdStartMs, [987]);
+  });
+
+  test(
+    'earphone removal during synthesis cancels work and never auto resumes',
+    () async {
+      blockText = '甲。';
+      final playback = await launch();
+      await until(() => pending != null);
+      await focusEvent('interruptionStop');
+      await until(() => !playback.wantPlay && pending!.isCompleted);
+      await focusEvent('interruptionResume');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(players, isEmpty);
+      expect(playback.wantPlay, isFalse);
+      expect(
+        nativeCalls.where((c) => c.method == 'releaseNarrationFocus'),
+        isNotEmpty,
+      );
+    },
+  );
+
+  test(
+    'denied focus prevents synthesis and stale owner cannot pause playback',
+    () async {
+      focusGranted = false;
+      final playback = await launch();
+      await until(
+        () => nativeCalls.any((c) => c.method == 'releaseNarrationFocus'),
+      );
+      expect(synths, isEmpty);
+      expect(playback.wantPlay, isFalse);
+      focusGranted = true;
+      await playback.resume();
+      await until(() => players.isNotEmpty && players.first.playing);
+      await focusEvent('interruptionStop', owner: 'retired-owner');
+      expect(playback.wantPlay, isTrue);
+    },
+  );
+
+  test(
+    'late gain cannot reacquire focus while another interruption is active',
+    () async {
+      final playback = await launch();
+      await until(() => players.isNotEmpty && players.first.playing);
+      await focusEvent('interruptionPause');
+      await until(() => players.first.disposed);
+      focusGranted = false;
+      await focusEvent('interruptionResume');
+      await until(
+        () => nativeCalls.any(
+          (c) =>
+              c.method == 'requestNarrationFocus' &&
+              c.arguments['resumeOnly'] == true,
+        ),
+      );
+      await until(() => !playback.wantPlay);
+      expect(
+        nativeCalls.where((c) => c.method == 'releaseNarrationFocus'),
+        isEmpty,
+      );
+      expect(players.length, 1);
+      focusGranted = true;
+      await focusEvent('interruptionResume');
+      await until(() => players.length == 2 && players.last.playing);
+    },
+  );
+
+  test(
+    'noisy callback pauses file playback even without a foreground service',
+    () async {
+      await AudioPreferences.instance.setBackgroundPlayback(false);
+      final playback = await launch();
+      await until(() => players.isNotEmpty && players.first.playing);
+      final done = Completer<void>();
+      messenger.handlePlatformMessage(
+        'fqapp/native_player',
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onAudioBecomingNoisy'),
+        ),
+        (_) => done.complete(),
+      );
+      await done.future;
+      await until(() => !playback.wantPlay && players.first.disposed);
+      expect(
+        nativeCalls.where((c) => c.method == 'releaseNarrationFocus'),
+        isNotEmpty,
+      );
+    },
+  );
+
+  test(
+    'focus loss during chapter decoder creation cannot start stale audio',
+    () async {
+      final playback = await launch(body: '甲。', nextBody: '乙。');
+      await until(() => players.isNotEmpty && players.first.playing);
+      final gate = createGate = Completer<void>();
+      players.first.emitCompleted();
+      await until(() => players.length == 2);
+      await focusEvent('interruptionPause');
+      await until(() => !playback.wantPlay && players[1].disposed);
+      createGate = null;
+      gate.complete();
+      await focusEvent('interruptionResume');
+      await until(() => players.length == 3 && players.last.playing);
+      expect(players[1].calls.where((c) => c == 'play'), isEmpty);
+      expect(playback.index, 1);
+    },
+  );
+
+  test(
+    'interruption during completed clip release keeps the next sentence boundary',
+    () async {
+      final playback = await launch(body: '甲。乙。');
+      await until(() => players.isNotEmpty && players.first.playing);
+      final release = players.first.releaseGate = Completer<void>();
+      players.first.emitCompleted();
+      await until(() => players.first.calls.contains('dispose'));
+      await focusEvent('interruptionPause');
+      expect(playback.spokenOffset, 2);
+      release.complete();
+      await focusEvent('interruptionResume');
+      await until(() => players.length == 2 && players.last.playing);
+      expect(playback.spokenOffset, 2);
     },
   );
 

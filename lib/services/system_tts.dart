@@ -1398,6 +1398,38 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   BackendRequest? _httpRequest;
   int _httpPlayerGeneration = 0;
   Future<void> _notificationQueue = Future<void>.value();
+  bool _androidSessionFocus = false;
+  Future<void>? _interruptionPause;
+
+  Future<bool> _prepareNarrationFocus(
+    int token, {
+    bool resumeOnly = false,
+  }) async {
+    if (!isAndroidPlatform || !_systemFileSynthesis) return true;
+    await _notificationQueue;
+    if (!_current(token)) return false;
+    _androidSessionFocus = true;
+    final granted = await NativePlayer.requestNarrationFocus(
+      _mediaOwner,
+      resumeOnly: resumeOnly,
+    );
+    if (!_current(token)) {
+      if (closed || !wantPlay) {
+        await NativePlayer.releaseNarrationFocus(_mediaOwner);
+      }
+      return false;
+    }
+    if (!granted) {
+      if (resumeOnly) {
+        await _pauseForInterruption();
+      } else {
+        await pause();
+      }
+      return false;
+    }
+    return true;
+  }
+
   Timer? _progressNotification;
   int? _publishedPercent;
   int? _publishedBucketSeconds;
@@ -1653,6 +1685,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     NativePlayer.setRemoteCommandHandler(
       owner: _mediaOwner,
+      onBecomingNoisy: () => unawaited(pause()),
       onSetting: (property, value) async {
         if (closed) throw StateError('Closed TTS');
         if (_currentUsesFile) {
@@ -1689,6 +1722,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
             unawaited(_pauseForInterruption());
           case 'interruptionResume':
             _focusGained();
+          case 'interruptionStop':
+            unawaited(_stopForFocusLoss());
           case 'play':
             unawaited(resume());
           case 'pause':
@@ -1773,6 +1808,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     int next, {
     int offset = 0,
     int? sourceOffset,
+    bool afterInterruption = false,
   }) async {
     IosAudioSession.cancelInterruption(_mediaOwner);
     if (closed || next < 0 || next >= _chapters.length) return;
@@ -1832,6 +1868,16 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       await _notificationQueue;
       if (closed || token != _generation) return;
+      if (isAndroidPlatform && wantPlay) {
+        _systemFileSynthesis = await SystemTtsFileSynthesizer.supported();
+        if (!_current(token) ||
+            !await _prepareNarrationFocus(
+              token,
+              resumeOnly: afterInterruption,
+            )) {
+          return;
+        }
+      }
       if (_nativeReady || _activeSystem || !isHttpTts) {
         _activeSystem = false;
         await _engineCall<void>(() => SystemTts.stop());
@@ -1901,7 +1947,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       loading = false;
       unawaited(_persistProgress());
       if (wantPlay) {
-        await _begin(token);
+        await _begin(token, afterInterruption: afterInterruption);
       } else {
         _publish();
       }
@@ -2000,6 +2046,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         await applyListeningVolume();
         if (!_current(token)) return;
       }
+    }
+    if (!await _prepareNarrationFocus(token, resumeOnly: afterInterruption) ||
+        !_current(token)) {
+      return;
     }
     if (_roles == null) {
       final script = NarrationRoles(book.bookId, speechId, _text, _engine);
@@ -2571,7 +2621,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       final file = clip.file;
       ++_httpPlayerGeneration;
 
-      final player = _httpPlayerFactory()..iosMediaOwner = _mediaOwner;
+      final player = _httpPlayerFactory()
+        ..iosMediaOwner = _mediaOwner
+        ..narrationFocusOwner = _androidSessionFocus ? _mediaOwner : null;
       final generation = _httpPlayerGeneration;
       _httpPlayer = player;
       player.onAudioFocusLost = () {
@@ -2722,12 +2774,14 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final range = _queued.remove(id);
     if (range == null) return;
     _syncMix(playing: false, hold: true);
-    await _disposeHttpPlayer();
-    if (!_current(token)) return;
+    // Commit the completed boundary before releasing the decoder: a focus
+    // interruption during release must resume the next sentence.
     _speakingId = null;
     _offset = range.end;
     _pieceStart = range.start;
     _pieceEnd = range.end;
+    await _disposeHttpPlayer();
+    if (!_current(token)) return;
     loading = false;
     if (nextSentenceRange(_text, _cursor, maxLength: _maxLength) == null) {
       await _advance(token);
@@ -3013,7 +3067,12 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> toggle() => wantPlay ? pause() : resume();
 
   void _focusGained() {
-    if (!_resumeOnFocusGain) return;
+    unawaited(_resumeAfterFocusGain());
+  }
+
+  Future<void> _resumeAfterFocusGain() async {
+    await _interruptionPause;
+    if (closed || !_resumeOnFocusGain) return;
     if (!_allowed) {
       // 挂断那一下人还在通话界面或锁屏上：等回到前台再补。
       _pendingFocusResume = true;
@@ -3021,7 +3080,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     _pendingFocusResume = false;
     _resumeOnFocusGain = false;
-    unawaited(_resume(afterInterruption: true));
+    await _resume(afterInterruption: true);
   }
 
   Future<void> resume() => _resume(afterInterruption: false);
@@ -3036,7 +3095,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (_text.isEmpty) {
-      await openChapter(index, offset: _offset);
+      await openChapter(
+        index,
+        offset: _offset,
+        afterInterruption: afterInterruption,
+      );
       return;
     }
     final token = ++_generation;
@@ -3078,7 +3141,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _pauseForInterruption() async {
     if (closed || (!wantPlay && !loading)) return;
     if (wantPlay) _resumeOnFocusGain = true;
-    await _halt(keepFocus: true);
+    await (_interruptionPause = _halt(keepFocus: true));
   }
 
   /// 永久丢失焦点（其他应用接管媒体音频、拔耳机）后不能等 GAIN：旧焦点
@@ -3129,6 +3192,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     wantPlay = false;
     loading = false;
     _publish();
+    if (_androidSessionFocus && !keepFocus) {
+      await NativePlayer.releaseNarrationFocus(_mediaOwner);
+    }
     await _disposeHttpPlayer();
     if (_nativeReady || _activeSystem || !isHttpTts) {
       try {
@@ -3564,6 +3630,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       _preferencesChanged,
     );
     NativePlayer.clearRemoteCommandHandler(owner: _mediaOwner);
+    if (_androidSessionFocus) {
+      await NativePlayer.releaseNarrationFocus(_mediaOwner);
+    }
     ListeningSession.instance.clear();
     notifyListeners();
     // Do not await the EventChannel cancel: awaiting a platform-stream

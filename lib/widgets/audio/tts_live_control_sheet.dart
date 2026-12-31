@@ -9,6 +9,7 @@ import '../../services/audio_playback_choice.dart';
 import '../../services/system_tts.dart';
 import '../../services/narration_roles.dart';
 import '../../services/legado_http_tts_voice.dart';
+import '../../services/system_tts_voice_binding.dart';
 import '../../services/narration_delivery.dart';
 import '../../services/reader_ai_features.dart';
 import '../../services/ai_reading/ai_client.dart' show AiNetworkException;
@@ -187,16 +188,13 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
   @override
   void initState() {
     super.initState();
-    if (widget.tts.isHttpTts) {
-      _voices = widget.tts.httpVoices;
-      _loadingVoices = false;
-    } else {
-      unawaited(_loadVoices());
-    }
+    unawaited(_loadVoices());
   }
 
   Future<void> _loadVoices() async {
-    final list = await SystemTts.voices(engine: widget.tts.engine);
+    final list = widget.tts.isHttpTts
+        ? await widget.tts.roleVoices()
+        : await SystemTts.voices(engine: widget.tts.engine);
     if (!mounted) return;
     setState(() {
       _voices = list;
@@ -438,7 +436,10 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
                                   context,
                                   (_) => _RolesSheet(
                                     tts: tts,
-                                    voices: _voices,
+                                    voices: [
+                                      ..._voices,
+                                      if (!tts.isHttpTts) ...tts.httpVoices,
+                                    ],
                                     draft: draft,
                                   ),
                                 );

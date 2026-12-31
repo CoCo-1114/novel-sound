@@ -12,6 +12,9 @@ class HttpTtsVoiceBinding {
   String encode() =>
       jsonEncode(['http-voice-v1', sourceId, toneId, emotionTag]);
 
+  static bool isEncoded(String? value) =>
+      value?.startsWith('["http-voice-v1",') == true;
+
   factory HttpTtsVoiceBinding.decode(String value) {
     final raw = jsonDecode(value);
     if (raw is! List ||

@@ -90,6 +90,37 @@ void main() {
     expect(await store.load(), first);
   });
 
+  test('旧记录只在名称和来源同时匹配时恢复组合名，移除组合后当前名称不变', () async {
+    final old = {
+      'kind': 'selection',
+      'ids': ['fanqie'],
+      'label': '番茄',
+    };
+    final other = {
+      'kind': 'selection',
+      'ids': ['shuqi'],
+      'label': '书旗',
+    };
+    SharedPreferences.setMockInitialValues({
+      'search_scope_preferences_v1': jsonEncode({
+        'current': old,
+        'recent': [old, other],
+        'combinations': [
+          old,
+          {...old, 'label': '书旗'},
+          {...other, 'label': '其他组合'},
+        ],
+      }),
+    });
+    final store = SearchScopeStore();
+    expect((await store.load())!.displayLabel, '番茄');
+    final prefs = await store.preferences();
+    expect(prefs.recent.map((scope) => scope.displayLabel), ['番茄', 'SQ']);
+    expect(prefs.combinations.first.displayLabel, '番茄');
+    await store.removeCombination('番茄');
+    expect((await SearchScopeStore().load())!.displayLabel, '番茄');
+  });
+
   test('禁用或删除后的选择保留标识，损坏列表也不扩大为全部', () async {
     final store = SearchScopeStore();
     await store.remember(first);

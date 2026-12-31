@@ -76,14 +76,14 @@ void main() {
       expect(requests.last, ('测试', 3, 0));
 
       final before = requests.length;
-      await switchSearchScope(tester, '书旗');
+      await switchSearchScope(tester, 'SQ');
       expect(shuqiCalls, ['测试']);
       expect(find.text('不提供评分'), findsOneWidget);
       expect(requests, hasLength(before), reason: '书旗不请求番茄分类');
       expect(find.byKey(const Key('search-category-tabs')), findsNothing);
 
       // 搜索范围与内容分类分离，返回番茄保留上次的小说分类。
-      await switchSearchScope(tester, '番茄');
+      await switchSearchScope(tester, 'FQ');
       expect(requests.last, ('测试', 3, 0));
       expect(find.text('不提供评分'), findsNothing);
     },
@@ -122,7 +122,7 @@ void main() {
 
         await tester.enterText(find.byType(TextField), ' 尚未提交的草稿 ');
         await tester.pumpAndSettle();
-        await switchSearchScope(tester, '书旗');
+        await switchSearchScope(tester, 'SQ');
         expect(requests, before);
         expect(shuqiCalls, isEmpty);
         expect(
@@ -171,7 +171,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('热搜榜'), findsOneWidget);
 
-      await switchSearchScope(tester, '书旗');
+      await switchSearchScope(tester, 'SQ');
       expect(find.text('热搜榜'), findsNothing);
       expect(find.text(searchRecentHeading), findsOneWidget);
     },
@@ -191,7 +191,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await switchSearchScope(tester, '书旗');
+    await switchSearchScope(tester, 'SQ');
     await tester.enterText(find.byType(TextField), '修仙');
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
@@ -216,7 +216,7 @@ void main() {
     expect(find.text('精确作品'), findsOneWidget);
     expect(find.text(searchEndOfResults), findsNothing);
 
-    await switchSearchScope(tester, '书旗');
+    await switchSearchScope(tester, 'SQ');
 
     expect(find.text('按作品 ID 查找'), findsNothing);
     expect(find.text('书旗作品'), findsOneWidget);
@@ -231,7 +231,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await switchSearchScope(tester, '书旗');
+    await switchSearchScope(tester, 'SQ');
     await tester.enterText(find.byType(TextField), '关键词');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();

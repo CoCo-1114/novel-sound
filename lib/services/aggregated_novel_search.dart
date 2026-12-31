@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../models/plugin_media_identity.dart';
+import '../models/search_scope.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
 import '../services/legado_book_service.dart';
@@ -896,7 +897,7 @@ class AggregatedNovelSearchService {
       tasks.add(
         _SourceTask(
           (provider: NovelSearchProvider.fanqie, id: 'fanqie'),
-          '番茄',
+          SearchScope.fanqieLabel,
           () async {
             final items = await _fanqieSearchLoader(
               queryForSource?.call('fanqie') ?? query,
@@ -908,7 +909,7 @@ class AggregatedNovelSearchService {
                   AggregatedNovelSearchEntry._(
                     kind: AggregatedNovelSourceKind.fanqie,
                     sourceId: 'fanqie',
-                    sourceLabel: '番茄',
+                    sourceLabel: SearchScope.fanqieLabel,
                     title: item.title,
                     author: item.author,
                     category: item.categories.join(' · '),
@@ -927,7 +928,7 @@ class AggregatedNovelSearchService {
       tasks.add(
         _SourceTask(
           (provider: NovelSearchProvider.shuqi, id: 'shuqi'),
-          '书旗',
+          SearchScope.shuqiLabel,
           () async {
             final text = queryForSource?.call('shuqi') ?? query;
             final items = _cancellableShuqiSearchLoader == null
@@ -942,7 +943,7 @@ class AggregatedNovelSearchService {
                 AggregatedNovelSearchEntry._(
                   kind: AggregatedNovelSourceKind.shuqi,
                   sourceId: item.source,
-                  sourceLabel: '书旗',
+                  sourceLabel: SearchScope.shuqiLabel,
                   title: item.title,
                   author: item.author,
                   category: item.categories.join(' · '),

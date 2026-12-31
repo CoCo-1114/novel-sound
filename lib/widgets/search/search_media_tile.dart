@@ -5,6 +5,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../models/search_scope.dart';
 import '../../models/shuqi_book.dart';
 import '../../services/app_style_tokens.dart';
 import '../home/home_design.dart';
@@ -15,7 +16,9 @@ import '../wenku/wenku_glass.dart';
 import '../wenku/wenku_icons.dart';
 
 String _fileCode(MediaItem item) {
-  final prefix = isShuqiItem(item) ? 'SQ' : 'FQ';
+  final prefix = isShuqiItem(item)
+      ? SearchScope.shuqiLabel
+      : SearchScope.fanqieLabel;
   final numeric = int.tryParse(item.id);
   if (numeric != null) {
     return '$prefix-${numeric.toString().padLeft(5, '0')}';

@@ -40,13 +40,37 @@ class SearchScopeStore {
     if (raw == null) return {};
     try {
       final json = raw is String ? jsonDecode(raw) : null;
-      if (json is Map<String, dynamic>) return json;
+      if (json is Map<String, dynamic>) {
+        _restoreCombinationNames(json);
+        return json;
+      }
     } on FormatException {
       // Keep a corrupt selection restricted rather than silently searching all.
     }
     return {
       'current': const SearchScope.selection(ids: {}, label: '待重新选择').toJson(),
     };
+  }
+
+  // Older records did not distinguish a saved name from a catalog label.
+  // Only infer a name when both the source set and the label match.
+  void _restoreCombinationNames(Map<String, dynamic> raw) {
+    final combinations = raw['combinations'];
+    final saved = <String, Map<String, dynamic>>{};
+    if (combinations is List) {
+      for (final entry in combinations.whereType<Map<String, dynamic>>()) {
+        entry['named'] = true;
+        if (entry['label'] case final String name) saved[name.trim()] = entry;
+      }
+    }
+    final recent = raw['recent'];
+    final candidates = [raw['current'], if (recent is List) ...recent];
+    for (final entry in candidates.whereType<Map<String, dynamic>>()) {
+      if (entry['kind'] != 'selection' || entry.containsKey('named')) continue;
+      final scope = _scope(entry);
+      if (scope == null) continue;
+      entry['named'] = _scope(saved[scope.label]) == scope;
+    }
   }
 
   SearchScope? _scope(Object? value) {
@@ -126,7 +150,7 @@ class SearchScopeStore {
       throw const FormatException('请先选择来源再保存组合');
     }
     raw['combinations'] = [
-      scope.toJson(),
+      scope.toJson()..['named'] = true,
       ..._scopes(
         raw['combinations'],
       ).where((item) => item.label != scope.label).map((item) => item.toJson()),

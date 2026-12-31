@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../models/search_scope.dart';
 import '../../models/shuqi_book.dart';
 import '../home/home_design.dart';
 import 'search_media_tile.dart';
@@ -63,7 +64,7 @@ class ClassicSearchResultRow extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     [
-                      if (isShuqiItem(item)) '书旗',
+                      if (isShuqiItem(item)) SearchScope.shuqiLabel,
                       searchMediaMeta(item),
                     ].join(' · '),
                     maxLines: 1,
@@ -105,7 +106,7 @@ class ClassicSearchResultRow extends StatelessWidget {
               const SizedBox(height: 6),
               Text(
                 [
-                  if (isShuqiItem(item)) '书旗',
+                  if (isShuqiItem(item)) SearchScope.shuqiLabel,
                   searchMediaMeta(item),
                 ].join(' · '),
                 maxLines: 1,

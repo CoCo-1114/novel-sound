@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/search_scope.dart';
 import '../services/legado_source_store.dart';
 
 /// Take one snapshot when opened. A search progress update never builds a
@@ -23,8 +24,8 @@ class LegadoSearchScopeButton extends StatelessWidget {
       ..sort();
     final options = <({String value, String label, String domain})>[
       (value: 'all', label: '聚合搜索', domain: ''),
-      (value: 'fanqie', label: '番茄', domain: ''),
-      (value: 'shuqi', label: '书旗', domain: ''),
+      (value: 'fanqie', label: SearchScope.fanqieLabel, domain: ''),
+      (value: 'shuqi', label: SearchScope.shuqiLabel, domain: ''),
       for (final group in groups)
         (value: 'group:$group', label: '分组 · $group', domain: ''),
       for (final source in sources)
@@ -69,6 +70,10 @@ class LegadoSearchScopeButton extends StatelessWidget {
                                             option.label.toLowerCase().contains(
                                               query,
                                             ) ||
+                                            (SearchScope
+                                                    .legacyNames[option.value]
+                                                    ?.contains(query) ??
+                                                false) ||
                                             option.domain.contains(query),
                                       )
                                       .toList(growable: false);

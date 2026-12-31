@@ -138,7 +138,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await switchSearchScope(tester, '书旗');
+    await switchSearchScope(tester, 'SQ');
 
     await tester.enterText(find.byType(TextField), '凡人');
     await tester.testTextInput.receiveAction(TextInputAction.search);
@@ -148,7 +148,7 @@ void main() {
     expect(find.text('凡人修仙传'), findsOneWidget);
     // 切换搜索范围不切换页面，书旗只显示自己支持的控件。
     expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
-    expect(find.text('书旗'), findsOneWidget);
+    expect(find.text('SQ'), findsOneWidget);
     for (final label in ['综合', '小说', '短剧', '漫剧', '漫画', '听书']) {
       expect(searchSegment(label), findsNothing);
     }
@@ -170,7 +170,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await switchSearchScope(tester, '书旗');
+    await switchSearchScope(tester, 'SQ');
     await tester.enterText(find.byType(TextField), 'xiuxian');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
@@ -217,7 +217,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await switchSearchScope(tester, '书旗');
+    await switchSearchScope(tester, 'SQ');
     await tester.enterText(find.byType(TextField), '凡人');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();

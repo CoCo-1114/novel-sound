@@ -5,27 +5,49 @@ enum SearchScopeKind { fanqie, shuqi, all, selection }
 /// Search-only selection. It never changes the home page's active source.
 @immutable
 class SearchScope {
+  static const fanqieLabel = 'FQ';
+  static const shuqiLabel = 'SQ';
+  static const legacyNames = {'fanqie': '番茄', 'shuqi': '书旗'};
+
   const SearchScope.fanqie()
     : kind = SearchScopeKind.fanqie,
+      isNamedCombination = false,
       ids = const {'fanqie'},
-      label = '番茄';
+      label = fanqieLabel;
 
   const SearchScope.shuqi()
     : kind = SearchScopeKind.shuqi,
+      isNamedCombination = false,
       ids = const {'shuqi'},
-      label = '书旗';
+      label = shuqiLabel;
 
   const SearchScope.all()
     : kind = SearchScopeKind.all,
+      isNamedCombination = false,
       ids = const {},
       label = '聚合搜索';
 
-  const SearchScope.selection({required this.ids, required this.label})
-    : kind = SearchScopeKind.selection;
+  const SearchScope.selection({
+    required this.ids,
+    required this.label,
+    this.isNamedCombination = false,
+  }) : kind = SearchScopeKind.selection;
 
   final SearchScopeKind kind;
   final Set<String> ids;
   final String label;
+  final bool isNamedCombination;
+
+  // Old single-source selections may contain the original catalog name.
+  // Leave the stored label intact for named combinations.
+  String get displayLabel {
+    if (isNamedCombination ||
+        ids.length != 1 ||
+        legacyNames[ids.single] != label) {
+      return label;
+    }
+    return ids.single == 'fanqie' ? fanqieLabel : shuqiLabel;
+  }
 
   bool includes(String id) => kind == SearchScopeKind.all || ids.contains(id);
 
@@ -33,6 +55,7 @@ class SearchScope {
     'kind': kind.name,
     'ids': ids.toList()..sort(),
     'label': label,
+    if (kind == SearchScopeKind.selection) 'named': isNamedCombination,
   };
 
   static SearchScope fromJson(Map<String, dynamic> json) {
@@ -53,6 +76,7 @@ class SearchScope {
         final label = json['label'];
         return SearchScope.selection(
           ids: Set.unmodifiable(ids),
+          isNamedCombination: json['named'] == true,
           label: label is String && label.trim().isNotEmpty
               ? label.trim()
               : '自选来源',
@@ -98,6 +122,7 @@ class SearchScopeSource {
     final text = query.trim().toLowerCase();
     return text.isEmpty ||
         name.toLowerCase().contains(text) ||
+        (SearchScope.legacyNames[id]?.contains(text) ?? false) ||
         domain.toLowerCase().contains(text) ||
         groups.any((group) => group.toLowerCase().contains(text));
   }

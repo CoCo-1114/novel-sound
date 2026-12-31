@@ -5,6 +5,7 @@ import '../expressive/expressive_choices.dart';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../models/search_scope.dart';
 import '../../services/search_filters.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
@@ -119,7 +120,7 @@ class ClassicSearchContentToolbar extends StatelessWidget {
                 if (shuqi)
                   Expanded(
                     child: Text(
-                      '书旗来源暂不提供评分',
+                      '${SearchScope.shuqiLabel} 来源暂不提供评分',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

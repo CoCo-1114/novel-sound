@@ -73,10 +73,24 @@ jobs:
             rm flutter.zip node.tar.gz ruby.tar.gz
           ) </dev/null >"$RUNNER_TEMP/ios-tools.log" 2>&1 &
 
+      # The pinned action otherwise builds the tip of tiann/iDroid on every run.
+      # It reuses an existing checkout at <work-dir>/iDroid for both SDKs.
+      - name: Pin the iDroid kernel and firmware tools
+        env:
+          IDROID_REV: f45cc20c37302c65e68bb52d2eb25eef0e3ae5e4
+        run: |
+          set -euo pipefail
+          git init -q "/tmp/idroid-work/iDroid"
+          cd "/tmp/idroid-work/iDroid"
+          git fetch --no-tags --depth=1 https://github.com/tiann/iDroid.git "$IDROID_REV"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$IDROID_REV"
+
       - name: Prepare iDroid and Xcode 27.3
         id: xcode
         uses: owngoal-dev/xcodebuild-linux-action-arm64@c0ca50d52c8bb23a05502d997573c8e765a6c0a5
         with:
+          work-dir: /tmp/idroid-work
           enable-network: 'true'
           mount-workspace: 'true'
           prepare-swiftpm: 'false'

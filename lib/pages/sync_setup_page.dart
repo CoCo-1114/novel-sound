@@ -621,7 +621,12 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                   const SizedBox(height: 20),
                   if (provider == 'webdav-compat')
                     const Text('所有设备请选择兼容模式及同一目录。旧版 WebDAV 备份请先通过备份与导入恢复到本机。'),
-                  const Text('多端同步仅包含番茄收藏、阅读播放记录和已看剧集；不上传正文、视频和登录凭据。'),
+                  Text(
+                    widget.store.scope.disabled.isEmpty
+                        ? '当前同步全部项目。可在「同步内容」中调整本机范围。'
+                        : '本机已关闭：${widget.store.scope.disabled.map((item) => item.label).join('、')}',
+                  ),
+                  const Text('不上传正文、视频和登录凭据。'),
                   const SizedBox(height: 20),
                   if (preview case final summary?) ...[
                     Text(
@@ -632,7 +637,7 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                     ),
                     if (provider == 'webdav')
                       const Text(
-                        '合并数量仅统计番茄收藏、阅读播放记录和已看剧集；WebDAV 原有的书旗、分组和 AI 数据会保留，不参与多端同步。',
+                        '以上数量仅统计已选的番茄收藏、阅读播放记录和已看剧集。未选项目显示为 0，云端已有数据会保留。',
                       ),
                     const SizedBox(height: 12),
                   ],

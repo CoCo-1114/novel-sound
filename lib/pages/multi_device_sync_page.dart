@@ -4,6 +4,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/sync/multi_device_sync_service.dart';
 import '../services/sync/sync_settings_store.dart';
 import '../services/sync/sync_setup_session.dart';
+import '../services/sync/sync_scope.dart';
 import '../services/sync/sync_transport.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/settings/settings_adaptive.dart';
@@ -224,11 +225,24 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
                   title: '启用自动同步',
                   icon: LucideIcons.refresh_cw,
                   iconTile: true,
-                  subtitle: '同步收藏、阅读进度、已看剧集、阅读统计、分组、书签划线、替换规则、主题与便携设置',
+                  subtitle: '自动合并本机与云端已选中的内容',
                   trailing: SettingsSwitch(
                     value: expanded || store.enabled,
                     semanticLabel: '启用自动同步',
                     onChanged: updating ? null : toggle,
+                  ),
+                ),
+                SettingsRow(
+                  title: '同步内容',
+                  icon: LucideIcons.list_checks,
+                  iconTile: true,
+                  value: store.scope.disabled.isEmpty
+                      ? '全部'
+                      : '已选 ${SyncItem.values.length - store.scope.disabled.length} / ${SyncItem.values.length} 项',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => _SyncScopePage(store: store),
+                    ),
                   ),
                 ),
               ],
@@ -312,6 +326,81 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
                 ),
               ],
             ],
+          ],
+        );
+      },
+    ),
+  );
+}
+
+class _SyncScopePage extends StatefulWidget {
+  const _SyncScopePage({required this.store});
+  final SyncSettingsStore store;
+
+  @override
+  State<_SyncScopePage> createState() => _SyncScopePageState();
+}
+
+class _SyncScopePageState extends State<_SyncScopePage> {
+  bool saving = false;
+
+  Future<void> change(SyncItem item, bool enabled) async {
+    if (saving || widget.store.busy) return;
+    setState(() => saving = true);
+    try {
+      await widget.store.setScope(widget.store.scope.toggle(item, enabled));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is SyncFailure ? error.message : '同步内容保存失败，请重试',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsScaffold(
+    title: '同步内容',
+    body: ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) {
+        final scope = widget.store.scope;
+        final locked = saving || widget.store.busy;
+        return ListView(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          children: [
+            const SettingsMessage(
+              message: '仅对本机生效。关闭后不再上传或应用该项的更改，本机和云端已有数据都会保留。重新开启后，下次同步时合并。',
+            ),
+            if (widget.store.busy)
+              const SettingsMessage(message: '正在同步，完成后可修改范围。')
+            else if (scope.isEmpty)
+              const SettingsMessage(message: '未选择任何内容，本机已暂停同步。'),
+            const SizedBox(height: 12),
+            SettingsGroupCard(
+              children: [
+                for (final item in SyncItem.values)
+                  SettingsRow(
+                    title: item.label,
+                    subtitle: item.description,
+                    enabled: !locked,
+                    onTap: locked
+                        ? null
+                        : () => change(item, !scope.includes(item)),
+                    trailing: SettingsSwitch(
+                      semanticLabel: item.label,
+                      value: scope.includes(item),
+                      onChanged: locked ? null : (v) => change(item, v),
+                    ),
+                  ),
+              ],
+            ),
           ],
         );
       },

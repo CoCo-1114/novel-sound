@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'sync_scope.dart';
+
 class WebDavSyncPreview {
   const WebDavSyncPreview({
     required this.revision,
@@ -28,6 +30,8 @@ abstract interface class WebDavSyncSettings {
 }
 
 abstract interface class SyncSettingsStore implements Listenable {
+  SyncScope get scope;
+  Future<void> setScope(SyncScope value);
   Map<String, String> get config;
   Map<String, String> configFor(String provider);
   bool get enabled;

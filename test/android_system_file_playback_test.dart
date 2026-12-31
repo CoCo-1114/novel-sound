@@ -141,6 +141,7 @@ void main() {
     bool httpDefault = false,
     String? dialogue,
     String? nextBody,
+    Future<String> Function()? firstLoader,
   }) async {
     final script = NarrationRoles(
       'file-book',
@@ -157,9 +158,14 @@ void main() {
         startIndex: 0,
         chapters: [
           Chapter(itemId: '1', title: '', volumeName: ''),
-          if (nextBody != null) Chapter(itemId: '2', title: '', volumeName: ''),
+          if (nextBody != null || firstLoader != null)
+            Chapter(itemId: '2', title: '', volumeName: ''),
         ],
-        textLoader: nextBody == null ? null : (_) async => nextBody,
+        textLoader: firstLoader != null
+            ? (_) => firstLoader()
+            : nextBody == null
+            ? null
+            : (_) async => nextBody,
         initialContent: ChapterContent.fromPlainText(body),
         historyStore: MemoryReaderStore(),
       ),
@@ -177,9 +183,121 @@ void main() {
       },
     );
     addTearDown(playback.close);
-    playback.start();
+    playback.start(
+      resumeAt: firstLoader == null ? null : (index: 1, offset: 0),
+    );
     return playback;
   }
+
+  test(
+    'foreground loading precedes synthesis and pause clears play intent',
+    () async {
+      final notices = <Map>[];
+      final gate = Completer<void>();
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          if (call.method == 'startListenForeground') {
+            notices.add(call.arguments as Map);
+            if (!gate.isCompleted) await gate.future;
+          }
+          return null;
+        },
+      );
+      final playback = await launch();
+      await until(() => notices.isNotEmpty);
+      expect(notices.last['playWhenReady'], isTrue);
+      expect(notices.last['playing'], isFalse);
+      expect(synths, isEmpty);
+      gate.complete();
+      await until(() => players.isNotEmpty && players.first.playing);
+      await playback.pause();
+      await until(() => notices.last['playWhenReady'] == false);
+      expect(notices.last['playing'], isFalse);
+    },
+  );
+
+  test('segment and chapter handoff retain foreground play intent', () async {
+    final notices = <Map>[];
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('fqapp/native_player'),
+      (call) async {
+        if (call.method == 'startListenForeground') {
+          notices.add(call.arguments as Map);
+        }
+        return null;
+      },
+    );
+    await launch(body: '甲。乙。', nextBody: '丙。');
+    await until(() => players.isNotEmpty && players.last.playing);
+    players.last.emitCompleted();
+    await until(() => players.length == 2 && players.last.playing);
+    players.last.emitCompleted();
+    await until(() => players.length == 3 && players.last.playing);
+    expect(notices.where((n) => n['playing'] == false), isNotEmpty);
+    expect(notices.every((n) => n['playWhenReady'] == true), isTrue);
+  });
+
+  test(
+    'initial chapter request has foreground ownership before it loads',
+    () async {
+      final notices = <Map>[];
+      final content = Completer<String>();
+      var requested = false;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          if (call.method == 'startListenForeground') {
+            notices.add(call.arguments as Map);
+          }
+          return null;
+        },
+      );
+      final playback = await launch(
+        firstLoader: () {
+          requested = true;
+          expect(notices, isNotEmpty);
+          expect(notices.last['playWhenReady'], isTrue);
+          expect(notices.last['playing'], isFalse);
+          return content.future;
+        },
+      );
+      await until(() => requested);
+      await playback.pause();
+      await until(() => notices.last['playWhenReady'] == false);
+      content.complete('甲。');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(synths, isEmpty);
+      expect(players, isEmpty);
+    },
+  );
+
+  test(
+    'synthesis failure clears foreground play intent and close stops service',
+    () async {
+      final notices = <Map>[];
+      var stopped = false;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          if (call.method == 'startListenForeground') {
+            notices.add(call.arguments as Map);
+          }
+          if (call.method == 'stopListenForeground') stopped = true;
+          return null;
+        },
+      );
+      failSynthesis = true;
+      final playback = await launch();
+      await until(() => playback.error != null);
+      await until(
+        () => notices.isNotEmpty && notices.last['playWhenReady'] == false,
+      );
+      expect(notices.last['playing'], isFalse);
+      await playback.close();
+      expect(stopped, isTrue);
+    },
+  );
 
   test('overlapping preferences keep the latest default engine', () async {
     final playback = await launch(

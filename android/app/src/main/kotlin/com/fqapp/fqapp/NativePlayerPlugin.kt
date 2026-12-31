@@ -1718,7 +1718,7 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
                         .build(),
                     true,
                 )
-                setWakeMode(C.WAKE_MODE_LOCAL)
+                setWakeMode(C.WAKE_MODE_NETWORK)
             }
         }
         .build()

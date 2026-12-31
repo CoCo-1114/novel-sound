@@ -1820,6 +1820,18 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _offset = offset;
     _publish();
     try {
+      // Initial chapter loading also needs a session owner; _begin runs only
+      // after the text arrives. Complete audio handoff before claiming it.
+      if (isAndroidPlatform &&
+          wantPlay &&
+          !NativePlayer.ownsRemoteOwner(_mediaOwner)) {
+        await beforePlay();
+        if (!_current(token)) return;
+        NativePlayer.claimRemoteOwner(_mediaOwner);
+        _syncNotification();
+      }
+      await _notificationQueue;
+      if (closed || token != _generation) return;
       if (_nativeReady || _activeSystem || !isHttpTts) {
         _activeSystem = false;
         await _engineCall<void>(() => SystemTts.stop());
@@ -2515,6 +2527,12 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _show(id, range);
     HttpTtsCachedClip? decoderClip;
     try {
+      // Submit the loading notification before starting synthesis/network work.
+      await _notificationQueue;
+      if (!_current(token) || request.isCancelled) {
+        paused?.clip.release();
+        return;
+      }
       HttpTtsCachedClip clip;
       int? resumeMs;
       final canResume =

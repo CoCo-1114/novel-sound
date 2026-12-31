@@ -11,11 +11,16 @@ import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/models/search_scope.dart';
 import 'package:fqapp/models/plugin_media_identity.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/plugin_media_router.dart';
 import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
+import 'package:fqapp/widgets/search/classic_search_content_toolbar.dart';
+import 'package:fqapp/widgets/search/classic_search_result_row.dart';
+import 'package:fqapp/widgets/search/expressive_search.dart';
+import 'package:fqapp/widgets/search/search_result_options.dart';
 import 'package:fqapp/widgets/search/search_scope_prefix.dart';
 
 import 'support/fakes.dart';
@@ -915,6 +920,8 @@ void main() {
               key: ValueKey(channel),
               plugin: mediaSearchPlugin,
               query: '山河',
+              resultLayout: SearchResultLayout.text,
+              onToggleLayout: () {},
               searchLoader: (_, _) async => [item],
             ),
           ),
@@ -948,6 +955,8 @@ void main() {
           body: PluginSearchResults(
             plugin: mediaSearchPlugin,
             query: '山河',
+            resultLayout: SearchResultLayout.text,
+            onToggleLayout: () {},
             searchLoader: (_, _) async => [example],
           ),
         ),
@@ -960,6 +969,113 @@ void main() {
     expect(find.byType(PluginNovelDetailPage), findsNothing);
     expect(find.text('该插件已停用、移除或不可用，请重新选择搜索范围'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('插件搜索复用三种结果布局，切换保留匹配、排序和已加载结果', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var layout = SearchResultLayout.grid;
+    var requests = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.light,
+          style: AppThemeStyle.expressive,
+        ),
+        home: StatefulBuilder(
+          builder: (context, setState) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: Scaffold(
+              body: PluginSearchResults(
+                plugin: mediaSearchPlugin,
+                query: '书店',
+                resultLayout: layout,
+                onToggleLayout: () => setState(() {
+                  layout = switch (layout) {
+                    SearchResultLayout.grid => SearchResultLayout.text,
+                    SearchResultLayout.text => SearchResultLayout.detailed,
+                    SearchResultLayout.detailed => SearchResultLayout.grid,
+                  };
+                }),
+                searchLoader: (_, _) async {
+                  requests++;
+                  return [
+                    for (final (id, title, author) in [
+                      ('b', '书店B', '书店作者'),
+                      ('a', '书店A', '书店作者'),
+                      ('other', '书店其他', '其他作者'),
+                    ])
+                      PluginDiscoverItem.fromJson({
+                        'bookId': id,
+                        'title': title,
+                        'author': author,
+                      }),
+                  ];
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(HomeMediaCard), findsNWidgets(3));
+    for (final label in ['按作者搜索', '按书名排序']) {
+      await tester.tap(find.byKey(const Key('search-result-options')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.ancestor(
+          of: find.text(label),
+          matching: find.byWidgetPredicate((w) => w is CheckedPopupMenuItem),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(find.byType(HomeMediaCard), findsNWidgets(2));
+    expect(
+      tester
+          .widgetList<HomeMediaCard>(find.byType(HomeMediaCard))
+          .map((w) => w.item.title),
+      ['书店A', '书店B'],
+    );
+
+    for (final next in [
+      SearchResultLayout.text,
+      SearchResultLayout.detailed,
+      SearchResultLayout.grid,
+    ]) {
+      await tester.tap(find.byKey(const Key('search-layout-toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<SearchLayoutToggle>(find.byType(SearchLayoutToggle))
+            .layout,
+        next,
+      );
+      final options = tester.widget<SearchResultOptions>(
+        find.byType(SearchResultOptions),
+      );
+      expect(options.match, SearchMatch.author);
+      expect(options.order, SearchOrder.title);
+      expect(requests, 1);
+      switch (next) {
+        case SearchResultLayout.text:
+          expect(find.byType(ClassicSearchResultRow), findsNWidgets(2));
+          expect(find.byType(HomeMediaCard), findsNothing);
+        case SearchResultLayout.detailed:
+          expect(find.byType(DetailedSearchResult), findsNWidgets(2));
+          expect(find.byType(ClassicSearchResultRow), findsNothing);
+        case SearchResultLayout.grid:
+          expect(find.byType(HomeMediaCard), findsNWidgets(2));
+          expect(find.byType(DetailedSearchResult), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets(

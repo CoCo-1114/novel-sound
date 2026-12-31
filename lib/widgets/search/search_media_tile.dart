@@ -43,9 +43,15 @@ class SearchNovelRow extends StatelessWidget {
     super.key,
     required this.item,
     this.query = "",
+    this.showArchiveCode = true,
+    this.sourceAction,
+    this.subtitle,
     required this.onTap,
   });
 
+  final bool showArchiveCode;
+  final Widget? sourceAction;
+  final String? subtitle;
   final MediaItem item;
   final String query;
   final VoidCallback onTap;
@@ -89,7 +95,9 @@ class SearchNovelRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (style.showDecorativeCodes && !archive) ...[
+                    if (showArchiveCode &&
+                        style.showDecorativeCodes &&
+                        !archive) ...[
                       ArchiveCode(_fileCode(item)),
                       const SizedBox(height: 4),
                     ],
@@ -105,10 +113,11 @@ class SearchNovelRow extends StatelessWidget {
                     ),
                     const SizedBox(height: 7),
                     Text(
-                      joinMetaSegments([
-                        shuqiMarker(item, isClassic: style.isClassic) ?? '',
-                        searchMediaMeta(item),
-                      ]),
+                      subtitle ??
+                          joinMetaSegments([
+                            shuqiMarker(item, isClassic: style.isClassic) ?? '',
+                            searchMediaMeta(item),
+                          ]),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -117,14 +126,17 @@ class SearchNovelRow extends StatelessWidget {
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
-                    if (archive && style.showDecorativeCodes) ...[
+                    if (showArchiveCode &&
+                        archive &&
+                        style.showDecorativeCodes) ...[
                       const SizedBox(height: 6),
                       ArchiveCode(_fileCode(item), color: palette.muted),
                     ],
                   ],
                 ),
               ),
-              const ArchiveIcon(CupertinoIcons.chevron_right, size: 15),
+              sourceAction ??
+                  const ArchiveIcon(CupertinoIcons.chevron_right, size: 15),
             ],
           ),
         ),

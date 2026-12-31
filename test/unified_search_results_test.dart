@@ -14,7 +14,29 @@ import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/search_history_store.dart';
+import 'package:fqapp/widgets/search/expressive_search.dart';
 import 'package:fqapp/widgets/search/novel_search_preview.dart';
+
+Future<void> _openFilters(WidgetTester tester) async {
+  if (find.byKey(const Key('search-filter-panel')).evaluate().isEmpty) {
+    await tester.tap(find.byKey(const Key('search-filter-toggle')));
+    await tester.pumpAndSettle();
+  }
+}
+
+Future<void> _tapFilter(WidgetTester tester, Finder control) async {
+  await _openFilters(tester);
+  await tester.ensureVisible(control);
+  await tester.tap(control);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _sourceAction(WidgetTester tester, String label) async {
+  await tester.tap(find.byTooltip('来源操作'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(label));
+  await tester.pumpAndSettle();
+}
 
 LegadoBookSource _source(String id) => LegadoBookSource(
   bookSourceName: '书库$id',
@@ -126,10 +148,14 @@ void main() {
     expect(find.byType(Scaffold), findsOneWidget);
     expect(find.text('山河'), findsOneWidget);
     expect(find.textContaining('2 个书源'), findsOneWidget);
+    expect(find.textContaining('来源 ID：'), findsNothing);
+    expect(find.textContaining('条目 ID：'), findsNothing);
     expect(await SearchHistoryStore.instance.load(), isEmpty);
     await tester.tap(find.textContaining('2 个书源'));
     await tester.pumpAndSettle();
     expect(find.text('试读'), findsNWidgets(2));
+    expect(find.textContaining('来源 ID：'), findsNothing);
+    expect(find.textContaining('条目 ID：'), findsNothing);
     await tester.ensureVisible(find.text('试读').first);
     await tester.tap(find.text('试读').first);
     await tester.pumpAndSettle();
@@ -166,7 +192,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('山河'), findsOneWidget);
-    await tester.tap(find.text('来源状态'));
+    await tester.tap(find.byTooltip('来源状态'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('书库slow'), findsOneWidget);
@@ -180,7 +206,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('山河'), findsOneWidget);
     expect(find.text('迟到'), findsNothing);
-    await tester.tap(find.text('来源状态'));
+    await tester.tap(find.byTooltip('来源状态'));
     await tester.pumpAndSettle();
     expect(find.textContaining('已停止 ·'), findsOneWidget);
   });
@@ -212,6 +238,7 @@ void main() {
         theme: ThemeData.dark(),
         home: Scaffold(
           body: LegadoSearchPage(
+            resultLayout: SearchResultLayout.detailed,
             initialQuery: '山河',
             embeddedScope: const SearchScope.all(),
             searchService: engine,
@@ -225,8 +252,7 @@ void main() {
       tester.getTopLeft(find.text('山河')).dy,
       lessThan(tester.getTopLeft(find.text('一场雨')).dy),
     );
-    await tester.tap(find.byTooltip('结果排序'));
-    await tester.pumpAndSettle();
+    await _tapFilter(tester, find.byTooltip('结果排序'));
     await tester.tap(
       find.ancestor(
         of: find.text('书名排序'),
@@ -243,6 +269,78 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  for (final size in [const Size(320, 740), const Size(740, 320)]) {
+    testWidgets('聚合筛选默认收起，${size.width}×${size.height} 两倍文字面板可滚动和收起', (
+      tester,
+    ) async {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = size;
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final source = _source('compact-controls');
+      await store.upsertAll([source]);
+      var requests = 0;
+      final engine = AggregatedNovelSearchService(
+        pluginCatalogLoader: () async => [],
+        legadoCatalogLoader: () async => [source],
+        shuqiSearchLoader: (_) async => {'data': []},
+        legadoSearchLoader: (source, _) async {
+          requests++;
+          return [_book(source)];
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            body: LegadoSearchPage(
+              initialQuery: '山河',
+              embeddedScope: SearchScope.selection(
+                ids: {'legado:${source.sourceId}'},
+                label: source.bookSourceName,
+              ),
+              searchService: engine,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final panel = find.byKey(const Key('search-filter-panel'));
+      expect(panel, findsNothing);
+      expect(find.widgetWithText(FilterChip, '精确匹配'), findsNothing);
+      expect(find.text('山河'), findsOneWidget);
+      await _tapFilter(tester, find.widgetWithText(FilterChip, '精确匹配'));
+      expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, '精确匹配'))
+            .selected,
+        isTrue,
+      );
+      expect(
+        tester.getSize(panel).height,
+        lessThanOrEqualTo(size.height * .28 + 8),
+      );
+      await _tapFilter(tester, find.byTooltip('搜索并发数'));
+      final parallelism = find.widgetWithText(
+        CheckedPopupMenuItem<int>,
+        '同时搜索 2 个来源',
+      );
+      await tester.ensureVisible(parallelism);
+      await tester.tap(parallelism);
+      await tester.pumpAndSettle();
+      expect(find.text('并发 2'), findsOneWidget);
+      expect(requests, 1);
+      await tester.tap(find.byKey(const Key('search-filter-toggle')));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(find.text('山河'), findsOneWidget);
+      expect(find.byTooltip('来源状态').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('停止单源重试恢复失败状态，来源状态仍可再次重试', (tester) async {
     final source = _source('retry');
@@ -279,14 +377,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('来源状态'));
+    await tester.tap(find.byTooltip('来源状态'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('重试书库retry'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('停止'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('来源状态'));
+    await tester.tap(find.byTooltip('来源状态'));
     await tester.pumpAndSettle();
     expect(find.textContaining('失败 ·'), findsOneWidget);
     await tester.tap(find.byTooltip('重试书库retry'));
@@ -353,12 +451,10 @@ void main() {
       ['山河', '山河'],
     );
     expect(find.text('山河漫画版'), findsOneWidget);
-    await tester.tap(find.widgetWithText(ChoiceChip, '漫画'));
-    await tester.pumpAndSettle();
+    await _tapFilter(tester, find.widgetWithText(ChoiceChip, '漫画'));
     expect(find.text('山河山河'), findsNothing);
     expect(find.text('山河漫画版'), findsOneWidget);
-    await tester.tap(find.widgetWithText(ChoiceChip, '全部类型'));
-    await tester.pumpAndSettle();
+    await _tapFilter(tester, find.widgetWithText(ChoiceChip, '全部类型'));
     expect(find.text('山河山河'), findsOneWidget);
     expect(find.text('山河漫画版'), findsOneWidget);
     expect(requests, 1);
@@ -401,8 +497,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('其他书'), findsOneWidget);
-    await tester.tap(find.text('仅重试失败项'));
-    await tester.pumpAndSettle();
+    await _sourceAction(tester, '仅重试失败项');
     expect(requests, 4);
     expect(find.text('其他书'), findsOneWidget);
     expect(find.text('龙之谷'), findsOneWidget);
@@ -443,6 +538,8 @@ void main() {
     await tester.pumpWidget(page(const ValueKey('first')));
     await tester.pumpAndSettle();
     expect(queries, ['龙']);
+    expect(chip, findsNothing);
+    await _openFilters(tester);
     expect(tester.widget<FilterChip>(chip).selected, isFalse);
     await tester.ensureVisible(chip);
     await tester.tap(chip);
@@ -456,6 +553,7 @@ void main() {
     );
     await tester.pumpWidget(page(const ValueKey('reopened')));
     await tester.pumpAndSettle();
+    await _openFilters(tester);
     expect(tester.widget<FilterChip>(chip).selected, isTrue);
     expect(queries, ['龙', '龙', '龍', '龙', '龍']);
     expect(tester.takeException(), isNull);
@@ -503,7 +601,7 @@ void main() {
     expect(requests.where((id) => id == slow.sourceId), hasLength(1));
     await tester.tap(find.text('停止'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('来源状态'));
+    await tester.tap(find.byTooltip('来源状态'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('重试书库initial-failure'));
     await tester.pumpAndSettle();
@@ -557,8 +655,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ChoiceChip, '短剧'));
-    await tester.pumpAndSettle();
+    await _tapFilter(tester, find.widgetWithText(ChoiceChip, '短剧'));
     expect(find.text('山河小说'), findsNothing);
     final variants = find.widgetWithText(FilterChip, '简繁同搜');
     await tester.ensureVisible(variants);
@@ -570,8 +667,7 @@ void main() {
     await tester.tap(variants);
     await tester.pumpAndSettle();
     expect(requests, 3);
-    await tester.tap(find.widgetWithText(ChoiceChip, '短剧'));
-    await tester.pumpAndSettle();
+    await _tapFilter(tester, find.widgetWithText(ChoiceChip, '短剧'));
     expect(find.text('山河短剧'), findsOneWidget);
     await drama.setEnabled(false);
     await tester.pumpAndSettle();
@@ -603,6 +699,7 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: LegadoSearchPage(
+            resultLayout: SearchResultLayout.detailed,
             initialQuery: '云罗',
             embeddedScope: SearchScope.selection(
               ids: {'legado:${source.sourceId}'},
@@ -614,6 +711,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('综合排序'), findsNothing);
+    await _openFilters(tester);
     expect(find.text('综合排序'), findsOneWidget);
     expect(requests, 1);
     expect(

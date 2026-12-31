@@ -10,6 +10,45 @@ import '../../services/search_filters.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 
+/// All search providers follow the same layout cycle as the parent session.
+class SearchLayoutToggle extends StatelessWidget {
+  const SearchLayoutToggle({
+    super.key,
+    required this.layout,
+    required this.onToggle,
+  });
+  final SearchResultLayout layout;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final (tooltip, icon) = switch (layout) {
+      SearchResultLayout.detailed => ('切换为封面视图', LucideIcons.layout_grid),
+      SearchResultLayout.grid => ('切换为无封面列表', LucideIcons.list),
+      SearchResultLayout.text when useExpressivePhoneSearch(context) => (
+        '切换为详细列表',
+        LucideIcons.rows_3,
+      ),
+      SearchResultLayout.text => ('切换为封面视图', LucideIcons.layout_grid),
+    };
+    const size = ClassicSearchContentToolbar.height;
+    return IconButton(
+      key: const Key('search-layout-toggle'),
+      tooltip: tooltip,
+      onPressed: onToggle,
+      padding: EdgeInsets.zero,
+      iconSize: 18,
+      color: HomePalette.of(context).muted,
+      style: IconButton.styleFrom(
+        minimumSize: const Size(size, size),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      icon: Icon(icon),
+    );
+  }
+}
+
 /// 经典搜索内容区的第一行工具条：合并收起的「筛选」入口 + 已选摘要 + 视图切换。
 ///
 /// 它属于内容区而不是固定顶栏，会随发现区 / 结果一起滚动。默认收起为单行，
@@ -136,8 +175,8 @@ class ClassicSearchContentToolbar extends StatelessWidget {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          _filterToggleButton(
-                            palette,
+                          SearchFilterToggle(
+                            onToggleExpanded: onToggleExpanded,
                             activeCount: activeCount,
                             expanded: expanded,
                           ),
@@ -184,30 +223,13 @@ class ClassicSearchContentToolbar extends StatelessWidget {
                 else
                   const Spacer(),
                 ?resultOptions,
-                IconButton(
-                  key: const Key('search-layout-toggle'),
-                  tooltip: switch (phoneLayout) {
-                    SearchResultLayout.detailed => '切换为封面视图',
-                    SearchResultLayout.grid => '切换为无封面列表',
-                    SearchResultLayout.text => '切换为详细列表',
-                    null => listView ? '切换为封面视图' : '切换为无封面列表',
-                  },
-                  onPressed: onToggleLayout,
-                  padding: EdgeInsets.zero,
-                  iconSize: 18,
-                  color: palette.muted,
-                  style: IconButton.styleFrom(
-                    minimumSize: const Size(height, height),
-                    padding: EdgeInsets.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: Icon(switch (phoneLayout) {
-                    SearchResultLayout.detailed => LucideIcons.layout_grid,
-                    SearchResultLayout.grid => LucideIcons.list,
-                    SearchResultLayout.text => LucideIcons.rows_3,
-                    null =>
-                      listView ? LucideIcons.layout_grid : LucideIcons.list,
-                  }),
+                SearchLayoutToggle(
+                  layout:
+                      phoneLayout ??
+                      (listView
+                          ? SearchResultLayout.text
+                          : SearchResultLayout.grid),
+                  onToggle: onToggleLayout,
                 ),
               ],
             ),
@@ -234,85 +256,6 @@ class ClassicSearchContentToolbar extends StatelessWidget {
             ),
           ),
       ],
-    );
-  }
-
-  Widget _filterToggleButton(
-    HomePalette palette, {
-    required int activeCount,
-    required bool expanded,
-  }) {
-    final highlighted = expanded || activeCount > 0;
-    final label = activeCount > 0 ? '筛选 · $activeCount' : '筛选';
-    final foreground = highlighted ? palette.accentText : palette.muted;
-    final fill = highlighted
-        ? (palette.eink
-              ? palette.surface
-              : palette.accentText.withValues(
-                  alpha: palette.dark ? 0.16 : 0.10,
-                ))
-        : Colors.transparent;
-    return Semantics(
-      button: true,
-      toggled: expanded,
-      label: expanded ? '收起筛选条件' : '展开筛选条件',
-      onTap: onToggleExpanded,
-      excludeSemantics: true,
-      child: InkWell(
-        key: const Key('search-filter-toggle'),
-        onTap: onToggleExpanded,
-        borderRadius: BorderRadius.circular(14),
-        splashFactory: NoSplash.splashFactory,
-        highlightColor: Colors.transparent,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: height),
-          child: Center(
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: highlighted ? 10 : 4,
-                vertical: 5,
-              ),
-              decoration: BoxDecoration(
-                color: fill,
-                borderRadius: BorderRadius.circular(14),
-                border: highlighted && palette.eink
-                    ? Border.all(color: palette.ink, width: 1)
-                    : null,
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    LucideIcons.sliders_horizontal,
-                    size: 13.5,
-                    color: foreground,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.2,
-                      fontWeight: highlighted
-                          ? FontWeight.w600
-                          : FontWeight.w500,
-                      color: foreground,
-                    ),
-                  ),
-                  const SizedBox(width: 3),
-                  Icon(
-                    expanded
-                        ? LucideIcons.chevron_up
-                        : LucideIcons.chevron_down,
-                    size: 13,
-                    color: foreground,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 
@@ -613,6 +556,99 @@ class ClassicSearchIdLookupHint extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class SearchFilterToggle extends StatelessWidget {
+  const SearchFilterToggle({
+    super.key,
+    required this.activeCount,
+    required this.expanded,
+    required this.onToggleExpanded,
+  });
+
+  final int activeCount;
+  final bool expanded;
+  final VoidCallback onToggleExpanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final highlighted = expanded || activeCount > 0;
+    final label = activeCount > 0 ? '筛选 · $activeCount' : '筛选';
+    final foreground = highlighted ? palette.accentText : palette.muted;
+    final fill = highlighted
+        ? (palette.eink
+              ? palette.surface
+              : palette.accentText.withValues(
+                  alpha: palette.dark ? 0.16 : 0.10,
+                ))
+        : Colors.transparent;
+    return Semantics(
+      button: true,
+      toggled: expanded,
+      label: expanded ? '收起筛选条件' : '展开筛选条件',
+      onTap: onToggleExpanded,
+      excludeSemantics: true,
+      child: InkWell(
+        key: const Key('search-filter-toggle'),
+        onTap: onToggleExpanded,
+        borderRadius: BorderRadius.circular(14),
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.transparent,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: ClassicSearchContentToolbar.height,
+          ),
+          child: Center(
+            widthFactor: 1,
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: highlighted ? 10 : 4,
+                vertical: 5,
+              ),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(14),
+                border: highlighted && palette.eink
+                    ? Border.all(color: palette.ink, width: 1)
+                    : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    LucideIcons.sliders_horizontal,
+                    size: 13.5,
+                    color: foreground,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.2,
+                      fontWeight: highlighted
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: foreground,
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  Icon(
+                    expanded
+                        ? LucideIcons.chevron_up
+                        : LucideIcons.chevron_down,
+                    size: 13,
+                    color: foreground,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

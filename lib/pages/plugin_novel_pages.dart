@@ -29,9 +29,10 @@ import '../widgets/detail/detail_id_row.dart';
 import '../widgets/detail/detail_reviews.dart';
 import '../widgets/detail/detail_states.dart';
 import '../widgets/home/home_design.dart';
-import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
-import '../widgets/search/classic_search_result_row.dart';
+import '../widgets/search/classic_search_content_toolbar.dart';
+import '../widgets/search/expressive_search.dart';
+import '../widgets/search/search_result_collection.dart';
 import '../widgets/search/search_result_options.dart';
 import '../widgets/theme_backdrop.dart';
 import 'ai_reading/settings/ai_book_settings_page.dart';
@@ -75,10 +76,14 @@ class PluginSearchResults extends StatefulWidget {
     super.key,
     required this.plugin,
     required this.query,
+    required this.resultLayout,
+    required this.onToggleLayout,
     this.searchLoader,
   });
   final InstalledPlugin plugin;
   final String query;
+  final SearchResultLayout resultLayout;
+  final VoidCallback onToggleLayout;
   final PluginQueryLoader? searchLoader;
   @override
   State<PluginSearchResults> createState() => _PluginSearchResultsState();
@@ -89,7 +94,6 @@ class _PluginSearchResultsState extends State<PluginSearchResults> {
   SearchOrder _order = SearchOrder.defaultOrder;
   List<PluginDiscoverItem> _results = const [];
   bool _loading = false;
-  bool _listView = true;
   Object? _error;
 
   @override
@@ -177,14 +181,9 @@ class _PluginSearchResultsState extends State<PluginSearchResults> {
                     _order = order;
                   }),
                 ),
-                IconButton(
-                  tooltip: _listView ? '切换网格' : '切换列表',
-                  onPressed: () => setState(() => _listView = !_listView),
-                  icon: Icon(
-                    _listView ? LucideIcons.layout_grid : LucideIcons.list,
-                    size: 18,
-                    color: palette.muted,
-                  ),
+                SearchLayoutToggle(
+                  layout: widget.resultLayout,
+                  onToggle: widget.onToggleLayout,
                 ),
               ],
             ),
@@ -211,16 +210,10 @@ class _PluginSearchResultsState extends State<PluginSearchResults> {
                     ),
                   ),
                 )
-              : _listView
-              ? ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(
-                    homeGutter,
-                    0,
-                    homeGutter,
-                    24,
-                  ),
+              : SearchResultCollection(
+                  layout: widget.resultLayout,
                   itemCount: results.length,
-                  itemBuilder: (_, i) {
+                  itemBuilder: (context, i) {
                     final item = results[i];
                     final media = item.toMediaItem(
                       source: widget.plugin.id,
@@ -229,48 +222,12 @@ class _PluginSearchResultsState extends State<PluginSearchResults> {
                         item.tags,
                       ),
                     );
-                    return ClassicSearchResultRow(
-                      key: ValueKey(('plugin-search-row', item.bookId)),
+                    return SearchProviderTile(
+                      key: ValueKey(('plugin-search', item.bookId)),
+                      layout: widget.resultLayout,
                       item: media,
                       query: widget.query,
                       onTap: () => _openDetail(item),
-                    );
-                  },
-                )
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final width = (constraints.maxWidth - homeGutter * 2).clamp(
-                      200.0,
-                      double.infinity,
-                    );
-                    return GridView.builder(
-                      padding: const EdgeInsets.fromLTRB(
-                        homeGutter,
-                        8,
-                        homeGutter,
-                        24,
-                      ),
-                      gridDelegate: homeShelfDelegate(context, width),
-                      itemCount: results.length,
-                      itemBuilder: (_, i) {
-                        final item = results[i];
-                        final media = item.toMediaItem(
-                          source: widget.plugin.id,
-                          kind: pluginMediaKindFromMetadata(
-                            item.category,
-                            item.tags,
-                          ),
-                        );
-                        return HomeMediaCard(
-                          key: ValueKey(('plugin-search-grid', item.bookId)),
-                          item: media,
-                          titleQuery: widget.query,
-                          coverWidth: homeShelfCardWidth(context, width),
-                          showLength: true,
-                          titleSize: 15,
-                          onTap: () => _openDetail(item),
-                        );
-                      },
                     );
                   },
                 ),

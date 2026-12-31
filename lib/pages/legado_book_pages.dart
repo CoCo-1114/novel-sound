@@ -43,7 +43,9 @@ import '../widgets/legado_explore_filters.dart';
 import '../widgets/legado_search_failures.dart';
 import '../widgets/legado_search_scope.dart';
 import '../widgets/legado_switch_sheet.dart';
-import '../widgets/search/expressive_search.dart' show DetailedSearchSkeleton;
+import '../widgets/search/classic_search_content_toolbar.dart';
+import '../widgets/search/expressive_search.dart';
+import '../widgets/search/search_result_collection.dart';
 import '../widgets/search/novel_search_preview.dart';
 import '../widgets/search/novel_search_progress_sheet.dart';
 import '../widgets/shelf/shelf_book_edit_sheet.dart';
@@ -53,6 +55,9 @@ import 'legado_source_manager_page.dart';
 import 'search_page.dart';
 import 'shuqi_detail_page.dart';
 import 'detail_page.dart' show openBookDetail;
+
+part 'legado_search_controls.dart';
+part 'legado_search_results.dart';
 
 // A result can outlive its source while the user manages sources on another
 // screen. Check the live rules before saving candidates or opening a route.
@@ -768,7 +773,8 @@ class LegadoSearchPage extends StatefulWidget {
     this.searchService,
     this.detailService,
     this.embeddedScope,
-    this.onPickScope,
+    this.resultLayout = SearchResultLayout.grid,
+    this.onToggleLayout,
     this.onSearchAll,
   });
 
@@ -780,7 +786,8 @@ class LegadoSearchPage extends StatefulWidget {
   /// A result panel hosted by the unified search page. The parent owns input,
   /// history and scope. Its key changes when the committed query changes.
   final SearchScope? embeddedScope;
-  final VoidCallback? onPickScope;
+  final SearchResultLayout resultLayout;
+  final VoidCallback? onToggleLayout;
   final VoidCallback? onSearchAll;
 
   @override
@@ -824,6 +831,8 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
   String? _contentKind;
   final _knownKinds = <String>{};
   bool get _embedded => widget.embeddedScope != null;
+
+  void _changeControls(VoidCallback update) => setState(update);
 
   Future<void> _loadSearchPreferences() async {
     if (!_embedded) return;
@@ -1353,6 +1362,11 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       );
     }
     if (_searching) {
+      if (_embedded && widget.resultLayout != SearchResultLayout.detailed) {
+        return const Center(
+          child: CircularProgressIndicator(semanticsLabel: '正在加载搜索结果'),
+        );
+      }
       return ListView.builder(
         itemCount: 4,
         primary: false,
@@ -1410,19 +1424,36 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
-        child: Text(
-          !_hasSearched
-              ? '搜索词已变化，请重新搜索'
-              : _cancelled
-              ? '搜索已取消，点击「搜索」重新查找'
-              : _results.isEmpty && _failures.isNotEmpty
-              ? '暂无结果，可查看失败来源后重试'
-              : _group != null && _total == 0
-              ? '该分组没有可搜索的文本书源，请切换搜索范围。'
-              : _exactOnly
-              ? '没有标题或作者与搜索词完全一致的结果'
-              : '未搜索到匹配书籍',
-          textAlign: TextAlign.center,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              !_hasSearched
+                  ? '搜索词已变化，请重新搜索'
+                  : _cancelled
+                  ? '搜索已取消，点击「搜索」重新查找'
+                  : _results.isEmpty && _failures.isNotEmpty
+                  ? '暂无结果，可查看失败来源后重试'
+                  : _group != null && _total == 0
+                  ? '该分组没有可搜索的文本书源，请切换搜索范围。'
+                  : _exactOnly
+                  ? '没有标题或作者与搜索词完全一致的结果'
+                  : '未搜索到匹配书籍',
+              textAlign: TextAlign.center,
+            ),
+            if (_embedded &&
+                _hasSearched &&
+                widget.onSearchAll != null &&
+                widget.embeddedScope!.kind == SearchScopeKind.selection)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: TextButton.icon(
+                  onPressed: widget.onSearchAll,
+                  icon: const Icon(Icons.travel_explore),
+                  label: const Text('在全部来源中搜索'),
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -1473,13 +1504,23 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
       },
       child: ValueListenableBuilder<int>(
         valueListenable: ShelfStore.instance.listenable,
-        builder: (context, _, _) => ListView.separated(
-          padding: const EdgeInsets.all(12),
-          itemCount: groups.length,
-          findItemIndexCallback: (key) => indices[key],
-          separatorBuilder: (_, _) => const SizedBox(height: 8),
-          itemBuilder: itemBuilder,
-        ),
+        builder: (context, _, _) => _embedded
+            ? SearchResultCollection(
+                layout: widget.resultLayout,
+                itemCount: groups.length,
+                findChildIndexCallback: (key) => indices[key],
+                itemBuilder: (context, i) => KeyedSubtree(
+                  key: ValueKey(groups[i].key),
+                  child: _embeddedResult(context, groups[i]),
+                ),
+              )
+            : ListView.separated(
+                padding: const EdgeInsets.all(12),
+                itemCount: groups.length,
+                findItemIndexCallback: (key) => indices[key],
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: itemBuilder,
+              ),
       ),
     );
   }
@@ -1758,13 +1799,15 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
     List<AggregatedNovelSearchCandidateGroup> candidateGroups,
   ) => Column(
     children: [
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              if (!_embedded)
+      if (_embedded)
+        _embeddedControls(context, candidateGroups.length)
+      else ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
                 SizedBox(
                   width: 130,
                   child: LegadoSearchScopeButton(
@@ -1792,184 +1835,58 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                     ),
                   ),
                 ),
-              if (_embedded && widget.onPickScope != null)
-                TextButton.icon(
-                  onPressed: widget.onPickScope,
-                  icon: const Icon(Icons.filter_list, size: 18),
-                  label: const Text('搜索范围'),
-                ),
-              Tooltip(
-                message: '只显示书名或作者完全匹配的结果',
-                child: FilterChip(
-                  key: const Key('novel-search-exact-only-mode'),
-                  label: const Text('精确匹配'),
-                  selected: _exactOnly,
-                  onSelected: (value) => setState(() {
-                    _pinnedOrder = null;
-                    _exactOnly = value;
-                  }),
-                ),
-              ),
-              const SizedBox(width: 8),
-              PopupMenuButton<_NovelSearchSort>(
-                tooltip: '结果排序',
-                initialValue: _sort,
-                itemBuilder: (_) => [
-                  for (final mode in _NovelSearchSort.values)
-                    CheckedPopupMenuItem(
-                      value: mode,
-                      checked: mode == _sort,
-                      child: Text(mode.label),
+                ..._searchFilterActions(),
+              ],
+            ),
+          ),
+        ),
+        if (_total > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                InkWell(
+                  onTap: _sourceStatuses.isEmpty ? null : _showSourceProgress,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      '共 ${candidateGroups.length} 本  ·  ${_beforeRetry == null ? "" : "重试 "}$_completed/$_total 个来源${_failed == 0 ? "" : "  ·  失败 $_failed"}',
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
-                ],
-                onSelected: (value) => setState(() {
-                  _sort = value;
-                  _pinnedOrder = null;
-                  _sorted = null;
-                }),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 12,
-                  ),
-                  child: Row(
-                    children: [
-                      Text(_sort.label),
-                      const Icon(Icons.arrow_drop_down),
-                    ],
                   ),
                 ),
-              ),
-              if (_embedded)
-                FilterChip(
-                  label: const Text('简繁同搜'),
-                  selected: _searchVariants,
-                  onSelected: _searchPreferencesLoaded
-                      ? _setSearchVariants
-                      : null,
-                ),
-              if (_source == null)
-                PopupMenuButton<int>(
-                  tooltip: '搜索并发数',
-                  icon: const Icon(Icons.tune, size: 21),
-                  initialValue: _parallelism,
-                  itemBuilder: (_) => [
-                    for (final n in [1, 2, 4, 6])
-                      CheckedPopupMenuItem(
-                        value: n,
-                        checked: n == _parallelism,
-                        child: Text('同时搜索 $n 个来源'),
-                      ),
-                  ],
-                  onSelected: (value) {
-                    if (value == _parallelism) return;
-                    setState(() => _parallelism = value);
-                    // Keep an in-flight retry scoped to its failed sources.
-                    // The new limit applies to the next search or retry.
-                    if (_searching && _beforeRetry == null) {
-                      unawaited(_doSearch());
-                    }
-                  },
-                ),
-            ],
+                if (_sourceStatuses.isNotEmpty)
+                  TextButton(
+                    onPressed: _showSourceProgress,
+                    child: const Text('来源状态'),
+                  ),
+              ],
+            ),
           ),
-        ),
-      ),
-      if (_embedded && (_resultKinds.length > 1 || _contentKind != null))
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            children: [
-              ChoiceChip(
-                label: const Text('全部类型'),
-                selected: _contentKind == null,
-                onSelected: (_) => setState(() {
-                  _contentKind = null;
-                  _pinnedOrder = null;
-                }),
-              ),
-              for (final kind in _resultKinds)
-                Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: ChoiceChip(
-                    label: Text(_kindTitle(kind)),
-                    selected: _contentKind == kind,
-                    onSelected: (_) => setState(() {
-                      _contentKind = kind;
-                      _pinnedOrder = null;
-                    }),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      if (_total > 0)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-          child: Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
-            children: [
-              InkWell(
-                onTap: _sourceStatuses.isEmpty ? null : _showSourceProgress,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    '共 ${candidateGroups.length} 本  ·  ${_beforeRetry == null ? "" : "重试 "}$_completed/$_total 个来源${_failed == 0 ? "" : "  ·  失败 $_failed"}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-              ),
-              if (_sourceStatuses.isNotEmpty)
-                TextButton(
-                  onPressed: _showSourceProgress,
-                  child: const Text('来源状态'),
-                ),
-              if (_embedded && _searching)
+        SizedBox(height: 3, child: _searching ? _progress(context) : null),
+        if (!_searching && _failures.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Wrap(
+              spacing: 8,
+              children: [
                 TextButton.icon(
-                  onPressed: _cancelSearch,
-                  icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                  label: const Text('停止'),
+                  onPressed: _showFailures,
+                  icon: const Icon(Icons.info_outline, size: 18),
+                  label: const Text('查看失败来源'),
                 ),
-            ],
+                if (_failures.any((item) => item.target != null))
+                  TextButton.icon(
+                    onPressed: () => _doSearch(retryAll: true),
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('仅重试失败项'),
+                  ),
+              ],
+            ),
           ),
-        ),
-      SizedBox(height: 3, child: _searching ? _progress(context) : null),
-      if (!_searching && _failures.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Wrap(
-            spacing: 8,
-            children: [
-              TextButton.icon(
-                onPressed: _showFailures,
-                icon: const Icon(Icons.info_outline, size: 18),
-                label: const Text('查看失败来源'),
-              ),
-              if (_failures.any((item) => item.target != null))
-                TextButton.icon(
-                  onPressed: () => _doSearch(retryAll: true),
-                  icon: const Icon(Icons.refresh, size: 18),
-                  label: const Text('仅重试失败项'),
-                ),
-            ],
-          ),
-        ),
-      if (_embedded &&
-          !_searching &&
-          _hasSearched &&
-          candidateGroups.isEmpty &&
-          widget.onSearchAll != null &&
-          widget.embeddedScope!.kind == SearchScopeKind.selection)
-        Padding(
-          padding: const EdgeInsets.all(8),
-          child: TextButton.icon(
-            onPressed: widget.onSearchAll,
-            icon: const Icon(Icons.travel_explore),
-            label: const Text('在全部来源中搜索'),
-          ),
-        ),
+      ],
       Expanded(
         child: candidateGroups.isEmpty
             ? _emptyResults(context)
@@ -1983,8 +1900,7 @@ class _LegadoSearchPageState extends State<LegadoSearchPage> {
                   );
                   final compact =
                       group.candidates.length > 1 &&
-                      (_embedded ||
-                          group.candidates.every((e) => e.legadoBook != null));
+                      group.candidates.every((e) => e.legadoBook != null);
                   final groupKey = group.key;
                   final expanded = _expanded.contains(groupKey);
                   final item = _shelfItemFor(first);
@@ -2278,8 +2194,10 @@ class _NovelSearchCandidateRow extends StatelessWidget {
     required this.onTap,
     this.onDetails,
     this.onPreview,
+    this.showIds = true,
   });
 
+  final bool showIds;
   final AggregatedNovelSearchEntry entry;
   final AggregatedNovelExactMatchField? exactField;
   final bool inShelf;
@@ -2335,12 +2253,13 @@ class _NovelSearchCandidateRow extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
-            Text(
-              '来源 ID：${entry.sourceId}  ·  条目 ID：${entry.candidateId}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+            if (showIds)
+              Text(
+                '来源 ID：${entry.sourceId}  ·  条目 ID：${entry.candidateId}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
           ],
         ),
       ),

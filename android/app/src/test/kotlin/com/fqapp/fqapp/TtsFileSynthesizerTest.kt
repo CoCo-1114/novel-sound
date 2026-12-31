@@ -128,6 +128,23 @@ class TtsFileSynthesizerTest {
         assertNull(replies.last().second)
     }
 
+    @Test fun sentenceBoundaryPunctuationMayExceedThePrefetchTarget() {
+        for ((index, suffix) in listOf("。", "。”」").withIndex()) {
+            worker.synthesize(spec("long-$index").copy(text = "甲".repeat(300) + suffix)) { file, error ->
+                replies.add(file to error)
+            }
+            if (index == 0) ready()
+            engines.last().finish(100); drain()
+            assertNull(replies.last().second)
+        }
+    }
+
+    @Test fun platformLimitStillRejectsOversizedInputWithoutStartingEngine() {
+        worker.synthesize(spec().copy(text = "甲".repeat(4001))) { file, error -> replies.add(file to error) }
+        assertNotNull(replies.single().second)
+        assertTrue(engines.isEmpty())
+    }
+
     private class FakeEngine(val initialized: (Boolean) -> Unit) : TtsFileSynthesizer.Engine {
         var started = 0
         var closed = false

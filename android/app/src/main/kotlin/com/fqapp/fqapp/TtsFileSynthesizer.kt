@@ -17,6 +17,7 @@ internal class TtsFileSynthesizer(
     private val factory: (String?, (Boolean) -> Unit) -> Engine,
     private val dispatch: (() -> Unit) -> Unit,
     private val deadline: (() -> Unit) -> (() -> Unit),
+    private val maxInputLength: Int = 4000,
 ) {
     interface Engine {
         fun synthesize(spec: Spec, file: File, complete: (Boolean) -> Unit): Boolean
@@ -39,7 +40,7 @@ internal class TtsFileSynthesizer(
         if (active != null) {
             result(null, "系统语音合成忙碌"); return
         }
-        if (spec.id.isBlank() || spec.text.isBlank() || spec.text.length > 300 ||
+        if (spec.id.isBlank() || spec.text.isBlank() || spec.text.length > maxInputLength ||
             !spec.rate.isFinite() || !spec.pitch.isFinite() ||
             spec.rate !in 0.5f..3f || spec.pitch !in 0.5f..2f) {
             result(null, "无效的系统语音参数"); return
@@ -134,6 +135,7 @@ internal class TtsFileSynthesizer(
                     val cancel: () -> Unit = { handler.removeCallbacks(runnable) }
                     cancel
                 },
+                maxInputLength = TextToSpeech.getMaxSpeechInputLength(),
             )
     }
 
@@ -144,15 +146,14 @@ internal class TtsFileSynthesizer(
         override fun synthesize(spec: Spec, file: File, complete: (Boolean) -> Unit): Boolean {
             // Explicit engines must not silently fall back to a different one.
             if (spec.engine != null && tts.engines.none { it.name == spec.engine }) return false
-            if (spec.voice != null) {
-                val voice = tts.voices?.firstOrNull { it.name == spec.voice } ?: return false
-                if (tts.setVoice(voice) != TextToSpeech.SUCCESS) return false
-            } else {
-                val voice = tts.defaultVoice
-                if (voice != null) {
-                    if (tts.setVoice(voice) != TextToSpeech.SUCCESS) return false
-                } else if (tts.setLanguage(Locale.getDefault()) < TextToSpeech.LANG_AVAILABLE) return false
-            }
+            if (!selectSystemTtsVoice(
+                spec.voice,
+                chinese = { tts.setLanguage(Locale.SIMPLIFIED_CHINESE) >= TextToSpeech.LANG_AVAILABLE },
+                named = { name ->
+                    val voice = tts.voices?.firstOrNull { it.name == name }
+                    voice != null && tts.setVoice(voice) == TextToSpeech.SUCCESS
+                },
+            )) return false
             if (tts.setSpeechRate(spec.rate) != TextToSpeech.SUCCESS ||
                 tts.setPitch(spec.pitch) != TextToSpeech.SUCCESS) return false
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {

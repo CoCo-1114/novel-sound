@@ -35,7 +35,7 @@ class SystemTtsFileSynthesizer {
       .convert(
         utf8.encode(
           jsonEncode([
-            'android-system-file-v1',
+            'android-system-file-v2-zh-default',
             engine,
             voice,
             rate,

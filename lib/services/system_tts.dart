@@ -1152,6 +1152,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     await applyPreferences(updated);
   }
 
+  int _preferencesRevision = 0;
+
   /// Applies updated [SystemTtsPreferences] to this live playback session.
   ///
   /// When playing, flushes the queued utterances and seamlessly restarts from
@@ -1159,12 +1161,30 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   /// take effect immediately without losing position or dropping audio focus.
   Future<void> applyPreferences(SystemTtsPreferences next) async {
     if (closed) return;
+    final revision = ++_preferencesRevision;
     final rateChanged = (_rate - next.safeRate).abs() > 0.001;
     final pitchChanged = (_pitch - next.safePitch).abs() > 0.001;
     final voiceChanged = _voice != next.voice;
     final engineChanged = !isHttpTts && _engine != next.engine;
     final systemEngineChanged = _systemDefaults.engine != next.engine;
     final systemVoiceChanged = _systemDefaults.voice != next.voice;
+    final updateFileSettings =
+        _systemFileSynthesis &&
+        (rateChanged ||
+            pitchChanged ||
+            systemVoiceChanged ||
+            systemEngineChanged);
+    String? resolvedEngine = _fileDefaultEngine;
+    if (updateFileSettings) {
+      try {
+        resolvedEngine =
+            next.engine ?? (await SystemTts.engines()).defaultEngine;
+      } catch (_) {
+        if (closed || revision != _preferencesRevision) return;
+        rethrow;
+      }
+      if (closed || revision != _preferencesRevision) return;
+    }
 
     _rate = next.safeRate;
     _pitch = next.safePitch;
@@ -1174,18 +1194,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     _systemDefaults = next;
     notifyListeners();
-    if (_systemFileSynthesis &&
-        (rateChanged ||
-            pitchChanged ||
-            systemVoiceChanged ||
-            systemEngineChanged)) {
-      _fileDefaultEngine =
-          next.engine ?? (await SystemTts.engines()).defaultEngine;
-      if (closed) return;
+    if (updateFileSettings) {
+      _fileDefaultEngine = resolvedEngine;
       _cancelHttpPrefetch(preserveCurrent: _currentIsHttp);
       if (engineChanged) {
         final resume = wantPlay;
         await _halt(keepFocus: false);
+        if (closed || revision != _preferencesRevision) return;
         _resetQueue(_offset);
         _roles = null;
         _ready = false;

@@ -379,12 +379,14 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
 
     private fun applyVoice(instance: TextToSpeech, voiceName: String?): Boolean {
         return try {
-            if (voiceName.isNullOrBlank()) {
-                instance.setLanguage(Locale.SIMPLIFIED_CHINESE) >= TextToSpeech.LANG_AVAILABLE
-            } else {
-                val matched = instance.voices?.firstOrNull { it.name == voiceName } ?: return false
-                instance.setVoice(matched) == TextToSpeech.SUCCESS
-            }
+            selectSystemTtsVoice(
+                voiceName,
+                chinese = { instance.setLanguage(Locale.SIMPLIFIED_CHINESE) >= TextToSpeech.LANG_AVAILABLE },
+                named = { name ->
+                    val voice = instance.voices?.firstOrNull { it.name == name }
+                    voice != null && instance.setVoice(voice) == TextToSpeech.SUCCESS
+                },
+            )
         } catch (_: Exception) {
             false
         }

@@ -38,6 +38,7 @@ void main() {
   Completer<String>? pending;
   String? pendingId;
   Completer<void>? createGate;
+  Completer<Map<String, Object>>? engineGate;
   var serial = 0;
 
   Future<void> until(bool Function() check) async {
@@ -79,13 +80,19 @@ void main() {
     pending = null;
     pendingId = null;
     createGate = null;
+    engineGate = null;
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
       if (call.method == 'fileSynthesisSupported') return true;
-      if (call.method == 'engines') return {'defaultEngine': 'native.a'};
+      if (call.method == 'engines') {
+        return engineGate?.future ?? {'defaultEngine': 'native.a'};
+      }
       if (call.method == 'synthesizeFile') {
         final args = call.arguments as Map;
         synths.add(args);
+        if ((args['text'] as String).length > 4000) {
+          throw PlatformException(code: 'invalid_text');
+        }
         if (failSynthesis) throw PlatformException(code: "synthesis_failed");
         if (args['text'] == blockText) {
           pendingId = args['id'] as String;
@@ -172,6 +179,93 @@ void main() {
     addTearDown(playback.close);
     playback.start();
     return playback;
+  }
+
+  test('overlapping preferences keep the latest default engine', () async {
+    final playback = await launch(
+      body: '甲。“你好。”乙。',
+      httpDefault: true,
+      dialogue: const SystemTtsVoiceBinding(voice: 'role-voice').encode(),
+    );
+    await until(
+      () => players.isNotEmpty && players.first.playing && synths.isNotEmpty,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    engineGate = Completer<Map<String, Object>>();
+    final older = playback.applyPreferences(
+      const SystemTtsPreferences(engine: null, voice: 'voice-a', rate: 1.5),
+    );
+    await until(() => calls.any((c) => c.method == 'engines'));
+    const latest = SystemTtsPreferences(
+      engine: 'native.b',
+      voice: 'voice-a',
+      rate: 1.5,
+    );
+    await latest.save();
+    await playback.applyPreferences(latest);
+    engineGate!.complete({'defaultEngine': 'native.a'});
+    await older;
+    engineGate = null;
+    players.first.emitCompleted();
+    await until(() => players.length == 2 && players.last.playing);
+    expect(
+      synths.last['engine'],
+      'native.b',
+      reason: 'latest explicit engine must own subsequent system-role audio',
+    );
+  });
+
+  test(
+    'repeated default-engine changes only publish the latest query',
+    () async {
+      final playback = await launch(
+        body: '甲。“你好。”乙。',
+        httpDefault: true,
+        dialogue: const SystemTtsVoiceBinding(voice: 'role-voice').encode(),
+      );
+      await until(
+        () => players.isNotEmpty && players.first.playing && synths.isNotEmpty,
+      );
+      final oldGate = engineGate = Completer<Map<String, Object>>();
+      final count = calls.where((c) => c.method == 'engines').length;
+      const defaults = SystemTtsPreferences(voice: 'voice-a', rate: 1.5);
+      final older = playback.applyPreferences(defaults);
+      await until(
+        () => calls.where((c) => c.method == 'engines').length > count,
+      );
+      final newGate = engineGate = Completer<Map<String, Object>>();
+      final newer = playback.applyPreferences(defaults);
+      await until(
+        () => calls.where((c) => c.method == 'engines').length > count + 1,
+      );
+      newGate.complete({'defaultEngine': 'native.b'});
+      await newer;
+      oldGate.completeError(PlatformException(code: 'obsolete_query_failed'));
+      await older;
+      engineGate = null;
+      players.first.emitCompleted();
+      await until(() => players.length == 2 && players.last.playing);
+      expect(synths.last['engine'], 'native.b');
+      expect(playback.error, isNull);
+    },
+  );
+
+  for (final suffix in ['。', '。”」']) {
+    test(
+      'system file playback accepts sentence boundary punctuation $suffix',
+      () async {
+        final text = '${'甲' * 300}$suffix';
+        final playback = await launch(body: text);
+        await until(
+          () =>
+              playback.error != null ||
+              players.isNotEmpty && players.first.playing,
+        );
+        expect(playback.error, isNull);
+        expect(players.single.playing, isTrue);
+        expect(synths.single['text'], text);
+      },
+    );
   }
 
   test(

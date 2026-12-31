@@ -10,13 +10,17 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/legado_http_tts_rule.dart';
 import 'package:fqapp/services/legado_http_tts_store.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/desktop_platform.dart' show isMediaDesktop;
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/platform_capabilities.dart';
+import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
+import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
@@ -524,6 +528,124 @@ void main() {
     },
   );
 
+  for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+    for (final engine in [ListenEngine.system, ListenEngine.http]) {
+      testWidgets('朗读重选：${style.name} 底部入口允许更换 ${engine.name}', (tester) async {
+        await _size(tester, const Size(390, 800));
+        final theme = AppThemeStyleStore();
+        final prefs = AudioPreferences.instance;
+        final original = prefs.listenEngine.value;
+        final rules = LegadoHttpTtsStore.instance;
+        addTearDown(() async {
+          theme.dispose();
+          rules.resetForTest();
+          await prefs.setListenEngine(original);
+        });
+        await theme.select(style);
+        await prefs.setListenEngine(engine);
+        rules.resetForTest();
+        await rules.saveRule(
+          const LegadoHttpTtsRule(
+            id: 'reader-reselect',
+            name: '测试朗读',
+            urlRule: 'https://tts.example.test/speak',
+          ),
+          select: true,
+        );
+        await pumpReaderWidget(tester, _app(_reader(), style: theme));
+        await pumpReaderAndSettle(tester);
+        await _openMenu(tester);
+        final entry = find.byKey(
+          ValueKey(
+            style == AppThemeStyle.classic
+                ? 'reader-classic-listen-entry'
+                : 'reader-dock-listen-entry',
+          ),
+        );
+        await tester.tap(entry);
+        await _pumpListeningSourceSheet(tester);
+        expect(find.text('听书方式'), findsOneWidget);
+        expect(find.text('系统朗读'), findsOneWidget);
+        expect(find.text('HTTP 朗读'), findsOneWidget);
+        await tester.tap(find.byTooltip('关闭'));
+        await pumpReaderAndSettle(tester);
+        await prefs.reload();
+        expect(prefs.listenEngine.value, engine);
+
+        // Cancelling must release the launch lock so the same entry works again.
+        await tester.tap(entry);
+        await _pumpListeningSourceSheet(tester);
+        await tester.tap(find.text('系统朗读'));
+        await pumpReaderAndSettle(tester);
+        await prefs.reload();
+        expect(prefs.listenEngine.value, ListenEngine.system);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }, variant: TargetPlatformVariant({TargetPlatform.android}));
+    }
+    for (final local in [false, true]) {
+      testWidgets('朗读重选：${style.name} 听按钮恢复无规则 HTTP (localOnly=$local)', (
+        tester,
+      ) async {
+        final previousShadows = debugDisableShadows;
+        addTearDown(() => debugDisableShadows = previousShadows);
+        if (local) {
+          setSingleChapterPrefs({
+            'reader_page_mode': 'scroll',
+            'reader_theme_preset': 'dark',
+          });
+        }
+        await _size(
+          tester,
+          local ? const Size(280, 600) : const Size(390, 800),
+        );
+        await _loadPreviewFont(tester);
+        final theme = AppThemeStyleStore();
+        final prefs = AudioPreferences.instance;
+        final original = prefs.listenEngine.value;
+        final rules = LegadoHttpTtsStore.instance;
+        addTearDown(() async {
+          theme.dispose();
+          rules.resetForTest();
+          await prefs.setListenEngine(original);
+        });
+        await theme.select(style);
+        await prefs.setListenEngine(ListenEngine.http);
+        rules.resetForTest();
+        await pumpReaderWidget(
+          tester,
+          _app(
+            _reader(localOnly: local),
+            style: theme,
+            scale: local ? 2 : 1,
+          ),
+        );
+        await pumpReaderAndSettle(tester);
+        await _openMenu(tester);
+        await tester.tap(find.byType(ReaderListenButton));
+        await _pumpListeningSourceSheet(tester);
+        expect(find.text('听书方式'), findsOneWidget);
+        expect(find.text('系统朗读'), findsOneWidget);
+        expect(find.text('智能朗读'), local ? findsNothing : findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await _capture(tester, 'listening-http-recovery-${style.name}-$local');
+        await tester.tap(find.byTooltip('关闭'));
+        await pumpReaderAndSettle(tester);
+        await prefs.reload();
+        expect(prefs.listenEngine.value, ListenEngine.http);
+
+        await tester.tap(find.byType(ReaderListenButton));
+        await _pumpListeningSourceSheet(tester);
+        await tester.tap(find.text('系统朗读'));
+        await pumpReaderAndSettle(tester);
+        await prefs.reload();
+        expect(prefs.listenEngine.value, ListenEngine.system);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }, variant: TargetPlatformVariant({TargetPlatform.android}));
+    }
+  }
+
   for (final local in [false, true]) {
     testWidgets('未配置 HTTP 规则时保留系统朗读偏好 (localOnly=$local)', (tester) async {
       await _size(tester, const Size(390, 800));
@@ -827,18 +949,30 @@ const _paragraphs = [
   '他把信收进口袋，带上那本翻过许多遍的旧书。山路就在门外，阳光落在石阶上，一直延伸向远方。',
 ];
 
-Widget _app(Widget child, {double scale = 1}) => MaterialApp(
-  builder: (context, child) => RepaintBoundary(
-    key: const ValueKey('reader-preview-boundary'),
-    child: MediaQuery(
-      data: MediaQuery.of(
-        context,
-      ).copyWith(textScaler: TextScaler.linear(scale)),
-      child: child!,
-    ),
-  ),
-  home: child,
-);
+Widget _app(Widget child, {double scale = 1, AppThemeStyleStore? style}) =>
+    MaterialApp(
+      theme: _previewFont.isEmpty
+          ? null
+          : ThemeData(
+              fontFamily: 'Roboto',
+              listTileTheme: const ListTileThemeData(
+                titleTextStyle: TextStyle(fontFamily: 'Roboto'),
+                subtitleTextStyle: TextStyle(fontFamily: 'Roboto'),
+              ),
+            ),
+      builder: (context, child) => RepaintBoundary(
+        key: const ValueKey('reader-preview-boundary'),
+        child: MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: style == null
+              ? child!
+              : AppUiScope(store: style, child: child!),
+        ),
+      ),
+      home: child,
+    );
 
 Future<void> _size(WidgetTester tester, Size size) async {
   await tester.binding.setSurfaceSize(size);
@@ -859,6 +993,10 @@ Future<void> _openListeningSettings(WidgetTester tester) async {
   await openReaderSettingsCategory(tester, 'listening');
   await tester.ensureVisible(find.text('听书方式'));
   await tester.tap(find.text('听书方式'));
+  await _pumpListeningSourceSheet(tester);
+}
+
+Future<void> _pumpListeningSourceSheet(WidgetTester tester) async {
   // The entry stays busy until the chooser closes.
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 500));
@@ -975,9 +1113,16 @@ Future<void> _loadPreviewFont(WidgetTester tester) async {
     final loader = FontLoader('Roboto')
       ..addFont(Future.value(ByteData.sublistView(bytes)));
     await loader.load();
-    final icons = FontLoader('MaterialIcons')
-      ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
-    await icons.load();
+    final manifest =
+        jsonDecode(await rootBundle.loadString('FontManifest.json')) as List;
+    for (final entry in manifest.cast<Map<String, dynamic>>()) {
+      final icons = FontLoader(entry['family'] as String);
+      for (final font
+          in (entry['fonts'] as List).cast<Map<String, dynamic>>()) {
+        icons.addFont(rootBundle.load(font['asset'] as String));
+      }
+      await icons.load();
+    }
   });
 }
 

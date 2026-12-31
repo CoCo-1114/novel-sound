@@ -27,6 +27,7 @@ import 'package:fqapp/services/sync/sync_capture_work.dart';
 import 'package:fqapp/services/sync/sync_document.dart';
 import 'package:fqapp/services/sync/sync_setup_session.dart';
 import 'package:fqapp/services/sync/sync_snapshot.dart';
+import 'package:fqapp/services/sync/sync_scope.dart';
 import 'package:fqapp/services/sync/sync_transport.dart';
 import 'package:fqapp/services/sync/multi_device_sync_service.dart';
 import 'package:fqapp/services/sync/upstream_webdav_exchange.dart';
@@ -856,6 +857,256 @@ void main() {
       'chapterId': chapter,
       'time': ?time,
     };
+
+    for (final compat in [false, true]) {
+      test('重启后恢复进度同步不会用旧进度覆盖较新的远端记录（兼容模式 $compat）', () async {
+        const actor = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        const key = 'h|book|progress';
+        final service = MultiDeviceSyncService.instance..resetForTesting();
+        final library = LibraryStore.instance;
+        final server = compat ? await SelfSignedWebDavServer.start() : null;
+        Future<void> exercise() async {
+          await library.addHistory(progress('c1', 1));
+          await service.initialize();
+          await service.configure({
+            'provider': compat ? 'webdav-compat' : 'webdav',
+            'enabled': 'false',
+            'unifiedSyncConfirmed': 'true',
+            'endpoint': server?.rootUrl ?? config.directory,
+            'username': server?.username ?? config.username,
+            'password': server?.password ?? config.password,
+            if (compat) 'allowInsecureTls': 'true',
+          });
+          await service.sync();
+          expect(service.status, '同步完成');
+          await service.setScope(service.scope.toggle(SyncItem.history, false));
+          await library.addHistory(progress('c10', 10));
+          // A later, enabled change by the same peer must not imply that we
+          // saw its intervening change to the disabled book progress.
+          final peer = service.documentForTesting.copy()
+            ..change(key, progress('c30', 30), actor: actor, wall: 30)
+            ..change('w|show|ep', {'at': 40}, actor: actor, wall: 40);
+          if (server != null) {
+            final slot = SyncSlot(actor, 1, peer);
+            server.files['/fqapp/${slot.filename}'] = (
+              bytes: slot.encode(),
+              etag: '"peer"',
+            );
+          } else {
+            await exchange.sync(peer);
+          }
+          await service.sync();
+          expect(service.status, '同步完成');
+          expect(await library.watchedEpisodeIds('show'), {'ep'});
+          expect((await library.historyEntry('progress'))?['chapterId'], 'c10');
+          await service.shutdown();
+          service.resetForTesting();
+          await service.initialize();
+          await service.setScope(SyncScope.all);
+          await service.sync();
+          expect(service.status, '同步完成');
+          expect((await library.historyEntry('progress'))?['chapterId'], 'c30');
+          await service.sync();
+          expect(service.status, '同步完成');
+          expect(service.documentForTesting.visible[key]?['chapterId'], 'c30');
+          if (server == null) {
+            final cloud = await exchange.sync(SyncDocument());
+            expect(cloud.visible[key]?['chapterId'], 'c30');
+          }
+        }
+
+        try {
+          if (compat) {
+            await HttpOverrides.runWithHttpOverrides(exercise, _RealDavHttp());
+          } else {
+            await http.runWithClient(exercise, dav.client);
+          }
+        } finally {
+          await service.shutdown();
+          service.resetForTesting();
+          await server?.close();
+        }
+      });
+    }
+
+    test('同步范围按设备持久化，WebDAV 不应用关闭项或发送待上传改动', () async {
+      final service = MultiDeviceSyncService.instance..resetForTesting();
+      final prefs = await SharedPreferences.getInstance();
+      final library = LibraryStore.instance;
+      const actor = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      final connection = {
+        'provider': 'webdav',
+        'enabled': 'false',
+        'unifiedSyncConfirmed': 'true',
+        'endpoint': config.directory,
+        'username': config.username,
+        'password': config.password,
+      };
+      try {
+        await http.runWithClient(() async {
+          await prefs.setString('theme_mode', 'light');
+          await library.addHistory(progress('local', 1));
+          await library.markEpisodeWatched('show', ['local']);
+          await service.initialize();
+          expect(service.scope.disabled, isEmpty);
+          await service.configure(connection);
+          // Already captured, but not published yet.
+          expect(
+            service.documentForTesting.visible['th|meta']?['themeMode'],
+            'light',
+          );
+          final peer = SyncDocument()
+            ..change(
+              'th|meta',
+              {'themeMode': 'dark', 'einkMode': true},
+              actor: actor,
+              wall: 10,
+            )
+            ..change(
+              'h|book|progress',
+              progress('remote', 20),
+              actor: actor,
+              wall: 20,
+            )
+            ..change('w|show|remote', {'at': 30}, actor: actor, wall: 30);
+          await exchange.sync(peer);
+          // The public WebDAV codec fills in optional history metadata.
+          final before = await exchange.sync(SyncDocument());
+          final preview = await service.previewWebDav(connection);
+          expect(preview.cloudHistory, 1);
+          await service.setScope(
+            service.scope
+                .toggle(SyncItem.themes, false)
+                .toggle(SyncItem.history, false),
+          );
+          final scoped = await service.previewWebDav(connection);
+          expect(scoped.revision, isNot(preview.revision));
+          expect(
+            [scoped.localHistory, scoped.cloudHistory, scoped.mergedHistory],
+            [0, 0, 0],
+          );
+          await service.shutdown();
+          service.resetForTesting();
+          await service.initialize();
+          expect(service.scope.disabled, {SyncItem.themes, SyncItem.history});
+          await prefs.setString('theme_mode', 'system');
+          await service.sync();
+          expect(service.status, '同步完成');
+          expect(prefs.getString('theme_mode'), 'system');
+          expect(prefs.getBool('eink_mode'), isNull);
+          expect(
+            (await library.historyEntry('progress'))?['chapterId'],
+            'local',
+          );
+          expect(await library.watchedEpisodeIds('show'), {'local', 'remote'});
+          final cloud = await exchange.sync(SyncDocument());
+          expect(cloud.visible['th|meta'], peer.visible['th|meta']);
+          expect(
+            cloud.visible['h|book|progress'],
+            before.visible['h|book|progress'],
+          );
+          expect(cloud.visible.containsKey('w|show|local'), isTrue);
+          expect(cloud.records['th|meta']!.single.actor, actor);
+          await service.setScope(
+            service.scope
+                .toggle(SyncItem.history, true)
+                .toggle(SyncItem.watched, false),
+          );
+          await library.markEpisodeWatched('show', ['private']);
+          await service.sync();
+          expect(service.status, '同步完成');
+          expect(
+            (await library.historyEntry('progress'))?['chapterId'],
+            'remote',
+          );
+          expect(await library.watchedEpisodeIds('show'), contains('private'));
+          expect(
+            (await exchange.sync(
+              SyncDocument(),
+            )).visible.containsKey('w|show|private'),
+            isFalse,
+          );
+        }, dav.client);
+      } finally {
+        await service.shutdown();
+        service.resetForTesting();
+      }
+    });
+
+    test('兼容模式只保留旧槽位中的已关闭记录，不发布本地删除或接收远端修改', () async {
+      final service = MultiDeviceSyncService.instance..resetForTesting();
+      final server = await SelfSignedWebDavServer.start();
+      final prefs = await SharedPreferences.getInstance();
+      const actor = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      try {
+        await prefs.setString('theme_mode', 'light');
+        await service.initialize();
+        await service.configure({
+          'provider': 'webdav-compat',
+          'enabled': 'false',
+          'unifiedSyncConfirmed': 'true',
+          'endpoint': server.rootUrl,
+          'username': server.username,
+          'password': server.password,
+          'allowInsecureTls': 'true',
+        });
+        await HttpOverrides.runWithHttpOverrides(() async {
+          await service.sync();
+          expect(service.status, '同步完成');
+          final peer = service.documentForTesting.copy()
+            ..change('th|meta', {'themeMode': 'dark'}, actor: actor, wall: 12)
+            ..change(
+              'h|book|progress',
+              progress('c2', 23),
+              actor: actor,
+              wall: 23,
+            );
+          final slot = SyncSlot(actor, 1, peer);
+          server.files['/fqapp/${slot.filename}'] = (
+            bytes: slot.encode(),
+            etag: '"peer"',
+          );
+          await prefs.remove('theme_mode');
+          await service.captureForTesting();
+          expect(
+            service.documentForTesting.visible.containsKey('th|meta'),
+            isFalse,
+          );
+          await service.setScope(service.scope.toggle(SyncItem.themes, false));
+          server.requests.clear();
+          await service.sync();
+          expect(service.status, '同步完成');
+          final path = server.requests
+              .singleWhere((r) => r.startsWith('PUT '))
+              .substring(4);
+          final upload = SyncSlot.decode(
+            server.files[path]!.bytes,
+            path.split('/').last,
+          );
+          expect(upload.document.visible['th|meta']?['themeMode'], 'light');
+          expect(prefs.getString('theme_mode'), isNull);
+          expect(
+            (await LibraryStore.instance.historyEntry(
+              'progress',
+            ))?['chapterId'],
+            'c2',
+          );
+          await service.setScope(
+            SyncScope.fromStorage([
+              for (final item in SyncItem.values) item.name,
+            ]),
+          );
+          server.requests.clear();
+          await service.sync();
+          expect(server.requests, isEmpty);
+          expect(service.status, '未选择同步内容');
+        }, _RealDavHttp());
+      } finally {
+        await service.shutdown();
+        service.resetForTesting();
+        await server.close();
+      }
+    });
 
     group('reader navigation preview migration', () {
       const actor = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';

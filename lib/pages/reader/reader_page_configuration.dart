@@ -811,7 +811,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       case ReaderBottomTool.catalog:
         await _showDirectory();
       case ReaderBottomTool.readAloud:
-        await _openListening();
+        await _openListening(chooseSource: true);
       case ReaderBottomTool.interfaceSettings:
         await _showAppearanceSettings();
       case ReaderBottomTool.more:

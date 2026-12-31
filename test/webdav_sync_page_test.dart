@@ -10,6 +10,7 @@ import 'package:fqapp/pages/sync_folder_picker.dart';
 import 'package:fqapp/pages/sync_setup_page.dart';
 import 'package:fqapp/pages/webdav_sync_page.dart';
 import 'package:fqapp/services/sync/sync_settings_store.dart';
+import 'package:fqapp/services/sync/sync_scope.dart';
 import 'package:fqapp/services/sync/sync_setup_session.dart';
 import 'package:fqapp/services/sync/sync_transport.dart';
 
@@ -21,6 +22,27 @@ void main() {
   setUp(() {
     secureKeys = mockSecureKeyStorage();
     SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('未配置云端也可选择本机同步内容，单独关闭主题不改变其他项', (tester) async {
+    final store = _FakeSyncStore();
+    await tester.pumpWidget(
+      MaterialApp(home: MultiDeviceSyncPage(store: store)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('全部'), findsOneWidget);
+    await tester.tap(find.text('同步内容'));
+    await tester.pumpAndSettle();
+    final theme = find.text('主题与外观');
+    await tester.ensureVisible(theme);
+    await tester.pumpAndSettle();
+    await tester.tap(theme);
+    await tester.pumpAndSettle();
+    expect(store.scope.disabled, {SyncItem.themes});
+    expect(store.enabled, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('已选 8 / 9 项'), findsOneWidget);
   });
 
   testWidgets(
@@ -479,6 +501,14 @@ void main() {
 class _FakeSyncStore extends ChangeNotifier implements SyncSettingsStore {
   _FakeSyncStore({Map<String, String>? initial})
     : _config = Map.of(initial ?? const {});
+
+  @override
+  SyncScope scope = SyncScope.all;
+  @override
+  Future<void> setScope(SyncScope value) async {
+    scope = value;
+    notifyListeners();
+  }
 
   Map<String, String> _config;
   final List<Map<String, String>> configured = [];

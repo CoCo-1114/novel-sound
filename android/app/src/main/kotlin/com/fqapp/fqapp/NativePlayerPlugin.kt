@@ -105,6 +105,14 @@ class NativePlayerPlugin internal constructor(
         private const val PIP_VIDEO_VIEW_TYPE = "fqapp/native_player_surface"
 
         @Volatile private var instance: NativePlayerPlugin? = null
+        private val foregroundHandler by lazy { Handler(Looper.getMainLooper()) }
+        internal val foregroundStarts by lazy {
+            ForegroundStartGate(
+                schedule = { task, delay -> foregroundHandler.postDelayed(task, delay) },
+                cancelTimer = { foregroundHandler.removeCallbacks(it) },
+                now = { SystemClock.elapsedRealtime() }
+            )
+        }
 
         fun dispatchNotificationAction(action: String, extras: Map<String, Any>, isCurrent: () -> Boolean) {
             instance?.let { plugin ->
@@ -146,9 +154,27 @@ class NativePlayerPlugin internal constructor(
     private var eventSink: EventChannel.EventSink? = null
     private var noisyReceiverRegistered = false
 
+    private val narrationFocusDelegate = lazy {
+        AndroidNarrationFocus(flutterBinding.applicationContext, handler) { owner, action ->
+            val positions = mutableListOf<Map<String, Any>>()
+            if (action != "interruptionResume") {
+                players.values.filter { it.narrationOwner == owner }.forEach {
+                    it.player.pause()
+                    positions.add(mapOf("playerId" to it.id, "positionMs" to it.player.currentPosition))
+                }
+            }
+            if (attachedToEngine) methodChannel.invokeMethod("onNotificationAction",
+                mapOf("owner" to owner, "action" to action, "positions" to positions))
+        }.session
+    }
+
+    private val narrationFocus by narrationFocusDelegate
+
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY == intent?.action) {
+                val hadNarration = narrationFocusDelegate.isInitialized() && narrationFocus.owner != null
+                if (hadNarration) narrationFocus.noisy()
                 players.values.forEach { playerInstance ->
                     try {
                         playerInstance.player.pause()
@@ -157,7 +183,7 @@ class NativePlayerPlugin internal constructor(
                     }
                 }
                 handler.post {
-                    if (attachedToEngine) {
+                    if (attachedToEngine && !hadNarration) {
                         methodChannel.invokeMethod("onAudioBecomingNoisy", null)
                     }
                 }
@@ -170,6 +196,7 @@ class NativePlayerPlugin internal constructor(
         val player: ExoPlayer,
         val videoOutput: NativeVideoOutput,
         val diagnosticUrl: String? = null,
+        val narrationOwner: String? = null,
         val decoderSelectionState: SoftwareDecoderSelectionState? = null,
         var positionUpdater: Runnable? = null,
         var videoDecoderName: String? = null,
@@ -275,6 +302,8 @@ class NativePlayerPlugin internal constructor(
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        if (narrationFocusDelegate.isInitialized()) narrationFocus.clear()
+        foregroundStarts.clear()
         attachedToEngine = false
         if (instance === this) instance = null
         activityBinding?.removeRequestPermissionsResultListener(this)
@@ -482,6 +511,7 @@ class NativePlayerPlugin internal constructor(
                     PlayerBuildOptions(
                         decoder = decoder,
                         audioOnly = audioOnly,
+                        narrationOwner = call.argument<String>("narrationFocusOwner"),
                         rateEngine = rateEngine,
                         strictSoftwareDecoder = strictSoftwareDecoder,
                         decoderSelectionState = decoderSelectionState,
@@ -494,9 +524,25 @@ class NativePlayerPlugin internal constructor(
                 )
             }
 
+            "requestNarrationFocus" -> {
+                val owner = call.requiredArgument<String>("owner", result) ?: return
+                registerNoisyReceiver(flutterBinding.applicationContext)
+                result.success(if (call.argument<Boolean>("resumeOnly") == true) {
+                    narrationFocus.canPlay(owner)
+                } else narrationFocus.acquire(owner))
+            }
+            "releaseNarrationFocus" -> {
+                val owner = call.requiredArgument<String>("owner", result) ?: return
+                narrationFocus.release(owner)
+                result.success(null)
+            }
             "play" -> {
                 val id = call.requiredArgument<Int>("id", result) ?: return
                 players[id]?.let { instance ->
+                    if (instance.narrationOwner != null && !narrationFocus.canPlay(instance.narrationOwner)) {
+                        result.error("narration_focus_lost", "Narration focus is not held", null)
+                        return
+                    }
                     instance.playWhenReadyIntent = true
                     instance.player.play()
                 }
@@ -585,10 +631,40 @@ class NativePlayerPlugin internal constructor(
                 result.success(null)
             }
 
+            "backgroundPlaybackStatus" -> {
+                try {
+                    result.success(BackgroundPlaybackDiagnostics.status(flutterBinding.applicationContext))
+                } catch (error: Exception) {
+                    result.error("diagnostics_failed", "无法读取后台播放设置", null)
+                }
+            }
+            "openBackgroundPlaybackSettings" -> {
+                val target = call.argument<String>("target")
+                if (target != "notifications" && target != "battery") {
+                    result.error("invalid_target", "未知设置项", null)
+                } else {
+                    try {
+                        result.success(BackgroundPlaybackDiagnostics.open(flutterBinding.applicationContext, target))
+                    } catch (error: Exception) {
+                        result.error("settings_unavailable", "无法打开系统设置", null)
+                    }
+                }
+            }
+            "elapsedRealtime" -> result.success(SystemClock.elapsedRealtime())
             "startListenForeground" -> {
                 val context = activity ?: flutterBinding.applicationContext
                 requestNotificationPermissionIfNeeded()
+                val owner = call.argument<String>("owner").orEmpty()
+                val receipt = foregroundStarts.begin(owner) { error ->
+                    if (error == null) result.success(null)
+                    else result.error(error, when (error) {
+                        "FOREGROUND_SERVICE_TIMEOUT" -> "后台播放服务启动超时，请重试"
+                        "FOREGROUND_SERVICE_CANCELLED" -> "已取消后台播放服务启动"
+                        else -> "后台播放服务未能启动，请回到应用后重试"
+                    }, null)
+                }
                 val intent = Intent(context, ListenKeepAliveService::class.java).apply {
+                    putExtra(ListenKeepAliveService.EXTRA_RECEIPT, receipt)
                     putExtra(ListenKeepAliveService.EXTRA_TITLE, call.argument<String>("title"))
                     putExtra(ListenKeepAliveService.EXTRA_EPISODE, call.argument<String>("episode"))
                     putExtra(ListenKeepAliveService.EXTRA_OWNER, call.argument<String>("owner"))
@@ -646,7 +722,6 @@ class NativePlayerPlugin internal constructor(
                         context.startService(intent)
                     }
                     registerNoisyReceiver(context)
-                    result.success(null)
                 } catch (error: Throwable) {
                     Log.w(TAG, "listen foreground start failed", error)
                     // A swallowed failure used to report success, leaving
@@ -654,8 +729,8 @@ class NativePlayerPlugin internal constructor(
                     // playback could be frozen by the OEM. Distinguish the
                     // common failure modes so the caller can tell a
                     // background-start ban apart from a permission/state error.
-                    // (Dart treats this call as best-effort and catches the
-                    // error; see NativePlayer.startListenForeground.)
+                    // Narration requires readiness and pauses on failure;
+                    // optional media integrations may still handle it best-effort.
                     val code = when {
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                             error is ForegroundServiceStartNotAllowedException ->
@@ -667,19 +742,23 @@ class NativePlayerPlugin internal constructor(
 
                         else -> "FOREGROUND_SERVICE_FAILED"
                     }
-                    result.error(
-                        code,
-                        "Failed to start listen foreground service: ${error.javaClass.simpleName}",
-                        null
-                    )
+                    foregroundStarts.finish(receipt, code)
                 }
             }
 
+            "cancelListenForegroundStart" -> {
+                foregroundStarts.clear(call.argument<String>("owner"))
+                result.success(null)
+            }
             "stopListenForeground" -> {
+                if (!foregroundStarts.clear(call.argument<String>("owner"))) {
+                    result.success(null)
+                    return
+                }
                 val context = activity ?: flutterBinding.applicationContext
                 try {
                     context.stopService(Intent(context, ListenKeepAliveService::class.java))
-                    unregisterNoisyReceiver(context)
+                    if (!narrationFocusDelegate.isInitialized() || narrationFocus.owner == null) unregisterNoisyReceiver(context)
                 } catch (error: Throwable) {
                     Log.w(TAG, "listen foreground stop failed", error)
                 }
@@ -834,6 +913,7 @@ class NativePlayerPlugin internal constructor(
                 player = player,
                 videoOutput = output,
                 diagnosticUrl = diagnosticUrl,
+                narrationOwner = options.narrationOwner,
                 decoderSelectionState = options.decoderSelectionState,
                 playWhenReadyIntent = runCatching { player.playWhenReady }.getOrDefault(false),
             )
@@ -1607,6 +1687,7 @@ internal enum class AudioRateEngine(val wireName: String) {
 internal data class PlayerBuildOptions(
     val decoder: VideoDecoderPreference = VideoDecoderPreference.AUTOMATIC,
     val audioOnly: Boolean = false,
+    val narrationOwner: String? = null,
     val rateEngine: AudioRateEngine = AudioRateEngine.BUILT_IN,
     val strictSoftwareDecoder: Boolean = false,
     val decoderSelectionState: SoftwareDecoderSelectionState? = null,
@@ -1716,9 +1797,9 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
                         .setUsage(C.USAGE_MEDIA)
                         .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
                         .build(),
-                    true,
+                    options.narrationOwner == null,
                 )
-                setWakeMode(C.WAKE_MODE_LOCAL)
+                setWakeMode(C.WAKE_MODE_NETWORK)
             }
         }
         .build()

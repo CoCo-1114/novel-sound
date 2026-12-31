@@ -225,6 +225,48 @@ void main() {
   }
 
   nativeTest(
+    'Android focus interruption publishes exact position before pause',
+    (tester, player) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final owner = NativePlayer.allocateRemoteOwner();
+      player.narrationFocusOwner = owner;
+      final positions = <int>[];
+      NativePlayer.setRemoteCommandHandler(
+        owner: owner,
+        onAction: (_) => positions.add(player.position.inMilliseconds),
+      );
+      try {
+        await _createPlayer(tester, player);
+        expect(
+          calls
+              .firstWhere((c) => c.method == 'create')
+              .arguments['narrationFocusOwner'],
+          owner,
+        );
+        for (final sender in ['retired-owner', owner]) {
+          await PlatformChannels.notify(
+            'fqapp/native_player',
+            'onNotificationAction',
+            {
+              'owner': sender,
+              'action': 'interruptionPause',
+              'positions': [
+                {'playerId': 71, 'positionMs': 1379},
+              ],
+            },
+          );
+        }
+        expect(positions, [1379]);
+        expect(player.position.inMilliseconds, 1379);
+      } finally {
+        NativePlayer.clearRemoteCommandHandler(owner: owner);
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+    audioOnly: true,
+  );
+
+  nativeTest(
     'global playback targets acknowledged video or claimed audio owner',
     (tester, player) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;

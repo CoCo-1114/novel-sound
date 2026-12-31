@@ -31,6 +31,52 @@ class LegadoHttpTtsImport {
   final bool clearsSelection;
   final LegadoHttpTtsRule firstImported;
 
+  factory LegadoHttpTtsImport.refreshAll({
+    required List<LegadoHttpTtsRule> previous,
+    required String? selectedId,
+    required Map<String, List<LegadoHttpTtsRule>> sources,
+  }) {
+    if (sources.isEmpty) throw const FormatException('没有可刷新的来源');
+    var rules = previous;
+    var added = 0,
+        updated = 0,
+        removed = 0,
+        addedVoices = 0,
+        removedVoices = 0,
+        resetEmotions = 0;
+    var clearsSelection = false;
+    LegadoHttpTtsRule? first;
+    for (final entry in sources.entries) {
+      final plan = LegadoHttpTtsImport.plan(
+        previous: rules,
+        selectedId: selectedId,
+        incoming: entry.value,
+        refreshUrl: entry.key,
+      );
+      rules = plan.rules;
+      added += plan.added;
+      updated += plan.updated;
+      removed += plan.removed;
+      addedVoices += plan.addedVoices;
+      removedVoices += plan.removedVoices;
+      resetEmotions += plan.resetEmotions;
+      clearsSelection |= plan.clearsSelection;
+      first ??= plan.firstImported;
+    }
+    return LegadoHttpTtsImport._(
+      previous: previous,
+      rules: rules,
+      added: added,
+      updated: updated,
+      removed: removed,
+      addedVoices: addedVoices,
+      removedVoices: removedVoices,
+      resetEmotions: resetEmotions,
+      clearsSelection: clearsSelection,
+      firstImported: first!,
+    );
+  }
+
   factory LegadoHttpTtsImport.plan({
     required List<LegadoHttpTtsRule> previous,
     required String? selectedId,

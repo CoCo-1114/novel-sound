@@ -6,10 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/book_cover_preferences.dart';
 import 'package:fqapp/services/poster_cache.dart';
 import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_archive.dart' show einkCoverFilter;
@@ -244,6 +246,41 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
     expect(find.byType(ShelfCoverFallback), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('小说封面仅 Wi-Fi 的偏好不限制短剧海报，显式离线仍只查缓存', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      BookCoverPreferences.key: const BookCoverOptions(wifiOnly: true).encode(),
+    });
+    final lookups = <String>[];
+    final preferences = BookCoverPreferences(
+      observeWifi: (_) => () {},
+      lookupCached: (url) async {
+        lookups.add(url);
+        return null;
+      },
+    )..load(await SharedPreferences.getInstance());
+    addTearDown(preferences.dispose);
+    expect(preferences.offlineOnly, isTrue);
+    final item = _item(cover: 'https://img/drama.jpg').copyWith(kind: 'video');
+    Widget host({required bool cacheOnly}) => BookCoverScope(
+      notifier: preferences,
+      child: _host(
+        ShelfCoverImage(
+          item: item,
+          width: 120,
+          height: 160,
+          cacheOnly: cacheOnly,
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(cacheOnly: false));
+    expect(find.byType(CachedNetworkImage), findsOneWidget);
+    expect(lookups, isEmpty);
+    await tester.pumpWidget(host(cacheOnly: true));
+    await tester.pump();
+    expect(find.byType(CachedNetworkImage), findsNothing);
+    expect(lookups, [item.cover]);
   });
 
   testWidgets('远程封面：PosterCache、memCacheWidth、placeholder/error 回调', (

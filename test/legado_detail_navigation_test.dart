@@ -163,13 +163,16 @@ void main() {
     });
   }
 
-  Future<void> openDetail(WidgetTester tester) async {
+  Future<void> openDetail(
+    WidgetTester tester, {
+    LegadoBookItem book = _book,
+  }) async {
     closeStoreAfterTest(tester);
     await tester.pumpWidget(
       MaterialApp(
         home: LegadoBookDetailPage(
           source: _source,
-          book: _book,
+          book: book,
           service: service,
         ),
       ),
@@ -619,6 +622,65 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('legado-detail-cache-status')), findsNothing);
+  });
+
+  testWidgets('详情导航栏不重复书名，格式化字数并在目录卡区分进度和最新章节', (tester) async {
+    final book = _book.copyWith(kind: '游戏,完结，2021-12-06', wordCount: '2182530');
+    await openDetail(tester, book: book);
+    // 默认封面也会排印书名，封面之外只允许详情标题显示一次。
+    final titles = find
+        .text(book.name)
+        .evaluate()
+        .where(
+          (element) =>
+              element.findAncestorWidgetOfExactType<ShelfCoverImage>() == null,
+        );
+    expect(titles.single.widget.key, const Key('detail_book_title'));
+    expect(find.widgetWithText(AppBar, book.name), findsNothing);
+    expect(find.text('游戏 · 完结 · 2021-12-06 · 218.3万字'), findsOneWidget);
+    expect(find.byTooltip('导出书籍').hitTestable(), findsOneWidget);
+    final card = find.widgetWithText(ListTile, '目录 · 共 256 章');
+    for (final label in ['读到 · 第200章', '最新章节 · 第256章']) {
+      expect(
+        find.descendant(of: card, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    await tester.ensureVisible(find.text('收起'));
+    await tap(tester, find.text('收起'));
+    expect(tester.widget<Text>(find.text(book.intro)).maxLines, 3);
+    await tap(tester, find.text('展开全部'));
+    expect(tester.widget<Text>(find.text(book.intro)).maxLines, isNull);
+  });
+
+  testWidgets('窄屏大字保留脚本字数，滚动简介和切换目录不会移走续读入口', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await openDetail(
+      tester,
+      book: _book.copyWith(
+        wordCount: '2182530',
+        wordCountLiteral: true,
+        intro: _book.intro * 8,
+      ),
+    );
+    expect(find.text('2182530'), findsOneWidget);
+    final read = find.text('继续阅读 · 第200章').hitTestable();
+    final position = tester.getCenter(read);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -340));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(read), position);
+    expect(
+      find.byKey(const Key('legado-detail-switch')).hitTestable(),
+      findsOneWidget,
+    );
+    await tap(tester, find.text('目录'));
+    expect(find.byType(LegadoBookDirectory), findsOneWidget);
+    expect(tester.getCenter(read), position);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('详情显示完整简介，目录自动定位、倒序再定位并同步缓存', (tester) async {

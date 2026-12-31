@@ -241,6 +241,46 @@ void main() {
     expect(WholeBookDownload.taskForBook(id)!.value.total, 1);
   });
 
+  testWidgets('缓存面板默认收起自定义范围，展开保留输入且快捷缓存不改变范围语义', (tester) async {
+    final memory = MemoryChapterCache();
+    await _openSheet(tester, service, memory);
+    final first = find.byKey(const ValueKey('legado-cache-start'));
+    final last = find.byKey(const ValueKey('legado-cache-end'));
+    expect(first, findsNothing);
+    expect(find.text('缓存所选范围'), findsNothing);
+    expect(find.text('从当前章到末章').hitTestable(), findsOneWidget);
+    expect(service.requests, isEmpty);
+    await _press(tester, '自定义范围');
+    await tester.enterText(first, '1');
+    await tester.enterText(last, '1');
+    await tester.pumpAndSettle();
+    await _press(tester, '自定义范围');
+    expect(first, findsNothing);
+    await _press(tester, '自定义范围');
+    expect(tester.widget<TextField>(first).controller!.text, '1');
+    expect(tester.widget<TextField>(last).controller!.text, '1');
+    expect(service.requests, isEmpty);
+    await _press(tester, '从当前章到末章');
+    expect(service.requests, [3, 4]);
+    expect(memory.pinned[id], {_toc[3].chapterId, _toc[4].chapterId});
+  });
+
+  testWidgets('当前章节说明去掉重复章序，同时保留原目录章节标题', (tester) async {
+    final chapters = [
+      _toc.first,
+      _toc[1],
+      _toc[2],
+      const LegadoChapterItem(index: 3, title: '第2章 风入长安', url: '/b'),
+      _toc.last,
+    ];
+    await _openSheet(tester, service, MemoryChapterCache(), chapters: chapters);
+    expect(find.text('当前第 2 章 · 风入长安'), findsOneWidget);
+    expect(find.textContaining('当前第 2 章 · 第2章'), findsNothing);
+    await _press(tester, '自定义范围');
+    expect(find.text('第2章 风入长安 至 第三章'), findsOneWidget);
+    expect(chapters[3].title, '第2章 风入长安');
+  });
+
   testWidgets('书架单书菜单只读本地，窄屏大字下可查看进度、暂停并继续同一任务', (tester) async {
     final memory = MemoryChapterCache();
     final item = LegadoReaderBridge.toShelfMediaItem(_source, _book);
@@ -343,7 +383,9 @@ void main() {
       ),
     );
     await _press(tester, '书架缓存');
-    expect(find.text('当前第 2 章 · 第二章'), findsOneWidget);
+    expect(find.text('当前第 2 章'), findsOneWidget);
+    expect(find.text('当前第 2 章 · 第二章'), findsNothing);
+    expect(_toc[3].title, '第二章');
     await _press(tester, '后续 1 章');
     expect(service.requests, [4]);
     await tester.binding.handlePopRoute();
@@ -582,6 +624,7 @@ void main() {
     service.emptyOnce = true;
     await _openSheet(tester, service, memory);
     expect(find.textContaining('当前第 2 章'), findsOneWidget);
+    await _press(tester, '自定义范围');
     final end = find.byKey(const ValueKey('legado-cache-end'));
     await tester.enterText(end, '1');
     await tester.pump();

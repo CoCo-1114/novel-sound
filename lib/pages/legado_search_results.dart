@@ -178,13 +178,25 @@ extension _EmbeddedSearchResults on _LegadoSearchPageState {
       );
       return;
     }
+    await _previewResult(entry);
+  }
+
+  Future<void> _previewResult(AggregatedNovelSearchEntry entry) async {
+    final query = _searchedQuery;
     final source = _listedSource(context, entry.legadoSource!, search: true);
     if (source == null) return;
-    await showNovelSearchPreview(
+    final action = await showNovelSearchPreview(
       context,
       source: source,
       book: entry.legadoBook!,
       service: widget.detailService,
+    );
+    if (action == null || !mounted || query != _searchedQuery) return;
+    _openResult(
+      context,
+      entry,
+      detailsOnly: action == NovelSearchPreviewAction.details,
+      readNow: action == NovelSearchPreviewAction.read,
     );
   }
 }

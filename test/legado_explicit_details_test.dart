@@ -12,6 +12,7 @@ import 'package:fqapp/pages/legado_book_pages.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/book_cover_preferences.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
@@ -21,6 +22,7 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/detail/legado_book_directory.dart';
+import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
 
 import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
@@ -219,13 +221,73 @@ void main() {
     await pumpReaderAndSettle(tester);
     expect(find.text(_book.intro), findsOneWidget);
     expect(find.textContaining('当前无网络'), findsOneWidget);
+    expect(find.text('已缓存 1 / 2 章'), findsOneWidget);
     expect(find.text('归来'), findsOneWidget);
     expect(find.byType(ReaderPage), findsNothing);
     expect(find.byType(LegadoBookDetailPage), findsNothing);
+    await tester.tap(find.text('目录 · 共 2 章'));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('共 2 章 · 已缓存 1'), findsOneWidget);
+    final selected = find.widgetWithText(ListTile, '归来');
+    expect(tester.widget<ListTile>(selected).selected, isTrue);
+    expect(tester.widget<ListTile>(selected).onTap, isNull);
+    expect(
+      find.descendant(
+        of: selected,
+        matching: find.byIcon(Icons.offline_pin_outlined),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('搜索章节'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('legado-toc-query')), '1');
+    await tester.pumpAndSettle();
+    expect(find.text('前言'), findsOneWidget);
+    expect(find.text('归来'), findsNothing);
+    await tester.tap(find.byTooltip('退出章节搜索'));
+    await tester.pumpAndSettle();
     await tester.pageBack();
     await pumpReaderAndSettle(tester);
     await expectUnchanged();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('只有离线目录时不把目录数当作缓存数，封面只查本机缓存', (tester) async {
+    final lookedUp = <String>[];
+    final covers = BookCoverPreferences(
+      lookupCached: (url) async {
+        lookedUp.add(url);
+        return null;
+      },
+    );
+    addTearDown(covers.dispose);
+    const url = 'https://details.test/cover.jpg';
+    await tester.pumpWidget(
+      BookCoverScope(
+        notifier: covers,
+        child: MaterialApp(
+          home: LegadoOfflineDetailPage(
+            item: item.copyWith(cover: url),
+            book: _book,
+            chapters: catalogue.chapters,
+            reason: '原书源已禁用或删除',
+            cached: const {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(lookedUp, [url]);
+    expect(
+      tester.widget<ShelfCoverImage>(find.byType(ShelfCoverImage)).cacheOnly,
+      isTrue,
+    );
+    expect(find.text('已缓存 0 / 2 章'), findsOneWidget);
+    expect(find.byKey(const Key('detail_read_button')), findsNothing);
+    await tester.tap(find.text('目录'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.offline_pin_outlined), findsNothing);
+    await expectUnchanged();
   });
 
   testWidgets('离线阅读器更多菜单可看书籍详情，返回同一阅读器', (tester) async {

@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../models/media_item.dart';
 import '../../services/chapter_cache_store.dart';
 import '../../services/legado_book_service.dart';
+import '../home/home_design.dart';
 
 /// The UI can reverse or filter the directory. Reading and source switching
 /// always use the original index, including volume headings.
@@ -13,22 +15,46 @@ class LegadoBookDirectory extends StatefulWidget {
     required this.bookId,
     required this.chapters,
     required this.currentIndex,
-    required this.onSelected,
-  });
+    required ValueChanged<int> this.onSelected,
+  }) : _saved = null,
+       _cachedIds = null;
+
+  /// A persisted catalogue has reader IDs and volume names, never source URLs.
+  /// Keep it searchable without offering remote chapter requests.
+  const LegadoBookDirectory.offline({
+    super.key,
+    required this.bookId,
+    required List<Chapter> chapters,
+    required this._cachedIds,
+    required this.currentIndex,
+  }) : _saved = chapters,
+       chapters = const [],
+       onSelected = null;
 
   final String bookId;
   final List<LegadoChapterItem> chapters;
   final int? currentIndex;
-  final ValueChanged<int> onSelected;
+  final ValueChanged<int>? onSelected;
+  final List<Chapter>? _saved;
+  final Set<String>? _cachedIds;
 
   @override
   State<LegadoBookDirectory> createState() => _LegadoBookDirectoryState();
 }
 
 class _Entry {
-  const _Entry(this.index, {this.number = 0, this.volume, this.id});
+  const _Entry(
+    this.index,
+    this.title,
+    this.tag, {
+    this.number = 0,
+    this.volume,
+    this.id,
+  });
 
   final int index;
+  final String title;
+  final String tag;
   final int number;
   final _Entry? volume;
   final String? id;
@@ -54,14 +80,21 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
   @override
   void initState() {
     super.initState();
-    _cache.changes.addListener(_cacheChanged);
+    if (widget._saved == null) _cache.changes.addListener(_cacheChanged);
     _indexChapters();
   }
 
   @override
   void didUpdateWidget(covariant LegadoBookDirectory oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((widget._saved == null) != (oldWidget._saved == null)) {
+      _cache.changes.removeListener(_cacheChanged);
+      _cacheTimer?.cancel();
+      if (widget._saved == null) _cache.changes.addListener(_cacheChanged);
+    }
     if (widget.bookId != oldWidget.bookId ||
+        !identical(widget._saved, oldWidget._saved) ||
+        !identical(widget._cachedIds, oldWidget._cachedIds) ||
         !identical(widget.chapters, oldWidget.chapters)) {
       _indexChapters();
     } else if (widget.currentIndex != oldWidget.currentIndex && !_searching) {
@@ -102,26 +135,44 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
   }
 
   void _indexChapters() {
+    _cacheRequest++;
     _readable.clear();
     _hasTags = false;
     _Entry? volume;
-    for (final (index, chapter) in widget.chapters.indexed) {
-      if (chapter.tag.isNotEmpty) _hasTags = true;
-      if (chapter.isVolume) {
-        volume = _Entry(index);
-      } else {
-        _readable.add(
-          _Entry(
-            index,
-            number: _readable.length + 1,
-            volume: volume,
-            id: chapter.chapterId,
-          ),
-        );
-      }
+    void add(int index, String title, String tag, String id) {
+      if (tag.isNotEmpty) _hasTags = true;
+      _readable.add(
+        _Entry(
+          index,
+          title,
+          tag,
+          number: _readable.length + 1,
+          volume: volume,
+          id: id,
+        ),
+      );
     }
-    _cached = const {};
-    unawaited(_loadCached());
+
+    if (widget._saved case final chapters?) {
+      for (final (index, chapter) in chapters.indexed) {
+        final name = chapter.volumeName.trim();
+        if (name != volume?.title) {
+          volume = name.isEmpty ? null : _Entry(-1, name, '');
+        }
+        add(index, chapter.title, chapter.tag, chapter.itemId);
+      }
+      _cached = widget._cachedIds ?? const {};
+    } else {
+      for (final (index, chapter) in widget.chapters.indexed) {
+        if (chapter.isVolume) {
+          volume = _Entry(index, chapter.title, chapter.tag);
+        } else {
+          add(index, chapter.title, chapter.tag, chapter.chapterId);
+        }
+      }
+      _cached = const {};
+      unawaited(_loadCached());
+    }
     _filter();
     _position(current: true);
   }
@@ -136,11 +187,8 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
       if (ordinal != null) {
         if (entry.number != ordinal) continue;
       } else if (query.isNotEmpty &&
-          !widget.chapters[entry.index].title.toLowerCase().contains(query) &&
-          (volume == null ||
-              !widget.chapters[volume.index].title.toLowerCase().contains(
-                query,
-              ))) {
+          !entry.title.toLowerCase().contains(query) &&
+          (volume == null || !volume.title.toLowerCase().contains(query))) {
         continue;
       }
       // Prepend a heading only when its first matching chapter is visible.
@@ -255,19 +303,17 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
 
   Widget _row(BuildContext context, int index) {
     final entry = _rows[index];
-    final chapter = widget.chapters[entry.index];
     final theme = Theme.of(context);
-    if (chapter.isVolume) {
+    final palette = HomePalette.of(context);
+    if (entry.id == null) {
       return Semantics(
         header: true,
         child: Container(
-          color: theme.colorScheme.surfaceContainerLow,
+          color: palette.soft,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           alignment: Alignment.centerLeft,
           child: Text(
-            chapter.tag.isEmpty
-                ? chapter.title
-                : '${chapter.title} · ${chapter.tag}',
+            entry.tag.isEmpty ? entry.title : '${entry.title} · ${entry.tag}',
             style: theme.textTheme.titleSmall,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -279,15 +325,20 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
     return ListTile(
       key: ValueKey('legado-toc-row-${entry.index}'),
       selected: current,
-      selectedTileColor: theme.colorScheme.secondaryContainer,
-      selectedColor: theme.colorScheme.onSecondaryContainer,
+      selectedTileColor: palette.eink
+          ? palette.ink
+          : Color.alphaBlend(
+              palette.accentFill.withValues(alpha: .10),
+              palette.surface,
+            ),
+      selectedColor: palette.eink ? palette.surface : palette.ink,
       leading: current
           ? const Icon(Icons.menu_book, semanticLabel: '当前章节')
           : null,
-      title: Text(chapter.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: chapter.tag.isEmpty
+      title: Text(entry.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: entry.tag.isEmpty
           ? null
-          : Text(chapter.tag, maxLines: 1, overflow: TextOverflow.ellipsis),
+          : Text(entry.tag, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: _cached.contains(entry.id)
           ? const Icon(
               Icons.offline_pin_outlined,
@@ -295,7 +346,9 @@ class _LegadoBookDirectoryState extends State<LegadoBookDirectory>
               size: 20,
             )
           : null,
-      onTap: () => widget.onSelected(entry.index),
+      onTap: widget.onSelected == null
+          ? null
+          : () => widget.onSelected!(entry.index),
     );
   }
 

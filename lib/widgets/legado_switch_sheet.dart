@@ -20,6 +20,10 @@ import '../services/reader_history.dart';
 import '../services/reader_source_anchor.dart';
 import '../services/shelf_store.dart';
 import 'legado_search_failures.dart';
+import 'detail/legado_chapter_preview.dart';
+import 'detail/detail_style.dart';
+import 'home/home_design.dart';
+import 'home/home_sheet.dart';
 
 Future<void> switchLegadoShelfBook(BuildContext context, MediaItem item) async {
   final book = await LegadoReaderBridge.loadRememberedBook(item.id);
@@ -58,6 +62,7 @@ Future<void> showLegadoSwitchSheet(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
+    backgroundColor: Colors.transparent,
     builder: (_) => _SwitchSheet(
       source: source,
       book: book,
@@ -265,28 +270,10 @@ class _ChapterPreview extends StatelessWidget {
     final theme = Theme.of(context);
     final preview = target.preview;
     final match = preview.matchedParagraph;
-    final start = match ?? 0;
-    const center = ValueKey('legado-preview-start');
-    Widget paragraph(int index) => Container(
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-      color: index == match ? theme.colorScheme.secondaryContainer : null,
-      child: Text(
-        preview.paragraphs[index],
-        style: theme.textTheme.bodyLarge?.copyWith(
-          height: 1.65,
-          color: index == match ? theme.colorScheme.onSecondaryContainer : null,
-        ),
-      ),
-    );
 
     final content = Column(
       children: [
         ListTile(
-          title: Text(
-            '试读 · ${target.chapters[target.index].title}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
           subtitle: Text(
             [
               target.source.bookSourceName,
@@ -299,22 +286,9 @@ class _ChapterPreview extends StatelessWidget {
         ),
         const Divider(height: 1),
         Expanded(
-          child: CustomScrollView(
-            key: const ValueKey('legado-chapter-preview'),
-            primary: false,
-            center: center,
-            slivers: [
-              if (start > 0)
-                SliverList.builder(
-                  itemCount: start,
-                  itemBuilder: (_, i) => paragraph(start - i - 1),
-                ),
-              SliverList.builder(
-                key: center,
-                itemCount: preview.paragraphs.length - start,
-                itemBuilder: (_, i) => paragraph(start + i),
-              ),
-            ],
+          child: LegadoChapterPreviewText(
+            paragraphs: preview.paragraphs,
+            matchedParagraph: match,
           ),
         ),
         const Divider(height: 1),
@@ -334,11 +308,13 @@ class _ChapterPreview extends StatelessWidget {
             spacing: 8,
             alignment: MainAxisAlignment.end,
             children: [
-              TextButton(
+              OutlinedButton(
+                style: detailOutlineButtonStyle(HomePalette.of(context)),
                 onPressed: () => Navigator.pop(context, false),
                 child: const Text('返回选源'),
               ),
               FilledButton(
+                style: detailPrimaryButtonStyle(HomePalette.of(context)),
                 key: const ValueKey('legado-confirm-switch'),
                 onPressed: () => Navigator.pop(context, true),
                 child: const Text('确认换源'),
@@ -348,23 +324,23 @@ class _ChapterPreview extends StatelessWidget {
         ),
       ],
     );
-    return SafeArea(
-      top: false,
-      child: FractionallySizedBox(
-        heightFactor: .85,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            // Keep the warning and actions reachable when large type or a
-            // short landscape window leave no room for the chapter itself.
-            final minimum = MediaQuery.textScalerOf(
-              context,
-            ).scale(overwrite ? 280 : 220);
-            if (constraints.maxHeight >= minimum) return content;
-            return SingleChildScrollView(
-              child: SizedBox(height: minimum, child: content),
-            );
-          },
-        ),
+    return HomeSheetFrame(
+      title: '试读 · ${target.chapters[target.index].title}',
+      closeTooltip: '关闭换源试读',
+      onClose: () => Navigator.pop(context, false),
+      maxHeightFactor: .88,
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          // Keep the warning and actions reachable when large type or a
+          // short landscape window leave no room for the chapter itself.
+          final minimum = MediaQuery.textScalerOf(
+            context,
+          ).scale(overwrite ? 280 : 220);
+          if (constraints.maxHeight >= minimum) return content;
+          return SingleChildScrollView(
+            child: SizedBox(height: minimum, child: content),
+          );
+        },
       ),
     );
   }
@@ -391,6 +367,35 @@ class _SwitchSheet extends StatefulWidget {
   final AggregatedNovelSearchService search;
   @override
   State<_SwitchSheet> createState() => _SwitchSheetState();
+}
+
+class _SwitchStatusLabel extends StatelessWidget {
+  const _SwitchStatusLabel(this.label, {this.current = false});
+  final String label;
+  final bool current;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.soft,
+        borderRadius: BorderRadius.circular(6),
+        border: palette.eink ? Border.all(color: palette.line) : null,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: current ? palette.accentText : palette.muted,
+            fontSize: 11,
+            height: 1.5,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _SwitchSheetState extends State<_SwitchSheet> {
@@ -821,6 +826,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
           context: context,
           isScrollControlled: true,
           useSafeArea: true,
+          backgroundColor: Colors.transparent,
           builder: (_) =>
               _ChapterPreview(target, overwrite: prior != null, host: host),
         );
@@ -879,6 +885,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
   @override
   Widget build(BuildContext context) {
     final book = widget.book;
+    final palette = HomePalette.of(context);
     final candidates = _choices;
     final previous = candidates[_editions.previous];
     final choices = LegadoCandidates.ranked(
@@ -907,11 +914,6 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       mainAxisSize: MainAxisSize.min,
       children: [
         ListTile(
-          title: Text(
-            '换源 · ${book.name}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
           subtitle: Text(
             _saving
                 ? '正在校验目标章节…'
@@ -944,6 +946,7 @@ class _SwitchSheetState extends State<_SwitchSheet> {
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
+                const SizedBox(width: 12),
                 PopupMenuButton<LegadoSwitchSort>(
                   key: const ValueKey('legado-switch-sort'),
                   tooltip: '换源排序',
@@ -1005,196 +1008,240 @@ class _SwitchSheetState extends State<_SwitchSheet> {
       onPopInvokedWithResult: (popped, _) {
         if (popped) _stopDiscovery();
       },
-      child: SafeArea(
-        child: FractionallySizedBox(
-          heightFactor: 0.72,
-          child: Column(
-            children: [
-              if (!scrollHeader) header,
-              Expanded(
-                child: ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  itemCount:
-                      choices.length +
-                      1 +
-                      (showEmpty ? 1 : 0) +
-                      (scrollHeader ? 1 : 0),
-                  itemBuilder: (ctx, index) {
-                    if (scrollHeader && index == 0) return header;
-                    final i = scrollHeader ? index - 1 : index;
-                    if (i > choices.length) {
-                      return Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Text(
-                          _total == 0
-                              ? '暂无其他可用版本，请启用支持搜索、目录和正文的文本书源。'
-                              : '已搜索 $_total 个来源，未找到《${book.name}》的其他版本。',
-                          textAlign: TextAlign.center,
-                        ),
-                      );
-                    }
-                    final item = i == 0 ? book : choices[i - 1];
-                    final colors = Theme.of(ctx).colorScheme;
-                    final uncertain =
-                        i > 0 && !LegadoCandidates.sameWork(book, item);
-                    final conflict = LegadoCandidates.conflicts(book, item);
-                    final enabled = i > 0 && _enabled(item) && !conflict;
-                    final canPreview = enabled && !widget.fromReader;
-                    final host = duplicateNames.contains(item.sourceName)
-                        ? legadoSourceHost(item.sourceUrl)
-                        : null;
-                    final id = item.scopedBookId;
-                    final preview = canPreview
-                        ? TextButton(
-                            key: ValueKey('switch-preview-$id'),
-                            onPressed: _saving || _clearing != null
-                                ? null
-                                : () =>
-                                      _select(item, preview: true, host: host),
-                            child: Text(
-                              '试读',
-                              semanticsLabel:
-                                  '试读${item.sourceName}${host == null ? "" : "（$host）"}',
-                            ),
-                          )
-                        : null;
-                    final cached = _counts[id];
-                    final stats = _stats[item.scopedBookId];
-                    final latest = stats != null && stats.latest.isNotEmpty
-                        ? stats.latest
-                        : item.lastChapter;
-                    final score = _scores[item.sourceUrl] ?? 0;
-                    final elapsed = stats?.elapsedMs;
-                    final details = [
-                      if (_switchingId == id) '正在校验目标章节…',
-                      ?host,
-                      if (item.author.isNotEmpty) item.author,
-                      if (id == _editions.previous)
-                        enabled ? '上个书源，点击切回' : '上个书源',
-                      if (i > 0 && !enabled && !conflict) '已停用或删除',
-                      if (score > 0) '已推荐',
-                      if (score < 0) '低优先级',
-                      if (stats != null) '${stats.chapters} 章',
-                      if (elapsed != null)
-                        elapsed == 0 ? '<1 ms' : '$elapsed ms'
-                      else if (stats != null && i > 0)
-                        '目录缓存'
-                      else if (_failed[id] case final reason?)
-                        '目录检测失败：$reason'
-                      else if (enabled && _measuring)
-                        '检测中…',
-                    ].join(' · ');
-                    return ListTile(
-                      key: ValueKey('switch-${item.scopedBookId}'),
-                      contentPadding: const EdgeInsetsDirectional.only(
-                        start: 12,
-                        end: 8,
+      child: HomeSheetFrame(
+        title: '换源 · ${book.name}',
+        closeTooltip: '关闭换源',
+        onClose: _saving ? () {} : () => Navigator.maybePop(context),
+        maxHeightFactor: .88,
+        body: Column(
+          children: [
+            if (!scrollHeader) header,
+            Expanded(
+              child: ListView.builder(
+                key: const ValueKey('legado-switch-candidates'),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                itemCount:
+                    choices.length +
+                    1 +
+                    (showEmpty ? 1 : 0) +
+                    (scrollHeader ? 1 : 0),
+                itemBuilder: (ctx, index) {
+                  if (scrollHeader && index == 0) return header;
+                  final i = scrollHeader ? index - 1 : index;
+                  if (i > choices.length) {
+                    return Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Text(
+                        _total == 0
+                            ? '暂无其他可用版本，请启用支持搜索、目录和正文的文本书源。'
+                            : '已搜索 $_total 个来源，未找到《${book.name}》的其他版本。',
+                        textAlign: TextAlign.center,
                       ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      selected: i == 0,
-                      selectedColor: colors.onPrimaryContainer,
-                      selectedTileColor: colors.primaryContainer,
-                      title: Text(
-                        item.sourceName,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (uncertain)
-                            Text(
-                              conflict ? '作者不一致，无法换源' : '作者未核实，请确认章节',
-                              style: TextStyle(color: colors.error),
-                            ),
-                          if (latest.isNotEmpty)
-                            Text(
-                              '最新：$latest',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          Wrap(
-                            spacing: 8,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (details.isNotEmpty) Text(details),
-                              if (cached != null) Text('已缓存 $cached 章'),
-                              if (enabled && _failed.containsKey(id))
-                                TextButton(
-                                  key: ValueKey('switch-retry-directory-$id'),
-                                  onPressed: _saving || _loading || _measuring
-                                      ? null
-                                      : () => _retryDirectory(id),
-                                  child: const Text('重试目录'),
-                                ),
-                              if (!previewAtEnd && preview != null) preview,
-                              if (i > 0 && !uncertain && (cached ?? 0) > 0)
-                                TextButton(
-                                  key: ValueKey('switch-clear-$id'),
-                                  onPressed: _saving || _clearing != null
-                                      ? null
-                                      : () => _clearEdition(item),
-                                  child: Text(
-                                    _clearing == id ? '清除中…' : '清除缓存',
-                                  ),
-                                ),
-                            ],
+                    );
+                  }
+                  final item = i == 0 ? book : choices[i - 1];
+                  final colors = Theme.of(ctx).colorScheme;
+                  final uncertain =
+                      i > 0 && !LegadoCandidates.sameWork(book, item);
+                  final conflict = LegadoCandidates.conflicts(book, item);
+                  final enabled = i > 0 && _enabled(item) && !conflict;
+                  final canPreview = enabled && !widget.fromReader;
+                  final host = duplicateNames.contains(item.sourceName)
+                      ? legadoSourceHost(item.sourceUrl)
+                      : null;
+                  final id = item.scopedBookId;
+                  final preview = canPreview
+                      ? TextButton(
+                          key: ValueKey('switch-preview-$id'),
+                          onPressed: _saving || _clearing != null
+                              ? null
+                              : () => _select(item, preview: true, host: host),
+                          child: Text(
+                            '试读',
+                            semanticsLabel:
+                                '试读${item.sourceName}${host == null ? "" : "（$host）"}',
                           ),
-                        ],
+                        )
+                      : null;
+                  final cached = _counts[id];
+                  final stats = _stats[item.scopedBookId];
+                  final latest = stats != null && stats.latest.isNotEmpty
+                      ? stats.latest
+                      : item.lastChapter;
+                  final score = _scores[item.sourceUrl] ?? 0;
+                  final elapsed = stats?.elapsedMs;
+                  final identity = [
+                    ?host,
+                    if (item.author.isNotEmpty) item.author,
+                  ].join(' · ');
+                  final status = [
+                    if (i == 0) '当前',
+                    if (_switchingId == id) '正在校验目标章节…',
+                    if (id == _editions.previous)
+                      enabled ? '上个书源，点击切回' : '上个书源',
+                    if (i > 0 && !enabled && !conflict) '已停用或删除',
+                    if (score > 0) '已推荐',
+                    if (score < 0) '低优先级',
+                  ];
+                  final details = [
+                    if (stats != null) '${stats.chapters} 章',
+                    if (elapsed != null)
+                      elapsed == 0 ? '<1 ms' : '$elapsed ms'
+                    else if (stats != null && i > 0)
+                      '目录缓存'
+                    else if (_failed[id] case final reason?)
+                      '目录检测失败：$reason'
+                    else if (enabled && _measuring)
+                      '检测中…',
+                  ].join(' · ');
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Material(
+                      color: palette.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(
+                          HomePalette.panelRadiusOf(ctx),
+                        ),
+                        side: BorderSide(
+                          color: i == 0 ? palette.accentText : palette.line,
+                          width: i == 0 ? 1.2 : .7,
+                        ),
                       ),
-                      trailing: i == 0
-                          ? const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.check_rounded, size: 18),
-                                SizedBox(width: 4),
-                                Text('当前'),
-                              ],
-                            )
-                          : Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (previewAtEnd && preview != null) preview,
-                                PopupMenuButton<int>(
-                                  key: ValueKey(
-                                    'switch-score-${item.scopedBookId}',
-                                  ),
-                                  tooltip: '为本书的${item.sourceName}评分',
-                                  enabled: !_saving,
-                                  icon: Icon(switch (score) {
-                                    1 => Icons.thumb_up,
-                                    -1 => Icons.thumb_down,
-                                    _ => Icons.thumbs_up_down_outlined,
-                                  }),
-                                  initialValue: score,
-                                  itemBuilder: (_) => [
-                                    for (final (value, label) in const [
-                                      (1, '优先推荐'),
-                                      (0, '取消评分'),
-                                      (-1, '排在后面'),
-                                    ])
-                                      CheckedPopupMenuItem(
-                                        value: value,
-                                        checked: score == value,
-                                        child: Text(label),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
+                        key: ValueKey('switch-${item.scopedBookId}'),
+                        contentPadding: const EdgeInsetsDirectional.only(
+                          start: 12,
+                          end: 8,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        selected: i == 0,
+                        selectedColor: palette.ink,
+                        selectedTileColor: palette.soft,
+                        title: Text(
+                          item.sourceName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
+                            color: palette.ink,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (identity.isNotEmpty)
+                              Text(
+                                identity,
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            if (status.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 4,
+                                ),
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    for (final label in status)
+                                      _SwitchStatusLabel(
+                                        label,
+                                        current: i == 0,
                                       ),
                                   ],
-                                  onSelected: (value) => _rate(item, value),
                                 ),
+                              ),
+                            if (uncertain)
+                              Text(
+                                conflict ? '作者不一致，无法换源' : '作者未核实，请确认章节',
+                                style: TextStyle(color: colors.error),
+                              ),
+                            if (latest.isNotEmpty)
+                              Text(
+                                '最新：$latest',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            Wrap(
+                              spacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (details.isNotEmpty) Text(details),
+                                if (cached != null) Text('已缓存 $cached 章'),
+                                if (enabled && _failed.containsKey(id))
+                                  TextButton(
+                                    key: ValueKey('switch-retry-directory-$id'),
+                                    onPressed: _saving || _loading || _measuring
+                                        ? null
+                                        : () => _retryDirectory(id),
+                                    child: const Text('重试目录'),
+                                  ),
+                                if (!previewAtEnd && preview != null) preview,
+                                if (i > 0 && !uncertain && (cached ?? 0) > 0)
+                                  TextButton(
+                                    key: ValueKey('switch-clear-$id'),
+                                    onPressed: _saving || _clearing != null
+                                        ? null
+                                        : () => _clearEdition(item),
+                                    child: Text(
+                                      _clearing == id ? '清除中…' : '清除缓存',
+                                    ),
+                                  ),
                               ],
                             ),
-                      onTap: !enabled || _saving || _clearing != null
-                          ? null
-                          : () => _select(item, host: host),
-                    );
-                  },
-                ),
+                          ],
+                        ),
+                        trailing: i == 0
+                            ? const Icon(Icons.check_rounded, size: 18)
+                            : Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (previewAtEnd && preview != null) preview,
+                                  PopupMenuButton<int>(
+                                    key: ValueKey(
+                                      'switch-score-${item.scopedBookId}',
+                                    ),
+                                    tooltip: '为本书的${item.sourceName}评分',
+                                    enabled: !_saving,
+                                    icon: Icon(switch (score) {
+                                      1 => Icons.thumb_up,
+                                      -1 => Icons.thumb_down,
+                                      _ => Icons.thumbs_up_down_outlined,
+                                    }),
+                                    initialValue: score,
+                                    itemBuilder: (_) => [
+                                      for (final (value, label) in const [
+                                        (1, '优先推荐'),
+                                        (0, '取消评分'),
+                                        (-1, '排在后面'),
+                                      ])
+                                        CheckedPopupMenuItem(
+                                          value: value,
+                                          checked: score == value,
+                                          child: Text(label),
+                                        ),
+                                    ],
+                                    onSelected: (value) => _rate(item, value),
+                                  ),
+                                ],
+                              ),
+                        onTap: !enabled || _saving || _clearing != null
+                            ? null
+                            : () => _select(item, host: host),
+                      ),
+                    ),
+                  );
+                },
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

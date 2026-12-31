@@ -239,7 +239,11 @@ void main() {
     await _tap(tester, find.text('默认书源'));
     expect(find.text(_audio.bookSourceName), findsNothing);
     expect(find.textContaining('1 个非文本书源'), findsOneWidget);
-    expect(find.text('社区书源管理'), findsOneWidget);
+    await _tap(tester, find.byTooltip('社区书源管理'));
+    expect(find.byType(LegadoSourceManagerPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('默认书源'));
     await _tap(tester, find.text(_text.bookSourceName));
     expect(store.activeSource!.sourceId, _text.sourceId);
   });

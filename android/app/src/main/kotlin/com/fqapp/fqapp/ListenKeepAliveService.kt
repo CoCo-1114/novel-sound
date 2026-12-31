@@ -12,14 +12,17 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
@@ -37,7 +40,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 听书 / 听视频（listen mode）的前台保活服务：
- * 1. 提高进程优先级，防 MIUI / HyperOS / ColorOS 等厂商系统冻结后台进程导致音频中断。
+ * 1. 提高进程优先级，并在播放、加载与切换期间持有有界唤醒锁，降低后台中断风险。
  * 2. 常驻媒体通知卡片：展示当前书名/剧名与章节名，提供「上一章/集」、「播放/暂停」、
  *    「下一章/集」、「关闭」控制。
  * 3. 点击通知主体或系统媒体卡片快速拉起应用回到播放页。
@@ -96,6 +99,45 @@ class ListenKeepAliveService : Service() {
     )
     private var published: NotificationContent? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val cpuLock by lazy {
+        runCatching {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fqapp:Listen")
+                .apply { setReferenceCounted(false) }
+        }.onFailure { Log.w("ListenKeepAlive", "CPU wake lock unavailable", it) }.getOrNull()
+    }
+    private val wifiLock by lazy {
+        (applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+            ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "fqapp:Listen")
+            ?.apply { setReferenceCounted(false) }
+    }
+    private val wakeLease by lazy {
+        ListenWakeLease(
+            acquire = { timeout ->
+                cpuLock?.acquire(timeout)
+                // Wi-Fi protection is optional on devices which reject Wi-Fi locks.
+                try {
+                    wifiLock?.acquire()
+                } catch (error: RuntimeException) {
+                    Log.w("ListenKeepAlive", "Wi-Fi wake lock unavailable", error)
+                }
+            },
+            release = {
+                try {
+                    cpuLock?.let { if (it.isHeld) it.release() }
+                } catch (error: RuntimeException) {
+                    Log.w("ListenKeepAlive", "CPU wake lock release failed", error)
+                }
+                try {
+                    wifiLock?.let { if (it.isHeld) it.release() }
+                } catch (error: RuntimeException) {
+                    Log.w("ListenKeepAlive", "Wi-Fi wake lock release failed", error)
+                }
+            },
+            schedule = { task, delay -> mainHandler.postDelayed(task, delay) },
+            cancel = { mainHandler.removeCallbacks(it) }
+        )
+    }
     private val updateProgress = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
@@ -147,11 +189,14 @@ class ListenKeepAliveService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        NativePlayerPlugin.foregroundStarts.clear(mediaSession.owner)
+        wakeLease.clear()
         stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        wakeLease.clear()
         mainHandler.removeCallbacksAndMessages(null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -218,11 +263,20 @@ class ListenKeepAliveService : Service() {
                 }
 
                 ACTION_STOP -> {
+                    NativePlayerPlugin.foregroundStarts.clear(mediaSession.owner)
+                    wakeLease.clear()
                     dispatchTransport(ACTION_NAME_STOP)
                     stopSelf()
                     return START_NOT_STICKY
                 }
             }
+        }
+
+        val receipt = intent?.getLongExtra(EXTRA_RECEIPT, -1) ?: -1
+        val receiptOwner = intent?.getStringExtra(EXTRA_OWNER).orEmpty()
+        if (!NativePlayerPlugin.foregroundStarts.accepts(receipt, receiptOwner)) {
+            if (mediaSession.owner.isBlank()) stopSelf(startId)
+            return START_NOT_STICKY
         }
 
         val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
@@ -259,9 +313,22 @@ class ListenKeepAliveService : Service() {
         }
         // Position corrections still reach the system clock even when none
         // of the visible notification fields have changed.
-        refreshNotification(now)
+        try {
+            refreshNotification(now)
+        } catch (error: RuntimeException) {
+            wakeLease.clear()
+            NativePlayerPlugin.foregroundStarts.finish(receipt, "FOREGROUND_SERVICE_FAILED")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        try {
+            wakeLease.update(progress.playWhenReady)
+        } catch (error: RuntimeException) {
+            Log.w("ListenKeepAlive", "Wake protection unavailable", error)
+        }
         syncPlaybackState(session)
         scheduleProgress(now)
+        NativePlayerPlugin.foregroundStarts.finish(receipt)
         return START_NOT_STICKY
     }
 
@@ -557,6 +624,7 @@ class ListenKeepAliveService : Service() {
 
         const val EXTRA_TITLE = "title"
         const val EXTRA_EPISODE = "episode"
+        const val EXTRA_RECEIPT = "foregroundReceipt"
         const val EXTRA_OWNER = "owner"
         const val EXTRA_CHAPTER_ID = "chapterId"
         const val EXTRA_SEEK_SUPPORTED = "seekSupported"

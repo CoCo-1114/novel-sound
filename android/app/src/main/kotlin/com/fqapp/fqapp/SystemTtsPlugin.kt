@@ -43,6 +43,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     private val main = Handler(Looper.getMainLooper())
     private var sink: EventChannel.EventSink? = null
     private var tts: TextToSpeech? = null
+    private var fileSynthesizer: TtsFileSynthesizer? = null
     private var currentEngine: String? = null
     private var speechRate = 1f
     private var speechPitch = 1f
@@ -155,6 +156,25 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
             when (call.method) {
+                "fileSynthesisSupported" -> result.success(true)
+                "cancelFileSynthesis" -> {
+                    fileSynthesizer?.cancel(call.argument<String>("id").orEmpty())
+                    result.success(null)
+                }
+                "synthesizeFile" -> {
+                    val worker = fileSynthesizer ?: TtsFileSynthesizer.android(context, main).also { fileSynthesizer = it }
+                    worker.synthesize(TtsFileSynthesizer.Spec(
+                        call.argument<String>("id").orEmpty(),
+                        call.argument<String>("text").orEmpty(),
+                        call.argument<String>("engine"),
+                        call.argument<String>("voice"),
+                        call.argument<Number>("rate")?.toFloat() ?: 1f,
+                        call.argument<Number>("pitch")?.toFloat() ?: 1f,
+                    )) { file, error ->
+                        if (error != null) result.error("file_synthesis_failed", error, null)
+                        else result.success(file!!.absolutePath)
+                    }
+                }
                 "engines" -> result.success(mapOf(
                     "engines" to engines(),
                     "defaultEngine" to Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
@@ -262,7 +282,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                 }
                 // 暂停：停引擎但保住焦点，等 focus_resume 或用户点继续。
                 "pause" -> { pauseKeepingFocus(); result.success(null) }
-                "shutdown" -> { shutdown(); result.success(null) }
+                "shutdown" -> { fileSynthesizer?.close(); shutdown(); result.success(null) }
                 "settings" -> {
                     try {
                         context.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -359,12 +379,14 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
 
     private fun applyVoice(instance: TextToSpeech, voiceName: String?): Boolean {
         return try {
-            if (voiceName.isNullOrBlank()) {
-                instance.setLanguage(Locale.SIMPLIFIED_CHINESE) >= TextToSpeech.LANG_AVAILABLE
-            } else {
-                val matched = instance.voices?.firstOrNull { it.name == voiceName } ?: return false
-                instance.setVoice(matched) == TextToSpeech.SUCCESS
-            }
+            selectSystemTtsVoice(
+                voiceName,
+                chinese = { instance.setLanguage(Locale.SIMPLIFIED_CHINESE) >= TextToSpeech.LANG_AVAILABLE },
+                named = { name ->
+                    val voice = instance.voices?.firstOrNull { it.name == name }
+                    voice != null && instance.setVoice(voice) == TextToSpeech.SUCCESS
+                },
+            )
         } catch (_: Exception) {
             false
         }
@@ -723,6 +745,8 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        fileSynthesizer?.close()
+        fileSynthesizer = null
         shutdown()
         context.unregisterReceiver(noisyReceiver)
         sink = null

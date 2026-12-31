@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/pages/background_playback_diagnostics_page.dart';
 import 'package:fqapp/services/background_playback_diagnostics.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/widgets/settings/settings_archive_rows.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -52,7 +54,7 @@ void main() {
       expect(calls.map((c) => c.method), ['backgroundPlaybackStatus']);
       expect(find.text('应用通知已开启；听书渠道将在首次播放时创建'), findsOneWidget);
       expect(find.text('仍受系统电池优化管理'), findsOneWidget);
-      await tester.tap(find.byType(SwitchListTile));
+      await tester.tap(find.byType(SettingsToggleRow));
       await tester.pumpAndSettle();
       expect(AudioPreferences.instance.backgroundPlayback.value, false);
       expect(find.text('已关闭：切到后台或锁屏时自动暂停'), findsOneWidget);
@@ -145,6 +147,29 @@ void main() {
     status['channelSupported'] = false;
     await show(tester);
     expect(find.text('应用通知已开启；当前系统不区分通知渠道'), findsOneWidget);
+  });
+
+  testWidgets('diagnostics survives ink theme changes in both directions', (
+    tester,
+  ) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    await tester.pumpWidget(
+      ValueListenableBuilder<bool>(
+        valueListenable: einkModeNotifier,
+        builder: (context, _, _) => MaterialApp(
+          theme: AppTheme.createTheme(Brightness.light),
+          home: const BackgroundPlaybackDiagnosticsPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final enabled in [true, false]) {
+      einkModeNotifier.value = enabled;
+      await tester.pumpAndSettle();
+      expect(find.text('后台听书与保活'), findsOneWidget);
+      expect(find.text('应用通知已开启；听书渠道将在首次播放时创建'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   test('unsupported platforms never call native methods', () async {

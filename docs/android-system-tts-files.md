@@ -194,3 +194,5 @@ https://github.com/joestar817/legado_NG/blob/18f1160bb27a97de246f58b9737a54ac39a
 - 自动化覆盖状态读取、渠道未创建、显式跳转、返回刷新、错误重试、过期回调、非 Android、窄屏大字，以及 Android 设置路径选择和回退。厂商设置页面和真实熄屏运行仍需真机验收。
 
 本批验证：8 项诊断 Flutter 测试、7 项播放器设置回归测试、4 项 Kotlin 设置回退策略测试通过；全量 Flutter analyze 及最后改动的 Dart analyze 通过。完整 Android 构建由 PR CI 验证。
+
+审查补充：完整 CI 发现新增原生 ListTile 在普通／墨水屏主题切换时触发 TextStyle.inherit 插值异常。诊断页及两个入口改用现有 SettingsRow/SettingsToggleRow，并增加诊断页主题双向切换测试，同时重跑设置页既有墨水屏回归。

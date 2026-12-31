@@ -174,7 +174,7 @@ void main() {
       expect(rateRect.right, lessThan(timerRect.left));
       expect(timerRect.right, lessThan(toneRect.left));
 
-      expect(find.byType(SettingsRow), findsNWidgets(11));
+      expect(find.byType(SettingsRow), findsNWidgets(12));
       expect(find.text('AI 听书回顾'), findsOneWidget);
       expect(find.text('预加载与备用音色'), findsOneWidget);
       expect(find.text('续听与回溯'), findsOneWidget);

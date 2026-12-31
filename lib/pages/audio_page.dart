@@ -1788,8 +1788,8 @@ class _AudioPageState extends State<AudioPage> {
                             ),
                           ),
                           if (BackgroundPlaybackDiagnostics.supported)
-                            ListTile(
-                              title: const Text('后台播放诊断'),
+                            SettingsRow(
+                              title: '后台播放诊断',
                               trailing: const Icon(Icons.chevron_right),
                               onTap: () => Navigator.of(context).push(
                                 MaterialPageRoute<void>(

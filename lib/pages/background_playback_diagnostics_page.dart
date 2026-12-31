@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import '../services/audio_preferences.dart';
+import '../widgets/settings/settings_archive_rows.dart';
+import '../widgets/settings/settings_widgets.dart';
 import '../services/background_playback_diagnostics.dart';
 
 class BackgroundPlaybackDiagnosticsPage extends StatefulWidget {
@@ -88,9 +90,10 @@ class _BackgroundPlaybackDiagnosticsPageState
         children: [
           ValueListenableBuilder<bool>(
             valueListenable: AudioPreferences.instance.backgroundPlayback,
-            builder: (context, enabled, _) => SwitchListTile(
-              title: const Text('后台听书与保活'),
-              subtitle: Text(enabled ? '已开启：切到后台或锁屏时继续播放' : '已关闭：切到后台或锁屏时自动暂停'),
+            builder: (context, enabled, _) => SettingsToggleRow(
+              icon: Icons.headphones,
+              title: '后台听书与保活',
+              description: enabled ? '已开启：切到后台或锁屏时继续播放' : '已关闭：切到后台或锁屏时自动暂停',
               value: enabled,
               onChanged: AudioPreferences.instance.setBackgroundPlayback,
             ),
@@ -99,30 +102,26 @@ class _BackgroundPlaybackDiagnosticsPageState
           if (status == null && _error == null)
             const Center(child: CircularProgressIndicator()),
           if (status != null) ...[
-            ListTile(
-              title: const Text('通知与播放控制卡片'),
-              subtitle: Text(
-                !status.notificationsEnabled
-                    ? '应用通知已关闭'
-                    : !status.channelSupported
-                    ? '应用通知已开启；当前系统不区分通知渠道'
-                    : status.channelEnabled == false
-                    ? '听书通知渠道已关闭'
-                    : status.channelEnabled == null
-                    ? '应用通知已开启；听书渠道将在首次播放时创建'
-                    : '应用通知和听书通知渠道均已开启',
-              ),
+            SettingsRow(
+              title: '通知与播放控制卡片',
+              subtitle: !status.notificationsEnabled
+                  ? '应用通知已关闭'
+                  : !status.channelSupported
+                  ? '应用通知已开启；当前系统不区分通知渠道'
+                  : status.channelEnabled == false
+                  ? '听书通知渠道已关闭'
+                  : status.channelEnabled == null
+                  ? '应用通知已开启；听书渠道将在首次播放时创建'
+                  : '应用通知和听书通知渠道均已开启',
             ),
             TextButton(
               onPressed: _opening ? null : () => _open(false),
               child: const Text('打开通知设置'),
             ),
             const Text('通知状态用于检查播放控制卡片，不代表后台服务是否正在运行。'),
-            ListTile(
-              title: const Text('电池优化'),
-              subtitle: Text(
-                status.batteryExempt ? '已不受系统电池优化限制' : '仍受系统电池优化管理',
-              ),
+            SettingsRow(
+              title: '电池优化',
+              subtitle: status.batteryExempt ? '已不受系统电池优化限制' : '仍受系统电池优化管理',
             ),
             const Text(
               '如果熄屏后朗读中断，可打开电池优化设置，切换为全部应用，找到本应用并选择不优化。部分设备还需要在应用电池设置中允许后台运行。',

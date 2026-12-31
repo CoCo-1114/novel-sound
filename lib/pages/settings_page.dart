@@ -1619,9 +1619,9 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         if (BackgroundPlaybackDiagnostics.supported)
-          ListTile(
-            title: const Text('后台播放诊断'),
-            subtitle: const Text('检查通知权限、电池优化与后台播放设置'),
+          SettingsRow(
+            title: '后台播放诊断',
+            subtitle: '检查通知权限、电池优化与后台播放设置',
             trailing: const Icon(Icons.chevron_right),
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(

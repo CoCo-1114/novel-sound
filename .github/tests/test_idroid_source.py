@@ -8,6 +8,14 @@ SCRIPT = pathlib.Path(__file__).resolve().parents[2] / 'scripts/prepare_idroid_s
 
 
 class IdroidSourceTests(unittest.TestCase):
+    def test_workflow_preseeds_the_same_directory_without_job_runner_context(self):
+        workflow = SCRIPT.parents[1] / '.github/workflows/ios-idroid.yml'
+        text = workflow.read_text()
+        self.assertIn('IDROID_WORK_DIR: /tmp/idroid-work', text)
+        self.assertIn('work-dir: ${{ env.IDROID_WORK_DIR }}', text)
+        self.assertIn('prepare_idroid_source.sh "$IDROID_WORK_DIR" "$IDROID_REVISION"', text)
+        self.assertLess(text.index('Pin iDroid kernel'), text.index('uses: owngoal-dev/'))
+
     def test_pin_survives_branch_movement_and_refuses_stale_worktree(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)

@@ -56,7 +56,7 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
   SearchScopePreferences _preferences = const SearchScopePreferences();
   String _category = 'all';
   String _query = '';
-  String? _selectionLabel;
+  SearchScope? _selection;
   String? _error;
   bool _loading = true;
   bool _saving = false;
@@ -64,8 +64,8 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
   @override
   void initState() {
     super.initState();
-    _selectionLabel = widget.current.kind == SearchScopeKind.selection
-        ? widget.current.label
+    _selection = widget.current.kind == SearchScopeKind.selection
+        ? widget.current
         : null;
     _load();
   }
@@ -171,9 +171,7 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
   void _choose(SearchScope scope) {
     setState(() {
       _kind = scope.kind;
-      _selectionLabel = scope.kind == SearchScopeKind.selection
-          ? scope.label
-          : null;
+      _selection = scope.kind == SearchScopeKind.selection ? scope : null;
       _selected = scope.kind == SearchScopeKind.all
           ? {..._known}
           : {...scope.ids};
@@ -185,7 +183,7 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
   void _toggle(String id, bool value) {
     setState(() {
       _kind = SearchScopeKind.selection;
-      _selectionLabel = null;
+      _selection = null;
       value ? _selected.add(id) : _selected.remove(id);
       _filter();
     });
@@ -195,7 +193,7 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
     final ids = _groupIds[group] ?? const <String>{};
     setState(() {
       _kind = SearchScopeKind.selection;
-      _selectionLabel = null;
+      _selection = null;
       value ? _selected.addAll(ids) : _selected.removeAll(ids);
       _filter();
     });
@@ -265,18 +263,18 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
     SearchScopeKind.fanqie => const SearchScope.fanqie(),
     SearchScopeKind.shuqi => const SearchScope.shuqi(),
     SearchScopeKind.all => const SearchScope.all(),
-    SearchScopeKind.selection => SearchScope.selection(
-      ids: Set.unmodifiable(_selected),
-      label:
-          _selectionLabel ??
-          (_selected.length == 1
-              ? _sources
-                        .where((entry) => _selected.contains(entry.id))
-                        .firstOrNull
-                        ?.name ??
-                    '来源已移除'
-              : '自选 ${_selected.length} 个来源'),
-    ),
+    SearchScopeKind.selection =>
+      _selection ??
+          SearchScope.selection(
+            ids: Set.unmodifiable(_selected),
+            label: _selected.length == 1
+                ? _sources
+                          .where((entry) => _selected.contains(entry.id))
+                          .firstOrNull
+                          ?.name ??
+                      '来源已移除'
+                : '自选 ${_selected.length} 个来源',
+          ),
   };
 
   Widget _categoryTile(String id, String label, {String? group}) {
@@ -571,7 +569,7 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
                                     TextButton(
                                       onPressed: () => setState(() {
                                         _kind = SearchScopeKind.selection;
-                                        _selectionLabel = null;
+                                        _selection = null;
                                         _selected.addAll(
                                           _visible.map((entry) => entry.id),
                                         );
@@ -582,7 +580,7 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
                                     TextButton(
                                       onPressed: () => setState(() {
                                         _kind = SearchScopeKind.selection;
-                                        _selectionLabel = null;
+                                        _selection = null;
                                         for (final entry in _visible) {
                                           _selected.contains(entry.id)
                                               ? _selected.remove(entry.id)
@@ -618,7 +616,7 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
                               TextButton(
                                 onPressed: () => setState(() {
                                   _kind = SearchScopeKind.selection;
-                                  _selectionLabel = null;
+                                  _selection = null;
                                   _selected.retainAll(_knownIds);
                                   _filter();
                                 }),

@@ -24,6 +24,7 @@ import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/search_history_store.dart';
+import 'package:fqapp/services/search_scope_store.dart';
 import 'package:fqapp/widgets/home/home_hero.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/services/theme_package.dart';
@@ -572,6 +573,56 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final (id, name, code) in [
+    ('fanqie', '番茄', 'FQ'),
+    ('shuqi', '书旗', 'SQ'),
+  ]) {
+    testWidgets('单来源组合手动命名为「$name」后，搜索栏、朗读和重载均保留名称', (tester) async {
+      final initial = SearchScope.selection(ids: {id}, label: name);
+      await tester.pumpWidget(
+        _host(
+          AppThemeStyle.classic,
+          SearchPage(
+            initialScope: initial,
+            hotSearchLoader: () async => HotSearch.empty,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final menu = find.byKey(const Key('search-source-menu'));
+      expect(
+        find.descendant(of: menu, matching: find.text(code)),
+        findsOneWidget,
+      );
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存组合'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, name);
+      await tester.tap(find.widgetWithText(TextButton, '保存'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(name));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('search-scope-confirm')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(of: menu, matching: find.text(name)),
+        findsOneWidget,
+      );
+      expect(find.bySemanticsLabel('当前搜索范围：$name，选择搜索范围'), findsOneWidget);
+      final restored = await SearchScopeStore().load();
+      expect(restored, initial);
+      expect(restored!.displayLabel, name);
+      await switchSearchScope(tester, code);
+      expect(
+        find.descendant(of: menu, matching: find.text(code)),
+        findsOneWidget,
+      );
+      expect((await SearchScopeStore().load())!.displayLabel, code);
+    });
+  }
 
   testWidgets(
     'choosing a Legado source embeds results in the same search page and keeps the query',

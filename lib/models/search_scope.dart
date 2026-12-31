@@ -11,30 +11,41 @@ class SearchScope {
 
   const SearchScope.fanqie()
     : kind = SearchScopeKind.fanqie,
+      isNamedCombination = false,
       ids = const {'fanqie'},
       label = fanqieLabel;
 
   const SearchScope.shuqi()
     : kind = SearchScopeKind.shuqi,
+      isNamedCombination = false,
       ids = const {'shuqi'},
       label = shuqiLabel;
 
   const SearchScope.all()
     : kind = SearchScopeKind.all,
+      isNamedCombination = false,
       ids = const {},
       label = '聚合搜索';
 
-  const SearchScope.selection({required this.ids, required this.label})
-    : kind = SearchScopeKind.selection;
+  const SearchScope.selection({
+    required this.ids,
+    required this.label,
+    this.isNamedCombination = false,
+  }) : kind = SearchScopeKind.selection;
 
   final SearchScopeKind kind;
   final Set<String> ids;
   final String label;
+  final bool isNamedCombination;
 
   // Old single-source selections may contain the original catalog name.
   // Leave the stored label intact for named combinations.
   String get displayLabel {
-    if (ids.length != 1 || legacyNames[ids.single] != label) return label;
+    if (isNamedCombination ||
+        ids.length != 1 ||
+        legacyNames[ids.single] != label) {
+      return label;
+    }
     return ids.single == 'fanqie' ? fanqieLabel : shuqiLabel;
   }
 
@@ -44,6 +55,7 @@ class SearchScope {
     'kind': kind.name,
     'ids': ids.toList()..sort(),
     'label': label,
+    if (kind == SearchScopeKind.selection) 'named': isNamedCombination,
   };
 
   static SearchScope fromJson(Map<String, dynamic> json) {
@@ -64,6 +76,7 @@ class SearchScope {
         final label = json['label'];
         return SearchScope.selection(
           ids: Set.unmodifiable(ids),
+          isNamedCombination: json['named'] == true,
           label: label is String && label.trim().isNotEmpty
               ? label.trim()
               : '自选来源',

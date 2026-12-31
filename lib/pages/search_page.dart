@@ -1044,7 +1044,8 @@ class _SearchPageState extends State<SearchPage> {
     final draft = _ctrl.text.trim();
     final resubmit = submitDraft || (!_refining && _query.isNotEmpty);
     if (next == _scope) {
-      if (next.label != _scope.label) {
+      if (next.label != _scope.label ||
+          next.isNamedCombination != _scope.isNamedCombination) {
         setState(() => _scope = next);
         unawaited(_rememberScope(next));
       }

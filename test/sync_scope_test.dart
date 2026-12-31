@@ -5,6 +5,34 @@ import 'package:fqapp/services/sync/sync_scope.dart';
 import 'package:fqapp/services/sync/sync_snapshot.dart';
 
 void main() {
+  test('暂停书架同步时未见的删除优先，明确重新添加后不会被旧版本再次删除', () {
+    const a = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const b = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const c = 'cccccccccccccccccccccccccccccccc';
+    const key = 's|book|novel';
+    final scope = SyncScope.all.toggle(SyncItem.shelf, false);
+    final original = SyncDocument()
+      ..change(key, {'addedAt': 1}, actor: a, wall: 1);
+    final remote = original.copy()
+      ..change(key, null, actor: b, wall: 2)
+      ..change('w|show|ep', {'at': 3}, actor: b, wall: 3);
+    final local = original.copy()
+      ..merge(scope.project(remote))
+      ..change(key, {'addedAt': 1, 'note': 'local'}, actor: a, wall: 4);
+    final concurrent = local.copy()..merge(remote);
+    expect(concurrent.visible.containsKey(key), isFalse);
+    expect(concurrent.records[key], hasLength(2));
+    concurrent.change(key, {'addedAt': 5}, actor: c, wall: 5);
+    final readded = concurrent.copy()
+      ..change(key, {'addedAt': 5, 'note': 'new'}, actor: a, wall: 6)
+      ..merge(remote)
+      ..merge(local);
+    expect(readded.records[key], hasLength(1));
+    expect(readded.visible[key]?['note'], 'new');
+    expect(readded.records[key]!.single.seen[b], 1);
+    expect(readded.vector[b], 2);
+  });
+
   const keys = {
     SyncItem.shelf: ['s|book|novel'],
     SyncItem.history: ['h|book|novel', 'h|audio|audio'],

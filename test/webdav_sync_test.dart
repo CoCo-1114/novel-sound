@@ -858,6 +858,77 @@ void main() {
       'time': ?time,
     };
 
+    for (final compat in [false, true]) {
+      test('重启后恢复进度同步不会用旧进度覆盖较新的远端记录（兼容模式 $compat）', () async {
+        const actor = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        const key = 'h|book|progress';
+        final service = MultiDeviceSyncService.instance..resetForTesting();
+        final library = LibraryStore.instance;
+        final server = compat ? await SelfSignedWebDavServer.start() : null;
+        Future<void> exercise() async {
+          await library.addHistory(progress('c1', 1));
+          await service.initialize();
+          await service.configure({
+            'provider': compat ? 'webdav-compat' : 'webdav',
+            'enabled': 'false',
+            'unifiedSyncConfirmed': 'true',
+            'endpoint': server?.rootUrl ?? config.directory,
+            'username': server?.username ?? config.username,
+            'password': server?.password ?? config.password,
+            if (compat) 'allowInsecureTls': 'true',
+          });
+          await service.sync();
+          expect(service.status, '同步完成');
+          await service.setScope(service.scope.toggle(SyncItem.history, false));
+          await library.addHistory(progress('c10', 10));
+          // A later, enabled change by the same peer must not imply that we
+          // saw its intervening change to the disabled book progress.
+          final peer = service.documentForTesting.copy()
+            ..change(key, progress('c30', 30), actor: actor, wall: 30)
+            ..change('w|show|ep', {'at': 40}, actor: actor, wall: 40);
+          if (server != null) {
+            final slot = SyncSlot(actor, 1, peer);
+            server.files['/fqapp/${slot.filename}'] = (
+              bytes: slot.encode(),
+              etag: '"peer"',
+            );
+          } else {
+            await exchange.sync(peer);
+          }
+          await service.sync();
+          expect(service.status, '同步完成');
+          expect(await library.watchedEpisodeIds('show'), {'ep'});
+          expect((await library.historyEntry('progress'))?['chapterId'], 'c10');
+          await service.shutdown();
+          service.resetForTesting();
+          await service.initialize();
+          await service.setScope(SyncScope.all);
+          await service.sync();
+          expect(service.status, '同步完成');
+          expect((await library.historyEntry('progress'))?['chapterId'], 'c30');
+          await service.sync();
+          expect(service.status, '同步完成');
+          expect(service.documentForTesting.visible[key]?['chapterId'], 'c30');
+          if (server == null) {
+            final cloud = await exchange.sync(SyncDocument());
+            expect(cloud.visible[key]?['chapterId'], 'c30');
+          }
+        }
+
+        try {
+          if (compat) {
+            await HttpOverrides.runWithHttpOverrides(exercise, _RealDavHttp());
+          } else {
+            await http.runWithClient(exercise, dav.client);
+          }
+        } finally {
+          await service.shutdown();
+          service.resetForTesting();
+          await server?.close();
+        }
+      });
+    }
+
     test('同步范围按设备持久化，WebDAV 不应用关闭项或发送待上传改动', () async {
       final service = MultiDeviceSyncService.instance..resetForTesting();
       final prefs = await SharedPreferences.getInstance();

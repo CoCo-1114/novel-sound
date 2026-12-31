@@ -393,13 +393,34 @@ class LegadoReaderBridge {
     Future<void> offline(String reason) async {
       if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
       if (detailsOnly) {
+        final store = cache ?? ChapterCacheStore.instance;
         CachedBook? saved;
         try {
-          saved = await (cache ?? ChapterCacheStore.instance).savedCatalogue(
-            item.id,
-          );
+          saved = await store.savedCatalogue(item.id);
         } catch (_) {
           reason = '$reason，离线目录读取失败';
+        }
+        final chapters = saved?.chapters ?? const <Chapter>[];
+        Set<String>? cached;
+        int? currentIndex;
+        if (chapters.isNotEmpty) {
+          try {
+            final ids = await store.cachedChapterIds(item.id);
+            cached = {
+              for (final c in chapters)
+                if (ids.contains(c.itemId)) c.itemId,
+            };
+          } catch (error) {
+            debugPrint('无法读取离线缓存状态：$error');
+          }
+          try {
+            final resume = await ReaderHistory(
+              LibraryStore.instance,
+            ).bookResume(item.id, chapters);
+            currentIndex = resume?.index;
+          } catch (error) {
+            debugPrint('无法读取离线进度：$error');
+          }
         }
         if (!context.mounted || ModalRoute.isCurrentOf(context) == false) {
           return;
@@ -409,7 +430,9 @@ class LegadoReaderBridge {
             builder: (_) => LegadoOfflineDetailPage(
               item: item,
               book: remembered,
-              chapters: saved?.chapters ?? const [],
+              chapters: chapters,
+              cached: cached,
+              currentIndex: currentIndex,
               reason: reason,
             ),
           ),

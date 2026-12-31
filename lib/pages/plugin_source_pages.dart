@@ -35,20 +35,23 @@ bool get usingDefaultBookSource =>
     PluginManager.instance.activePlugin == null;
 
 /// Keep the desktop shortcuts and home toolbar on the same book source.
-void openSourceDiscovery(BuildContext context, {required bool rankings}) {
+void openSourceDiscovery(
+  BuildContext context, {
+  required bool rankings,
+  LegadoExploreLoader? legadoExploreLoader,
+}) {
   final legado = LegadoSourceStore.instance.activeSource;
   final plugin = PluginManager.instance.activePlugin;
   Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) {
         if (legado != null) {
-          return Scaffold(
-            appBar: AppBar(
-              title: Text(
-                "${legado.bookSourceName} · ${rankings ? '榜单' : '分类'}",
-              ),
-            ),
-            body: LegadoSourceHomeBody(source: legado),
+          return LegadoSourceDiscoveryPage(
+            source: legado,
+            view: rankings
+                ? LegadoDiscoveryView.rankings
+                : LegadoDiscoveryView.categories,
+            exploreLoader: legadoExploreLoader,
           );
         }
         if (plugin != null) {
@@ -1714,18 +1717,18 @@ class PluginDramaTabPage extends StatelessWidget {
       builder: (context, _) {
         final legado = LegadoSourceStore.instance.activeSource;
         final plugin = PluginManager.instance.activePlugin;
-        if (legado == null && plugin == null) return const DramaPage();
+        // Legado sources contain text books. The short-drama tab keeps its
+        // own built-in video feed while a novel source is active.
+        if (legado != null || plugin == null) return const DramaPage();
         return Scaffold(
           backgroundColor: HomePalette.of(context).canvas,
           body: SafeArea(
             bottom: false,
-            child: legado != null
-                ? LegadoSourceHomeBody(source: legado)
-                : PluginSourceHomeBody(
-                    plugin: plugin!,
-                    initialChannelId: 'drama',
-                    showChannelStrip: false,
-                  ),
+            child: PluginSourceHomeBody(
+              plugin: plugin,
+              initialChannelId: 'drama',
+              showChannelStrip: false,
+            ),
           ),
         );
       },

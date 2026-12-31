@@ -78,6 +78,7 @@ class HomePage extends ConsumerStatefulWidget {
     this.readerStore,
     this.scrollController,
     this.cueLoader,
+    this.legadoExploreLoader,
     this.shellIndex = 0,
   });
 
@@ -87,6 +88,10 @@ class HomePage extends ConsumerStatefulWidget {
   /// Classic search suggestions. Null keeps tests and standalone pages offline.
   /// The application shell supplies ApiClient.searchCue.
   final Future<SearchCue> Function()? cueLoader;
+
+  /// Keeps the source homepage and its discovery routes on the same loader.
+  /// Null uses the installed source's normal service.
+  final LegadoExploreLoader? legadoExploreLoader;
 
   final ChapterCache? cacheStore;
   final ReaderStore? readerStore;
@@ -654,7 +659,11 @@ class _HomePageState extends ConsumerState<HomePage> {
                         final activeLegado =
                             LegadoSourceStore.instance.activeSource;
                         if (activeLegado != null) {
-                          return LegadoSourceHomeBody(source: activeLegado);
+                          return LegadoSourceHomeBody(
+                            source: activeLegado,
+                            hasHomeToolbar: true,
+                            exploreLoader: widget.legadoExploreLoader,
+                          );
                         }
                         final effectivePlugin =
                             PluginManager.instance.activePlugin;
@@ -1257,8 +1266,16 @@ class _HomePageState extends ConsumerState<HomePage> {
     unawaited(openBookSourceSearch(context));
   }
 
-  void _openCategory() => openSourceDiscovery(context, rankings: false);
-  void _openRanks() => openSourceDiscovery(context, rankings: true);
+  void _openCategory() => openSourceDiscovery(
+    context,
+    rankings: false,
+    legadoExploreLoader: widget.legadoExploreLoader,
+  );
+  void _openRanks() => openSourceDiscovery(
+    context,
+    rankings: true,
+    legadoExploreLoader: widget.legadoExploreLoader,
+  );
 
   /// Reloads the homepage rank preview for one board.
   ///

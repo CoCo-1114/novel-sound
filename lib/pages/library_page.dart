@@ -85,6 +85,8 @@ import '../widgets/bookshelf_card.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_sheet.dart';
+import '../widgets/shelf/shelf_cover_image.dart';
 import '../widgets/root_back_coordinator.dart';
 import '../widgets/shelf/book_collection_tiles.dart';
 import '../widgets/shelf/shelf_book_edit_sheet.dart';

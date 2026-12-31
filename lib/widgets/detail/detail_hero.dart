@@ -28,6 +28,10 @@ class DetailHero extends StatelessWidget {
   final MediaItem item;
   final BookDetail? detail;
 
+  /// Editions with editable artwork can keep their own cover and controls.
+  final Widget? customCover;
+  final List<Widget> extraRows;
+
   /// Opens the author's home. Only called when the payload carried an id.
   final VoidCallback? onOpenAuthor;
 
@@ -58,6 +62,8 @@ class DetailHero extends StatelessWidget {
     this.collapseController,
     super.key,
     required this.item,
+    this.customCover,
+    this.extraRows = const [],
     this.detail,
     this.onOpenAuthor,
     this.lastChapterTitle,
@@ -78,9 +84,13 @@ class DetailHero extends StatelessWidget {
     final stacked = MediaQuery.textScalerOf(context).scale(16) > 26;
     final centered = desktop && !compactDesktop && !horizontalDesktop;
     final tags = detail?.tags ?? const <String>[];
-    final rows = expressiveBook
-        ? _bookRows(palette)
-        : _rows(palette, centered: centered, includeTags: !tagsBelowCover);
+    final rows = [
+      if (expressiveBook)
+        ..._bookRows(palette)
+      else
+        ..._rows(palette, centered: centered, includeTags: !tagsBelowCover),
+      ...extraRows,
+    ];
     // #477：书名与作者支持长按复制（具体交互与中文选区的取舍见 CopyableText）。
     final info = Column(
       crossAxisAlignment: centered
@@ -112,13 +122,15 @@ class DetailHero extends StatelessWidget {
         ],
       ],
     );
-    final tile = DetailCoverTile(
-      expressiveBook: expressiveBook,
-      item: item,
-      desktop: desktop,
-      compact: compactDesktop,
-      horizontalDesktop: horizontalDesktop,
-    );
+    final tile =
+        customCover ??
+        DetailCoverTile(
+          expressiveBook: expressiveBook,
+          item: item,
+          desktop: desktop,
+          compact: compactDesktop,
+          horizontalDesktop: horizontalDesktop,
+        );
 
     final image = coverTag == null ? tile : Hero(tag: coverTag!, child: tile);
     final controller = collapseController;
@@ -248,6 +260,7 @@ class DetailHero extends StatelessWidget {
             centered: false,
           ),
         ],
+        for (final row in extraRows) ...[const SizedBox(height: 7), row],
         if (rank.isNotEmpty) ...[
           const SizedBox(height: 8),
           _RankPill(palette: palette, label: rank, card: true),
@@ -265,7 +278,7 @@ class DetailHero extends StatelessWidget {
       ],
     );
 
-    final cover = DetailCoverTile(item: item);
+    final cover = customCover ?? DetailCoverTile(item: item);
     final header = stacked
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.start,

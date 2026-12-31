@@ -596,14 +596,26 @@ void main() {
       )).map((item) => item.sourceName).toList();
     }
 
+    Future<ListTile> candidate(int index, {double scroll = 120}) async {
+      final tile = find.byKey(ValueKey('switch-${_book(index).scopedBookId}'));
+      await tester.scrollUntilVisible(
+        tile,
+        scroll,
+        scrollable: find.descendant(
+          of: find.byKey(const ValueKey('legado-switch-candidates')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return tester.widget<ListTile>(tile);
+    }
+
     expect(await refresh(), ['书源a', '书源b']);
+    expect((await candidate(3)).onTap, isNotNull);
     expect(find.text('作者未核实，请确认章节'), findsOneWidget);
+    expect((await candidate(2, scroll: -120)).onTap, isNull);
     expect(find.text('作者不一致，无法换源'), findsOneWidget);
-    ListTile candidate(int index) => tester.widget<ListTile>(
-      find.byKey(ValueKey('switch-${_book(index).scopedBookId}')),
-    );
-    expect(candidate(2).onTap, isNull);
-    expect(candidate(3).onTap, isNotNull);
+    await candidate(1, scroll: -120);
     expect(find.text('书源b'), findsOneWidget);
     expect(await refresh(), ['书源a', '书源b', '书源c']);
     expect(find.textContaining('1 个来源未响应'), findsOneWidget);

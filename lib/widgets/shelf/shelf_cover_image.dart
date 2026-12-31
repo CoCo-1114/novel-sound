@@ -352,8 +352,9 @@ class ShelfCoverImage extends StatelessWidget {
     BookCoverPreferences settings,
     MediaItem item,
     String source,
-    int decode,
-  ) {
+    int decode, {
+    bool cacheOnly = false,
+  }) {
     if (!isRemoteCover(source)) return null;
     final script = LegadoLocalScript.forBook(
       item.id,
@@ -363,7 +364,7 @@ class ShelfCoverImage extends StatelessWidget {
       script,
       width: decode,
       height: shelfCoverHeifMaxHeight(decode),
-      cachedCover: settings.offlineOnly
+      cachedCover: cacheOnly || settings.offlineOnly
           ? settings.lookupCached ?? _cachedCoverPath
           : null,
     );
@@ -401,6 +402,7 @@ class ShelfCoverImage extends StatelessWidget {
     this.fit = BoxFit.cover,
     this.alignment = Alignment.center,
     this.editingCover = false,
+    this.cacheOnly = false,
     this.radius = 0,
     this.decodeWidth,
     @visibleForTesting this.useHeifBridge,
@@ -415,6 +417,9 @@ class ShelfCoverImage extends StatelessWidget {
 
   /// The editor owns its draft, including a deliberate clear.
   final bool editingCover;
+
+  /// Never fetch or refresh remote artwork, including edited and scripted covers.
+  final bool cacheOnly;
   final double radius;
   final int? decodeWidth;
   @visibleForTesting
@@ -468,7 +473,7 @@ class ShelfCoverImage extends StatelessWidget {
       final Widget art;
       final decoded = edited
           ? null
-          : _decodedCover(settings, item, value, decode);
+          : _decodedCover(settings, item, value, decode, cacheOnly: cacheOnly);
       if (value.isEmpty) {
         return placeholder;
       } else if (decoded != null) {
@@ -482,8 +487,7 @@ class ShelfCoverImage extends StatelessWidget {
           errorBuilder: (_, _, _) => onMissing(),
         );
       } else if (isRemoteCover(value) &&
-          options.wifiOnly &&
-          settings.offlineOnly) {
+          (cacheOnly || (options.wifiOnly && settings.offlineOnly))) {
         art = _OfflineCover(
           key: ValueKey(value),
           url: value,

@@ -763,12 +763,81 @@ void main() {
         cache.catalogs[ok.id]!.chapters.last.itemId,
       });
       expect(WholeBookDownload.taskForBook(ok.id)!.value.isCompleted, isTrue);
-      await tester.tap(find.byType(CloseButton));
+      await tester.tap(find.byTooltip('关闭查更结果'));
       await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('legado-update-report')));
       await pumpReaderAndSettle(tester);
       expect(find.text('新增 1 章已加入下载管理'), findsOneWidget);
       expect(find.text('缓存新增 1 章'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('查更状态筛选区分新增、失败、无变化与首次记录，切换不发请求', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await store.upsertAll([_source]);
+      final books = [
+        _book(_source, 'updated').copyWith(lastChapter: 'A'),
+        _book(_source, 'failed'),
+        _book(_source, 'unchanged').copyWith(lastChapter: 'B'),
+        _book(_source, 'initial'),
+      ];
+      for (final book in books) {
+        await LegadoReaderBridge.rememberBook(_source, book);
+        await tester.runAsync(
+          () => ShelfStore.instance.add(
+            LegadoReaderBridge.toShelfMediaItem(_source, book),
+          ),
+        );
+      }
+      final requests = <String>[];
+      final engine = _engine((request) async {
+        requests.add(request.url.path);
+        return request.url.path == '/toc/failed'
+            ? http.Response('Unavailable', 503)
+            : _directory();
+      });
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: cache,
+            connectivity: () async => (online: true, metered: false),
+            legadoUpdates: LegadoUpdates(service: engine),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      final completion = tester
+          .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
+          .show();
+      await pumpReaderAndSettle(tester);
+      await completion;
+      await tester.tap(find.byKey(const ValueKey('legado-update-report')));
+      await pumpReaderAndSettle(tester);
+      final expectedCalls = List<String>.of(requests);
+      for (final (filter, book) in [
+        ('updated', books[0]),
+        ('failed', books[1]),
+        ('unchanged', books[2]),
+        ('initial', books[3]),
+      ]) {
+        final chip = find.byKey(ValueKey('legado-update-filter-$filter'));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await pumpReaderAndSettle(tester);
+        expect(
+          find.byKey(ValueKey('legado-update-row-${book.scopedBookId}')),
+          findsOneWidget,
+        );
+        for (final other in books.where((other) => other != book)) {
+          expect(
+            find.byKey(ValueKey('legado-update-row-${other.scopedBookId}')),
+            findsNothing,
+          );
+        }
+      }
+      expect(requests, expectedCalls);
+      expect(find.text('已记录当前目录，下次查更可比较新增章节'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -863,7 +932,7 @@ void main() {
       await pumpReaderAndSettle(tester);
       expect(find.text('最新章节 · B'), findsOneWidget);
       expect(find.textContaining('已记录当前目录'), findsOneWidget);
-      await tester.tap(find.byType(CloseButton));
+      await tester.tap(find.byTooltip('关闭查更结果'));
       await pumpReaderAndSettle(tester);
       expect(
         find.byKey(const ValueKey('legado-update-report')),

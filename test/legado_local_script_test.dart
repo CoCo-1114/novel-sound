@@ -746,6 +746,11 @@ void main() {
     await tester.tap(find.text('离线'));
     await tester.pumpAndSettle();
     final option = find.byKey(const Key('legado-cache-include-illustrations'));
+    expect(option, findsNothing);
+    final options = find.byKey(const ValueKey('legado-cache-options-toggle'));
+    await tester.ensureVisible(options);
+    await tester.tap(options);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(option);
     expect(tester.widget<SwitchListTile>(option).value, isFalse);
     await tester.tap(option);

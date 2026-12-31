@@ -153,23 +153,26 @@ extension _LibraryLegadoUpdates on _LibraryPageStateBase {
     if (_legadoReport.running || _legadoReport.results.isEmpty) return;
     _legadoReport.prune();
     if (_legadoReport.results.isEmpty) return;
-    final switchItem = await showModalBottomSheet<MediaItem>(
+    final switchItem = await showHomeSheet<MediaItem>(
       context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (sheet) => _LegadoUpdateSheet(
-        report: _legadoReport,
-        retry: () => _refreshLegado(_legadoReport.failures, retrySheet: sheet),
-        cacheAdded: (result) =>
-            (widget.legadoUpdates ?? const LegadoUpdates()).cacheAdded(
-              result,
-              cache: widget.cacheStore ?? ChapterCacheStore.instance,
-              isCurrent: () =>
-                  mounted &&
-                  sheet.mounted &&
-                  ModalRoute.isCurrentOf(sheet) == true &&
-                  ShelfStore.instance.containsItem(result.item),
-            ),
+      title: '书源查更',
+      closeTooltip: '关闭查更结果',
+      body: Builder(
+        builder: (sheet) => _LegadoUpdateSheet(
+          report: _legadoReport,
+          retry: () =>
+              _refreshLegado(_legadoReport.failures, retrySheet: sheet),
+          cacheAdded: (result) =>
+              (widget.legadoUpdates ?? const LegadoUpdates()).cacheAdded(
+                result,
+                cache: widget.cacheStore ?? ChapterCacheStore.instance,
+                isCurrent: () =>
+                    mounted &&
+                    sheet.mounted &&
+                    ModalRoute.isCurrentOf(sheet) == true &&
+                    ShelfStore.instance.containsItem(result.item),
+              ),
+        ),
       ),
     );
     if (mounted &&
@@ -189,12 +192,17 @@ extension _LibraryLegadoUpdates on _LibraryPageStateBase {
       if (!report.running && report.results.isEmpty) {
         return const SizedBox.shrink();
       }
-      final colors = Theme.of(context).colorScheme;
+      final palette = HomePalette.of(context);
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
         child: Material(
-          color: colors.secondaryContainer,
-          borderRadius: BorderRadius.circular(16),
+          color: palette.soft,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(
+              HomePalette.panelRadiusOf(context),
+            ),
+            side: BorderSide(color: palette.line),
+          ),
           clipBehavior: Clip.antiAlias,
           child: Row(
             children: [
@@ -211,6 +219,7 @@ extension _LibraryLegadoUpdates on _LibraryPageStateBase {
                             dimension: 18,
                             child: CircularProgressIndicator(
                               value: report.checked / report.total,
+                              color: palette.accentFill,
                               strokeWidth: 2,
                             ),
                           )
@@ -218,7 +227,7 @@ extension _LibraryLegadoUpdates on _LibraryPageStateBase {
                           Icon(
                             Icons.menu_book_rounded,
                             size: 18,
-                            color: colors.onSecondaryContainer,
+                            color: palette.accentText,
                           ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -230,14 +239,11 @@ extension _LibraryLegadoUpdates on _LibraryPageStateBase {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.labelLarge
-                                ?.copyWith(color: colors.onSecondaryContainer),
+                                ?.copyWith(color: palette.ink),
                           ),
                         ),
                         if (!report.running)
-                          Icon(
-                            Icons.chevron_right,
-                            color: colors.onSecondaryContainer,
-                          ),
+                          Icon(Icons.chevron_right, color: palette.muted),
                       ],
                     ),
                   ),
@@ -247,7 +253,7 @@ extension _LibraryLegadoUpdates on _LibraryPageStateBase {
                 IconButton(
                   tooltip: '收起查更结果',
                   icon: const Icon(Icons.close, size: 18),
-                  color: colors.onSecondaryContainer,
+                  color: palette.muted,
                   onPressed: report.dismiss,
                 ),
             ],
@@ -256,6 +262,34 @@ extension _LibraryLegadoUpdates on _LibraryPageStateBase {
       );
     },
   );
+}
+
+enum _LegadoReportFilter {
+  all('全部'),
+  updated('有更新'),
+  failed('失败'),
+  unchanged('无变化'),
+  initial('首次记录');
+
+  const _LegadoReportFilter(this.label);
+  final String label;
+
+  bool matches(LegadoUpdateResult row) => switch (this) {
+    all => true,
+    updated =>
+      row.error == null && (row.added.isNotEmpty || row.notice != null),
+    failed => row.error != null,
+    unchanged =>
+      row.error == null &&
+          row.added.isEmpty &&
+          row.notice == null &&
+          !row.baselineMissing,
+    initial =>
+      row.error == null &&
+          row.added.isEmpty &&
+          row.notice == null &&
+          row.baselineMissing,
+  };
 }
 
 class _LegadoUpdateSheet extends StatefulWidget {
@@ -277,6 +311,7 @@ class _LegadoUpdateSheetState extends State<_LegadoUpdateSheet> {
   Set<String> get _queued => widget.report.queued;
   final _errors = <String, String>{};
   String? _starting;
+  _LegadoReportFilter _filter = _LegadoReportFilter.all;
 
   Future<void> _start(List<LegadoUpdateResult> rows) async {
     if (_starting != null || widget.report.running) return;
@@ -306,76 +341,103 @@ class _LegadoUpdateSheetState extends State<_LegadoUpdateSheet> {
     builder: (context, _) {
       final report = widget.report;
       final rows = report.results.values.toList();
+      final visible = rows.where(_filter.matches).toList();
+      final palette = HomePalette.of(context);
       final ready = [
         for (final row in rows)
           if (row.canCacheAdded && !_queued.contains(row.item.id)) row,
       ];
-      return SafeArea(
-        top: false,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * .8,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+      return ListView.builder(
+        key: const ValueKey('legado-update-results'),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+        shrinkWrap: true,
+        itemCount: visible.isEmpty ? 2 : visible.length + 1,
+        itemBuilder: (context, i) {
+          if (i != 0) {
+            if (visible.isEmpty) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 32),
+                child: Text(
+                  report.running ? '正在检查书籍…' : '没有符合筛选条件的书籍',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: palette.muted),
+                ),
+              );
+            }
+            return _row(context, visible[i - 1]);
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 8, 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '书源查更',
-                        style: Theme.of(context).textTheme.titleLarge,
+              Semantics(
+                liveRegion: report.running,
+                child: Text(
+                  report.summary,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(color: palette.muted),
+                ),
+              ),
+              if (report.running) ...[
+                const SizedBox(height: 10),
+                LinearProgressIndicator(
+                  value: report.total == 0
+                      ? null
+                      : report.checked / report.total,
+                  color: palette.accentFill,
+                  backgroundColor: palette.soft,
+                ),
+              ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final filter in _LegadoReportFilter.values)
+                    if (filter != _LegadoReportFilter.initial ||
+                        filter == _filter ||
+                        rows.any(filter.matches))
+                      ChoiceChip(
+                        key: ValueKey('legado-update-filter-${filter.name}'),
+                        label: Text(
+                          '${filter.label} ${rows.where(filter.matches).length}',
+                        ),
+                        selected: _filter == filter,
+                        onSelected: (_) => setState(() => _filter = filter),
                       ),
-                    ),
-                    const CloseButton(),
+                ],
+              ),
+              if (!report.running) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (report.failures.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: _starting == null ? widget.retry : null,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('仅重试失败'),
+                      ),
+                    if (ready.length > 1)
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: palette.accentFill,
+                          foregroundColor: palette.onAccent,
+                        ),
+                        onPressed: _starting == null
+                            ? () => _start(ready)
+                            : null,
+                        icon: const Icon(Icons.download_outlined),
+                        label: const Text('缓存全部新增'),
+                      ),
                   ],
                 ),
-              ),
-              if (report.running)
-                LinearProgressIndicator(value: report.checked / report.total),
-              Flexible(
-                child: ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                  shrinkWrap: true,
-                  itemCount: rows.length + 1,
-                  itemBuilder: (context, i) {
-                    if (i != 0) return _row(context, rows[i - 1]);
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(report.summary),
-                        if (!report.running)
-                          Wrap(
-                            spacing: 8,
-                            children: [
-                              if (report.failures.isNotEmpty)
-                                FilledButton.tonalIcon(
-                                  onPressed: _starting == null
-                                      ? widget.retry
-                                      : null,
-                                  icon: const Icon(Icons.refresh),
-                                  label: const Text('仅重试失败'),
-                                ),
-                              if (ready.length > 1)
-                                FilledButton.icon(
-                                  onPressed: _starting == null
-                                      ? () => _start(ready)
-                                      : null,
-                                  icon: const Icon(Icons.download_outlined),
-                                  label: const Text('缓存全部新增'),
-                                ),
-                            ],
-                          ),
-                      ],
-                    );
-                  },
-                ),
-              ),
+              ],
+              const SizedBox(height: 12),
             ],
-          ),
-        ),
+          );
+        },
       );
     },
   );
@@ -383,49 +445,109 @@ class _LegadoUpdateSheetState extends State<_LegadoUpdateSheet> {
   Widget _row(BuildContext context, LegadoUpdateResult row) {
     final item = row.item;
     final theme = Theme.of(context);
+    final palette = HomePalette.of(context);
     final enabled = !widget.report.running && _starting == null;
     final queued = _queued.contains(item.id);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Divider(height: 24),
-        Text(item.title, style: theme.textTheme.titleMedium),
-        if (item.badge.isNotEmpty)
-          Text(item.badge, style: theme.textTheme.bodySmall),
-        const SizedBox(height: 4),
-        if (row.error case final error?)
-          Text(error, style: TextStyle(color: theme.colorScheme.error))
-        else ...[
-          Text('最新章节 · ${row.latest}'),
-          if (row.latestTag.isNotEmpty) Text(row.latestTag),
-          if (row.notice case final notice?)
-            Text(notice)
-          else if (row.added.isEmpty)
-            Text(row.baselineMissing ? '已记录当前目录，下次查更可比较新增章节' : '暂无新增'),
-          if (!row.canCacheAdded && row.added.isNotEmpty)
-            Text('已确认新增 ${row.added.length} 章'),
-        ],
-        if (_errors[item.id] case final message?)
-          Text(message, style: TextStyle(color: theme.colorScheme.error)),
-        if (row.canSwitch)
-          TextButton.icon(
-            onPressed: enabled ? () => Navigator.pop(context, item) : null,
-            icon: const Icon(Icons.swap_horiz),
-            label: const Text('换源'),
-          )
-        else if (row.canCacheAdded)
-          TextButton.icon(
-            onPressed: enabled && !queued ? () => _start([row]) : null,
-            icon: Icon(queued ? Icons.check : Icons.download_outlined),
-            label: Text(
-              queued
-                  ? '新增 ${row.added.length} 章已加入下载管理'
-                  : _starting == item.id
-                  ? '正在加入缓存'
-                  : '缓存新增 ${row.added.length} 章',
+    return Card.filled(
+      key: ValueKey('legado-update-row-${item.id}'),
+      margin: const EdgeInsets.only(bottom: 10),
+      color: palette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(HomePalette.panelRadiusOf(context)),
+        side: BorderSide(color: palette.line),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ExcludeSemantics(
+                  child: ShelfCoverImage(
+                    item: item,
+                    width: 36,
+                    height: 50,
+                    radius: 5,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.title,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: palette.ink,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (item.badge.isNotEmpty)
+                        Text(
+                          item.badge,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: palette.muted,
+                          ),
+                        ),
+                      Text(
+                        row.error != null
+                            ? '检查失败'
+                            : row.notice != null
+                            ? '目录变动'
+                            : row.added.isNotEmpty
+                            ? '新增 ${row.added.length} 章'
+                            : row.baselineMissing
+                            ? '首次记录'
+                            : '暂无新增',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: row.error != null
+                              ? theme.colorScheme.error
+                              : palette.accentText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-          ),
-      ],
+            const SizedBox(height: 10),
+            if (row.error case final error?)
+              Text(error, style: TextStyle(color: theme.colorScheme.error))
+            else ...[
+              Text('最新章节 · ${row.latest}'),
+              if (row.latestTag.isNotEmpty) Text(row.latestTag),
+              if (row.notice case final notice?)
+                Text(notice)
+              else if (row.baselineMissing)
+                const Text('已记录当前目录，下次查更可比较新增章节'),
+              if (!row.canCacheAdded && row.added.isNotEmpty)
+                Text('已确认新增 ${row.added.length} 章'),
+            ],
+            if (_errors[item.id] case final message?)
+              Text(message, style: TextStyle(color: theme.colorScheme.error)),
+            if (row.canSwitch)
+              TextButton.icon(
+                onPressed: enabled ? () => Navigator.pop(context, item) : null,
+                icon: const Icon(Icons.swap_horiz),
+                label: const Text('换源'),
+              )
+            else if (row.canCacheAdded)
+              TextButton.icon(
+                onPressed: enabled && !queued ? () => _start([row]) : null,
+                icon: Icon(queued ? Icons.check : Icons.download_outlined),
+                label: Text(
+                  queued
+                      ? '新增 ${row.added.length} 章已加入下载管理'
+                      : _starting == item.id
+                      ? '正在加入缓存'
+                      : '缓存新增 ${row.added.length} 章',
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

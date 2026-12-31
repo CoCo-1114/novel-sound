@@ -258,6 +258,7 @@ class _CoverArtwork extends CustomPainter {
 /// 简介不进网格：网格负责扫，主视觉负责读。
 class HomeMediaCard extends StatelessWidget {
   final Object? coverTag;
+  final Widget? coverBadge;
   final MediaItem item;
   final VoidCallback onTap;
 
@@ -286,6 +287,7 @@ class HomeMediaCard extends StatelessWidget {
     this.coverWidth,
     this.showLength = false,
     this.coverTag,
+    this.coverBadge,
     this.radius = 12,
     this.titleSize = 15,
     this.titleQuery = "",
@@ -339,6 +341,12 @@ class HomeMediaCard extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     cover(width),
+                    if (coverBadge != null)
+                      PositionedDirectional(
+                        end: 6,
+                        bottom: 6,
+                        child: IgnorePointer(child: coverBadge!),
+                      ),
                     // 只有带配色的角标才是促销标签；没有颜色的 tag 是
                     // 搜索结果里的分类文字，不在封面上重复。
                     if (item.tag case final MediaTag tag when tag.hasColors)

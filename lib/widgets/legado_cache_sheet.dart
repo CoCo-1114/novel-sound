@@ -8,6 +8,7 @@ import '../models/media_item.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
 import '../services/legado_book_service.dart';
+import '../services/legado_chapter_number.dart';
 import '../services/legado_cache_batch.dart';
 import '../services/legado_cache_foreground.dart';
 import '../services/legado_cache_queue.dart';
@@ -16,6 +17,7 @@ import '../services/legado_reader_catalogue.dart';
 import '../services/legado_source_store.dart';
 import '../services/legado_webview_client.dart';
 import '../services/reader_chapter_order.dart';
+import 'home/home_design.dart';
 import 'home/home_sheet.dart';
 import 'missing_text_chapters.dart';
 
@@ -181,6 +183,8 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
   Timer? _refreshTimer;
   bool _clearing = false;
   bool _includeIllustrations = false;
+  bool _customRange = false;
+  bool _downloadOptions = false;
   String? _notice;
   bool _readFailed = false;
   int _request = 0;
@@ -194,6 +198,19 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
   bool get _enabled => LegadoReaderCatalogue.isEnabled(widget.source);
 
   ChapterDownloadState? _lastState;
+
+  String get _currentChapterLabel {
+    final number = widget.start + 1;
+    final title = widget.ordered[widget.start].title.trim();
+    // The reader-order ordinal remains authoritative. Remove a matching
+    // printed prefix only from this label, preserving the source chapter.
+    final prefix = RegExp(r'^第[^章\r\n]+章').firstMatch(title);
+    final suffix =
+        prefix != null && LegadoChapterNumber.convert(prefix[0]!) == '第$number章'
+        ? title.substring(prefix.end).replaceFirst(RegExp(r'^[\s:：、.．-]+'), '')
+        : title;
+    return '当前第 $number 章${suffix.isEmpty ? '' : ' · $suffix'}';
+  }
 
   @override
   void initState() {
@@ -391,16 +408,30 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
         ? '${task.paused ? '已暂停' : '本次已保存'} ${task.completed} / ${task.total} 章'
         : '已缓存 ${cached ?? '…'} / $total 章';
     final theme = Theme.of(context);
+    final palette = HomePalette.of(context);
     return Material(
-      color: theme.colorScheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
+      color: palette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(HomePalette.panelRadiusOf(context)),
+        side: BorderSide(color: palette.line),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(widget.book.title, style: theme.textTheme.titleMedium),
+            Text(
+              widget.book.title,
+              style: theme.textTheme.titleMedium?.copyWith(color: palette.ink),
+            ),
+            if (widget.source.bookSourceName.isNotEmpty)
+              Text(
+                widget.source.bookSourceName,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: palette.muted,
+                ),
+              ),
             const SizedBox(height: 6),
             if (_readFailed && task == null)
               TextButton(
@@ -417,7 +448,7 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
                     Text(
                       percentage,
                       style: theme.textTheme.labelLarge?.copyWith(
-                        color: theme.colorScheme.primary,
+                        color: palette.accentText,
                       ),
                     ),
                 ],
@@ -426,6 +457,8 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
                 const SizedBox(height: 8),
                 LinearProgressIndicator(
                   value: fraction,
+                  color: palette.accentFill,
+                  backgroundColor: palette.soft,
                   semanticsLabel: label,
                   semanticsValue: percentage,
                   minHeight: 6,
@@ -470,6 +503,7 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
     final total = widget.ordered.length;
     final remaining = total - widget.start - 1;
     final state = _state;
@@ -541,22 +575,26 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
         if (ready && canStart) ...[
           const SizedBox(height: 14),
           Text(
-            '当前第 ${widget.start + 1} 章 · ${widget.ordered[widget.start].title}',
+            _currentChapterLabel,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: palette.muted),
           ),
-          if (_store != null)
-            SwitchListTile(
-              key: const ValueKey('legado-cache-include-illustrations'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('同时下载插图'),
-              subtitle: const Text('仅下载所选章节中的图片，会额外消耗流量和存储空间'),
-              value: _includeIllustrations,
-              onChanged: (value) =>
-                  setState(() => _includeIllustrations = value),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            key: const ValueKey('legado-cache-current'),
+            style: FilledButton.styleFrom(
+              backgroundColor: palette.accentFill,
+              foregroundColor: palette.onAccent,
             ),
-          const SizedBox(height: 8),
+            onPressed: () => _start(widget.start, total - 1),
+            icon: const Icon(Icons.download_outlined),
+            label: const Text('从当前章到末章'),
+          ),
+          const SizedBox(height: 6),
           Wrap(
             spacing: 8,
-            runSpacing: 8,
+            runSpacing: 6,
             children: [
               if (widget.fromReader && remaining > 0)
                 for (final count in {
@@ -569,37 +607,78 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
                     child: Text('后续 $count 章'),
                   ),
               OutlinedButton(
-                onPressed: () => _start(widget.start, total - 1),
-                child: const Text('从当前章到末章'),
-              ),
-              OutlinedButton(
                 onPressed: () => _start(0, total - 1),
                 child: const Text('缓存全本'),
               ),
             ],
           ),
-          const SizedBox(height: 18),
-          _rangeFields(),
-          const SizedBox(height: 8),
-          if (!valid)
-            Text('请输入 1 到 $total 之间的章号，结束章不能小于起始章。')
-          else ...[
+          if (reuse != null) ...[
+            const SizedBox(height: 8),
             Text(
-              '${widget.ordered[first - 1].title} 至 ${widget.ordered[last - 1].title}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+              '已选 ${last - first + 1} 章 · 可复用 $reuse 章 · 待下载 ${last - first + 1 - reuse} 章',
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: palette.muted),
             ),
-            if (reuse != null)
-              Text(
-                '已选 ${last - first + 1} 章 · 可复用 $reuse 章 · 待下载 ${last - first + 1 - reuse} 章',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
           ],
           const SizedBox(height: 8),
-          FilledButton(
-            onPressed: valid ? () => _start(first - 1, last - 1) : null,
-            child: const Text('缓存所选范围'),
+          ListTile(
+            key: const ValueKey('legado-cache-custom-toggle'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.format_list_numbered),
+            title: const Text('自定义范围'),
+            trailing: Icon(
+              _customRange ? Icons.expand_less : Icons.expand_more,
+            ),
+            onTap: () => setState(() => _customRange = !_customRange),
           ),
+          if (_customRange) ...[
+            _rangeFields(),
+            const SizedBox(height: 8),
+            if (!valid)
+              Text(
+                '请输入 1 到 $total 之间的章号，结束章不能小于起始章。',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              )
+            else
+              Text(
+                '${widget.ordered[first - 1].title} 至 ${widget.ordered[last - 1].title}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            const SizedBox(height: 8),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: palette.accentFill,
+                foregroundColor: palette.onAccent,
+              ),
+              onPressed: valid ? () => _start(first - 1, last - 1) : null,
+              child: const Text('缓存所选范围'),
+            ),
+          ],
+          if (_store != null) ...[
+            ListTile(
+              key: const ValueKey('legado-cache-options-toggle'),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.tune),
+              title: const Text('下载选项'),
+              subtitle: Text(_includeIllustrations ? '正文和插图' : '仅正文'),
+              trailing: Icon(
+                _downloadOptions ? Icons.expand_less : Icons.expand_more,
+              ),
+              onTap: () => setState(() => _downloadOptions = !_downloadOptions),
+            ),
+            if (_downloadOptions)
+              SwitchListTile(
+                key: const ValueKey('legado-cache-include-illustrations'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('同时下载插图'),
+                subtitle: const Text('仅下载所选章节中的图片，会额外消耗流量和存储空间'),
+                value: _includeIllustrations,
+                onChanged: (value) =>
+                    setState(() => _includeIllustrations = value),
+              ),
+          ],
         ],
         const SizedBox(height: 8),
         const Text('章号按阅读顺序计算，不含分卷标题。关闭面板后可在下载管理查看任务。'),

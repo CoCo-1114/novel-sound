@@ -9,8 +9,7 @@ Color detailAccentFill(HomePalette palette) =>
     palette.eink ? palette.ink : palette.accentFill;
 
 /// Text/icon colour that sits on [detailAccentFill].
-Color detailOnAccent(HomePalette palette) =>
-    palette.eink ? palette.surface : Colors.white;
+Color detailOnAccent(HomePalette palette) => palette.onAccent;
 
 /// Mockup star gold (`--m-star`), which e-ink replaces with ink.
 Color detailStarColor(HomePalette palette) =>

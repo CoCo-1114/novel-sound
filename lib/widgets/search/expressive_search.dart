@@ -3,6 +3,7 @@ import 'search_title_span.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../models/search_scope.dart';
 import '../../models/shuqi_book.dart';
 import '../expressive/expressive_motion.dart';
 import '../home/home_skeleton.dart';
@@ -90,7 +91,7 @@ class DetailedSearchResult extends StatelessWidget {
     final palette = HomePalette.of(context);
     final score = item.score;
     final meta = joinMetaSegments([
-      if (isShuqiItem(item)) '书旗',
+      if (isShuqiItem(item)) SearchScope.shuqiLabel,
       item.author,
       if (item.kind != 'book') kindLabels[item.kind] ?? item.kind,
       mediaLengthLabel(item),

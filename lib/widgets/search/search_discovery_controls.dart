@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_id.dart';
+import '../../models/search_scope.dart';
 
 /// History stays compact without hiding any entry permanently. Filtering a
 /// draft always shows every match, even when history was previously collapsed.
@@ -80,7 +81,12 @@ class SearchDraftActions extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (byId) action('查看番茄作品 · $id', Icons.open_in_new, () => onId(id)),
+          if (byId)
+            action(
+              '查看 ${SearchScope.fanqieLabel} 作品 · $id',
+              Icons.open_in_new,
+              () => onId(id),
+            ),
           ?suggestions,
           if (!byId && onAuthor != null)
             action('搜索作者「$query」', Icons.person_outline, onAuthor!),

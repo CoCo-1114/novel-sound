@@ -5,15 +5,19 @@ enum SearchScopeKind { fanqie, shuqi, all, selection }
 /// Search-only selection. It never changes the home page's active source.
 @immutable
 class SearchScope {
+  static const fanqieLabel = 'FQ';
+  static const shuqiLabel = 'SQ';
+  static const legacyNames = {'fanqie': '番茄', 'shuqi': '书旗'};
+
   const SearchScope.fanqie()
     : kind = SearchScopeKind.fanqie,
       ids = const {'fanqie'},
-      label = '番茄';
+      label = fanqieLabel;
 
   const SearchScope.shuqi()
     : kind = SearchScopeKind.shuqi,
       ids = const {'shuqi'},
-      label = '书旗';
+      label = shuqiLabel;
 
   const SearchScope.all()
     : kind = SearchScopeKind.all,
@@ -26,6 +30,13 @@ class SearchScope {
   final SearchScopeKind kind;
   final Set<String> ids;
   final String label;
+
+  // Old single-source selections may contain the original catalog name.
+  // Leave the stored label intact for named combinations.
+  String get displayLabel {
+    if (ids.length != 1 || legacyNames[ids.single] != label) return label;
+    return ids.single == 'fanqie' ? fanqieLabel : shuqiLabel;
+  }
 
   bool includes(String id) => kind == SearchScopeKind.all || ids.contains(id);
 
@@ -98,6 +109,7 @@ class SearchScopeSource {
     final text = query.trim().toLowerCase();
     return text.isEmpty ||
         name.toLowerCase().contains(text) ||
+        (SearchScope.legacyNames[id]?.contains(text) ?? false) ||
         domain.toLowerCase().contains(text) ||
         groups.any((group) => group.toLowerCase().contains(text));
   }

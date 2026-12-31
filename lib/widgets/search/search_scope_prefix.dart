@@ -23,9 +23,9 @@ class SearchScopePrefix extends StatelessWidget {
         MediaQuery.textScalerOf(context).scale(14) > 18;
     final label = scope.kind == SearchScopeKind.all && compact
         ? '聚合'
-        : scope.label;
+        : scope.displayLabel;
     return Semantics(
-      label: '当前搜索范围：${scope.label}，选择搜索范围',
+      label: '当前搜索范围：${scope.displayLabel}，选择搜索范围',
       button: true,
       onTap: onTap,
       excludeSemantics: true,

@@ -516,7 +516,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await switchSearchScope(tester, '书旗');
+    await switchSearchScope(tester, 'SQ');
     expect(shuqi, ['来源']);
     expect(find.text('书旗作品'), findsOneWidget);
     expect(fanqie, ['来源']);
@@ -532,7 +532,7 @@ void main() {
     expect(shuqi, ['来源']);
     expect(fanqie, ['来源']);
     expect(find.text('书旗作品'), findsOneWidget);
-    expect(find.text('书旗来源暂不提供评分'), findsOneWidget);
+    expect(find.text('SQ 来源暂不提供评分'), findsOneWidget);
   });
 }
 

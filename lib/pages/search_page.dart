@@ -321,11 +321,7 @@ class _SearchPageState extends State<SearchPage> {
       _scope.kind == SearchScopeKind.shuqi || _singleId == 'shuqi';
   bool get _external => !_fanqie && !_shuqiSource;
   bool get _showCategories => _fanqie && _query.isNotEmpty && !_refining;
-  String get _hint => _shuqiSource
-      ? '搜索书旗书名或作者'
-      : _fanqie
-      ? '搜索名称或作品 ID'
-      : '搜索书名或作者';
+  String get _hint => _fanqie ? '搜索名称或作品 ID' : '搜索书名或作者';
   GlobalKey _externalKey = GlobalKey();
   bool _requestedHot = false;
 
@@ -1792,7 +1788,12 @@ class _SearchPageState extends State<SearchPage> {
           padding: const EdgeInsets.symmetric(vertical: 36),
           child: Column(
             children: [
-              Text('在${_scope.label}中搜索书名或作者', textAlign: TextAlign.center),
+              Text(
+                _shuqiSource
+                    ? '在 ${_scope.displayLabel} 中搜索书名或作者'
+                    : '在${_scope.displayLabel}中搜索书名或作者',
+                textAlign: TextAlign.center,
+              ),
               if (_scope.kind != SearchScopeKind.all)
                 TextButton(onPressed: _searchAll, child: const Text('扩大到全部来源')),
             ],

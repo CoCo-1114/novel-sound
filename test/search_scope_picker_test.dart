@@ -7,8 +7,8 @@ import 'package:fqapp/services/search_scope_store.dart';
 import 'package:fqapp/widgets/search/search_scope_picker.dart';
 
 const _sources = [
-  SearchScopeSource(id: 'fanqie', name: '番茄', groups: ['内置']),
-  SearchScopeSource(id: 'shuqi', name: '书旗', groups: ['内置']),
+  SearchScopeSource(id: 'fanqie', name: 'FQ', groups: ['内置']),
+  SearchScopeSource(id: 'shuqi', name: 'SQ', groups: ['内置']),
   SearchScopeSource(
     id: 'legado:a',
     name: '甲书源',
@@ -66,6 +66,55 @@ void main() {
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('内置来源使用缩写，中文原名和小写缩写都能筛选到同一来源', (tester) async {
+    await open(tester);
+    for (final (id, name, code) in [
+      ('fanqie', '番茄', 'FQ'),
+      ('shuqi', '书旗', 'SQ'),
+    ]) {
+      expect(find.widgetWithText(ChoiceChip, code), findsOneWidget);
+      for (final query in [name, code.toLowerCase()]) {
+        await tester.enterText(
+          find.byKey(const Key('search-scope-query')),
+          query,
+        );
+        await tester.pumpAndSettle();
+        final row = find.byKey(ValueKey('search-scope-source:$id'));
+        expect(
+          find.descendant(of: row, matching: find.text(code)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: row, matching: find.text(name)),
+          findsNothing,
+        );
+      }
+    }
+  });
+
+  test('旧的单来源记录显示缩写，保留原 ID 和用户自定名称', () {
+    for (final (id, name, code) in [
+      ('fanqie', '番茄', 'FQ'),
+      ('shuqi', '书旗', 'SQ'),
+    ]) {
+      final source = SearchScope.fromJson({'kind': id, 'label': name});
+      expect(source.displayLabel, code);
+      expect(source.ids, {id});
+      final saved = SearchScope.fromJson({
+        'kind': 'selection',
+        'ids': [id],
+        'label': name,
+      });
+      expect(saved.displayLabel, code);
+      expect(saved.toJson()['label'], name);
+      expect(SearchScope.selection(ids: {id}, label: '常用').displayLabel, '常用');
+      expect(
+        SearchScope.selection(ids: {'legado:test'}, label: name).displayLabel,
+        name,
+      );
+    }
+  });
 
   testWidgets('快捷范围直接返回，不额外要求确认也不写入默认源', (tester) async {
     SearchScope? result;

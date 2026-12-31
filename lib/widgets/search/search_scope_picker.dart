@@ -91,13 +91,13 @@ class _SearchScopePickerState extends State<SearchScopePicker> {
         sources = [
           const SearchScopeSource(
             id: 'fanqie',
-            name: '番茄',
+            name: SearchScope.fanqieLabel,
             groups: ['内置来源'],
             description: '内置搜索',
           ),
           const SearchScopeSource(
             id: 'shuqi',
-            name: '书旗',
+            name: SearchScope.shuqiLabel,
             groups: ['内置来源'],
             description: '内置搜索',
           ),

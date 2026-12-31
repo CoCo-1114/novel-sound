@@ -96,7 +96,7 @@ void main() {
       'https://fanqienovel.com/page/123456?from=test',
     );
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('查看番茄作品 · 123456'));
+    await tester.tap(find.text('查看 FQ 作品 · 123456'));
     await tester.pumpAndSettle();
     expect(ids, ['123456']);
     expect(keywords, isEmpty);

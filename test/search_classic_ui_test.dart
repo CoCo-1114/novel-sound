@@ -310,7 +310,7 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    await switchSearchScope(t, '番茄');
+    await switchSearchScope(t, 'FQ');
     expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
     expect(find.byTooltip('删除 雾港'), findsNothing);
     expect(find.text('雾港'), findsNothing);
@@ -360,7 +360,7 @@ void main() {
       await t.tap(find.byTooltip('删除 长安'));
       await t.pumpAndSettle();
       expect(history.items, ['雾港']);
-      await switchSearchScope(t, '书旗');
+      await switchSearchScope(t, 'SQ');
       expect(find.text('热搜榜'), findsNothing);
       await t.tap(find.text('雾港'));
       await t.pumpAndSettle();
@@ -371,7 +371,7 @@ void main() {
             .title,
         '书旗作品',
       );
-      await switchSearchScope(t, '番茄');
+      await switchSearchScope(t, 'FQ');
       expect(filters, findsOneWidget);
       expect(
         t
@@ -539,7 +539,7 @@ void main() {
       expect(find.text('默认书源'), findsNothing);
       expect(find.descendant(of: searchBar, matching: source), findsOneWidget);
       expect(
-        find.descendant(of: source, matching: find.text('番茄')),
+        find.descendant(of: source, matching: find.text('FQ')),
         findsOneWidget,
       );
       expect(
@@ -790,11 +790,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(SearchAuthorTile), findsOneWidget);
       expect(calls, [1, 3]);
-      await switchSearchScope(tester, '书旗');
+      await switchSearchScope(tester, 'SQ');
       expect(find.text('书旗作品'), findsOneWidget);
       expect(find.byType(SearchAuthorTile), findsNothing);
       expect(calls, [1, 3]);
-      await switchSearchScope(tester, '番茄');
+      await switchSearchScope(tester, 'FQ');
       expect(find.byType(SearchAuthorTile), findsOneWidget);
       expect(calls, [1, 3, 3]);
     },
@@ -887,14 +887,14 @@ void main() {
     expect(find.text('3 分类作品'), findsOneWidget);
 
     expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
-    await switchSearchScope(tester, '书旗');
+    await switchSearchScope(tester, 'SQ');
     expect(find.byKey(const Key('search-category-tabs')), findsNothing);
     expect(shuqiCalls, ['测试']);
     expect(find.text('书旗作品'), findsOneWidget);
-    expect(find.text('书旗来源暂不提供评分'), findsOneWidget);
+    expect(find.text('SQ 来源暂不提供评分'), findsOneWidget);
     expect(requests, hasLength(2), reason: '书旗不请求番茄分类');
 
-    await switchSearchScope(tester, '番茄');
+    await switchSearchScope(tester, 'FQ');
     expect(shuqiCalls, ['测试']);
     expect(requests.last, ('测试', 3, 0));
     expect(find.text('3 分类作品'), findsOneWidget);

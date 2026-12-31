@@ -263,6 +263,9 @@ class NativePlayer {
       }) ==
       true;
 
+  static Future<int?> elapsedRealtime() =>
+      _channel.invokeMethod<int>('elapsedRealtime');
+
   static Future<void> releaseNarrationFocus(String owner) =>
       _channel.invokeMethod<void>('releaseNarrationFocus', {'owner': owner});
   void Function(String, int?)? iosMediaAction;
@@ -960,6 +963,7 @@ class NativePlayer {
     String? owner,
     bool seeked = false,
     bool seekEnabled = true,
+    bool requireReady = false,
     int? linuxPlayerId,
     // Keep MPRIS at the session level between players (e.g. HTTP sentences).
     double linuxVolumeFallback = 1,
@@ -986,10 +990,8 @@ class NativePlayer {
           return;
         }
       }
-      // No .timeout() here on purpose: the call is best-effort and the
-      // plugin replies synchronously, while Future.timeout() leaves a
-      // pending 10s timer that breaks widget tests under FakeAsync when
-      // the fire-and-forget call is still in flight at test end.
+      // Android replies after the service publishes its foreground notification.
+      // Its native request gate owns the bounded timeout and stale-receipt checks.
       // Android fetches notification artwork outside PosterCache.
       final wifiOnly =
           isAndroidPlatform &&
@@ -1034,8 +1036,19 @@ class NativePlayer {
         AppLog.w('media', 'Android 听书前台服务启动失败 ${error.code}');
       }
       if (isLinuxDesktop) AppLog.w('media', 'Linux 媒体会话不可用: ${error.code}');
+      if (requireReady) rethrow;
     } catch (_) {
-      // Optional platform integration.
+      if (requireReady) rethrow;
+    }
+  }
+
+  static Future<void> cancelListenForegroundStart(String owner) async {
+    try {
+      await _channel.invokeMethod<void>('cancelListenForegroundStart', {
+        'owner': owner,
+      });
+    } catch (_) {
+      // Older runners have no receipt protocol to cancel.
     }
   }
 
@@ -1047,10 +1060,10 @@ class NativePlayer {
       _remoteChapterId = null;
     }
     try {
-      // Same as startListenForeground: no .timeout(), see above.
+      // Stop synchronously retires pending Android foreground receipts.
       await _channel.invokeMethod<void>(
         'stopListenForeground',
-        (isLinuxDesktop || isIOSPlatform) && owner != null
+        (isLinuxDesktop || isIOSPlatform || isAndroidPlatform) && owner != null
             ? {'owner': owner}
             : null,
       );

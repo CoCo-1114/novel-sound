@@ -189,6 +189,7 @@ class ListenKeepAliveService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        NativePlayerPlugin.foregroundStarts.clear(mediaSession.owner)
         wakeLease.clear()
         stopSelf()
         super.onTaskRemoved(rootIntent)
@@ -262,12 +263,20 @@ class ListenKeepAliveService : Service() {
                 }
 
                 ACTION_STOP -> {
+                    NativePlayerPlugin.foregroundStarts.clear(mediaSession.owner)
                     wakeLease.clear()
                     dispatchTransport(ACTION_NAME_STOP)
                     stopSelf()
                     return START_NOT_STICKY
                 }
             }
+        }
+
+        val receipt = intent?.getLongExtra(EXTRA_RECEIPT, -1) ?: -1
+        val receiptOwner = intent?.getStringExtra(EXTRA_OWNER).orEmpty()
+        if (!NativePlayerPlugin.foregroundStarts.accepts(receipt, receiptOwner)) {
+            if (mediaSession.owner.isBlank()) stopSelf(startId)
+            return START_NOT_STICKY
         }
 
         val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
@@ -308,8 +317,9 @@ class ListenKeepAliveService : Service() {
             refreshNotification(now)
         } catch (error: RuntimeException) {
             wakeLease.clear()
+            NativePlayerPlugin.foregroundStarts.finish(receipt, "FOREGROUND_SERVICE_FAILED")
             stopSelf(startId)
-            throw error
+            return START_NOT_STICKY
         }
         try {
             wakeLease.update(progress.playWhenReady)
@@ -318,6 +328,7 @@ class ListenKeepAliveService : Service() {
         }
         syncPlaybackState(session)
         scheduleProgress(now)
+        NativePlayerPlugin.foregroundStarts.finish(receipt)
         return START_NOT_STICKY
     }
 
@@ -613,6 +624,7 @@ class ListenKeepAliveService : Service() {
 
         const val EXTRA_TITLE = "title"
         const val EXTRA_EPISODE = "episode"
+        const val EXTRA_RECEIPT = "foregroundReceipt"
         const val EXTRA_OWNER = "owner"
         const val EXTRA_CHAPTER_ID = "chapterId"
         const val EXTRA_SEEK_SUPPORTED = "seekSupported"

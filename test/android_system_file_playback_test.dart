@@ -18,6 +18,8 @@ import 'package:fqapp/services/legado_http_tts_voice.dart';
 import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/narration_delivery.dart';
 import 'package:fqapp/services/system_tts.dart';
+import 'package:fqapp/services/playback_clock.dart';
+import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/system_tts_file_synthesizer.dart';
 import 'package:fqapp/services/system_tts_voice_binding.dart';
 import 'support/controlled_player.dart';
@@ -147,6 +149,9 @@ void main() {
     String? dialogue,
     String? nextBody,
     Future<String> Function()? firstLoader,
+    Duration preparationTimeout = const Duration(seconds: 60),
+    Future<void> Function()? handoff,
+    PlaybackClock? clock,
   }) async {
     final script = NarrationRoles(
       'file-book',
@@ -174,7 +179,9 @@ void main() {
         initialContent: ChapterContent.fromPlainText(body),
         historyStore: MemoryReaderStore(),
       ),
-      beforePlay: () async {},
+      beforePlay: handoff ?? () async {},
+      preparationTimeout: preparationTimeout,
+      clock: clock,
       onStop: () {},
       httpRule: httpDefault ? LegadoHttpTtsStore.instance.selectedRule : null,
       httpSynthesizer: http,
@@ -514,6 +521,190 @@ void main() {
       await focusEvent('interruptionResume');
       await until(() => players.length == 2 && players.last.playing);
       expect(playback.spokenOffset, 2);
+    },
+  );
+
+  test(
+    'whole preparation deadline covers handoff and permits a clean retry',
+    () async {
+      final handoff = Completer<void>();
+      final playback = await launch(
+        preparationTimeout: const Duration(milliseconds: 500),
+        handoff: () => handoff.future,
+      );
+      await until(() => playback.error != null);
+      expect(playback.wantPlay, isFalse);
+      expect(synths, isEmpty);
+      handoff.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(players, isEmpty);
+      await playback.resume();
+      await until(() => players.isNotEmpty && players.last.playing);
+    },
+  );
+
+  test(
+    'late foreground receipt cannot restart an expired preparation',
+    () async {
+      final ready = Completer<void>();
+      var stopped = false;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          if (call.method == 'startListenForeground') await ready.future;
+          if (call.method == 'stopListenForeground') stopped = true;
+          if (call.method == 'requestNarrationFocus') return true;
+          return null;
+        },
+      );
+      final playback = await launch(
+        preparationTimeout: const Duration(milliseconds: 500),
+      );
+      await until(() => playback.error != null && stopped);
+      ready.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(synths, isEmpty);
+      expect(playback.wantPlay, isFalse);
+      expect(playback.loading, isFalse);
+    },
+  );
+
+  test('foreground start rejection stops loading before synthesis', () async {
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('fqapp/native_player'),
+      (call) async {
+        if (call.method == 'startListenForeground') {
+          throw PlatformException(code: 'FOREGROUND_SERVICE_NOT_ALLOWED');
+        }
+        return null;
+      },
+    );
+    final playback = await launch();
+    await until(() => playback.error != null);
+    expect(playback.wantPlay, isFalse);
+    expect(playback.loading, isFalse);
+    expect(synths, isEmpty);
+  });
+
+  test(
+    'preparation timeout cancels a pending decoder and ignores late creation',
+    () async {
+      final gate = createGate = Completer<void>();
+      final playback = await launch(
+        preparationTimeout: const Duration(milliseconds: 500),
+      );
+      await until(() => players.isNotEmpty);
+      await until(() => playback.error != null && players.first.disposed);
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(players.first.calls.contains('play'), isFalse);
+      expect(playback.wantPlay, isFalse);
+    },
+  );
+
+  test(
+    'close does not wait for a foreground receipt that never arrives',
+    () async {
+      final ready = Completer<void>();
+      var requested = false;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          if (call.method == 'startListenForeground') {
+            requested = true;
+            await ready.future;
+          }
+          return null;
+        },
+      );
+      final playback = await launch();
+      await until(() => requested);
+      await playback.close().timeout(const Duration(seconds: 1));
+      ready.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(synths, isEmpty);
+      expect(playback.closed, isTrue);
+    },
+  );
+
+  test(
+    'sleep deadline follows monotonic elapsed time and expires once',
+    () async {
+      var elapsed = 0;
+      final playback = await launch(
+        clock: PlaybackClock(readLocal: () => elapsed),
+      );
+      await until(() => players.isNotEmpty && players.first.playing);
+      playback.setSleepTimer(const SleepTimerChoice.minutes(1));
+      elapsed = 20000;
+      expect(playback.sleepRemaining, const Duration(seconds: 40));
+      elapsed = 61000;
+      await until(() => !playback.wantPlay);
+      expect(playback.hasSleepTimer, isFalse);
+      expect(
+        nativeCalls.where((c) => c.method == 'releaseNarrationFocus').length,
+        1,
+      );
+    },
+  );
+
+  test('successful playback cancels the preparation deadline', () async {
+    final playback = await launch(
+      preparationTimeout: const Duration(milliseconds: 500),
+    );
+    await until(() => players.isNotEmpty && players.last.playing);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(playback.error, isNull);
+    expect(playback.wantPlay, isTrue);
+  });
+
+  test(
+    'pause cancels preparation timeout while the foreground receipt is pending',
+    () async {
+      final ready = Completer<void>();
+      var requested = false;
+      var cancelled = false;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          if (call.method == 'cancelListenForegroundStart') cancelled = true;
+          if (call.method == 'startListenForeground') {
+            requested = true;
+            await ready.future;
+          }
+          return null;
+        },
+      );
+      final playback = await launch(
+        preparationTimeout: const Duration(milliseconds: 500),
+      );
+      await until(() => requested);
+      await playback.pause();
+      await until(() => cancelled);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(playback.error, isNull);
+      ready.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(synths, isEmpty);
+      expect(playback.wantPlay, isFalse);
+    },
+  );
+
+  test(
+    'transition deadline also covers release of the completed decoder',
+    () async {
+      final playback = await launch(
+        body: '甲。乙。',
+        preparationTimeout: const Duration(milliseconds: 500),
+      );
+      await until(() => players.isNotEmpty && players.first.playing);
+      final release = players.first.releaseGate = Completer<void>();
+      players.first.emitCompleted();
+      await until(() => playback.error != null);
+      expect(playback.wantPlay, isFalse);
+      release.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(players.length, 1);
     },
   );
 

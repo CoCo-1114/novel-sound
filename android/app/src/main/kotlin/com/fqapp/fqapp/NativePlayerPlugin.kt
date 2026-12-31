@@ -105,6 +105,14 @@ class NativePlayerPlugin internal constructor(
         private const val PIP_VIDEO_VIEW_TYPE = "fqapp/native_player_surface"
 
         @Volatile private var instance: NativePlayerPlugin? = null
+        private val foregroundHandler by lazy { Handler(Looper.getMainLooper()) }
+        internal val foregroundStarts by lazy {
+            ForegroundStartGate(
+                schedule = { task, delay -> foregroundHandler.postDelayed(task, delay) },
+                cancelTimer = { foregroundHandler.removeCallbacks(it) },
+                now = { SystemClock.elapsedRealtime() }
+            )
+        }
 
         fun dispatchNotificationAction(action: String, extras: Map<String, Any>, isCurrent: () -> Boolean) {
             instance?.let { plugin ->
@@ -295,6 +303,7 @@ class NativePlayerPlugin internal constructor(
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         if (narrationFocusDelegate.isInitialized()) narrationFocus.clear()
+        foregroundStarts.clear()
         attachedToEngine = false
         if (instance === this) instance = null
         activityBinding?.removeRequestPermissionsResultListener(this)
@@ -622,10 +631,21 @@ class NativePlayerPlugin internal constructor(
                 result.success(null)
             }
 
+            "elapsedRealtime" -> result.success(SystemClock.elapsedRealtime())
             "startListenForeground" -> {
                 val context = activity ?: flutterBinding.applicationContext
                 requestNotificationPermissionIfNeeded()
+                val owner = call.argument<String>("owner").orEmpty()
+                val receipt = foregroundStarts.begin(owner) { error ->
+                    if (error == null) result.success(null)
+                    else result.error(error, when (error) {
+                        "FOREGROUND_SERVICE_TIMEOUT" -> "后台播放服务启动超时，请重试"
+                        "FOREGROUND_SERVICE_CANCELLED" -> "已取消后台播放服务启动"
+                        else -> "后台播放服务未能启动，请回到应用后重试"
+                    }, null)
+                }
                 val intent = Intent(context, ListenKeepAliveService::class.java).apply {
+                    putExtra(ListenKeepAliveService.EXTRA_RECEIPT, receipt)
                     putExtra(ListenKeepAliveService.EXTRA_TITLE, call.argument<String>("title"))
                     putExtra(ListenKeepAliveService.EXTRA_EPISODE, call.argument<String>("episode"))
                     putExtra(ListenKeepAliveService.EXTRA_OWNER, call.argument<String>("owner"))
@@ -683,7 +703,6 @@ class NativePlayerPlugin internal constructor(
                         context.startService(intent)
                     }
                     registerNoisyReceiver(context)
-                    result.success(null)
                 } catch (error: Throwable) {
                     Log.w(TAG, "listen foreground start failed", error)
                     // A swallowed failure used to report success, leaving
@@ -691,8 +710,8 @@ class NativePlayerPlugin internal constructor(
                     // playback could be frozen by the OEM. Distinguish the
                     // common failure modes so the caller can tell a
                     // background-start ban apart from a permission/state error.
-                    // (Dart treats this call as best-effort and catches the
-                    // error; see NativePlayer.startListenForeground.)
+                    // Narration requires readiness and pauses on failure;
+                    // optional media integrations may still handle it best-effort.
                     val code = when {
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                             error is ForegroundServiceStartNotAllowedException ->
@@ -704,15 +723,19 @@ class NativePlayerPlugin internal constructor(
 
                         else -> "FOREGROUND_SERVICE_FAILED"
                     }
-                    result.error(
-                        code,
-                        "Failed to start listen foreground service: ${error.javaClass.simpleName}",
-                        null
-                    )
+                    foregroundStarts.finish(receipt, code)
                 }
             }
 
+            "cancelListenForegroundStart" -> {
+                foregroundStarts.clear(call.argument<String>("owner"))
+                result.success(null)
+            }
             "stopListenForeground" -> {
+                if (!foregroundStarts.clear(call.argument<String>("owner"))) {
+                    result.success(null)
+                    return
+                }
                 val context = activity ?: flutterBinding.applicationContext
                 try {
                     context.stopService(Intent(context, ListenKeepAliveService::class.java))

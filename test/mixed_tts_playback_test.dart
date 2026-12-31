@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'package:fqapp/services/desktop_listening_volume.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,6 +33,8 @@ void main() {
   late Directory directory;
   Completer<int>? initGate;
   bool failEngine = false;
+  bool nativeFocus = false;
+  final notices = <Map>[];
   const native = MethodChannel('fqapp/system_tts');
   const events = MethodChannel('fqapp/system_tts_events');
   const codec = StandardMethodCodec();
@@ -82,8 +86,21 @@ void main() {
     synthesis = _Synthesis();
     initGate = null;
     failEngine = false;
+    nativeFocus = false;
+    notices.clear();
     messenger.setMockMethodCallHandler(native, (call) async {
       calls.add(call);
+      if (['initialize', 'stop', 'shutdown'].contains(call.method)) {
+        nativeFocus = false;
+      }
+      if (call.method == 'speak') {
+        final args = call.arguments as Map;
+        if ((args['queue'] == true || args['retryAfterIdle'] == true) &&
+            !nativeFocus) {
+          throw PlatformException(code: 'tts_interrupted', details: false);
+        }
+        nativeFocus = true;
+      }
       if (call.method == 'initialize') {
         if (failEngine && (call.arguments as Map)['engine'] == 'native.b') {
           throw PlatformException(code: 'engine_unavailable');
@@ -109,11 +126,12 @@ void main() {
       const MethodChannel('fqapp/native_player'),
       const MethodChannel('plugins.flutter.io/path_provider'),
     ]) {
-      messenger.setMockMethodCallHandler(
-        channel,
-        (_) async =>
-            channel.name.endsWith('path_provider') ? directory.path : null,
-      );
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'startListenForeground') {
+          notices.add(call.arguments as Map);
+        }
+        return channel.name.endsWith('path_provider') ? directory.path : null;
+      });
     }
   });
   tearDown(() async {
@@ -168,6 +186,95 @@ void main() {
     playback.start();
     return playback;
   }
+
+  test('系统默认混合会话锁屏拖动使用整章坐标，不跳入当前 HTTP 片段', () async {
+    final playback = await launch(
+      httpDefault: false,
+      dialogue: const HttpTtsVoiceBinding('web').encode(),
+      body: '开场。“你好。”这里是章节后半部分的系统旁白。',
+    );
+    await until(() => spoken().isNotEmpty);
+    await emit('done');
+    await until(
+      () => players.isNotEmpty && players.first.playing && notices.isNotEmpty,
+    );
+    final player = players.first;
+    player.emitDuration(const Duration(seconds: 1));
+    final notice = notices.last;
+    await messenger.handlePlatformMessage(
+      'fqapp/native_player',
+      codec.encodeMethodCall(
+        MethodCall('onNotificationAction', {
+          'action': 'seekTo',
+          'owner': notice['owner'],
+          'chapterId': notice['chapterId'],
+          'positionMs': ((notice['durationMs'] as int) * .8).round(),
+        }),
+      ),
+      (_) {},
+    );
+    await until(() => spoken().length == 2);
+    expect(player.calls.where((c) => c.startsWith('seek:')), isEmpty);
+    expect(player.disposed, isTrue);
+    expect(playback.progress, greaterThan(.7));
+  });
+
+  test('Linux HTTP 角色切入系统角色和试听都保持静音', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    DesktopListeningVolume.resetForTest();
+    DesktopListeningVolume.select(0);
+    addTearDown(() {
+      DesktopListeningVolume.resetForTest();
+      debugDefaultTargetPlatformOverride = null;
+    });
+    final playback = await launch(
+      httpDefault: true,
+      body: '“你好。”',
+      dialogue: const SystemTtsVoiceBinding(
+        engine: 'native.a',
+        voice: 'female',
+      ).encode(),
+    );
+    await until(() => spoken().isNotEmpty);
+    expect(calls.where((c) => c.method == 'setVolume').last.arguments, {
+      'volume': 0.0,
+    });
+    await playback.sampleRole(
+      const SystemTtsVoiceBinding(engine: 'native.b', voice: 'female').encode(),
+    );
+    expect(calls.where((c) => c.method == 'setVolume'), hasLength(2));
+    expect(playback.error, isNull);
+  });
+
+  test('已删除音源的持久角色配置仍可直接关闭多角色并恢复默认朗读', () async {
+    final playback = await launch(
+      httpDefault: false,
+      body: '“你好。”',
+      dialogue: const HttpTtsVoiceBinding('deleted').encode(),
+    );
+    await until(() => playback.error != null);
+    final off = playback.roles!.draft()..enabled = false;
+    await playback.applyRoles(off);
+    expect(playback.roles!.enabled, isFalse);
+    await playback.resume();
+    await until(() => spoken().isNotEmpty);
+    expect(playback.error, isNull);
+    expect(synthesis.texts, isEmpty);
+  });
+
+  test('HTTP 解码失败后重试重新合成，成功缓存继续复用', () async {
+    final playback = await launch(httpDefault: true, body: '甲。');
+    await until(() => players.isNotEmpty && players.first.playing);
+    players.first.errors.add(StateError('decoder failed'));
+    await until(() => !playback.wantPlay && players.first.disposed);
+    await playback.resume();
+    await until(() => players.length == 2 && players.last.playing);
+    expect(synthesis.texts, ['甲。', '甲。']);
+    await playback.pause();
+    await playback.resume();
+    await until(() => players.length == 3 && players.last.playing);
+    expect(synthesis.texts, hasLength(2));
+  });
 
   test('系统绑定可往返并区分同名音色的引擎，旧系统音色名不误判 HTTP', () {
     final a = const SystemTtsVoiceBinding(engine: 'a', voice: 'same').encode();

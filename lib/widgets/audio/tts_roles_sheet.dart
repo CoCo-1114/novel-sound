@@ -429,15 +429,14 @@ class _RolesSheetState extends State<_RolesSheet> {
       ),
     );
     if (!mounted || engine == null) return null;
-    final native = await SystemTts.voices(
-      engine: engine.isEmpty ? null : engine,
-    );
+    final selectedEngine = engine.isEmpty
+        ? (await SystemTtsPreferences.load()).engine ?? engines.defaultEngine
+        : engine;
+    final native = await SystemTts.voices(engine: selectedEngine);
     if (!mounted) return null;
     final refs = [
       SystemTtsVoice(
-        name: SystemTtsVoiceBinding(
-          engine: engine.isEmpty ? null : engine,
-        ).encode(),
+        name: SystemTtsVoiceBinding(engine: selectedEngine).encode(),
         locale: 'zh',
         label: '系统默认音色',
         network: false,
@@ -445,7 +444,7 @@ class _RolesSheetState extends State<_RolesSheet> {
       for (final v in native)
         SystemTtsVoice(
           name: SystemTtsVoiceBinding(
-            engine: engine.isEmpty ? null : engine,
+            engine: selectedEngine,
             voice: v.name,
           ).encode(),
           locale: v.locale,

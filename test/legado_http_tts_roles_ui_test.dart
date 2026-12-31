@@ -22,7 +22,7 @@ import 'support/fakes.dart' show MemoryReaderStore;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  for (final backend in ['http', 'system']) {
+  for (final backend in ['http', 'system', 'system-default']) {
     testWidgets('HTTP 控制面板保存混合角色音源 $backend', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       tester.view.physicalSize = const Size(360, 800);
@@ -46,12 +46,19 @@ void main() {
           }
           if (call.method == 'engines') {
             return {
+              'defaultEngine': 'native.os',
               'engines': [
+                {'package': 'native.a', 'label': '系统引擎 A'},
                 {'package': 'native.b', 'label': '系统引擎 B'},
               ],
             };
           }
           if (call.method == 'voices') {
+            if ((call.arguments as Map?)?['engine'] == 'native.a') {
+              return [
+                {'name': 'voice-a', 'locale': 'zh-CN', 'label': '引擎 A 音色'},
+              ];
+            }
             return [
               {'name': 'female', 'locale': 'zh-CN', 'label': '系统女声'},
             ];
@@ -72,6 +79,9 @@ void main() {
         await AudioPreferences.instance.load().timeout(
           const Duration(seconds: 5),
         );
+        if (backend == 'system-default') {
+          await const SystemTtsPreferences(engine: 'native.a').save();
+        }
         for (final id in ['1', '2']) {
           await store.saveRule(
             LegadoHttpTtsRule.fromJson({
@@ -155,25 +165,32 @@ void main() {
         } else {
           await tester.tap(find.text('系统 TTS'));
           await tester.pumpAndSettle();
-          await tester.tap(find.text('系统引擎 B'));
+          await tester.tap(
+            find.text(backend == 'system-default' ? '系统默认引擎' : '系统引擎 B'),
+          );
           await tester.pumpAndSettle();
-          failSample = true;
-          await tester.tap(find.byTooltip('试听 系统女声'));
-          for (
-            var attempt = 0;
-            attempt < 100 && find.text('试听失败，请检查语音引擎和音色').evaluate().isEmpty;
-            attempt++
-          ) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 10)),
-            );
-            await tester.pump();
+          if (backend == 'system-default') {
+            await tester.tap(find.textContaining('引擎 A 音色').first);
+            await tester.pumpAndSettle();
+          } else {
+            failSample = true;
+            await tester.tap(find.byTooltip('试听 系统女声'));
+            for (
+              var attempt = 0;
+              attempt < 100 && find.text('试听失败，请检查语音引擎和音色').evaluate().isEmpty;
+              attempt++
+            ) {
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 10)),
+              );
+              await tester.pump();
+            }
+            await tester.pumpAndSettle();
+            expect(find.text('试听失败，请检查语音引擎和音色'), findsOneWidget);
+            failSample = false;
+            await tester.tap(find.textContaining('系统女声').first);
+            await tester.pumpAndSettle();
           }
-          await tester.pumpAndSettle();
-          expect(find.text('试听失败，请检查语音引擎和音色'), findsOneWidget);
-          failSample = false;
-          await tester.tap(find.textContaining('系统女声').first);
-          await tester.pumpAndSettle();
         }
         await tester.tap(find.text('应用'));
         await tester.pumpAndSettle();
@@ -189,8 +206,14 @@ void main() {
           final binding = SystemTtsVoiceBinding.decode(
             playback.roles!.voices[NarrationRoles.fallback]!,
           );
-          expect(binding.engine, 'native.b');
-          expect(binding.voice, 'female');
+          expect(
+            binding.engine,
+            backend == 'system-default' ? 'native.a' : 'native.b',
+          );
+          expect(
+            binding.voice,
+            backend == 'system-default' ? 'voice-a' : 'female',
+          );
         }
         expect(tester.takeException(), isNull);
       } finally {

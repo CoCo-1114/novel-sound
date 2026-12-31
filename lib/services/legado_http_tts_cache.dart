@@ -10,13 +10,15 @@ import 'legado_http_tts_synthesizer.dart';
 
 /// A leased file cannot be evicted while queued, playing or paused.
 class HttpTtsCachedClip {
-  HttpTtsCachedClip._(this.file, this._release, this._retain);
+  HttpTtsCachedClip._(this.file, this._release, this._retain, this._valid);
   final File file;
+  final bool Function() _valid;
+  bool get isValid => !_released && _valid();
   final void Function() _release;
   final HttpTtsCachedClip Function() _retain;
 
   HttpTtsCachedClip retain() {
-    if (_released) throw StateError('Clip already released');
+    if (!isValid) throw StateError('Clip already released or invalidated');
     return _retain();
   }
 
@@ -40,6 +42,7 @@ class LegadoHttpTtsCache {
   final Future<Directory> Function() directory;
   final int maxBytes;
   final _pins = <String, int>{};
+  final _invalid = <String>{};
   Future<void> _io = Future<void>.value();
   int _serial = 0;
 
@@ -75,15 +78,27 @@ class LegadoHttpTtsCache {
 
   HttpTtsCachedClip _lease(File file) {
     _pins.update(file.path, (count) => count + 1, ifAbsent: () => 1);
-    return HttpTtsCachedClip._(file, () {
-      final count = _pins[file.path]! - 1;
-      if (count == 0) {
-        _pins.remove(file.path);
-      } else {
-        _pins[file.path] = count;
-      }
-      unawaited(trim());
-    }, () => _lease(file));
+    return HttpTtsCachedClip._(
+      file,
+      () {
+        final count = _pins[file.path]! - 1;
+        if (count == 0) {
+          _pins.remove(file.path);
+        } else {
+          _pins[file.path] = count;
+        }
+        unawaited(trim());
+      },
+      () => _lease(file),
+      () => !_invalid.contains(file.path),
+    );
+  }
+
+  /// Retire a failed decoder input without deleting another player's lease.
+  /// New requests bypass it; the last release removes the retired file.
+  Future<void> invalidate(HttpTtsCachedClip clip) {
+    _invalid.add(clip.file.path);
+    return trim();
   }
 
   Future<HttpTtsCachedClip> obtain({
@@ -100,7 +115,9 @@ class LegadoHttpTtsCache {
             !entry.uri.pathSegments.last.startsWith('$key.')) {
           continue;
         }
-        if (entry.path.endsWith('.tmp')) continue;
+        if (entry.path.endsWith('.tmp') || _invalid.contains(entry.path)) {
+          continue;
+        }
         if (await entry.length() == 0) {
           await entry.delete();
           continue;
@@ -141,7 +158,12 @@ class LegadoHttpTtsCache {
     }
     return _locked(() async {
       if (cancellation.isCancelled) throw BackendRequestAborted('请求已取消');
-      final file = File('${dir.path}/$key.$extension');
+      var file = File('${dir.path}/$key.$extension');
+      if (_invalid.contains(file.path)) {
+        file = File(
+          '${dir.path}/$key.retry-${DateTime.now().microsecondsSinceEpoch}-${++_serial}.$extension',
+        );
+      }
       // Another caller may have published this key while synthesis ran.
       // Never replace a file already open in a native decoder.
       if (await file.exists() && await file.length() > 0) {
@@ -179,6 +201,11 @@ class LegadoHttpTtsCache {
       var total = 0;
       await for (final file in dir.list()) {
         if (file is! File || file.path.endsWith('.tmp')) continue;
+        if (_invalid.contains(file.path) && !_pins.containsKey(file.path)) {
+          await file.delete();
+          _invalid.remove(file.path);
+          continue;
+        }
         final stat = await file.stat();
         total += stat.size;
         entries.add((file: file, stat: stat));

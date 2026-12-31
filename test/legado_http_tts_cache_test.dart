@@ -38,6 +38,29 @@ void main() {
     synthesize: () async => audio(size),
   );
 
+  test(
+    'invalidated audio is bypassed while existing leases are protected',
+    () async {
+      final old = await obtain('broken');
+      final other = old.retain();
+      await cache.invalidate(old);
+      expect(old.isValid, isFalse);
+      expect(other.isValid, isFalse);
+      expect(await old.file.exists(), isTrue);
+      final fresh = await obtain('broken', size: 30);
+      expect(fresh.isValid, isTrue);
+      expect(fresh.file.path, isNot(old.file.path));
+      old.release();
+      await cache.trim();
+      expect(await other.file.exists(), isTrue);
+      other.release();
+      await cache.trim();
+      expect(await other.file.exists(), isFalse);
+      expect(await fresh.file.length(), 30);
+      fresh.release();
+    },
+  );
+
   test('speech whitespace normalization shares the same audio key', () {
     expect(
       LegadoHttpTtsSynthesizer.normalizeSpeakText('  甲\r\n\t  乙  '),

@@ -7,6 +7,9 @@ on:
       status:
         value: ${{ jobs.build.outputs.status }}
     inputs:
+      idroid_revision:
+        type: string
+        required: true
       simulator:
         type: boolean
         default: false
@@ -24,7 +27,14 @@ permissions:
   contents: read
 
 jobs:
+  # Only the standalone manual entry point lacks the shared version from ios.yml.
+  standalone-version:
+    if: inputs.source_sha == ''
+    uses: ./.github/workflows/ios-idroid-version.yml
+
   build:
+    needs: standalone-version
+    if: ${{ !cancelled() && (needs.standalone-version.result == 'success' || needs.standalone-version.result == 'skipped') }}
     outputs:
       status: ${{ job.status }}
     name: ${{ inputs.simulator && 'Build iOS simulator App' || 'Build unsigned iOS device IPA' }}
@@ -75,11 +85,9 @@ jobs:
             rm flutter.zip node.tar.gz ruby.tar.gz
           ) </dev/null >"$RUNNER_TEMP/ios-tools.log" 2>&1 &
 
-      # Default-branch tip at the last successful master build's clone time
-      # (run 52898683710, 2026-12-31 04:06 UTC). Validate through both iOS jobs.
       - name: Pin iDroid kernel and firmware preparation source
         env:
-          IDROID_REVISION: f45cc20c37302c65e68bb52d2eb25eef0e3ae5e4
+          IDROID_REVISION: ${{ inputs.idroid_revision || needs.standalone-version.outputs.revision }}
         run: bash scripts/prepare_idroid_source.sh "$IDROID_WORK_DIR" "$IDROID_REVISION"
 
       - name: Prepare iDroid and Xcode 27.3

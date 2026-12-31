@@ -36,11 +36,13 @@ on:
       - 'pubspec.*'
       - 'scripts/*ios*'
       - 'scripts/prepare_idroid_source.sh'
+      - 'scripts/resolve_idroid_release.py'
       - 'scripts/prepare_core.cjs'
       - 'scripts/ci_plugin_host.sh'
       - '.github/actions/apple-pr/**'
       - '.github/workflows/ios.yml'
       - '.github/workflows/ios-idroid.yml'
+      - '.github/workflows/ios-idroid-version.yml'
       - '!lib/**/*.md'
       - '!ios/**/*.md'
       - '!third_party/**/*.md'
@@ -52,19 +54,26 @@ concurrency:
   group: ios-${{ github.workflow }}-${{ inputs.source_sha && github.run_id || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  idroid:
+    uses: ./.github/workflows/ios-idroid-version.yml
+
   build-device:
+    needs: idroid
     if: inputs.simulator_only != true
     uses: ./.github/workflows/ios-idroid.yml
     with:
+      idroid_revision: ${{ needs.idroid.outputs.revision }}
       source_sha: &ios_ref ${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
       build_channel: &ios_channel ${{ inputs.build_channel || (github.ref_type == 'tag' && 'release') || (github.event_name == 'push' && github.ref == 'refs/heads/master' && 'preview') || 'ci' }}
     secrets:
       FQAPP_VPS_HMAC_SECRET: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && secrets.FQAPP_VPS_HMAC_SECRET || '' }}
 
   build-simulator:
+    needs: idroid
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.build_simulator == true
     uses: ./.github/workflows/ios-idroid.yml
     with:
+      idroid_revision: ${{ needs.idroid.outputs.revision }}
       source_sha: *ios_ref
       build_channel: *ios_channel
       simulator: true

@@ -34,6 +34,10 @@ PR 按[检查范围](.github/PR-CI.md)选择模拟器 Debug App 或同时构建�
 
 单独运行 `ios-idroid.yml` 可只验证 Linux 构建，独立产物名为 `novel-sound-ios-unsigned-idroid`，保留 7 天。
 
+每次运行优先使用 [iDroid 最新正式版](https://github.com/tiann/iDroid/releases/latest)。工作流将发布标签解析为完整提交 SHA，在 Linux ARM64 上先验证一次 macOS 启动，再将同一 SHA 交给真机和模拟器构建。运行摘要会显示实际使用的版本与 SHA。
+
+如果无法获取正式版、拉取源码或通过启动检查，两个构建统一使用 [版本选择工作流](.github/workflows/ios-idroid-version.yml) 中已验证的 `VERIFIED_REVISION`，并在日志中给出警告。回退只发生在共享检查阶段。之后的构建、校验或上传失败会直接报错。
+
 CI 不安装或启动 App。构建成功不代表搜索、播放、登录、分享或 TTS 交互已验收；锁屏后台音频、来电和蓝牙中断仍需真机验证。原生媒体快照接口仅编译进 Debug，正式 Release 包不包含。
 
 ## 签名

@@ -211,10 +211,23 @@ class SyncDocument {
         (vector[actor] ?? 0) >= 9007199254740991) {
       throw const FormatException('同步设备数量或版本超过限制');
     }
-    final context = Map<String, int>.from(vector);
+    // The document vector advances even for records hidden by sync scope.
+    // Allocate counters globally, but only supersede versions of this key
+    // that we actually saw, including their ancestors and concurrent siblings.
+    final context = <String, int>{};
+    void observe(String writer, int counter) {
+      if (counter > (context[writer] ?? 0)) context[writer] = counter;
+    }
+
     final next = (vector[actor] ?? 0) + 1;
     _Stamp? editStamp, statusStamp;
     final previous = records[key];
+    if (previous != null) {
+      for (final version in previous) {
+        observe(version.actor, version.counter);
+        version.seen.forEach(observe);
+      }
+    }
     if (key.startsWith('s|book|') &&
         value != null &&
         previous != null &&

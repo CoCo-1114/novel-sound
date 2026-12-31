@@ -30,6 +30,8 @@ jobs:
     name: ${{ inputs.simulator && 'Build iOS simulator App' || 'Build unsigned iOS device IPA' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    env:
+      IDROID_WORK_DIR: ${{ runner.temp }}/idroid-work
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,10 +75,18 @@ jobs:
             rm flutter.zip node.tar.gz ruby.tar.gz
           ) </dev/null >"$RUNNER_TEMP/ios-tools.log" 2>&1 &
 
+      # Default-branch tip at the last successful master build's clone time
+      # (run 52898683710, 2026-12-31 04:06 UTC). Validate through both iOS jobs.
+      - name: Pin iDroid kernel and firmware preparation source
+        env:
+          IDROID_REVISION: f45cc20c37302c65e68bb52d2eb25eef0e3ae5e4
+        run: bash scripts/prepare_idroid_source.sh "$IDROID_WORK_DIR" "$IDROID_REVISION"
+
       - name: Prepare iDroid and Xcode 27.3
         id: xcode
         uses: owngoal-dev/xcodebuild-linux-action-arm64@c0ca50d52c8bb23a05502d997573c8e765a6c0a5
         with:
+          work-dir: ${{ env.IDROID_WORK_DIR }}
           enable-network: 'true'
           mount-workspace: 'true'
           prepare-swiftpm: 'false'

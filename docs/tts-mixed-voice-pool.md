@@ -4,7 +4,11 @@
 `BookReadAloudController.kt` 中 `resolveEffectiveVoiceForUtterance`、
 `synthesizeMultiRoleClipToCache` 和 `VoiceRef` 的引擎/音源标识实现。
 
-## 本批实现
+> 本文以下记录首次混合池实现及审查修复。后续 Android 已增加系统 TTS 文件合成、
+> 缓存预取和毫秒续播，详见 [Android 系统 TTS 文件播放](android-system-tts-files.md)。
+> 下文“系统片段直接朗读”的差异现仅适用于其他平台或旧桥接。
+
+## 首次实现
 
 - 无论默认朗读方式是系统还是 HTTP，角色均可独立选择系统 TTS 或 HTTP。
   系统选项保存引擎包名和音色名；HTTP 选项继续保存音源、音色和情绪。

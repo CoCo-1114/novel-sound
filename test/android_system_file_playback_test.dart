@@ -1,0 +1,477 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/backend_transport.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/legado_http_tts_cache.dart';
+import 'package:fqapp/services/legado_http_tts_rule.dart';
+import 'package:fqapp/services/legado_http_tts_store.dart';
+import 'package:fqapp/services/legado_http_tts_synthesizer.dart';
+import 'package:fqapp/services/legado_http_tts_voice.dart';
+import 'package:fqapp/services/narration_roles.dart';
+import 'package:fqapp/services/narration_delivery.dart';
+import 'package:fqapp/services/system_tts.dart';
+import 'package:fqapp/services/system_tts_file_synthesizer.dart';
+import 'package:fqapp/services/system_tts_voice_binding.dart';
+import 'support/controlled_player.dart';
+import 'support/fakes.dart' show MemoryReaderStore;
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const channel = MethodChannel('fqapp/system_tts');
+  late Directory directory;
+  late List<Map> synths;
+  late List<MethodCall> calls;
+  late List<ControlledNativePlayer> players;
+  late _Http http;
+  String? blockText;
+  var failSynthesis = false;
+  Completer<String>? pending;
+  String? pendingId;
+  Completer<void>? createGate;
+  var serial = 0;
+
+  Future<void> until(bool Function() check) async {
+    for (var i = 0; i < 200 && !check(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(check(), isTrue);
+  }
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    AudioPreferences.instance.resetForTest();
+    await AudioPreferences.instance.load();
+    final store = LegadoHttpTtsStore.instance..resetForTest();
+    await store.load();
+    await store.saveRule(
+      LegadoHttpTtsRule.fromJson({
+        'id': 'web',
+        'name': 'HTTP',
+        'url': 'https://8.8.8.8/?t={{speakTextEncoded}}',
+      }),
+      select: true,
+    );
+    await const SystemTtsPreferences(
+      engine: 'native.a',
+      voice: 'voice-a',
+      rate: 1.5,
+    ).save();
+    TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
+      AppLifecycleState.resumed,
+    );
+    directory = await Directory.systemTemp.createTemp('system-file-test-');
+    synths = [];
+    calls = [];
+    players = [];
+    http = _Http();
+    blockText = null;
+    failSynthesis = false;
+    pending = null;
+    pendingId = null;
+    createGate = null;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'fileSynthesisSupported') return true;
+      if (call.method == 'engines') return {'defaultEngine': 'native.a'};
+      if (call.method == 'synthesizeFile') {
+        final args = call.arguments as Map;
+        synths.add(args);
+        if (failSynthesis) throw PlatformException(code: "synthesis_failed");
+        if (args['text'] == blockText) {
+          pendingId = args['id'] as String;
+          pending = Completer<String>();
+          return pending!.future;
+        }
+        final file = File('${directory.path}/stage-${++serial}.wav');
+        await file.writeAsBytes(List.filled(100, 1));
+        return file.path;
+      }
+      if (call.method == 'cancelFileSynthesis' &&
+          (call.arguments as Map)['id'] == pendingId &&
+          pending?.isCompleted == false) {
+        pending!.completeError(PlatformException(code: 'cancelled'));
+      }
+      return null;
+    });
+    for (final name in [
+      'fqapp/native_player',
+      'fqapp/system_tts_events',
+      'plugins.flutter.io/path_provider',
+    ]) {
+      messenger.setMockMethodCallHandler(
+        MethodChannel(name),
+        (_) async => name.endsWith('path_provider') ? directory.path : null,
+      );
+    }
+  });
+  tearDown(() async {
+    if (pending?.isCompleted == false) {
+      pending!.completeError(PlatformException(code: 'cancelled'));
+    }
+    for (final name in [
+      'fqapp/system_tts',
+      'fqapp/native_player',
+      'fqapp/system_tts_events',
+      'plugins.flutter.io/path_provider',
+    ]) {
+      messenger.setMockMethodCallHandler(MethodChannel(name), null);
+    }
+    await directory.delete(recursive: true);
+  });
+
+  Future<SystemTtsPlayback> launch({
+    String body = '甲。乙。丙。丁。',
+    bool httpDefault = false,
+    String? dialogue,
+    String? nextBody,
+  }) async {
+    final script = NarrationRoles(
+      'file-book',
+      '1',
+      body,
+      httpDefault ? 'http:web' : 'native.a',
+    )..enabled = dialogue != null;
+    if (dialogue != null) script.voices[NarrationRoles.fallback] = dialogue;
+    await script.save();
+    final playback = SystemTtsPlayback(
+      SystemTtsBook(
+        bookId: 'file-book',
+        title: '书',
+        startIndex: 0,
+        chapters: [
+          Chapter(itemId: '1', title: '', volumeName: ''),
+          if (nextBody != null) Chapter(itemId: '2', title: '', volumeName: ''),
+        ],
+        textLoader: nextBody == null ? null : (_) async => nextBody,
+        initialContent: ChapterContent.fromPlainText(body),
+        historyStore: MemoryReaderStore(),
+      ),
+      beforePlay: () async {},
+      onStop: () {},
+      httpRule: httpDefault ? LegadoHttpTtsStore.instance.selectedRule : null,
+      httpSynthesizer: http,
+      httpCache: LegadoHttpTtsCache(
+        directory: () async => Directory('${directory.path}/cache'),
+      ),
+      httpPlayerFactory: () {
+        final player = ControlledNativePlayer(createGate: createGate);
+        players.add(player);
+        return player;
+      },
+    );
+    addTearDown(playback.close);
+    playback.start();
+    return playback;
+  }
+
+  test(
+    'Android default system voice synthesizes and prefetches files without speak',
+    () async {
+      final playback = await launch();
+      await until(() => synths.length >= 3 && players.first.playing);
+      expect(playback.usesSystemAudioFiles, isTrue);
+      expect(synths.map((a) => a['text']), ['甲。', '乙。', '丙。']);
+      expect(synths.first, containsPair('engine', 'native.a'));
+      expect(synths.first, containsPair('voice', 'voice-a'));
+      expect(synths.first, containsPair('rate', 1.5));
+      expect(players.first.rate, 1);
+      expect(
+        calls.where((c) => c.method == 'speak' || c.method == 'initialize'),
+        isEmpty,
+      );
+      players.first.emitCompleted();
+      await until(() => players.length == 2 && players.last.playing);
+      expect(synths.where((a) => a['text'] == '乙。'), hasLength(1));
+      expect(http.texts, isEmpty);
+    },
+  );
+
+  test(
+    'pause restores exact milliseconds and reuses cache through decoder creation',
+    () async {
+      final playback = await launch(body: '甲。');
+      await until(() => players.isNotEmpty && players.first.playing);
+      players.first.emitDuration(const Duration(seconds: 5));
+      players.first.emitPosition(const Duration(milliseconds: 1739));
+      await playback.pause();
+      createGate = Completer<void>();
+      final resuming = playback.resume();
+      await until(() => players.length == 2);
+      final pausing = playback.pause();
+      createGate!.complete();
+      await pausing;
+      await resuming;
+      createGate = null;
+      await playback.resume();
+      await until(() => players.length == 3 && players.last.playing);
+      expect(players.last.createdStartMs, [1739]);
+      expect(synths, hasLength(1));
+    },
+  );
+
+  test(
+    'pause cancels active prefetch and does not synthesize queued work',
+    () async {
+      blockText = '乙。';
+      final playback = await launch();
+      await until(() => pending != null && players.first.playing);
+      await playback.pause();
+      await until(() => pending!.isCompleted);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(synths.map((a) => a['text']), ['甲。', '乙。']);
+      expect(players, hasLength(1));
+      expect(calls.any((c) => c.method == 'cancelFileSynthesis'), isTrue);
+      blockText = null;
+      await playback.resume();
+      await until(() => players.length == 2 && players.last.playing);
+      expect(synths.where((a) => a['text'] == '甲。'), hasLength(1));
+    },
+  );
+
+  for (final httpDefault in [false, true]) {
+    test(
+      'mixed file playback keeps providers separate, HTTP default=$httpDefault',
+      () async {
+        await launch(
+          body: '甲。“你好。”乙。',
+          httpDefault: httpDefault,
+          dialogue: httpDefault
+              ? const SystemTtsVoiceBinding(
+                  engine: 'native.b',
+                  voice: 'voice-b',
+                ).encode()
+              : const HttpTtsVoiceBinding('web').encode(),
+        );
+        await until(() => players.isNotEmpty && players.first.playing);
+        players.first.emitCompleted();
+        await until(() => players.length == 2 && players.last.playing);
+        players.last.emitCompleted();
+        await until(() => players.length == 3 && players.last.playing);
+        expect(http.texts, httpDefault ? ['甲。', '乙。'] : ['“你好。”']);
+        expect(
+          synths.map((a) => a['text']),
+          httpDefault ? ['“你好。”'] : ['甲。', '乙。'],
+        );
+        if (httpDefault) expect(synths.single['engine'], 'native.b');
+        expect(calls.where((c) => c.method == 'speak'), isEmpty);
+      },
+    );
+  }
+
+  test(
+    'pitch changes invalidate paused audio; decoder failures regenerate cache',
+    () async {
+      final playback = await launch(body: '甲。');
+      await until(() => players.isNotEmpty && players.first.playing);
+      await playback.pause();
+      await const SystemTtsPreferences(
+        engine: 'native.a',
+        voice: 'voice-a',
+        rate: 1.5,
+        pitch: 1.2,
+      ).save();
+      await playback.applyPreferences(
+        const SystemTtsPreferences(
+          engine: 'native.a',
+          voice: 'voice-a',
+          rate: 1.5,
+          pitch: 1.2,
+        ),
+      );
+      await playback.resume();
+      await until(() => players.length == 2 && players.last.playing);
+      expect(synths, hasLength(2));
+      expect(synths.last['pitch'], 1.2);
+      players.last.errors.add(StateError('bad audio'));
+      await until(() => !playback.wantPlay && players.last.disposed);
+      await playback.resume();
+      await until(() => players.length == 3 && players.last.playing);
+      expect(synths, hasLength(3));
+    },
+  );
+
+  test(
+    'changing default engine while paused cannot reuse the old engine clip',
+    () async {
+      final playback = await launch(body: '甲。');
+      await until(() => players.isNotEmpty && players.first.playing);
+      await playback.pause();
+      const prefs = SystemTtsPreferences(
+        engine: 'native.b',
+        voice: 'voice-b',
+        rate: 1.5,
+      );
+      await prefs.save();
+      await playback.applyPreferences(prefs);
+      await playback.resume();
+      await until(() => players.length == 2 && players.last.playing);
+      expect(synths.map((a) => a['engine']), ['native.a', 'native.b']);
+      expect(synths.last['voice'], 'voice-b');
+    },
+  );
+
+  test(
+    'next chapter system audio is prewarmed and reused on advance',
+    () async {
+      await launch(body: '甲。', nextBody: '乙。');
+      final key = SystemTtsFileSynthesizer.key(
+        text: '乙。',
+        engine: 'native.a',
+        voice: 'voice-a',
+        rate: 1.5,
+        pitch: 1,
+      );
+      await until(() => File('${directory.path}/cache/$key.wav').existsSync());
+      players.first.emitCompleted();
+      await until(() => players.length == 2 && players.last.playing);
+      expect(synths.where((a) => a['text'] == '乙。'), hasLength(1));
+    },
+  );
+
+  test(
+    'system sample uses the same file provider and can be cancelled',
+    () async {
+      final playback = await launch(body: '甲。');
+      await until(() => players.isNotEmpty && players.first.playing);
+      final sampling = playback
+          .sampleRole(
+            const SystemTtsVoiceBinding(
+              engine: 'native.b',
+              voice: 'voice-b',
+            ).encode(),
+          )
+          .catchError((Object _) {});
+      await until(() => players.length == 2 && players.last.playing);
+      expect(synths.last['text'], '你好，这是我的声音。');
+      expect(synths.last['engine'], 'native.b');
+      expect(players.last.rate, 1);
+      await playback.stopRoleSample();
+      await sampling.catchError((Object _) {});
+      expect(players.last.disposed, isTrue);
+      expect(playback.wantPlay, isFalse);
+      expect(calls.where((c) => c.method == 'speak'), isEmpty);
+    },
+  );
+
+  test(
+    'failed system synthesis pauses and never falls back to HTTP or direct speak',
+    () async {
+      failSynthesis = true;
+      final playback = await launch(body: '甲。');
+      await until(() => playback.error != null);
+      expect(playback.wantPlay, isFalse);
+      expect(players, isEmpty);
+      expect(http.texts, isEmpty);
+      expect(calls.where((c) => c.method == 'speak'), isEmpty);
+      failSynthesis = false;
+      await playback.resume();
+      await until(() => players.isNotEmpty && players.first.playing);
+    },
+  );
+
+  test(
+    'role delivery applies rate and pitch once and preserves playback volume',
+    () async {
+      final playback = await launch(
+        body: '“你好。”',
+        dialogue: const SystemTtsVoiceBinding(
+          engine: 'native.a',
+          voice: 'voice-a',
+        ).encode(),
+      );
+      await until(() => players.isNotEmpty && players.first.playing);
+      await playback.pause();
+      final script = playback.roles!.draft();
+      script.deliveries[NarrationRoles.fallback] = const RoleDelivery(
+        speed: .8,
+        pitch: 1.2,
+        volume: .6,
+      );
+      await playback.applyRoles(script);
+      await playback.resume();
+      await until(() => players.length == 2 && players.last.playing);
+      expect(synths.last['rate'], closeTo(1.2, .0001));
+      expect(synths.last['pitch'], 1.2);
+      expect(players.last.rate, 1);
+      expect(players.last.calls, contains('volume:0.6'));
+    },
+  );
+
+  test(
+    'PCM file balance attenuates loud speech without boosting quiet or unknown data',
+    () {
+      Uint8List wave(int value) {
+        final bytes = Uint8List(44 + 3200);
+        final data = ByteData.sublistView(bytes);
+        bytes.setRange(0, 4, 'RIFF'.codeUnits);
+        bytes.setRange(8, 12, 'WAVE'.codeUnits);
+        bytes.setRange(12, 16, 'fmt '.codeUnits);
+        data.setUint32(16, 16, Endian.little);
+        data.setUint16(20, 1, Endian.little);
+        data.setUint16(34, 16, Endian.little);
+        bytes.setRange(36, 40, 'data'.codeUnits);
+        data.setUint32(40, 3200, Endian.little);
+        for (var i = 44; i < bytes.length; i += 2) {
+          data.setInt16(i, value, Endian.little);
+        }
+        return bytes;
+      }
+
+      expect(systemTtsWavGain(wave(32767)), .35);
+      expect(systemTtsWavGain(wave(1000)), 1);
+      expect(systemTtsWavGain(Uint8List(100)), 1);
+      expect(systemTtsWavGain(wave(32767).sublist(0, 45)), 1);
+    },
+  );
+
+  test('file cache keys isolate engine voice rate pitch and text', () {
+    String key({
+      String engine = 'a',
+      String voice = 'v',
+      double rate = 1,
+      double pitch = 1,
+      String text = '甲',
+    }) => SystemTtsFileSynthesizer.key(
+      text: text,
+      engine: engine,
+      voice: voice,
+      rate: rate,
+      pitch: pitch,
+    );
+    expect({
+      key(),
+      key(engine: 'b'),
+      key(voice: 'w'),
+      key(rate: 2),
+      key(pitch: 2),
+      key(text: '乙'),
+    }, hasLength(6));
+  });
+}
+
+class _Http extends LegadoHttpTtsSynthesizer {
+  final texts = <String>[];
+  @override
+  Future<LegadoHttpTtsAudio> synthesize({
+    required LegadoHttpTtsRule rule,
+    required String text,
+    required double rate,
+    BackendRequest? cancellation,
+  }) async {
+    texts.add(text);
+    return LegadoHttpTtsAudio(
+      bytes: Uint8List.fromList([1, 2, 3]),
+      contentType: 'audio/wav',
+    );
+  }
+}

@@ -1,3 +1,4 @@
+import 'system_tts_file_synthesizer.dart';
 import 'platform_channel.dart';
 import 'platform_capabilities.dart';
 import 'desktop_platform.dart';
@@ -587,6 +588,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       isHttpTts ||
       (_roles?.enabled == true &&
           _roles!.voices.values.any(HttpTtsVoiceBinding.isEncoded));
+  bool _systemFileSynthesis = false;
+  String? _fileDefaultEngine;
+  final _fileSynthesizer = SystemTtsFileSynthesizer();
+  bool get usesSystemAudioFiles => _systemFileSynthesis;
+  bool get _usesAudioFiles => _systemFileSynthesis || usesHttpVoices;
+  bool _voiceUsesFile(String? voice) =>
+      _systemFileSynthesis || _voiceIsHttp(voice);
+  bool get _currentUsesFile => _systemFileSynthesis || _currentIsHttp;
+
   bool get _currentIsHttp {
     final range = _queued[_speakingId] ?? _httpPaused?.range;
     return _voiceIsHttp(
@@ -717,7 +727,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
                 _resolveHttpVoice(voice).validate().usesSpeakSpeed,
           ));
   bool get _httpCurrentUsesSpeed {
-    if (!_currentIsHttp) return false;
+    if (!_currentIsHttp) return _systemFileSynthesis;
     final range = _queued[_speakingId] ?? _httpPaused?.range;
     final voice = range == null
         ? null
@@ -767,11 +777,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   // 试听不进正文队列。暂停和换章都会撤销尚未开始的试听。
   Future<void> sampleRole(String? voice) async {
-    if (_voiceIsHttp(voice)) {
+    if (_voiceUsesFile(voice)) {
       if (closed || loading || !_ready || !_appActive) {
         throw StateError('当前无法试听');
       }
-      final rule = _resolveHttpVoice(voice);
+      final rule = _voiceIsHttp(voice) ? _resolveHttpVoice(voice) : null;
       final stopped = pause();
       final token = _generation;
       await stopped;
@@ -780,18 +790,35 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       if (closed || wantPlay || token != _generation || !_appActive) return;
       final request = _httpSampleRequest = BackendRequest();
       try {
-        final audio = await _httpSynthesizer.synthesize(
-          rule: rule,
-          text: '你好，这是我的声音。',
-          rate: _rate,
-          cancellation: request,
-        );
+        late final LegadoHttpTtsAudio audio;
+        if (rule != null) {
+          audio = await _httpSynthesizer.synthesize(
+            rule: rule,
+            text: '你好，这是我的声音。',
+            rate: _rate,
+            cancellation: request,
+          );
+        } else {
+          final clip = await _obtainAudioClip(
+            text: '你好，这是我的声音。',
+            voice: voice,
+            request: request,
+          );
+          try {
+            audio = LegadoHttpTtsAudio(
+              bytes: await clip.file.readAsBytes(),
+              contentType: 'audio/wav',
+            );
+          } finally {
+            clip.release();
+          }
+        }
         if (request.isCancelled || closed) return;
         await LegadoHttpTtsPreview(playerFactory: _httpPlayerFactory).play(
           audio,
           cancellation: request,
           onPlaying: () {},
-          rate: rule.validate().usesSpeakSpeed ? 1 : _rate,
+          rate: rule == null || rule.validate().usesSpeakSpeed ? 1 : _rate,
         );
       } finally {
         if (identical(_httpSampleRequest, request)) _httpSampleRequest = null;
@@ -872,14 +899,14 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         SystemTtsVoiceBinding.decode(voice);
       }
     }
-    final hadHttp = usesHttpVoices;
+    final hadHttp = _usesAudioFiles;
     final original = _roles;
     await draft.save();
     if (closed || original != _roles || draft.chapterId != speechId) {
       return;
     }
     _roles = draft;
-    if (hadHttp || usesHttpVoices) {
+    if (hadHttp || _usesAudioFiles) {
       _httpRanges = null;
       _cancelHttpPrefetch();
       _offset = _httpResumeOffset();
@@ -925,7 +952,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> applyListeningVolume() async {
     if (!isMediaDesktop || closed) return;
-    if (_currentIsHttp) {
+    if (_currentUsesFile) {
       final player = _httpPlayer;
       await DesktopListeningVolume.apply(player);
       if (isLinuxDesktop && player != null && identical(player, _httpPlayer)) {
@@ -1024,7 +1051,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(
       SystemTts._call<void>('narrationMix', {
         ..._mix.levels(next?.gain ?? 0),
-        'http': _currentIsHttp,
+        'http': _currentUsesFile,
         'hold': next?.held ?? false,
         'request': request,
       }).then<void>((_) {
@@ -1136,6 +1163,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final pitchChanged = (_pitch - next.safePitch).abs() > 0.001;
     final voiceChanged = _voice != next.voice;
     final engineChanged = !isHttpTts && _engine != next.engine;
+    final systemEngineChanged = _systemDefaults.engine != next.engine;
+    final systemVoiceChanged = _systemDefaults.voice != next.voice;
 
     _rate = next.safeRate;
     _pitch = next.safePitch;
@@ -1145,9 +1174,40 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     _systemDefaults = next;
     notifyListeners();
-    if (usesHttpVoices && rateChanged && !_currentIsHttp) _cancelHttpPrefetch();
+    if (_systemFileSynthesis &&
+        (rateChanged ||
+            pitchChanged ||
+            systemVoiceChanged ||
+            systemEngineChanged)) {
+      _fileDefaultEngine =
+          next.engine ?? (await SystemTts.engines()).defaultEngine;
+      if (closed) return;
+      _cancelHttpPrefetch(preserveCurrent: _currentIsHttp);
+      if (engineChanged) {
+        final resume = wantPlay;
+        await _halt(keepFocus: false);
+        _resetQueue(_offset);
+        _roles = null;
+        _ready = false;
+        if (resume && !closed) {
+          wantPlay = true;
+          await _begin(_generation);
+        }
+        return;
+      }
+      if (!_currentIsHttp) {
+        _offset = _httpResumeOffset();
+        _resetQueue(_offset);
+        if (wantPlay) await _jumpHttp(++_generation);
+        _publish();
+        return;
+      }
+    }
+    if (_usesAudioFiles && rateChanged && !_currentUsesFile) {
+      _cancelHttpPrefetch();
+    }
 
-    if (_currentIsHttp) {
+    if (_currentUsesFile) {
       final currentUsesSpeed = _httpCurrentUsesSpeed;
       if (_httpAnyUsesSpeed && rateChanged) {
         if (currentUsesSpeed) {
@@ -1337,7 +1397,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   int _spokenBase = 0;
   int _fullSpeechLength = 0;
   int get physicalSpokenOffset =>
-      _spokenBase + (_currentIsHttp ? _httpResumeOffset() : _offset);
+      _spokenBase + (_currentUsesFile ? _httpResumeOffset() : _offset);
   // A completed range often ends just before a separator. A new engine
   // must start at the next readable entry, not wait for a nonexistent cue.
   ({int index, int offset, int? sourceOffset}) get enginePosition {
@@ -1518,7 +1578,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   int get spokenOffset => _offset;
   bool get canSeekSentence =>
       !closed &&
-      (!loading || (usesHttpVoices && _httpRequest != null)) &&
+      (!loading || (_usesAudioFiles && _httpRequest != null)) &&
       error == null &&
       _text.isNotEmpty;
   String get spokenText => _text;
@@ -1580,7 +1640,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       owner: _mediaOwner,
       onSetting: (property, value) async {
         if (closed) throw StateError('Closed TTS');
-        if (_currentIsHttp) {
+        if (_currentUsesFile) {
           final player = _httpPlayer;
           if (player == null) throw StateError('HTTP 朗读播放器尚未就绪');
           if (property == 'Volume') {
@@ -1631,7 +1691,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       onSeek: (milliseconds) {
         if (_estimatedDurationMs > 0) {
           _seekSpeech(milliseconds);
-        } else if (_currentIsHttp) {
+        } else if (_currentUsesFile) {
           unawaited(_httpSeek(milliseconds));
         }
       },
@@ -1868,8 +1928,17 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       // slow engine handshake before it can invalidate this generation.
       await _engineQueue;
       if (!_current(token)) return;
-      if (isHttpTts) {
+      if (isAndroidPlatform) {
+        _systemFileSynthesis = await SystemTtsFileSynthesizer.supported();
+        if (_systemFileSynthesis) {
+          _fileDefaultEngine =
+              prefs.engine ?? (await SystemTts.engines()).defaultEngine;
+        }
+        if (!_current(token)) return;
+      }
+      if (isHttpTts || _systemFileSynthesis) {
         _maxLength = 300;
+        if (_systemFileSynthesis) _expression = 2;
       } else {
         _maxLength = (await SystemTts.initialize(prefs)).clamp(2, 300);
         _nativeReady = true;
@@ -1970,7 +2039,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _rangeSeen = false;
     _pieceStart = _pieceEnd = _offset;
     completed = false;
-    if (usesHttpVoices && wantPlay) {
+    if (_usesAudioFiles && wantPlay) {
       unawaited(_jumpHttp(++_generation));
     } else if (wantPlay && !loading) {
       // The first utterance flushes both the playing and queued sentences.
@@ -2013,7 +2082,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     if (!_current(token)) return;
     if (_httpPlayer != null || _httpRequest != null) return;
     final upcoming = nextCue(_httpPaused?.range.start ?? _cursor);
-    if (upcoming != null && _voiceIsHttp(upcoming.voice)) {
+    if (upcoming != null && _voiceUsesFile(upcoming.voice)) {
       if (_queued.isNotEmpty) return;
       if (_activeSystem) {
         _activeSystem = false;
@@ -2032,7 +2101,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       if (cue == null) return;
       final range = (start: cue.start, end: cue.end);
       final voice = cue.voice;
-      if (_voiceIsHttp(voice)) return;
+      if (_voiceUsesFile(voice)) return;
       _cursor = range.end;
       final id = '${identityHashCode(this)}-${++_serial}';
       _queued[id] = range;
@@ -2160,7 +2229,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _maybePrewarmHttpChapter(int token) {
-    if (!usesHttpVoices || !httpPrewarmNextChapter || !_current(token)) return;
+    if (!_usesAudioFiles || !httpPrewarmNextChapter || !_current(token)) return;
     final ranges = _httpRanges ??= [
       for (var cue = nextCue(0); cue != null; cue = nextCue(cue.end))
         (start: cue.start, end: cue.end),
@@ -2268,19 +2337,19 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         final cue = script.segment(sentence.start, sentence.end);
         final text = projected.text.substring(sentence.start, cue.end);
         cursor = cue.end;
-        if (!_voiceIsHttp(cue.voice)) continue;
-        final rule = _resolveHttpVoice(cue.voice);
-        _httpPrewarmSources.add(rule.id);
-        final rate = _rate;
-        final clip = await _httpCache.obtain(
-          key: LegadoHttpTtsCache.key(rule, text, rate),
-          cancellation: request,
-          synthesize: () => _httpSynthesizer.synthesize(
-            rule: rule,
-            text: text,
-            rate: rate,
-            cancellation: request,
-          ),
+        if (!_voiceUsesFile(cue.voice)) continue;
+        if (_voiceIsHttp(cue.voice)) {
+          _httpPrewarmSources.add(_resolveHttpVoice(cue.voice).id);
+        }
+        final clip = await _obtainAudioClip(
+          text: text,
+          voice: cue.voice,
+          request: request,
+          delivery: script.enabled
+              ? script
+                    .deliveryFor(script.roleFor(cue.line))
+                    ?.parameters(text, rate: _rate, basePitch: _pitch)
+              : null,
         );
         clip.release();
         cursor = cue.end;
@@ -2316,22 +2385,16 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final request = BackendRequest();
     if (!_current(token)) request.cancel();
     final text = _text.substring(range.start, range.end);
-    final rate = _rate;
-    final rule = _resolveHttpVoice(
-      _roles?.segment(range.start, range.end).voice,
-    );
-    final future = _httpCache
-        .obtain(
-          key: LegadoHttpTtsCache.key(rule, text, rate),
-          cancellation: request,
-          synthesize: () => _httpSynthesizer.synthesize(
-            rule: rule,
-            text: text,
-            rate: rate,
-            cancellation: request,
+    final future =
+        _obtainAudioClip(
+          text: text,
+          voice: _roles?.segment(range.start, range.end).voice,
+          request: request,
+          delivery: _delivery(
+            text,
+            _roles?.segment(range.start, range.end).line,
           ),
-        )
-        .then((clip) {
+        ).then((clip) {
           if (!_current(token) || request.isCancelled) {
             clip.release();
             throw BackendRequestAborted('请求已取消');
@@ -2355,6 +2418,55 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     return job;
   }
 
+  Future<HttpTtsCachedClip> _obtainAudioClip({
+    required String text,
+    required String? voice,
+    required BackendRequest request,
+    Map<String, Object>? delivery,
+  }) {
+    final rate = _voiceIsHttp(voice)
+        ? _rate
+        : (delivery?['roleRate'] as num?)?.toDouble() ?? _rate;
+    if (_voiceIsHttp(voice)) {
+      final rule = _resolveHttpVoice(voice);
+      return _httpCache.obtain(
+        key: LegadoHttpTtsCache.key(rule, text, rate),
+        cancellation: request,
+        synthesize: () => _httpSynthesizer.synthesize(
+          rule: rule,
+          text: text,
+          rate: rate,
+          cancellation: request,
+        ),
+      );
+    }
+    final ref = SystemTtsVoiceBinding.isEncoded(voice)
+        ? SystemTtsVoiceBinding.decode(voice!)
+        : SystemTtsVoiceBinding(voice: voice);
+    final engine = ref.engine ?? _fileDefaultEngine;
+    final name =
+        ref.voice ?? (ref.engine == null ? _systemDefaults.voice : null);
+    final pitch = (delivery?['rolePitch'] as num?)?.toDouble() ?? _pitch;
+    return _httpCache.obtain(
+      key: SystemTtsFileSynthesizer.key(
+        text: text,
+        engine: engine,
+        voice: name,
+        rate: rate,
+        pitch: pitch,
+      ),
+      cancellation: request,
+      synthesize: () => _fileSynthesizer.synthesize(
+        text: text,
+        engine: engine,
+        voice: name,
+        rate: rate,
+        pitch: pitch,
+        cancellation: request,
+      ),
+    );
+  }
+
   void _prefetchHttp(int token) {
     var cursor = _cursor;
     final depth = _roles?.enabled == true ? 3 : 2;
@@ -2362,7 +2474,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       final cue = nextCue(cursor);
       if (cue == null) break;
       final range = (start: cue.start, end: cue.end);
-      if (_voiceIsHttp(cue.voice)) _scheduleHttpClip(range, token);
+      if (_voiceUsesFile(cue.voice)) _scheduleHttpClip(range, token);
       cursor = range.end;
     }
   }
@@ -2420,9 +2532,8 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       _httpClip = clip;
       decoderClip = clip;
-      _httpActiveRule = _resolveHttpVoice(
-        _roles?.segment(range.start, range.end).voice,
-      );
+      final voice = _roles?.segment(range.start, range.end).voice;
+      _httpActiveRule = _voiceIsHttp(voice) ? _resolveHttpVoice(voice) : null;
       _httpStartPosition = Duration(milliseconds: resumeMs ?? 0);
       final file = clip.file;
       ++_httpPlayerGeneration;
@@ -2466,11 +2577,27 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         throw _httpDecodeError(error);
       }
       await player.setRate(
-        _httpActiveRule!.validate().usesSpeakSpeed ? 1 : _rate,
+        (_httpActiveRule == null || _httpActiveRule!.validate().usesSpeakSpeed)
+            ? 1
+            : _rate,
       );
       if (!_current(token) || request.isCancelled) return;
       if (isMediaDesktop) {
         await DesktopListeningVolume.apply(player);
+        if (!_current(token) || request.isCancelled) return;
+      }
+      if (_httpActiveRule == null) {
+        final delivery = _delivery(
+          _text.substring(range.start, range.end),
+          _roles?.segment(range.start, range.end).line,
+        );
+        final gain = delivery?['balance'] == true
+            ? systemTtsWavGain(await file.readAsBytes())
+            : 1.0;
+        if (!_current(token) || request.isCancelled) return;
+        await player.setVolume(
+          ((delivery?['roleVolume'] as num?)?.toDouble() ?? 1) * gain,
+        );
         if (!_current(token) || request.isCancelled) return;
       }
       await player.play();
@@ -2731,7 +2858,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     // Only the active backend owns focus/completion events. Native events
     // from the previous segment must not pause or advance an HTTP segment.
-    if (!_activeSystem && usesHttpVoices ||
+    if (!_activeSystem && _usesAudioFiles ||
         _httpPlayer != null ||
         _httpRequest != null) {
       return;
@@ -2944,7 +3071,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final player = _httpPlayer;
     final range = _queued[_speakingId];
     final paused =
-        _currentIsHttp &&
+        _currentUsesFile &&
             (player?.isCreated == true || _httpStartPosition != null) &&
             player?.completed != true &&
             range != null &&
@@ -2958,7 +3085,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           )
         : _httpPaused;
     if (paused != null) _httpPaused = null;
-    if (usesHttpVoices) {
+    if (_usesAudioFiles) {
       _offset = _httpResumeOffset();
       _cancelHttpPrefetch();
       _httpRequest?.cancel();
@@ -3246,7 +3373,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         await NativePlayer.startListenForeground(
           owner: _mediaOwner,
-          linuxTts: !_currentIsHttp,
+          linuxTts: !_currentUsesFile,
           linuxPlayerId: _httpPlayer?.playerId,
           linuxVolumeFallback: DesktopListeningVolume.level.value,
           minimumRate: 0.25,
@@ -3412,7 +3539,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     // are already ignored because `closed` is set above.
     unawaited(_subscription?.cancel());
     _subscription = null;
-    if (usesHttpVoices) {
+    if (_usesAudioFiles) {
       _cancelHttpPrefetch();
       _httpRequest?.cancel();
       _httpRequest = null;
